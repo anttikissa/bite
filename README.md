@@ -7,50 +7,40 @@ A fine-grained, SolidJS-style reactive DOM framework for [Blood](https://github.
 ## Why Bloodstream
 
 - **Fine-grained DOM updates (zero VDOM):** Static HTML is stamped once via `<template>` cloning. Signals, glitch-free diamond memos, and bindings live in flat arena arrays (working cleanly with Blood's second-class closures) and flush only changed DOM nodes through a compact binary opcode stream (`BSOP`) with a single `TextDecoder` pass per flush.
-- **Minimal footprint:** Zero-import freestanding `wasm32-unknown-unknown` modules paired with a **2.2 KB Brotli** JS micro-host (`host/bs-host.js`).
-- **Parallel code and data streaming:** Streams `.wasm` modules over HTTP with `WebAssembly.instantiateStreaming` while streaming HTTP chunked data (`ReadableStream`) in parallel into reactive `Resource` signals with `<Suspense>` fallbacks and `AbortController` cancellation.
-- **Lazy module streaming:** Secondary `.wasm` modules (`extra.wasm`) stream on demand over HTTP and mount into live DOM slots.
+- **Minimal footprint:** Zero-import freestanding `wasm32-unknown-unknown` modules paired with a **3.2 KB Brotli** JS micro-host (`host/bs-host.js`).
+- **Parallel code and data streaming:** Streams `.wasm` modules over HTTP with `WebAssembly.instantiateStreaming` while streaming HTTP chunked data (`ReadableStream`) and `EventSource` SSE updates into reactive signals with `<Suspense>` fallbacks and `AbortController` cancellation.
+- **Virtualized scroll primitives:** Built-in `OP_MOUNT_BEFORE` and `OP_SCROLL_CTRL` (`SCROLL_BOTTOM`, `SCROLL_FOLLOW_BOTTOM`, `SCROLL_ANCHOR_SAVE`/`RESTORE`) keep scroll position steady to `0.0 px` across prepends, evictions, and live SSE edits.
 - **State-preserving WASM HMR:** Because all reactive state sits in a flat data arena, a live module exports a version-hashed snapshot before hot reload and imports it into the freshly streamed `.wasm` instance.
 
 ## Practical Examples (`examples/`)
 
-All examples compile to zero-import freestanding `wasm32-unknown-unknown` modules and run inside the single example hub (`host/index.html`, selectable via `?ex=todo|bench|slack|monitor|core`):
+All examples compile to zero-import freestanding `wasm32-unknown-unknown` modules with PascalCase component classes and matching filenames (`host/styles/Button.css`, `Header.css`, `Chat.css`, `Message.css`, `Todo.css`, `Table.css`, `Monitor.css`, etc.):
 
-1. **`examples/todo/todo.blood` (TodoMVC):** Form submission (`EV_SUBMIT` + `EV_INPUT`), checkboxes (`EV_CHANGE`), live remaining counter, `All`/`Active`/`Completed` filtering via surgical `hidden` toggles, `Toggle all`, `Clear completed`, and HMR state preservation.
-2. **`examples/bench/bench.blood` (JS Framework Benchmark):** Classic Krausest-style keyed table benchmark (`Create 1,000`, `Create 10,000`, `Append 1,000`, `Update every 10th`, `O(1)` `Swap #1 & #998`, `O(1)` `Select row`, `Delete`, `Clear`) with live sync/paint timing HUD.
-3. **`examples/slack/slack.blood` (Mini Slack Clone):** Multi-channel sidebar with reactive unread badges, instant zero-recreation channel switching, live case-insensitive message search, composer form, clickable reaction pills, and a live chunked message stream (`/api/slack-stream`) with pause/abort.
-4. **`examples/monitor/monitor.blood` (Real-Time Fleet Monitor):** Live streaming telemetry (`/api/metrics-stream`), reactive KPI cards, service status filters (`All`/`Degraded`/`Healthy`), non-blocking `Restart` action via `OP_TIMER`, and a streaming log tail drawer (`/api/logs`) with `<Suspense>` and `AbortController`.
+1. **`examples/todo/Todo.blood` (TodoMVC):** Form submission, checkboxes, live remaining counter, `All`/`Active`/`Completed` filtering, `Toggle all`, `Clear completed`, and full HMR state preservation.
+2. **`examples/bench/Bench.blood` (JS Framework Benchmark):** Classic Krausest-style keyed table (`Create 1,000`, `Create 10,000`, `Append 1,000`, `Update every 10th`, `O(1)` `Swap #1 & #998`, `O(1)` `Select row`, `Delete`, `Clear`) with full HMR state preservation.
+3. **`examples/slack/Chat.blood` + `Message.blood` (Slack Clone):** 5,200+ server-stored messages per channel (never preloaded into browser memory), lazy `HTTP GET` scroll pagination, sliding-window eviction capping DOM and client WASM memory at 200 messages, `0.0 px` scroll-anchor preservation across prepends and edits, live SSE (`NEW`, `EDIT`, `REACT`), URL state, `Cmd/Ctrl+F` search focus, and responsive mobile channel-list <-> chat navigation.
+4. **`examples/monitor/Monitor.blood` (Real-Time Fleet Monitor):** Live streaming telemetry (`/api/metrics-stream`), reactive KPI cards, status filters, non-blocking `Restart` timers, and a streaming log tailer (`/api/logs`) with `<Suspense>` and `AbortController`.
 
 ## Measured Footprint (`blood 0.0.25`, `--opt z --lto full` + `wasm-opt -Oz`)
 
 | Artifact | Raw | Gzip (-9) | Brotli (-11) |
 | --- | ---: | ---: | ---: |
-| `bs-host.min.js` (DOM runner, forms, streaming, HMR) | 6,071 B | 2,545 B | **2,265 B** |
-| `examples/bench.wasm` (JS Framework Benchmark 1k/10k) | 42,053 B | 20,367 B | **17,441 B** |
-| `examples/todo.wasm` (TodoMVC) | 43,810 B | 20,687 B | **17,643 B** |
-| `examples/slack.wasm` (Slack workspace clone) | 50,653 B | 23,738 B | **20,100 B** |
-| `examples/monitor.wasm` (Real-time fleet monitor) | 52,914 B | 24,547 B | **20,737 B** |
-| `app.wasm` (Core showcase) | 49,408 B | 22,897 B | **19,332 B** |
-| `extra.wasm` (Lazy on-demand module) | 33,700 B | 16,561 B | **14,379 B** |
-
-## Measured Headless Chromium Timings (`server/bench.mjs`)
-
-- **Swap row #1 & #998 (1,000-row table, O(1)):** `0.3–0.4 ms` sync
-- **Select row #500 (1,000-row table, O(1)):** `0.3 ms` sync
-- **Update every 10th row (100 rows):** `0.8 ms` sync
-- **Create 1,000 rows (`<template>` clone):** `25.5–34.3 ms` sync
-- **Create 10,000 rows (`<template>` clone):** `243.2 ms` sync
-- **Lazy `extra.wasm` `instantiateStreaming` + mount:** `10.9 ms`
-- **State-preserving WASM HMR swap:** `19.9 ms` (preserves counter and memo values across reload)
+| `bs-host.min.js` (DOM runner, scroll anchor, SSE, POST, HMR) | 9,186 B | 3,615 B | **3,245 B** |
+| `examples/bench.wasm` (JS Framework Benchmark 1k/10k) | 43,610 B | 20,995 B | **17,944 B** |
+| `examples/todo.wasm` (TodoMVC) | 44,932 B | 21,088 B | **18,057 B** |
+| `examples/slack.wasm` (Slack clone, 5k+ server pagination + SSE) | 73,202 B | 33,088 B | **27,804 B** |
+| `examples/monitor.wasm` (Real-time fleet monitor) | 53,870 B | 24,904 B | **20,990 B** |
+| `app.wasm` (Core showcase) | 50,915 B | 23,562 B | **19,859 B** |
+| `extra.wasm` (Lazy on-demand module) | 33,938 B | 16,633 B | **14,437 B** |
 
 ## Layout
 
 - `pkg/bloodstream/` — pure Blood (`caps: []`, zero `unsafe`) binary `BSOP` encoder, arena-indexed reactive signals/memos/resources, and versioned HMR snapshot pack/unpack.
-- `examples/` — four practical standalone Blood WASM apps (`todo/`, `bench/`, `slack/`, `monitor/`).
-- `app/` — core feature showcase (`app.wasm`).
-- `extra/` — lazy-loaded secondary `wasm32` module (`extra.wasm`).
-- `host/` — `bs-host.js` micro-host and multi-example `index.html` hub.
-- `server/` — streaming HTTP + Brotli + live file-watcher HMR dev server (`server.mjs`) and headless Chromium end-to-end verification/benchmark runner (`bench.mjs`).
+- `examples/` — four practical standalone Blood WASM apps (`todo/Todo.blood`, `bench/Bench.blood`, `slack/Chat.blood` + `Message.blood`, `monitor/Monitor.blood`).
+- `app/Showcase.blood` — core feature showcase (`app.wasm`).
+- `extra/Extra.blood` — lazy-loaded secondary `wasm32` module (`extra.wasm`).
+- `host/` — `bs-host.js` micro-host, `index.html` hub, and PascalCase component stylesheets under `host/styles/`.
+- `server/` — streaming HTTP + Brotli + paginated Slack API + SSE + dev HMR server (`server.mjs`) and headless Chromium end-to-end verification/benchmark runner (`bench.mjs`).
 
 ## Quick Start
 

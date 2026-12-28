@@ -20,11 +20,24 @@ pub const OP_FETCH_STREAM: u8 = 12u8
 pub const OP_ABORT: u8 = 13u8
 pub const OP_TIMER: u8 = 14u8
 pub const OP_LOAD_MODULE: u8 = 15u8
+pub const OP_MOUNT_BEFORE: u8 = 16u8
+pub const OP_SCROLL_CTRL: u8 = 17u8
+pub const OP_POST_STREAM: u8 = 18u8
+pub const OP_FOCUS: u8 = 19u8
+pub const OP_SSE_OPEN: u8 = 20u8
+pub const OP_SET_QUERY: u8 = 21u8
 
 pub const EV_CLICK: u8 = 1u8
 pub const EV_INPUT: u8 = 2u8
 pub const EV_SUBMIT: u8 = 3u8
 pub const EV_CHANGE: u8 = 4u8
+pub const EV_SCROLL: u8 = 5u8
+
+pub const SCROLL_BOTTOM: u8 = 1u8
+pub const SCROLL_FOLLOW_BOTTOM: u8 = 2u8
+pub const SCROLL_ANCHOR_SAVE: u8 = 3u8
+pub const SCROLL_ANCHOR_RESTORE: u8 = 4u8
+pub const SCROLL_UNFOLLOW: u8 = 5u8
 
 pub struct OpWriter {
     pub ops: std.bytes.Bytes
@@ -182,6 +195,45 @@ pub fn OpWriter.load_module(mut w: OpWriter, slot_node_id: u32, url: str) {
     w.ops.push_byte(OP_LOAD_MODULE)
     w.push_u32(slot_node_id)
     w.push_str(url)
+}
+
+pub fn OpWriter.mount_before(mut w: OpWriter, parent_id: u32, before_id: u32, tpl_id: u32, base_id: u32, slot_count: u32) {
+    w.ops.push_byte(OP_MOUNT_BEFORE)
+    w.push_u32(parent_id)
+    w.push_u32(before_id)
+    w.push_u32(tpl_id)
+    w.push_u32(base_id)
+    w.push_u32(slot_count)
+}
+
+pub fn OpWriter.scroll_ctrl(mut w: OpWriter, scroller_id: u32, mode: u8, anchor_id: u32) {
+    w.ops.push_byte(OP_SCROLL_CTRL)
+    w.push_u32(scroller_id)
+    w.ops.push_byte(mode)
+    w.push_u32(anchor_id)
+}
+
+pub fn OpWriter.post_stream(mut w: OpWriter, req_id: u32, url: str, body: str) {
+    w.ops.push_byte(OP_POST_STREAM)
+    w.push_u32(req_id)
+    w.push_str(url)
+    w.push_str(body)
+}
+
+pub fn OpWriter.focus(mut w: OpWriter, node_id: u32) {
+    w.ops.push_byte(OP_FOCUS)
+    w.push_u32(node_id)
+}
+
+pub fn OpWriter.sse_open(mut w: OpWriter, req_id: u32, url: str) {
+    w.ops.push_byte(OP_SSE_OPEN)
+    w.push_u32(req_id)
+    w.push_str(url)
+}
+
+pub fn OpWriter.set_query(mut w: OpWriter, query: str) {
+    w.ops.push_byte(OP_SET_QUERY)
+    w.push_str(query)
 }
 
 /// Finalizes the frame into `w.encoded` and copies it into `out` if it fits.

@@ -1,0 +1,1195 @@
+/// Practical Example 3: Real-Time Slack Clone in Bloodstream (zero VDOM, fine-grained DOM).
+/// Matches host/styles/Chat.css (`.Chat`) and Message.blood (`.Message`).
+///
+/// Architecture:
+///   - All 5,200+ messages per channel live on the server, NEVER preloaded into browser memory.
+///   - Pages of 50 messages load lazily via HTTP GET on scroll (`before=` / `after=`).
+///   - Messages 200+ away are evicted from BOTH the DOM (`OP_REMOVE`) and client WASM memory.
+///   - Scroll position is sacred: prepends, evictions, and live SSE edits restore the exact
+///     viewport anchor synchronously before paint (`SCROLL_ANCHOR_SAVE` / `SCROLL_ANCHOR_RESTORE`).
+///   - Live SSE (`EventSource`) streams new messages, reactions, and edits to past messages.
+namespace ex_slack
+
+priv const HMR_SCHEMA: u32 = 0x534c_4b03u32
+
+priv const TPL_CHAT: u32 = 1u32
+priv const MAX_WINDOW: u64 = 200u64
+priv const PAGE_SIZE: u32 = 50u32
+priv const SCROLL_EDGE_PX: u32 = 360u32
+
+priv const H_URL_INIT: u32 = 0u32
+priv const H_CHANNEL: u32 = 1u32
+priv const H_DRAFT: u32 = 2u32
+priv const H_SEND: u32 = 3u32
+priv const H_SEARCH: u32 = 4u32
+priv const H_REACT: u32 = 5u32
+priv const H_TOGGLE_SIM: u32 = 6u32
+priv const H_FEED_SCROLL: u32 = 7u32
+priv const H_JUMP_LATEST: u32 = 8u32
+priv const H_MOBILE_BACK: u32 = 9u32
+priv const H_EDIT_SAMPLE: u32 = 10u32
+
+priv const FETCH_NONE: u32 = 0u32
+priv const FETCH_INITIAL: u32 = 1u32
+priv const FETCH_OLDER: u32 = 2u32
+priv const FETCH_NEWER: u32 = 3u32
+
+priv struct ParsedMsg {
+    pub id: u32
+    pub author: str
+    pub time: str
+    pub likes: u32
+    pub edited: bool
+    pub text: str
+}
+
+pub struct ChatApp {
+    pub rt: bloodstream.Runtime
+    pub root_node: u32
+    pub feed_node: u32
+    pub feed_body_node: u32
+    pub input_node: u32
+    pub search_node: u32
+    pub active_channel: u32
+    pub ch_title: bloodstream.SigStr
+    pub ch_topic: bloodstream.SigStr
+    pub hud_text: bloodstream.SigStr
+    pub top_status: bloodstream.SigStr
+    pub show_top_status: bloodstream.SigBool
+    pub show_jump: bloodstream.SigBool
+    pub jump_label: bloodstream.SigStr
+    pub sim_btn_label: bloodstream.SigStr
+    pub sse_status: bloodstream.SigStr
+    pub ch0_act: bloodstream.SigBool
+    pub ch1_act: bloodstream.SigBool
+    pub ch2_act: bloodstream.SigBool
+    pub ch3_act: bloodstream.SigBool
+    pub u0_show: bloodstream.SigBool
+    pub u1_show: bloodstream.SigBool
+    pub u2_show: bloodstream.SigBool
+    pub u3_show: bloodstream.SigBool
+    pub u0_cnt: bloodstream.SigI64
+    pub u1_cnt: bloodstream.SigI64
+    pub u2_cnt: bloodstream.SigI64
+    pub u3_cnt: bloodstream.SigI64
+    pub unread: Vec<i64>
+    pub msgs: Vec<ChatMsg>
+    pub draft: str
+    pub search_query: str
+    pub channel_total: u32
+    pub has_older: bool
+    pub has_newer: bool
+    pub following: bool
+    pub new_below: u32
+    pub sim_on: bool
+    pub mobile_channels: bool
+    pub sse_req: u32
+    pub sse_buf: str
+    pub page_req: u32
+    pub page_mode: u32
+    pub page_buf: str
+    pub send_req: u32
+    pub send_temp_id: u32
+    pub send_buf: str
+    pub next_temp_id: u32
+}
+
+priv fn channel_name(ch: u32) -> str {
+    if ch == 0u32 { "general" }
+    else if ch == 1u32 { "engineering" }
+    else if ch == 2u32 { "deploys" }
+    else { "random" }
+}
+
+priv fn channel_topic(ch: u32) -> str {
+    if ch == 0u32 { "Company updates, architecture notes, and release reviews" }
+    else if ch == 1u32 { "WASM runtime, BSOP binary opcodes, and memory profiling" }
+    else if ch == 2u32 { "Production rollouts, canary telemetry, and health checks" }
+    else { "Coffee, weekend builds, and off-topic chatter" }
+}
+
+priv fn channel_from_name(name: str) -> u32 {
+    if name == "engineering" || name == "1" { 1u32 }
+    else if name == "deploys" || name == "2" { 2u32 }
+    else if name == "random" || name == "3" { 3u32 }
+    else { 0u32 }
+}
+
+priv fn slice_str(s: str, start: u64, end: u64) -> str {
+    if end <= start || start >= s.len() { return "".clone() }
+    let stop = if end > s.len() { s.len() } else { end }
+    let b = std.bytes.Bytes.with_capacity(stop - start)
+    for i in start..stop { b.push_byte(s.byte(i)) }
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+priv fn trim_ascii(s: str) -> str {
+    let n = s.len()
+    let start: u64 = 0u64
+    while start < n && (s.byte(start) == 32u8 || s.byte(start) == 9u8 || s.byte(start) == 10u8 || s.byte(start) == 13u8) {
+        start += 1u64
+    }
+    let end = n
+    while end > start && (s.byte(end - 1u64) == 32u8 || s.byte(end - 1u64) == 9u8 || s.byte(end - 1u64) == 10u8 || s.byte(end - 1u64) == 13u8) {
+        end -= 1u64
+    }
+    slice_str(s, start, end)
+}
+
+priv fn parse_u32(s: str) -> u32 {
+    let v: u32 = 0u32
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= 48u8 && b <= 57u8 {
+            v = v * 10u32 + (b - 48u8).to_u32()
+        }
+    }
+    v
+}
+
+priv fn hex_digit(n: u8) -> u8 {
+    if n < 10u8 { 48u8 + n } else { 55u8 + n }
+}
+
+priv fn url_encode(s: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(s.len() + 16u64)
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        let safe = (c >= 48u8 && c <= 57u8)
+            || (c >= 65u8 && c <= 90u8)
+            || (c >= 97u8 && c <= 122u8)
+            || c == 45u8 || c == 95u8 || c == 46u8
+        if safe {
+            b.push_byte(c)
+        } else {
+            b.push_byte(37u8)
+            b.push_byte(hex_digit(c >> 4u8))
+            b.push_byte(hex_digit(c & 15u8))
+        }
+    }
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+priv fn hex_val(c: u8) -> i32 {
+    if c >= 48u8 && c <= 57u8 { (c - 48u8).to_i32() }
+    else if c >= 65u8 && c <= 70u8 { (c - 55u8).to_i32() }
+    else if c >= 97u8 && c <= 102u8 { (c - 87u8).to_i32() }
+    else { -1i32 }
+}
+
+priv fn url_decode(s: str) -> str {
+    let n = s.len()
+    let b = std.bytes.Bytes.with_capacity(n)
+    let i: u64 = 0u64
+    while i < n {
+        let c = s.byte(i)
+        if c == 43u8 {
+            b.push_byte(32u8)
+            i += 1u64
+        } else if c == 37u8 && i + 2u64 < n {
+            let hi = hex_val(s.byte(i + 1u64))
+            let lo = hex_val(s.byte(i + 2u64))
+            if hi >= 0i32 && lo >= 0i32 {
+                b.push_byte(((hi << 4i32) | lo).to_u8())
+                i += 3u64
+            } else {
+                b.push_byte(c)
+                i += 1u64
+            }
+        } else {
+            b.push_byte(c)
+            i += 1u64
+        }
+    }
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+priv fn contains_ci(hay: str, needle: str) -> bool {
+    let hn = hay.len()
+    let nn = needle.len()
+    if nn == 0u64 { return true }
+    if nn > hn { return false }
+    let limit = hn - nn + 1u64
+    for i in 0..limit {
+        let ok = true
+        for j in 0..nn {
+            let a = hay.byte(i + j)
+            let b = needle.byte(j)
+            let al = if a >= 65u8 && a <= 90u8 { a + 32u8 } else { a }
+            let bl = if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+            if al != bl { ok = false; break }
+        }
+        if ok { return true }
+    }
+    false
+}
+
+priv fn chat_html() -> str {
+    let s = "<section class=\"Chat\" data-bs=\"0\">"
+    s.push("<aside class=\"sidebar\">")
+    s.push("<div class=\"workspace\"><strong>Bloodstream HQ</strong><span data-bs=\"1\"></span></div>")
+    s.push("<div class=\"section-label\">Channels (5,200+ msgs each)</div>")
+    s.push("<button type=\"button\" class=\"channel\" data-bs=\"2\"><span># general</span><span class=\"unread\" data-bs=\"3\"></span></button>")
+    s.push("<button type=\"button\" class=\"channel\" data-bs=\"4\"><span># engineering</span><span class=\"unread\" data-bs=\"5\"></span></button>")
+    s.push("<button type=\"button\" class=\"channel\" data-bs=\"6\"><span># deploys</span><span class=\"unread\" data-bs=\"7\"></span></button>")
+    s.push("<button type=\"button\" class=\"channel\" data-bs=\"8\"><span># random</span><span class=\"unread\" data-bs=\"9\"></span></button>")
+    s.push("<div class=\"sidebar-foot\">")
+    s.push("<button type=\"button\" class=\"Button ghost\" data-bs=\"10\"></button>")
+    s.push("<button type=\"button\" class=\"Button ghost small\" data-bs=\"11\">Edit a past message (SSE)</button>")
+    s.push("</div>")
+    s.push("</aside>")
+    s.push("<div class=\"main\">")
+    s.push("<header class=\"topbar\">")
+    s.push("<div class=\"topbar-left\">")
+    s.push("<button type=\"button\" class=\"Button ghost small back-btn\" data-bs=\"12\">Channels</button>")
+    s.push("<div class=\"channel-info\"><h2 data-bs=\"13\"></h2><span class=\"topic\" data-bs=\"14\"></span></div>")
+    s.push("</div>")
+    s.push("<div class=\"topbar-right\">")
+    s.push("<span class=\"hud\" data-bs=\"15\"></span>")
+    s.push("<input class=\"search\" data-bs=\"16\" data-bs-search=\"1\" type=\"search\" placeholder=\"Search channel (Cmd+F)...\" autocomplete=\"off\">")
+    s.push("</div>")
+    s.push("</header>")
+    s.push("<div class=\"feed-status\" data-bs=\"17\"></div>")
+    s.push("<div class=\"feed\" data-bs=\"18\"><div class=\"feed-body\" data-bs=\"19\"></div></div>")
+    s.push("<div class=\"jump-bar\" data-bs=\"20\"><button type=\"button\" class=\"Button\" data-bs=\"21\"></button></div>")
+    s.push("<form class=\"composer\" data-bs=\"22\">")
+    s.push("<input class=\"input\" data-bs=\"23\" type=\"text\" placeholder=\"Message channel...\" autocomplete=\"off\">")
+    s.push("<button type=\"submit\" class=\"Button\">Send</button>")
+    s.push("</form>")
+    s.push("</div></section>")
+    s
+}
+
+priv fn sync_hud(mut a: ChatApp) {
+    let dom_cnt = a.msgs.len()
+    let range_txt = if dom_cnt > 0u64 {
+        let lo = a.msgs[0u64].id
+        let hi = a.msgs[dom_cnt - 1u64].id
+        "#${lo}-#${hi} | "
+    } else {
+        "".clone()
+    }
+    a.rt.set_str(a.hud_text, "${range_txt}DOM ${dom_cnt} / ${a.channel_total} (cap 200)")
+    let want_jump = !a.following || a.has_newer
+    a.rt.set_bool(a.show_jump, want_jump)
+    if a.new_below > 0u32 {
+        a.rt.set_str(a.jump_label, "Jump to latest (${a.new_below} new)")
+    } else {
+        a.rt.set_str(a.jump_label, "Jump to latest")
+    }
+}
+
+priv fn sync_url(mut a: ChatApp) {
+    let qs = "ch=".clone()
+    qs.push(channel_name(a.active_channel))
+    if !a.search_query.is_empty() {
+        qs.push("&q=")
+        qs.push(url_encode(a.search_query))
+    }
+    a.rt.ops.set_query(qs)
+}
+
+priv fn sync_channel_badges(mut a: ChatApp) {
+    a.rt.set_bool(a.ch0_act, a.active_channel == 0u32)
+    a.rt.set_bool(a.ch1_act, a.active_channel == 1u32)
+    a.rt.set_bool(a.ch2_act, a.active_channel == 2u32)
+    a.rt.set_bool(a.ch3_act, a.active_channel == 3u32)
+    a.rt.set_i64(a.u0_cnt, a.unread[0u64])
+    a.rt.set_i64(a.u1_cnt, a.unread[1u64])
+    a.rt.set_i64(a.u2_cnt, a.unread[2u64])
+    a.rt.set_i64(a.u3_cnt, a.unread[3u64])
+    a.rt.set_bool(a.u0_show, a.unread[0u64] > 0i64)
+    a.rt.set_bool(a.u1_show, a.unread[1u64] > 0i64)
+    a.rt.set_bool(a.u2_show, a.unread[2u64] > 0i64)
+    a.rt.set_bool(a.u3_show, a.unread[3u64] > 0i64)
+    a.rt.set_str(a.ch_title, "# ${channel_name(a.active_channel)}")
+    a.rt.set_str(a.ch_topic, channel_topic(a.active_channel).clone())
+}
+
+priv fn open_sse(mut a: ChatApp) {
+    if a.sse_req != 0u32 {
+        a.rt.ops.abort(a.sse_req)
+    }
+    let req = a.rt.next_req
+    a.rt.next_req += 1u32
+    a.sse_req = req
+    a.sse_buf = ""
+    let url = if a.sim_on { "/api/slack/events?sim=1" } else { "/api/slack/events" }
+    a.rt.ops.sse_open(req, url)
+    a.rt.set_str(a.sse_status, if a.sim_on { "SSE live + simulated traffic" } else { "SSE live (edits & sends)" })
+    a.rt.set_str(a.sim_btn_label, if a.sim_on { "Pause live traffic" } else { "Simulate live traffic" })
+}
+
+priv fn fetch_page(mut a: ChatApp, mode: u32, before_id: u32, after_id: u32) {
+    if a.page_req != 0u32 {
+        a.rt.ops.abort(a.page_req)
+    }
+    let req = a.rt.next_req
+    a.rt.next_req += 1u32
+    a.page_req = req
+    a.page_mode = mode
+    a.page_buf = ""
+    let url = "/api/slack/messages?chan=${a.active_channel}&limit=${PAGE_SIZE}"
+    if before_id > 0u32 {
+        url.push("&before=${before_id}")
+    }
+    if after_id > 0u32 {
+        url.push("&after=${after_id}")
+    }
+    if !a.search_query.is_empty() {
+        url.push("&q=")
+        url.push(url_encode(a.search_query))
+    }
+    a.rt.ops.fetch_stream(req, url)
+    if mode == FETCH_OLDER {
+        a.rt.set_str(a.top_status, "Loading older messages from server...")
+        a.rt.set_bool(a.show_top_status, true)
+    } else if mode == FETCH_INITIAL {
+        a.rt.set_str(a.top_status, "Loading #${channel_name(a.active_channel)}...")
+        a.rt.set_bool(a.show_top_status, true)
+    }
+}
+
+priv fn load_channel_latest(mut a: ChatApp) {
+    a.rt.ops.clear_children(a.feed_body_node)
+    a.msgs.clear()
+    a.has_older = false
+    a.has_newer = false
+    a.following = true
+    a.new_below = 0u32
+    sync_hud(mut a)
+    fetch_page(mut a, FETCH_INITIAL, 0u32, 0u32)
+}
+
+priv fn switch_channel(mut a: ChatApp, ch: u32, push_url: bool) {
+    let target = if ch > 3u32 { 0u32 } else { ch }
+    a.active_channel = target
+    a.unread[target.to_u64()] = 0i64
+    a.mobile_channels = false
+    a.rt.ops.toggle_class(a.root_node, "show-channels", false)
+    sync_channel_badges(mut a)
+    if push_url { sync_url(mut a) }
+    load_channel_latest(mut a)
+}
+
+priv fn parse_msg_fields(line: str, skip_fields: u32) -> (bool, ParsedMsg) {
+    // Format after `MSG|`: id|author|time|likes|edited|text
+    // Format after `NEW|`: chan|id|author|time|likes|edited|text  (skip_fields = 2)
+    let n = line.len()
+    let pos: u64 = 0u64
+    let skipped: u32 = 0u32
+    while skipped < skip_fields && pos < n {
+        if line.byte(pos) == 124u8 { skipped += 1u32 }
+        pos += 1u64
+    }
+    if skipped < skip_fields {
+        return (false, ParsedMsg { id: 0u32, author: "", time: "", likes: 0u32, edited: false, text: "" })
+    }
+    let p1 = n
+    let p2 = n
+    let p3 = n
+    let p4 = n
+    let p5 = n
+    for i in pos..n {
+        if line.byte(i) == 124u8 {
+            if p1 == n { p1 = i }
+            else if p2 == n { p2 = i }
+            else if p3 == n { p3 = i }
+            else if p4 == n { p4 = i }
+            else if p5 == n { p5 = i; break }
+        }
+    }
+    if p5 >= n {
+        return (false, ParsedMsg { id: 0u32, author: "", time: "", likes: 0u32, edited: false, text: "" })
+    }
+    let id = parse_u32(slice_str(line, pos, p1))
+    let author = slice_str(line, p1 + 1u64, p2)
+    let time = slice_str(line, p2 + 1u64, p3)
+    let likes = parse_u32(slice_str(line, p3 + 1u64, p4))
+    let edited = parse_u32(slice_str(line, p4 + 1u64, p5)) != 0u32
+    let text = slice_str(line, p5 + 1u64, n)
+    (true, ParsedMsg { id, author: move author, time: move time, likes, edited, text: move text })
+}
+
+priv fn has_msg_id(a: ChatApp, id: u32) -> bool {
+    for i in 0..a.msgs.len() {
+        if a.msgs[i].id == id { return true }
+    }
+    false
+}
+
+priv fn mount_append(mut a: ChatApp, pm: ParsedMsg) {
+    let base = a.rt.mount(a.feed_body_node, TPL_MESSAGE, 7u32)
+    let msg = init_message_nodes(
+        mut a.rt, base, pm.id, pm.author, pm.time, pm.text, pm.likes, pm.edited, false, H_REACT
+    )
+    a.msgs.push(move msg)
+}
+
+priv fn evict_tail_to_cap(mut a: ChatApp) {
+    if a.msgs.len() <= MAX_WINDOW { return }
+    let kept: Vec<ChatMsg> = []
+    for i in 0..a.msgs.len() {
+        if i < MAX_WINDOW {
+            kept.push(clone_msg(a.msgs[i]))
+        } else {
+            a.rt.ops.remove(a.msgs[i].root_node)
+            a.has_newer = true
+        }
+    }
+    a.msgs = move kept
+}
+
+priv fn evict_head_to_cap(mut a: ChatApp) {
+    if a.msgs.len() <= MAX_WINDOW { return }
+    let drop_cnt = a.msgs.len() - MAX_WINDOW
+    let kept: Vec<ChatMsg> = []
+    for i in 0..a.msgs.len() {
+        if i < drop_cnt {
+            a.rt.ops.remove(a.msgs[i].root_node)
+            a.has_older = true
+        } else {
+            kept.push(clone_msg(a.msgs[i]))
+        }
+    }
+    a.msgs = move kept
+}
+
+priv fn apply_page_response(mut a: ChatApp, mode: u32, payload: str) {
+    let parsed: Vec<ParsedMsg> = []
+    let meta_chan = a.active_channel
+    let meta_total = a.channel_total
+    let meta_older = a.has_older
+    let meta_newer = a.has_newer
+    let got_meta = false
+
+    let n = payload.len()
+    let start: u64 = 0u64
+    for i in 0..n {
+        if payload.byte(i) == 10u8 {
+            let line = slice_str(payload, start, i)
+            start = i + 1u64
+            if line.len() > 5u64 && line.byte(0u64) == 77u8 && line.byte(1u64) == 69u8 {
+                // META|chan|total|has_older|has_newer|latest_id
+                let p1 = line.len()
+                let p2 = line.len()
+                let p3 = line.len()
+                let p4 = line.len()
+                let p5 = line.len()
+                for k in 0..line.len() {
+                    if line.byte(k) == 124u8 {
+                        if p1 == line.len() { p1 = k }
+                        else if p2 == line.len() { p2 = k }
+                        else if p3 == line.len() { p3 = k }
+                        else if p4 == line.len() { p4 = k }
+                        else if p5 == line.len() { p5 = k; break }
+                    }
+                }
+                if p5 < line.len() {
+                    meta_chan = parse_u32(slice_str(line, p1 + 1u64, p2))
+                    meta_total = parse_u32(slice_str(line, p2 + 1u64, p3))
+                    meta_older = parse_u32(slice_str(line, p3 + 1u64, p4)) != 0u32
+                    meta_newer = parse_u32(slice_str(line, p4 + 1u64, p5)) != 0u32
+                    got_meta = true
+                }
+            } else if line.len() > 4u64 && line.byte(0u64) == 77u8 && line.byte(1u64) == 83u8 {
+                let (ok, pm) = parse_msg_fields(line, 1u32)
+                if ok { parsed.push(move pm) }
+            }
+        }
+    }
+
+    if got_meta && meta_chan != a.active_channel {
+        return
+    }
+    if got_meta {
+        a.channel_total = meta_total
+    }
+
+    if mode == FETCH_INITIAL {
+        a.rt.ops.clear_children(a.feed_body_node)
+        a.msgs.clear()
+        for i in 0..parsed.len() {
+            let pm = parsed[i]
+            mount_append(mut a, ParsedMsg {
+                id: pm.id,
+                author: pm.author.clone(),
+                time: pm.time.clone(),
+                likes: pm.likes,
+                edited: pm.edited,
+                text: pm.text.clone(),
+            })
+        }
+        a.has_older = meta_older
+        a.has_newer = meta_newer
+        a.following = true
+        a.new_below = 0u32
+        a.rt.set_bool(a.show_top_status, false)
+        // Holy Rule #3: land at the latest message on frame 1 (zero animation).
+        a.rt.ops.scroll_ctrl(a.feed_node, bloodstream.SCROLL_BOTTOM, 0u32)
+    } else if mode == FETCH_OLDER {
+        a.has_older = meta_older
+        a.rt.set_bool(a.show_top_status, false)
+        if parsed.len() > 0u64 && a.msgs.len() > 0u64 {
+            // Holy Rule #2: save current top message's screen Y, prepend older batch, evict >200 tail, restore exact pixel Y!
+            let anchor = a.msgs[0u64].root_node
+            a.rt.ops.scroll_ctrl(a.feed_node, bloodstream.SCROLL_ANCHOR_SAVE, anchor)
+            let merged: Vec<ChatMsg> = []
+            for i in 0..parsed.len() {
+                let pm = parsed[i]
+                if !has_msg_id(a, pm.id) {
+                    let base = a.rt.mount_before(a.feed_body_node, anchor, TPL_MESSAGE, 7u32)
+                    let msg = init_message_nodes(
+                        mut a.rt, base, pm.id, pm.author, pm.time, pm.text, pm.likes, pm.edited, false, H_REACT
+                    )
+                    merged.push(move msg)
+                }
+            }
+            for i in 0..a.msgs.len() {
+                merged.push(clone_msg(a.msgs[i]))
+            }
+            a.msgs = move merged
+            evict_tail_to_cap(mut a)
+            a.rt.ops.scroll_ctrl(a.feed_node, bloodstream.SCROLL_ANCHOR_RESTORE, anchor)
+        }
+    } else if mode == FETCH_NEWER {
+        a.has_newer = meta_newer
+        if parsed.len() > 0u64 && a.msgs.len() > 0u64 {
+            let anchor = a.msgs[a.msgs.len() - 1u64].root_node
+            a.rt.ops.scroll_ctrl(a.feed_node, bloodstream.SCROLL_ANCHOR_SAVE, anchor)
+            for i in 0..parsed.len() {
+                let pm = parsed[i]
+                if !has_msg_id(a, pm.id) {
+                    mount_append(mut a, ParsedMsg {
+                        id: pm.id,
+                        author: pm.author.clone(),
+                        time: pm.time.clone(),
+                        likes: pm.likes,
+                        edited: pm.edited,
+                        text: pm.text.clone(),
+                    })
+                }
+            }
+            evict_head_to_cap(mut a)
+            a.rt.ops.scroll_ctrl(a.feed_node, bloodstream.SCROLL_ANCHOR_RESTORE, anchor)
+        }
+    }
+
+    sync_hud(mut a)
+}
+
+priv fn handle_sse_line(mut a: ChatApp, line: str) {
+    if line.len() < 5u64 { return }
+    let b0 = line.byte(0u64)
+    let b1 = line.byte(1u64)
+
+    if b0 == 78u8 && b1 == 69u8 {
+        // NEW|chan|id|author|time|likes|edited|text
+        let p1 = line.len()
+        let p2 = line.len()
+        for i in 0..line.len() {
+            if line.byte(i) == 124u8 {
+                if p1 == line.len() { p1 = i }
+                else { p2 = i; break }
+            }
+        }
+        if p2 >= line.len() { return }
+        let ch = parse_u32(slice_str(line, p1 + 1u64, p2))
+        let (ok, pm) = parse_msg_fields(line, 2u32)
+        if !ok { return }
+        if ch != a.active_channel {
+            if ch < 4u32 {
+                a.unread[ch.to_u64()] += 1i64
+                sync_channel_badges(mut a)
+            }
+            return
+        }
+        a.channel_total += 1u32
+        // Reconcile optimistic pending send if present
+        if a.send_temp_id != 0u32 {
+            for i in 0..a.msgs.len() {
+                if a.msgs[i].id == a.send_temp_id && a.msgs[i].text == pm.text {
+                    a.msgs[i].id = pm.id
+                    let id_attr = ""
+                    std.text.push_u64(mut id_attr, pm.id.to_u64())
+                    a.rt.ops.set_attr(a.msgs[i].root_node, "data-msg-id", id_attr)
+                    a.rt.ops.listen(a.msgs[i].react_node, bloodstream.EV_CLICK, H_REACT, pm.id)
+                    a.send_temp_id = 0u32
+                    sync_hud(mut a)
+                    return
+                }
+            }
+        }
+        if has_msg_id(a, pm.id) {
+            sync_hud(mut a)
+            return
+        }
+        if !a.search_query.is_empty() && !contains_ci(pm.text, a.search_query) && !contains_ci(pm.author, a.search_query) {
+            sync_hud(mut a)
+            return
+        }
+        if !a.has_newer {
+            mount_append(mut a, pm)
+            if a.following {
+                evict_head_to_cap(mut a)
+                a.rt.ops.scroll_ctrl(a.feed_node, bloodstream.SCROLL_FOLLOW_BOTTOM, 0u32)
+            } else {
+                // Holy Rule #2: do not disturb scroll when reading history!
+                a.new_below += 1u32
+            }
+        } else {
+            a.new_below += 1u32
+        }
+        sync_hud(mut a)
+    } else if b0 == 69u8 && b1 == 68u8 {
+        // EDIT|chan|id|edited|new_text
+        let n = line.len()
+        let p1 = n
+        let p2 = n
+        let p3 = n
+        let p4 = n
+        for i in 0..n {
+            if line.byte(i) == 124u8 {
+                if p1 == n { p1 = i }
+                else if p2 == n { p2 = i }
+                else if p3 == n { p3 = i }
+                else if p4 == n { p4 = i; break }
+            }
+        }
+        if p4 >= n { return }
+        let ch = parse_u32(slice_str(line, p1 + 1u64, p2))
+        if ch != a.active_channel { return }
+        let id = parse_u32(slice_str(line, p2 + 1u64, p3))
+        let new_text = slice_str(line, p4 + 1u64, n)
+        for i in 0..a.msgs.len() {
+            if a.msgs[i].id == id {
+                if !a.following {
+                    a.rt.ops.scroll_ctrl(a.feed_node, bloodstream.SCROLL_ANCHOR_SAVE, 0u32)
+                }
+                a.msgs[i].text = new_text.clone()
+                a.msgs[i].edited = true
+                a.rt.ops.set_text(a.msgs[i].text_node, new_text)
+                a.rt.ops.set_hidden(a.msgs[i].edited_node, false)
+                if a.following {
+                    a.rt.ops.scroll_ctrl(a.feed_node, bloodstream.SCROLL_FOLLOW_BOTTOM, 0u32)
+                } else {
+                    a.rt.ops.scroll_ctrl(a.feed_node, bloodstream.SCROLL_ANCHOR_RESTORE, 0u32)
+                }
+                return
+            }
+        }
+    } else if b0 == 82u8 && b1 == 69u8 {
+        // REACT|chan|id|likes
+        let n = line.len()
+        let p1 = n
+        let p2 = n
+        let p3 = n
+        for i in 0..n {
+            if line.byte(i) == 124u8 {
+                if p1 == n { p1 = i }
+                else if p2 == n { p2 = i }
+                else if p3 == n { p3 = i; break }
+            }
+        }
+        if p3 >= n { return }
+        let ch = parse_u32(slice_str(line, p1 + 1u64, p2))
+        if ch != a.active_channel { return }
+        let id = parse_u32(slice_str(line, p2 + 1u64, p3))
+        let likes = parse_u32(slice_str(line, p3 + 1u64, n))
+        for i in 0..a.msgs.len() {
+            if a.msgs[i].id == id {
+                a.msgs[i].likes = likes
+                a.rt.ops.set_text(a.msgs[i].react_node, react_label(likes))
+                return
+            }
+        }
+    }
+}
+
+priv fn handle_scroll(mut a: ChatApp, payload: str) {
+    // payload: scrollTop|scrollHeight|clientHeight|following
+    let n = payload.len()
+    let p1 = n
+    let p2 = n
+    let p3 = n
+    for i in 0..n {
+        if payload.byte(i) == 124u8 {
+            if p1 == n { p1 = i }
+            else if p2 == n { p2 = i }
+            else if p3 == n { p3 = i; break }
+        }
+    }
+    if p3 >= n { return }
+    let st = parse_u32(slice_str(payload, 0u64, p1))
+    let sh = parse_u32(slice_str(payload, p1 + 1u64, p2))
+    let ch = parse_u32(slice_str(payload, p2 + 1u64, p3))
+    let fol = parse_u32(slice_str(payload, p3 + 1u64, n)) != 0u32
+
+    a.following = fol && !a.has_newer
+    if a.following { a.new_below = 0u32 }
+    sync_hud(mut a)
+
+    if a.page_req != 0u32 || a.msgs.len() == 0u64 { return }
+
+    // Near top -> HTTP GET older page
+    if st < SCROLL_EDGE_PX && a.has_older {
+        let oldest = a.msgs[0u64].id
+        fetch_page(mut a, FETCH_OLDER, oldest, 0u32)
+        return
+    }
+
+    // Near bottom -> HTTP GET newer page when viewing deep history
+    let bottom_edge = st + ch
+    let dist_bottom = if sh > bottom_edge { sh - bottom_edge } else { 0u32 }
+    if dist_bottom < SCROLL_EDGE_PX && a.has_newer {
+        let newest = a.msgs[a.msgs.len() - 1u64].id
+        fetch_page(mut a, FETCH_NEWER, 0u32, newest)
+    }
+}
+
+priv fn apply_url_params(mut a: ChatApp, qs: str) {
+    let n = qs.len()
+    let start: u64 = 0u64
+    let next_ch = a.active_channel
+    let next_q = "".clone()
+    let has_ch = false
+    let has_q = false
+    while start <= n {
+        let end = n
+        for i in start..n {
+            if qs.byte(i) == 38u8 { end = i; break }
+        }
+        let eq = end
+        for i in start..end {
+            if qs.byte(i) == 61u8 { eq = i; break }
+        }
+        if eq < end {
+            let k = slice_str(qs, start, eq)
+            let v = url_decode(slice_str(qs, eq + 1u64, end))
+            if k == "ch" {
+                next_ch = channel_from_name(v)
+                has_ch = true
+            } else if k == "q" {
+                next_q = move v
+                has_q = true
+            }
+        }
+        if end >= n { break }
+        start = end + 1u64
+    }
+    if has_ch || has_q {
+        if has_q {
+            a.search_query = next_q.clone()
+            a.rt.ops.set_prop(a.search_node, "value", next_q)
+        }
+        if has_ch {
+            a.active_channel = next_ch
+            a.unread[next_ch.to_u64()] = 0i64
+        }
+        sync_channel_badges(mut a)
+        load_channel_latest(mut a)
+    }
+}
+
+priv fn build_app() -> ChatApp {
+    let rt = bloodstream.Runtime.new()
+    let ch_title = rt.sig_str("# general")
+    let ch_topic = rt.sig_str("Company updates, architecture notes, and release reviews")
+    let hud_text = rt.sig_str("Loading...")
+    let top_status = rt.sig_str("Loading #general...")
+    let show_top_status = rt.sig_bool(true)
+    let show_jump = rt.sig_bool(false)
+    let jump_label = rt.sig_str("Jump to latest")
+    let sim_btn_label = rt.sig_str("Simulate live traffic")
+    let sse_status = rt.sig_str("SSE live (edits & sends)")
+    let ch0_act = rt.sig_bool(true)
+    let ch1_act = rt.sig_bool(false)
+    let ch2_act = rt.sig_bool(false)
+    let ch3_act = rt.sig_bool(false)
+    let u0_show = rt.sig_bool(false)
+    let u1_show = rt.sig_bool(false)
+    let u2_show = rt.sig_bool(false)
+    let u3_show = rt.sig_bool(false)
+    let u0_cnt = rt.sig_i64(0i64)
+    let u1_cnt = rt.sig_i64(0i64)
+    let u2_cnt = rt.sig_i64(0i64)
+    let u3_cnt = rt.sig_i64(0i64)
+
+    rt.ops.def_tpl(TPL_CHAT, chat_html())
+    rt.ops.def_tpl(TPL_MESSAGE, message_html())
+    let b = rt.mount(bloodstream.ROOT_NODE, TPL_CHAT, 24u32)
+
+    rt.bind_text_str(b + 1u32, sse_status)
+    rt.ops.listen(b + 2u32, bloodstream.EV_CLICK, H_CHANNEL, 0u32)
+    rt.bind_class(b + 2u32, ch0_act, "active")
+    rt.bind_show(b + 3u32, u0_show)
+    rt.bind_text_i64(b + 3u32, u0_cnt)
+
+    rt.ops.listen(b + 4u32, bloodstream.EV_CLICK, H_CHANNEL, 1u32)
+    rt.bind_class(b + 4u32, ch1_act, "active")
+    rt.bind_show(b + 5u32, u1_show)
+    rt.bind_text_i64(b + 5u32, u1_cnt)
+
+    rt.ops.listen(b + 6u32, bloodstream.EV_CLICK, H_CHANNEL, 2u32)
+    rt.bind_class(b + 6u32, ch2_act, "active")
+    rt.bind_show(b + 7u32, u2_show)
+    rt.bind_text_i64(b + 7u32, u2_cnt)
+
+    rt.ops.listen(b + 8u32, bloodstream.EV_CLICK, H_CHANNEL, 3u32)
+    rt.bind_class(b + 8u32, ch3_act, "active")
+    rt.bind_show(b + 9u32, u3_show)
+    rt.bind_text_i64(b + 9u32, u3_cnt)
+
+    rt.bind_text_str(b + 10u32, sim_btn_label)
+    rt.ops.listen(b + 10u32, bloodstream.EV_CLICK, H_TOGGLE_SIM, 0u32)
+    rt.ops.listen(b + 11u32, bloodstream.EV_CLICK, H_EDIT_SAMPLE, 0u32)
+
+    rt.ops.listen(b + 12u32, bloodstream.EV_CLICK, H_MOBILE_BACK, 0u32)
+    rt.bind_text_str(b + 13u32, ch_title)
+    rt.bind_text_str(b + 14u32, ch_topic)
+    rt.bind_text_str(b + 15u32, hud_text)
+    rt.ops.listen(b + 16u32, bloodstream.EV_INPUT, H_SEARCH, 0u32)
+
+    rt.bind_text_str(b + 17u32, top_status)
+    rt.bind_show(b + 17u32, show_top_status)
+    rt.ops.listen(b + 18u32, bloodstream.EV_SCROLL, H_FEED_SCROLL, 0u32)
+
+    rt.bind_show(b + 20u32, show_jump)
+    rt.bind_text_str(b + 21u32, jump_label)
+    rt.ops.listen(b + 21u32, bloodstream.EV_CLICK, H_JUMP_LATEST, 0u32)
+
+    rt.ops.listen(b + 22u32, bloodstream.EV_SUBMIT, H_SEND, 0u32)
+    rt.ops.listen(b + 23u32, bloodstream.EV_INPUT, H_DRAFT, 0u32)
+
+    let a = ChatApp {
+        rt: move rt,
+        root_node: b + 0u32,
+        feed_node: b + 18u32,
+        feed_body_node: b + 19u32,
+        input_node: b + 23u32,
+        search_node: b + 16u32,
+        active_channel: 0u32,
+        ch_title,
+        ch_topic,
+        hud_text,
+        top_status,
+        show_top_status,
+        show_jump,
+        jump_label,
+        sim_btn_label,
+        sse_status,
+        ch0_act,
+        ch1_act,
+        ch2_act,
+        ch3_act,
+        u0_show,
+        u1_show,
+        u2_show,
+        u3_show,
+        u0_cnt,
+        u1_cnt,
+        u2_cnt,
+        u3_cnt,
+        unread: [0i64, 0i64, 0i64, 0i64],
+        msgs: [],
+        draft: "",
+        search_query: "",
+        channel_total: 5200u32,
+        has_older: true,
+        has_newer: false,
+        following: true,
+        new_below: 0u32,
+        sim_on: false,
+        mobile_channels: false,
+        sse_req: 0u32,
+        sse_buf: "",
+        page_req: 0u32,
+        page_mode: FETCH_NONE,
+        page_buf: "",
+        send_req: 0u32,
+        send_temp_id: 0u32,
+        send_buf: "",
+        next_temp_id: 900000000u32,
+    }
+
+    sync_channel_badges(mut a)
+    open_sse(mut a)
+    fetch_page(mut a, FETCH_INITIAL, 0u32, 0u32)
+    a.rt.flush()
+    a
+}
+
+@export("bs_open")
+pub fn bs_open() -> u64 { std.hot.box_new(build_app()) }
+
+@export("bs_init")
+pub fn bs_init(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(a) = std.hot.try_box_take<ChatApp>(handle) else { return 0u32 }
+    let n = a.rt.ops.finish_into(mut out)
+    let _ = std.hot.try_box_put<ChatApp>(handle, move a)
+    n
+}
+
+@export("bs_flush")
+pub fn bs_flush(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(a) = std.hot.try_box_take<ChatApp>(handle) else { return 0u32 }
+    let n = a.rt.ops.write_last(mut out)
+    let _ = std.hot.try_box_put<ChatApp>(handle, move a)
+    n
+}
+
+@export("bs_event")
+pub fn bs_event(handle: u64, handler: u32, arg: u32, payload: [u8], mut out: [u8]) -> u32 {
+    let .Some(a) = std.hot.try_box_take<ChatApp>(handle) else { return 0u32 }
+    a.rt.ops.clear()
+
+    if handler == H_URL_INIT {
+        apply_url_params(mut a, std.text.from_utf8_lossy(payload))
+    } else if handler == H_CHANNEL {
+        switch_channel(mut a, arg, true)
+    } else if handler == H_DRAFT {
+        a.draft = std.text.from_utf8_lossy(payload)
+    } else if handler == H_SEND {
+        let txt = trim_ascii(a.draft)
+        if !txt.is_empty() {
+            // Holy Rule #1: clear active search if it would hide the sent message, commit DOM sync, jump to bottom!
+            let had_search = !a.search_query.is_empty()
+            if had_search {
+                a.search_query = ""
+                a.rt.ops.set_prop(a.search_node, "value", "")
+                sync_url(mut a)
+            }
+            a.draft = ""
+            a.rt.ops.set_prop(a.input_node, "value", "")
+
+            if a.has_newer || had_search {
+                // Reload latest window after POST, and mount optimistically at bottom right now!
+                a.rt.ops.clear_children(a.feed_body_node)
+                a.msgs.clear()
+                a.has_newer = false
+                a.has_older = true
+            }
+
+            let temp_id = a.next_temp_id
+            a.next_temp_id += 1u32
+            a.send_temp_id = temp_id
+            mount_append(mut a, ParsedMsg {
+                id: temp_id,
+                author: "You".clone(),
+                time: "now".clone(),
+                likes: 0u32,
+                edited: false,
+                text: txt.clone(),
+            })
+            evict_head_to_cap(mut a)
+            a.following = true
+            a.new_below = 0u32
+            a.rt.ops.scroll_ctrl(a.feed_node, bloodstream.SCROLL_BOTTOM, 0u32)
+            sync_hud(mut a)
+
+            let req = a.rt.next_req
+            a.rt.next_req += 1u32
+            a.send_req = req
+            a.send_buf = ""
+            a.rt.ops.post_stream(req, "/api/slack/send", "${a.active_channel}|You|${txt}")
+        }
+    } else if handler == H_SEARCH {
+        a.search_query = trim_ascii(std.text.from_utf8_lossy(payload))
+        sync_url(mut a)
+        load_channel_latest(mut a)
+    } else if handler == H_REACT {
+        for i in 0..a.msgs.len() {
+            if a.msgs[i].id == arg {
+                let next_liked = !a.msgs[i].liked
+                a.msgs[i].liked = next_liked
+                let delta = if next_liked { 1i32 } else { -1i32 }
+                if next_liked { a.msgs[i].likes += 1u32 }
+                else if a.msgs[i].likes > 0u32 { a.msgs[i].likes -= 1u32 }
+                a.rt.ops.set_text(a.msgs[i].react_node, react_label(a.msgs[i].likes))
+                a.rt.ops.toggle_class(a.msgs[i].react_node, "mine", next_liked)
+                let req = a.rt.next_req
+                a.rt.next_req += 1u32
+                let dstr = if delta > 0i32 { "1" } else { "-1" }
+                a.rt.ops.post_stream(req, "/api/slack/react", "${a.active_channel}|${arg}|${dstr}")
+                break
+            }
+        }
+    } else if handler == H_TOGGLE_SIM {
+        a.sim_on = !a.sim_on
+        open_sse(mut a)
+    } else if handler == H_FEED_SCROLL {
+        handle_scroll(mut a, std.text.from_utf8_lossy(payload))
+    } else if handler == H_JUMP_LATEST {
+        if a.has_newer {
+            load_channel_latest(mut a)
+        } else {
+            a.following = true
+            a.new_below = 0u32
+            a.rt.ops.scroll_ctrl(a.feed_node, bloodstream.SCROLL_BOTTOM, 0u32)
+            sync_hud(mut a)
+        }
+    } else if handler == H_MOBILE_BACK {
+        a.mobile_channels = !a.mobile_channels
+        a.rt.ops.toggle_class(a.root_node, "show-channels", a.mobile_channels)
+    } else if handler == H_EDIT_SAMPLE {
+        if a.msgs.len() > 0u64 {
+            let idx = if a.msgs.len() >= 3u64 { a.msgs.len() - 3u64 } else { 0u64 }
+            let target_id = a.msgs[idx].id
+            let next_txt = a.msgs[idx].text.clone()
+            next_txt.push(" [edited live via SSE]")
+            let req = a.rt.next_req
+            a.rt.next_req += 1u32
+            a.rt.ops.post_stream(req, "/api/slack/edit", "${a.active_channel}|${target_id}|${next_txt}")
+        }
+    }
+
+    a.rt.flush()
+    let n = a.rt.ops.finish_into(mut out)
+    let _ = std.hot.try_box_put<ChatApp>(handle, move a)
+    n
+}
+
+@export("bs_async")
+pub fn bs_async(handle: u64, req: u32, data: [u8], done: u32, err: u32, mut out: [u8]) -> u32 {
+    let .Some(a) = std.hot.try_box_take<ChatApp>(handle) else { return 0u32 }
+    a.rt.ops.clear()
+
+    if req == a.page_req && req != 0u32 {
+        if err != 0u32 {
+            a.page_req = 0u32
+            a.page_mode = FETCH_NONE
+            a.rt.set_str(a.top_status, "Failed to load messages")
+            a.rt.set_bool(a.show_top_status, true)
+        } else {
+            let chunk = std.text.from_utf8_lossy(data)
+            if !chunk.is_empty() { a.page_buf.push(chunk) }
+            if done != 0u32 {
+                let mode = a.page_mode
+                let body = a.page_buf.clone()
+                a.page_req = 0u32
+                a.page_mode = FETCH_NONE
+                a.page_buf = ""
+                apply_page_response(mut a, mode, body)
+            }
+        }
+    } else if req == a.sse_req && req != 0u32 {
+        let chunk = std.text.from_utf8_lossy(data)
+        if !chunk.is_empty() {
+            a.sse_buf.push(chunk)
+            let start: u64 = 0u64
+            let n = a.sse_buf.len()
+            for i in 0..n {
+                if a.sse_buf.byte(i) == 10u8 {
+                    let line = slice_str(a.sse_buf, start, i)
+                    handle_sse_line(mut a, line)
+                    start = i + 1u64
+                }
+            }
+            if start > 0u64 {
+                a.sse_buf = slice_str(a.sse_buf, start, n)
+            }
+        }
+    } else if req == a.send_req && req != 0u32 {
+        let chunk = std.text.from_utf8_lossy(data)
+        if !chunk.is_empty() { a.send_buf.push(chunk) }
+        if done != 0u32 {
+            a.send_req = 0u32
+            let line = trim_ascii(a.send_buf)
+            a.send_buf = ""
+            let (ok, pm) = parse_msg_fields(line, 1u32)
+            if ok && a.send_temp_id != 0u32 {
+                for i in 0..a.msgs.len() {
+                    if a.msgs[i].id == a.send_temp_id {
+                        a.msgs[i].id = pm.id
+                        a.msgs[i].time = pm.time.clone()
+                        let id_attr = ""
+                        std.text.push_u64(mut id_attr, pm.id.to_u64())
+                        a.rt.ops.set_attr(a.msgs[i].root_node, "data-msg-id", id_attr)
+                        a.rt.ops.listen(a.msgs[i].react_node, bloodstream.EV_CLICK, H_REACT, pm.id)
+                        break
+                    }
+                }
+                a.send_temp_id = 0u32
+            }
+            // If we sent while scrolled far back in history, backfill context above the sent message.
+            if a.msgs.len() == 1u64 && a.has_older {
+                fetch_page(mut a, FETCH_OLDER, a.msgs[0u64].id, 0u32)
+            }
+            sync_hud(mut a)
+        }
+    }
+
+    a.rt.flush()
+    let n = a.rt.ops.finish_into(mut out)
+    let _ = std.hot.try_box_put<ChatApp>(handle, move a)
+    n
+}
+
+@export("bs_export_state")
+pub fn bs_export_state(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(a) = std.hot.try_box_take<ChatApp>(handle) else { return 0u32 }
+    let w = a.rt.hmr_begin(HMR_SCHEMA)
+    w.push_u32(a.active_channel)
+    w.push_str(a.draft)
+    w.push_str(a.search_query)
+    w.push_bool(a.sim_on)
+    w.push_u32(a.unread.len().to_u32())
+    for i in 0..a.unread.len() { w.push_i64(a.unread[i]) }
+    let n = w.finish_into(mut out)
+    let _ = std.hot.try_box_put<ChatApp>(handle, move a)
+    n
+}
+
+@export("bs_import_state")
+pub fn bs_import_state(handle: u64, data: [u8], mut out: [u8]) -> u32 {
+    let .Some(a) = std.hot.try_box_take<ChatApp>(handle) else { return 0u32 }
+    a.rt.ops.clear()
+    let c = a.rt.hmr_open(HMR_SCHEMA, data)
+    if c.ok {
+        let ch = c.read_u32(data)
+        let draft = c.read_str(data)
+        let q = c.read_str(data)
+        let sim = c.read_bool(data)
+        let ucnt = c.read_u32(data)
+        let unread: Vec<i64> = []
+        for _ in 0..ucnt.to_u64() { unread.push(c.read_i64(data)) }
+        if c.ok && unread.len() == 4u64 {
+            a.active_channel = ch
+            a.draft = draft.clone()
+            a.search_query = q.clone()
+            a.sim_on = sim
+            a.unread = move unread
+            a.rt.ops.set_prop(a.input_node, "value", draft)
+            a.rt.ops.set_prop(a.search_node, "value", q)
+            sync_channel_badges(mut a)
+            open_sse(mut a)
+            load_channel_latest(mut a)
+            a.rt.flush()
+        }
+    }
+    let n = a.rt.ops.finish_into(mut out)
+    let _ = std.hot.try_box_put<ChatApp>(handle, move a)
+    n
+}
+
+@export("bs_close")
+pub fn bs_close(handle: u64) -> u32 {
+    if std.hot.try_box_drop<ChatApp>(handle) { 1u32 } else { 0u32 }
+}
+
+@export("bs_root")
+pub fn root(flag: u32) -> u32 {
+    if flag == 0x534c_4b31u32 {
+        let h = bs_open()
+        let inp: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+        let out: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+        let _ = bs_init(h, mut out)
+        let _ = bs_flush(h, mut out)
+        let _ = bs_event(h, 0u32, 0u32, inp, mut out)
+        let _ = bs_async(h, 0u32, inp, 0u32, 0u32, mut out)
+        let _ = bs_export_state(h, mut out)
+        let _ = bs_import_state(h, inp, mut out)
+        return bs_close(h)
+    }
+    0u32
+}

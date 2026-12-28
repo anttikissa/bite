@@ -1,6 +1,6 @@
 // bs-host.js — minimal standard-API micro-host for Bloodstream WASM modules.
 // Zero dependencies, zero experimental APIs (no JSPI): uses WebAssembly.instantiateStreaming,
-// ReadableStream, AbortController, <template>, EventSource, and a 15-opcode binary DOM flush.
+// ReadableStream, AbortController, <template>, EventSource, and a compact binary DOM flush.
 const MAGIC = 0x504f5342; // "BSOP"
 const TD = new TextDecoder("utf-8", { ignoreBOM: true });
 const TE = new TextEncoder();
@@ -17,7 +17,9 @@ export async function mountModule(url, rootEl, opts = {}) {
     tpls: [],
     nodes: [rootEl],
     evMap: new WeakMap(),
+    scrollMap: new WeakMap(),
     aborts: new Map(),
+    sseMap: new Map(),
     children: new Map(),
     destroyed: false,
     version: 0,
@@ -49,7 +51,20 @@ export async function mountModule(url, rootEl, opts = {}) {
     if (n) applyOps(new Uint8Array(state.ex.memory.buffer, state.outPtr, n));
   }
 
-  function startStream(reqId, reqUrl) {
+  function emitEvent(hid, arg, payloadStr) {
+    if (state.destroyed || !state.ex || !state.handle) return;
+    const payload = payloadStr ? TE.encode(payloadStr) : new Uint8Array(0);
+    const t0 = opts.onTiming ? performance.now() : 0;
+    runBatch((op, oc) => withIn(payload, (ip, il) =>
+      state.ex.bs_event(state.handle, hid, arg, ip, il, op, oc)
+    ));
+    if (opts.onTiming && hid !== 0) {
+      const syncMs = performance.now() - t0;
+      requestAnimationFrame(() => opts.onTiming({ handler: hid, arg, syncMs, paintMs: performance.now() - t0 }));
+    }
+  }
+
+  function startStream(reqId, reqUrl, postBody = null) {
     const ac = new AbortController();
     state.aborts.set(reqId, ac);
     const feed = (text, done, isErr) => {
@@ -61,17 +76,21 @@ export async function mountModule(url, rootEl, opts = {}) {
       ));
     };
 
-    // Consume zero-waterfall preloaded stream if already started in parallel with WASM compile!
-    const pre = preloadMap.get(reqUrl);
-    if (pre) {
-      preloadMap.delete(reqUrl);
-      pre.attach(feed, ac.signal);
-      return;
+    if (postBody === null) {
+      const pre = preloadMap.get(reqUrl);
+      if (pre) {
+        preloadMap.delete(reqUrl);
+        pre.attach(feed, ac.signal);
+        return;
+      }
     }
 
     (async () => {
       try {
-        const res = await fetch(reqUrl, { signal: ac.signal });
+        const init = postBody === null
+          ? { signal: ac.signal }
+          : { method: "POST", headers: { "Content-Type": "text/plain; charset=utf-8" }, body: postBody, signal: ac.signal };
+        const res = await fetch(reqUrl, init);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const reader = res.body.getReader();
         const dec = new TextDecoder("utf-8", { ignoreBOM: true });
@@ -88,6 +107,106 @@ export async function mountModule(url, rootEl, opts = {}) {
         if (!ac.signal.aborted) feed(String(e.message || e), true, true);
       }
     })();
+  }
+
+  function startSse(reqId, sseUrl) {
+    const prev = state.sseMap.get(reqId);
+    if (prev) prev.close();
+    const es = new EventSource(sseUrl);
+    state.sseMap.set(reqId, es);
+    es.onmessage = (ev) => {
+      if (state.destroyed || state.sseMap.get(reqId) !== es) return;
+      const bytes = TE.encode(ev.data + "\n");
+      runBatch((op, oc) => withIn(bytes, (ip, il) =>
+        state.ex.bs_async(state.handle, reqId, ip, il, 0, 0, op, oc)
+      ));
+    };
+  }
+
+  function getScrollState(el) {
+    let ss = state.scrollMap.get(el);
+    if (!ss) {
+      ss = { following: true, prog: 0, raf: 0, anchorEl: null, anchorTop: 0, hid: 0, arg: 0, bound: false };
+      state.scrollMap.set(el, ss);
+    }
+    return ss;
+  }
+
+  function setScrollTopProg(el, ss, y) {
+    ss.prog++;
+    el.scrollTop = y;
+    requestAnimationFrame(() => { if (ss.prog > 0) ss.prog--; });
+  }
+
+  function jumpToBottom(el, ss) {
+    ss.following = true;
+    const isTouch = "ontouchstart" in window;
+    if (isTouch && el.scrollHeight - el.clientHeight - el.scrollTop > 100) {
+      el.style.overflowY = "hidden";
+      setScrollTopProg(el, ss, el.scrollHeight);
+      requestAnimationFrame(() => { el.style.overflowY = ""; });
+      return;
+    }
+    setScrollTopProg(el, ss, el.scrollHeight);
+  }
+
+  function findViewportAnchor(scroller) {
+    const top = scroller.getBoundingClientRect().top;
+    const body = scroller.firstElementChild || scroller;
+    const kids = body.children;
+    for (let i = 0; i < kids.length; i++) {
+      const r = kids[i].getBoundingClientRect();
+      if (r.height > 0 && r.bottom > top) return kids[i];
+    }
+    return kids[0] || null;
+  }
+
+  function bindScroll(el, hid, arg) {
+    const ss = getScrollState(el);
+    ss.hid = hid;
+    ss.arg = arg;
+    if (ss.bound) return;
+    ss.bound = true;
+    const onScroll = () => {
+      if (state.destroyed) return;
+      if (ss.prog > 0) return;
+      const dist = el.scrollHeight - el.clientHeight - el.scrollTop;
+      ss.following = dist <= 40;
+      if (!ss.raf) {
+        ss.raf = requestAnimationFrame(() => {
+          ss.raf = 0;
+          if (state.destroyed) return;
+          const st = Math.round(el.scrollTop);
+          const sh = Math.round(el.scrollHeight);
+          const ch = Math.round(el.clientHeight);
+          const fol = ss.following ? 1 : 0;
+          emitEvent(ss.hid, ss.arg, `${st}|${sh}|${ch}|${fol}`);
+        });
+      }
+    };
+    el.addEventListener("scroll", onScroll, { passive: true });
+    if (typeof ResizeObserver === "function") {
+      const ro = new ResizeObserver(() => {
+        if (!state.destroyed && ss.following) setScrollTopProg(el, ss, el.scrollHeight);
+      });
+      ro.observe(el);
+      ss.ro = ro;
+    }
+  }
+
+  function cloneTemplate(tid, base) {
+    const frag = state.tpls[tid].content.cloneNode(true);
+    const nodes = state.nodes;
+    const first = frag.firstElementChild;
+    if (first && first.hasAttribute("data-bs")) {
+      nodes[base + (first.getAttribute("data-bs") | 0)] = first;
+    }
+    const slots = frag.querySelectorAll("[data-bs]");
+    for (let i = 0; i < slots.length; i++) {
+      const el = slots[i];
+      nodes[base + (el.getAttribute("data-bs") | 0)] = el;
+    }
+    return frag;
   }
 
   function applyOps(bytes) {
@@ -117,18 +236,9 @@ export async function mountModule(url, rootEl, opts = {}) {
           break;
         }
         case 2: { // MOUNT_TPL
-          const pid = u(), tid = u(), base = u(), cnt = u();
-          const frag = state.tpls[tid].content.cloneNode(true);
-          const first = frag.firstElementChild;
-          if (first && first.hasAttribute("data-bs")) {
-            nodes[base + (first.getAttribute("data-bs") | 0)] = first;
-          }
-          const slots = frag.querySelectorAll("[data-bs]");
-          for (let i = 0; i < slots.length; i++) {
-            const el = slots[i];
-            nodes[base + (el.getAttribute("data-bs") | 0)] = el;
-          }
-          nodes[pid].appendChild(frag);
+          const pid = u(), tid = u(), base = u(), _cnt = u();
+          const frag = cloneTemplate(tid, base);
+          if (nodes[pid]) nodes[pid].appendChild(frag);
           break;
         }
         case 3: { const n = nodes[u()], t = str(); if (n) n.textContent = t; break; }
@@ -150,23 +260,99 @@ export async function mountModule(url, rootEl, opts = {}) {
         case 11: { // LISTEN
           const n = nodes[u()], ev = bytes[p++], hid = u(), arg = u();
           if (n) {
-            let m = state.evMap.get(n);
-            if (!m) { m = {}; state.evMap.set(n, m); }
-            m[ev] = [hid, arg];
+            if (ev === 5) {
+              bindScroll(n, hid, arg);
+            } else {
+              let m = state.evMap.get(n);
+              if (!m) { m = {}; state.evMap.set(n, m); }
+              m[ev] = [hid, arg];
+            }
           }
           break;
         }
-        case 12: { const rid = u(), u2 = str(); startStream(rid, u2); break; }
-        case 13: { const rid = u(), ac = state.aborts.get(rid); if (ac) { state.aborts.delete(rid); ac.abort(); } break; }
+        case 12: { const rid = u(), u2 = str(); startStream(rid, u2, null); break; }
+        case 13: {
+          const rid = u();
+          const ac = state.aborts.get(rid);
+          if (ac) { state.aborts.delete(rid); ac.abort(); }
+          const es = state.sseMap.get(rid);
+          if (es) { state.sseMap.delete(rid); es.close(); }
+          break;
+        }
         case 14: {
           const rid = u(), ms = u();
           setTimeout(() => { if (!state.destroyed) runBatch((op, oc) => state.ex.bs_async(state.handle, rid, 0, 0, 1, 0, op, oc)); }, ms);
           break;
         }
-        case 15: { // LOAD_MODULE (on-demand instantiateStreaming!)
+        case 15: { // LOAD_MODULE
           const sid = u(), modUrl = str(), slot = nodes[sid];
           if (slot) {
             mountModule(modUrl, slot).then(child => state.children.set(modUrl, child));
+          }
+          break;
+        }
+        case 16: { // MOUNT_BEFORE
+          const pid = u(), bid = u(), tid = u(), base = u(), _cnt = u();
+          const frag = cloneTemplate(tid, base);
+          const par = nodes[pid], ref = bid ? nodes[bid] : null;
+          if (par) {
+            if (ref && ref.parentNode === par) par.insertBefore(frag, ref);
+            else par.appendChild(frag);
+          }
+          break;
+        }
+        case 17: { // SCROLL_CTRL
+          const sid = u(), mode = bytes[p++], aid = u();
+          const el = nodes[sid];
+          if (el) {
+            const ss = getScrollState(el);
+            if (mode === 1) { // SCROLL_BOTTOM (immediate, frame 1)
+              jumpToBottom(el, ss);
+            } else if (mode === 2) { // SCROLL_FOLLOW_BOTTOM (only if following)
+              if (ss.following) setScrollTopProg(el, ss, el.scrollHeight);
+            } else if (mode === 3) { // SCROLL_ANCHOR_SAVE
+              const an = aid ? nodes[aid] : findViewportAnchor(el);
+              ss.anchorEl = an && an.isConnected ? an : null;
+              ss.anchorTop = ss.anchorEl ? ss.anchorEl.getBoundingClientRect().top : 0;
+            } else if (mode === 4) { // SCROLL_ANCHOR_RESTORE
+              const an = (aid ? nodes[aid] : null) || ss.anchorEl;
+              if (an && an.isConnected) {
+                const delta = an.getBoundingClientRect().top - ss.anchorTop;
+                if (Math.abs(delta) > 0.25) {
+                  setScrollTopProg(el, ss, el.scrollTop + delta);
+                }
+              }
+              ss.anchorEl = null;
+            } else if (mode === 5) { // SCROLL_UNFOLLOW
+              ss.following = false;
+            }
+          }
+          break;
+        }
+        case 18: { // POST_STREAM
+          const rid = u(), u2 = str(), body = str();
+          startStream(rid, u2, body);
+          break;
+        }
+        case 19: { // FOCUS
+          const n = nodes[u()];
+          if (n && typeof n.focus === "function") n.focus();
+          break;
+        }
+        case 20: { // SSE_OPEN
+          const rid = u(), u2 = str();
+          startSse(rid, u2);
+          break;
+        }
+        case 21: { // SET_QUERY (preserves ?ex=...)
+          const qs = str();
+          if (typeof history !== "undefined") {
+            const cur = new URL(location.href);
+            const ex = cur.searchParams.get("ex");
+            const next = new URLSearchParams(qs);
+            if (ex && !next.has("ex")) next.set("ex", ex);
+            cur.search = next.toString() ? "?" + next.toString() : "";
+            history.replaceState(history.state, "", cur);
           }
           break;
         }
@@ -184,15 +370,7 @@ export async function mountModule(url, rootEl, opts = {}) {
         let val = "";
         if (evKind === 2 && cur.value !== undefined) val = cur.value;
         else if (evKind === 4) val = cur.type === "checkbox" ? (cur.checked ? "1" : "0") : (cur.value ?? "");
-        const payload = val ? TE.encode(val) : new Uint8Array(0);
-        const t0 = opts.onTiming ? performance.now() : 0;
-        runBatch((op, oc) => withIn(payload, (ip, il) =>
-          state.ex.bs_event(state.handle, hid, arg, ip, il, op, oc)
-        ));
-        if (opts.onTiming) {
-          const syncMs = performance.now() - t0;
-          requestAnimationFrame(() => opts.onTiming({ handler: hid, arg, syncMs, paintMs: performance.now() - t0 }));
-        }
+        emitEvent(hid, arg, val);
         return;
       }
       cur = cur.parentNode;
@@ -223,6 +401,8 @@ export async function mountModule(url, rootEl, opts = {}) {
     runBatch((op, oc) => ex.bs_init(state.handle, op, oc));
     if (savedState && savedState.length) {
       runBatch((op, oc) => withIn(savedState, (ip, il) => ex.bs_import_state(state.handle, ip, il, op, oc)));
+    } else if (typeof location !== "undefined" && location.search) {
+      emitEvent(0, 0, location.search.slice(1));
     }
     state.bootMs = performance.now() - t0;
     state.version++;
@@ -245,6 +425,8 @@ export async function mountModule(url, rootEl, opts = {}) {
       const saved = this.exportState();
       for (const ac of state.aborts.values()) ac.abort();
       state.aborts.clear();
+      for (const es of state.sseMap.values()) es.close();
+      state.sseMap.clear();
       state.ex.bs_close(state.handle);
       if (state.outPtr) state.ex.blood_free(state.outPtr, state.outCap);
       await boot(nextUrl, saved);
@@ -254,6 +436,8 @@ export async function mountModule(url, rootEl, opts = {}) {
       state.destroyed = true;
       for (const ac of state.aborts.values()) ac.abort();
       state.aborts.clear();
+      for (const es of state.sseMap.values()) es.close();
+      state.sseMap.clear();
       for (const c of state.children.values()) c.destroy();
       state.children.clear();
       rootEl.removeEventListener("click", onClick);
