@@ -4,7 +4,7 @@
 /// status filtering, and a streaming log tailer (`Resource` + `<Suspense>` + `AbortController`).
 namespace ex_monitor
 
-priv const HMR_SCHEMA: u32 = 0x4d4f_4e01u32
+priv const HMR_SCHEMA: u32 = 0x4d4f_4e02u32
 
 priv const TPL_SHELL: u32 = 1u32
 priv const TPL_NODE: u32 = 2u32
@@ -432,7 +432,17 @@ pub fn bs_async(handle: u64, req_id: u32, data: [u8], done: u32, is_err: u32, mu
 @export("bs_export_state")
 pub fn bs_export_state(handle: u64, mut out: [u8]) -> u32 {
     let .Some(a) = std.hot.try_box_take<MonitorApp>(handle) else { return 0u32 }
-    let n = a.rt.pack_hmr(HMR_SCHEMA, mut out)
+    let w = a.rt.hmr_begin(HMR_SCHEMA)
+    w.push_i64(a.filter_mode)
+    w.push_bool(a.metrics_req != 0u32)
+    w.push_u32(a.nodes.len().to_u32())
+    for i in 0..a.nodes.len() {
+        w.push_u32(a.nodes[i].status)
+        w.push_u32(a.nodes[i].cpu)
+        w.push_u32(a.nodes[i].p99)
+        w.push_u32(a.nodes[i].rps)
+    }
+    let n = w.finish_into(mut out)
     let _ = std.hot.try_box_put<MonitorApp>(handle, move a)
     n
 }
@@ -441,7 +451,32 @@ pub fn bs_export_state(handle: u64, mut out: [u8]) -> u32 {
 pub fn bs_import_state(handle: u64, data: [u8], mut out: [u8]) -> u32 {
     let .Some(a) = std.hot.try_box_take<MonitorApp>(handle) else { return 0u32 }
     a.rt.ops.clear()
-    if a.rt.unpack_hmr(HMR_SCHEMA, data) { a.rt.flush() }
+    let c = a.rt.hmr_open(HMR_SCHEMA, data)
+    if c.ok {
+        let fmode = c.read_i64(data)
+        let was_streaming = c.read_bool(data)
+        let count = c.read_u32(data).to_u64()
+        if c.ok {
+            for i in 0..count {
+                let st = c.read_u32(data)
+                let cpu = c.read_u32(data)
+                let p99 = c.read_u32(data)
+                let rps = c.read_u32(data)
+                if !c.ok { break }
+                if i < a.nodes.len() {
+                    a.nodes[i].status = if st == ST_RESTARTING { ST_HEALTHY } else { st }
+                    a.nodes[i].cpu = cpu
+                    a.nodes[i].p99 = p99
+                    a.nodes[i].rps = rps
+                    paint_node_metrics(mut a, i)
+                }
+            }
+            apply_filter(mut a, fmode)
+            recompute_kpis(mut a)
+            if !was_streaming { stop_metrics(mut a) }
+            a.rt.flush()
+        }
+    }
     let n = a.rt.ops.finish_into(mut out)
     let _ = std.hot.try_box_put<MonitorApp>(handle, move a)
     n

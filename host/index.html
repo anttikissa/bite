@@ -6,6 +6,7 @@
   <title>Bloodstream - Practical Blood WASM Examples</title>
   <style>
     :where(*) { touch-action: manipulation; box-sizing: border-box; }
+    [hidden] { display: none !important; }
     :root {
       --bg: #0c0f16;
       --surface: #151a25;
@@ -304,6 +305,8 @@
       <span class="hub-stat" id="hub-stat">Loading WASM...</span>
       <div class="hub-actions">
         <button type="button" class="bs-btn bs-btn-ghost" id="hub-hmr">Hot Reload WASM (keep state)</button>
+        <a class="hub-link" id="hub-src" href="https://github.com/anttikissa/bloodstream/blob/main/examples/todo/todo.blood" target="_blank" rel="noopener">View .blood</a>
+        <a class="hub-link" href="https://github.com/anttikissa/bloodstream" target="_blank" rel="noopener">GitHub</a>
       </div>
     </div>
   </div>
@@ -311,16 +314,18 @@
   <script type="module">
     import { mountModule, preloadStream, connectHmr } from "/bs-host.js";
 
+    const GH_BASE = "https://github.com/anttikissa/bloodstream/blob/main/";
     const EXAMPLES = {
-      todo:    { url: "/wasm/examples/todo.wasm",    label: "todo.wasm" },
-      bench:   { url: "/wasm/examples/bench.wasm",   label: "bench.wasm" },
-      slack:   { url: "/wasm/examples/slack.wasm",   label: "slack.wasm" },
-      monitor: { url: "/wasm/examples/monitor.wasm", label: "monitor.wasm" },
-      core:    { url: "/wasm/app.wasm",              label: "app.wasm" },
+      todo:    { url: "/wasm/examples/todo.wasm",    label: "todo.wasm",    src: "examples/todo/todo.blood" },
+      bench:   { url: "/wasm/examples/bench.wasm",   label: "bench.wasm",   src: "examples/bench/bench.blood" },
+      slack:   { url: "/wasm/examples/slack.wasm",   label: "slack.wasm",   src: "examples/slack/slack.blood" },
+      monitor: { url: "/wasm/examples/monitor.wasm", label: "monitor.wasm", src: "examples/monitor/monitor.blood" },
+      core:    { url: "/wasm/app.wasm",              label: "app.wasm",     src: "app/app.blood" },
     };
 
     const rootEl = document.getElementById("root");
     const statEl = document.getElementById("hub-stat");
+    const srcLinkEl = document.getElementById("hub-src");
     const tabs = [...document.querySelectorAll(".hub-tab")];
     let currentKey = null;
     let currentApp = null;
@@ -334,6 +339,7 @@
       const spec = EXAMPLES[key] || EXAMPLES.todo;
       currentKey = key;
       for (const t of tabs) t.classList.toggle("is-active", t.dataset.ex === key);
+      if (srcLinkEl) srcLinkEl.href = GH_BASE + spec.src;
       if (pushUrl) {
         const u = new URL(location.href);
         u.searchParams.set("ex", key);
@@ -375,17 +381,19 @@
 
     await loadExample(getRequestedKey(), false);
 
-    connectHmr(async ({ module, ts }) => {
-      if (!currentApp || !currentKey) return;
-      if (module === "extra") {
-        const child = currentApp.state.children.get("/wasm/extra.wasm");
-        if (child) await child.hotReload(`/wasm/extra.wasm?v=${ts}`);
-        return;
-      }
-      const spec = EXAMPLES[currentKey];
-      await currentApp.hotReload(`${spec.url}?v=${ts}`);
-      window.__BS_HMR_COUNT__ = (window.__BS_HMR_COUNT__ || 0) + 1;
-    });
+    if (location.hostname === "127.0.0.1" || location.hostname === "localhost") {
+      connectHmr(async ({ module, ts }) => {
+        if (!currentApp || !currentKey) return;
+        if (module === "extra") {
+          const child = currentApp.state.children.get("/wasm/extra.wasm");
+          if (child) await child.hotReload(`/wasm/extra.wasm?v=${ts}`);
+          return;
+        }
+        const spec = EXAMPLES[currentKey];
+        await currentApp.hotReload(`${spec.url}?v=${ts}`);
+        window.__BS_HMR_COUNT__ = (window.__BS_HMR_COUNT__ || 0) + 1;
+      });
+    }
   </script>
 </body>
 </html>

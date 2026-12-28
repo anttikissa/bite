@@ -4,7 +4,7 @@
 /// form composer, and a streaming live event feed (`/api/slack-stream`) with abort.
 namespace ex_slack
 
-priv const HMR_SCHEMA: u32 = 0x534c_4b01u32
+priv const HMR_SCHEMA: u32 = 0x534c_4b02u32
 
 priv const TPL_SHELL: u32 = 1u32
 priv const TPL_MSG: u32 = 2u32
@@ -20,6 +20,9 @@ priv const H_TOGGLE_FEED: u32 = 7u32
 priv struct Message {
     pub id: u32
     pub chan: u32
+    pub author: str
+    pub time: str
+    pub body: str
     pub root_node: u32
     pub up_btn: u32
     pub up_cnt_node: u32
@@ -34,6 +37,7 @@ priv struct Message {
 
 pub struct SlackApp {
     pub rt: bloodstream.Runtime
+    pub search_node: u32
     pub feed_node: u32
     pub input_node: u32
     pub active_chan: bloodstream.SigI64
@@ -158,9 +162,7 @@ priv fn sync_visibility(mut a: SlackApp) {
     }
 }
 
-priv fn push_message(mut a: SlackApp, chan: u32, author: str, time: str, body: str, up0: u32, fire0: u32, bump_unread: bool) {
-    let id = a.next_id
-    a.next_id += 1u32
+priv fn push_message_full(mut a: SlackApp, id: u32, chan: u32, author: str, time: str, body: str, up0: u32, fire0: u32, up_mine: bool, fire_mine: bool, bump_unread: bool) {
     let base = a.rt.mount(a.feed_node, TPL_MSG, 9u32)
     let initials = if author.len() >= 2u64 { slice_str(author, 0u64, 2u64) } else { author.clone() }
     a.rt.ops.set_text(base + 1u32, initials)
@@ -173,6 +175,8 @@ priv fn push_message(mut a: SlackApp, chan: u32, author: str, time: str, body: s
     std.text.push_u64(mut fstr, fire0.to_u64())
     a.rt.ops.set_text(base + 6u32, ustr)
     a.rt.ops.set_text(base + 8u32, fstr)
+    if up_mine { a.rt.ops.toggle_class(base + 5u32, "is-mine", true) }
+    if fire_mine { a.rt.ops.toggle_class(base + 7u32, "is-mine", true) }
     a.rt.ops.listen(base + 5u32, bloodstream.EV_CLICK, H_REACT_UP, id)
     a.rt.ops.listen(base + 7u32, bloodstream.EV_CLICK, H_REACT_FIRE, id)
 
@@ -196,6 +200,9 @@ priv fn push_message(mut a: SlackApp, chan: u32, author: str, time: str, body: s
     a.msgs.push(Message {
         id,
         chan,
+        author: author.clone(),
+        time: time.clone(),
+        body: body.clone(),
         root_node: base,
         up_btn: base + 5u32,
         up_cnt_node: base + 6u32,
@@ -203,10 +210,16 @@ priv fn push_message(mut a: SlackApp, chan: u32, author: str, time: str, body: s
         fire_cnt_node: base + 8u32,
         up_count: up0,
         fire_count: fire0,
-        up_mine: false,
-        fire_mine: false,
+        up_mine,
+        fire_mine,
         search_blob: move blob,
     })
+}
+
+priv fn push_message(mut a: SlackApp, chan: u32, author: str, time: str, body: str, up0: u32, fire0: u32, bump_unread: bool) {
+    let id = a.next_id
+    a.next_id += 1u32
+    push_message_full(mut a, id, chan, author, time, body, up0, fire0, false, false, bump_unread)
 }
 
 priv fn select_channel(mut a: SlackApp, ch: u32) {
@@ -337,6 +350,7 @@ priv fn build_app() -> SlackApp {
 
     let app = SlackApp {
         rt: move rt,
+        search_node: b + 12u32,
         feed_node: b + 13u32,
         input_node: b + 15u32,
         active_chan,
@@ -463,7 +477,25 @@ pub fn bs_async(handle: u64, req_id: u32, data: [u8], done: u32, is_err: u32, mu
 @export("bs_export_state")
 pub fn bs_export_state(handle: u64, mut out: [u8]) -> u32 {
     let .Some(a) = std.hot.try_box_take<SlackApp>(handle) else { return 0u32 }
-    let n = a.rt.pack_hmr(HMR_SCHEMA, mut out)
+    let w = a.rt.hmr_begin(HMR_SCHEMA)
+    w.push_u32(a.next_id)
+    w.push_u32(a.msg_min)
+    w.push_str(a.search_q)
+    w.push_str(a.draft)
+    w.push_u32(a.msgs.len().to_u32())
+    for i in 0..a.msgs.len() {
+        let m = a.msgs[i]
+        w.push_u32(m.id)
+        w.push_u32(m.chan)
+        w.push_str(m.author)
+        w.push_str(m.time)
+        w.push_str(m.body)
+        w.push_u32(m.up_count)
+        w.push_u32(m.fire_count)
+        w.push_bool(m.up_mine)
+        w.push_bool(m.fire_mine)
+    }
+    let n = w.finish_into(mut out)
     let _ = std.hot.try_box_put<SlackApp>(handle, move a)
     n
 }
@@ -472,10 +504,45 @@ pub fn bs_export_state(handle: u64, mut out: [u8]) -> u32 {
 pub fn bs_import_state(handle: u64, data: [u8], mut out: [u8]) -> u32 {
     let .Some(a) = std.hot.try_box_take<SlackApp>(handle) else { return 0u32 }
     a.rt.ops.clear()
-    if a.rt.unpack_hmr(HMR_SCHEMA, data) {
-        let ch = a.rt.get_i64(a.active_chan).to_u32()
-        select_channel(mut a, ch)
-        a.rt.flush()
+    let c = a.rt.hmr_open(HMR_SCHEMA, data)
+    if c.ok {
+        let next_id = c.read_u32(data)
+        let msg_min = c.read_u32(data)
+        let search_q = c.read_str(data)
+        let draft = c.read_str(data)
+        let count = c.read_u32(data).to_u64()
+        if c.ok {
+            a.rt.ops.clear_children(a.feed_node)
+            a.msgs.clear()
+            a.next_id = next_id
+            a.msg_min = msg_min
+            a.search_q = search_q.clone()
+            a.draft = draft.clone()
+            a.rt.ops.set_prop(a.search_node, "value", search_q)
+            a.rt.ops.set_prop(a.input_node, "value", draft)
+            // Reset stream button to disconnected after fresh reload
+            a.rt.set_str(a.feed_btn_label, "Connect live feed")
+            a.rt.set_str(a.feed_status, "Ready")
+            for _ in 0..count {
+                let id = c.read_u32(data)
+                let chan = c.read_u32(data)
+                let author = c.read_str(data)
+                let time = c.read_str(data)
+                let body = c.read_str(data)
+                let up_count = c.read_u32(data)
+                let fire_count = c.read_u32(data)
+                let up_mine = c.read_bool(data)
+                let fire_mine = c.read_bool(data)
+                if !c.ok { break }
+                push_message_full(mut a, id, chan, author, time, body, up_count, fire_count, up_mine, fire_mine, false)
+            }
+            let ch = a.rt.get_i64(a.active_chan).to_u32()
+            a.rt.set_str(a.chan_title, chan_name(ch).clone())
+            a.rt.set_str(a.chan_topic, chan_desc(ch).clone())
+            for i in 0..4u64 { a.rt.set_bool(a.ch_active[i], i == ch.to_u64()) }
+            sync_visibility(mut a)
+            a.rt.flush()
+        }
     }
     let n = a.rt.ops.finish_into(mut out)
     let _ = std.hot.try_box_put<SlackApp>(handle, move a)

@@ -7,7 +7,7 @@
 ///   5. State-preserving WASM Hot Module Replacement (`bs_export_state` / `bs_import_state`)
 namespace app
 
-priv const HMR_SCHEMA: u32 = 0x534f_4c01u32
+priv const HMR_SCHEMA: u32 = 0x534f_4c02u32
 
 priv const TPL_SHELL: u32 = 1u32
 priv const TPL_ROW: u32 = 2u32
@@ -312,7 +312,15 @@ pub fn bs_async(handle: u64, req_id: u32, data: [u8], done: u32, is_err: u32, mu
 @export("bs_export_state")
 pub fn bs_export_state(handle: u64, mut out: [u8]) -> u32 {
     let .Some(a) = std.hot.try_box_take<App>(handle) else { return 0u32 }
-    let n = a.rt.pack_hmr(HMR_SCHEMA, mut out)
+    let w = a.rt.hmr_begin(HMR_SCHEMA)
+    w.push_u32(a.next_row_id)
+    w.push_i64(a.selected_idx)
+    w.push_u32(a.rows.len().to_u32())
+    for i in 0..a.rows.len() {
+        w.push_u32(a.rows[i].id)
+        w.push_str(a.rows[i].label)
+    }
+    let n = w.finish_into(mut out)
     let _ = std.hot.try_box_put<App>(handle, move a)
     n
 }
@@ -321,8 +329,37 @@ pub fn bs_export_state(handle: u64, mut out: [u8]) -> u32 {
 pub fn bs_import_state(handle: u64, data: [u8], mut out: [u8]) -> u32 {
     let .Some(a) = std.hot.try_box_take<App>(handle) else { return 0u32 }
     a.rt.ops.clear()
-    if a.rt.unpack_hmr(HMR_SCHEMA, data) {
-        a.rt.flush()
+    let c = a.rt.hmr_open(HMR_SCHEMA, data)
+    if c.ok {
+        let next_row_id = c.read_u32(data)
+        let sel_idx = c.read_i64(data)
+        let count = c.read_u32(data).to_u64()
+        if c.ok {
+            a.rt.ops.clear_children(a.tbody_node)
+            a.rows.clear()
+            a.selected_idx = -1i64
+            a.next_row_id = next_row_id
+            for i in 0..count {
+                let id = c.read_u32(data)
+                let label = c.read_str(data)
+                if !c.ok { break }
+                let base = a.rt.mount(a.tbody_node, TPL_ROW, 4u32)
+                let id_str = ""
+                std.text.push_u64(mut id_str, id.to_u64())
+                a.rt.ops.set_text(base + 1u32, id_str)
+                a.rt.ops.set_text(base + 2u32, label)
+                a.rt.ops.listen(base + 2u32, bloodstream.EV_CLICK, H_SELECT_ROW, id)
+                a.rt.ops.listen(base + 3u32, bloodstream.EV_CLICK, H_DELETE_ROW, id)
+                if i.to_i64() == sel_idx {
+                    a.selected_idx = sel_idx
+                    a.rt.ops.toggle_class(base, "is-sel", true)
+                    a.rt.set_i64(a.selected_id, id.to_i64())
+                }
+                a.rows.push(Row { id, root_node: base, label_node: base + 2u32, label: move label })
+            }
+            a.rt.set_i64(a.row_count, a.rows.len().to_i64())
+            a.rt.flush()
+        }
     }
     let n = a.rt.ops.finish_into(mut out)
     let _ = std.hot.try_box_put<App>(handle, move a)

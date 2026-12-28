@@ -397,33 +397,56 @@ pub fn Runtime.on_async_chunk(mut rt: Runtime, req_id: u32, chunk: str, done: bo
     false
 }
 
-// ── State-Preserving HMR Snapshot (Version-Hashed Signal Arena) ──────────────
+// ── State-Preserving HMR Snapshot (Signal Arena + Structured App State) ──────
 
-pub fn Runtime.pack_hmr(rt: Runtime, schema_hash: u32, mut out: [u8]) -> u32 {
-    let b = std.bytes.Bytes.with_capacity(256u64)
-    b.push_u32_le(HMR_MAGIC)
-    b.push_u32_le(schema_hash)
-    b.push_u32_le(rt.i64_vals.len().to_u32())
-    b.push_u32_le(rt.bool_vals.len().to_u32())
-    b.push_u32_le(rt.str_vals.len().to_u32())
-    for i in 0..rt.i64_vals.len() {
-        let v = rt.i64_vals[i].to_u64()
-        b.push_u64_le(v)
-    }
-    for i in 0..rt.bool_vals.len() {
-        b.push_byte(if rt.bool_vals[i] { 1u8 } else { 0u8 })
-    }
-    for i in 0..rt.str_vals.len() {
-        let s = rt.str_vals[i]
-        b.push_u32_le(s.len().to_u32())
-        b.push_str(s)
-    }
-    let view = b.view_of()
+pub struct HmrWriter {
+    pub buf: std.bytes.Bytes
+}
+
+pub fn HmrWriter.push_u32(mut w: HmrWriter, v: u32) {
+    w.buf.push_u32_le(v)
+}
+
+pub fn HmrWriter.push_i64(mut w: HmrWriter, v: i64) {
+    w.buf.push_u64_le(v.to_u64())
+}
+
+pub fn HmrWriter.push_bool(mut w: HmrWriter, v: bool) {
+    w.buf.push_byte(if v { 1u8 } else { 0u8 })
+}
+
+pub fn HmrWriter.push_str(mut w: HmrWriter, s: str) {
+    w.buf.push_u32_le(s.len().to_u32())
+    w.buf.push_str(s)
+}
+
+pub fn HmrWriter.finish_into(w: HmrWriter, mut out: [u8]) -> u32 {
+    let view = w.buf.view_of()
     let n = view.len()
     if n <= out.len() {
         for i in 0..n { out[i] = view[i] }
     }
     n.to_u32()
+}
+
+/// Begins a version-hashed HMR snapshot containing all runtime signals.
+/// Append app-owned collections (`Vec<...>`, drafts, selections) via `HmrWriter`, then call `finish_into`.
+pub fn Runtime.hmr_begin(rt: Runtime, schema_hash: u32) -> HmrWriter {
+    let w = HmrWriter { buf: std.bytes.Bytes.with_capacity(512u64) }
+    w.push_u32(HMR_MAGIC)
+    w.push_u32(schema_hash)
+    w.push_u32(rt.i64_vals.len().to_u32())
+    w.push_u32(rt.bool_vals.len().to_u32())
+    w.push_u32(rt.str_vals.len().to_u32())
+    for i in 0..rt.i64_vals.len() { w.push_i64(rt.i64_vals[i]) }
+    for i in 0..rt.bool_vals.len() { w.push_bool(rt.bool_vals[i]) }
+    for i in 0..rt.str_vals.len() { w.push_str(rt.str_vals[i]) }
+    w
+}
+
+pub fn Runtime.pack_hmr(rt: Runtime, schema_hash: u32, mut out: [u8]) -> u32 {
+    let w = rt.hmr_begin(schema_hash)
+    w.finish_into(mut out)
 }
 
 priv fn read_u32_le(buf: [u8], pos: u64) -> u32 {
@@ -437,36 +460,87 @@ priv fn read_u64_le(buf: [u8], pos: u64) -> u64 {
     read_u32_le(buf, pos).to_u64() | (read_u32_le(buf, pos + 4u64).to_u64() << 32u64)
 }
 
-/// Restores signal values if magic + schema_hash + signal counts match, marking changed signals dirty.
-pub fn Runtime.unpack_hmr(mut rt: Runtime, schema_hash: u32, data: [u8]) -> bool {
-    if data.len() < 20u64 { return false }
-    if read_u32_le(data, 0u64) != HMR_MAGIC { return false }
-    if read_u32_le(data, 4u64) != schema_hash { return false }
-    let ni = read_u32_le(data, 8u64).to_u64()
-    let nb = read_u32_le(data, 12u64).to_u64()
-    let ns = read_u32_le(data, 16u64).to_u64()
-    if ni != rt.i64_vals.len() || nb != rt.bool_vals.len() || ns != rt.str_vals.len() {
+@derive(Copy)
+pub struct HmrCursor {
+    pub pos: u64
+    pub ok: bool
+}
+
+pub fn HmrCursor.read_u32(mut c: HmrCursor, data: [u8]) -> u32 {
+    if !c.ok || c.pos + 4u64 > data.len() {
+        c.ok = false
+        return 0u32
+    }
+    let v = read_u32_le(data, c.pos)
+    c.pos += 4u64
+    v
+}
+
+pub fn HmrCursor.read_i64(mut c: HmrCursor, data: [u8]) -> i64 {
+    if !c.ok || c.pos + 8u64 > data.len() {
+        c.ok = false
+        return 0i64
+    }
+    let v = read_u64_le(data, c.pos).to_i64()
+    c.pos += 8u64
+    v
+}
+
+pub fn HmrCursor.read_bool(mut c: HmrCursor, data: [u8]) -> bool {
+    if !c.ok || c.pos + 1u64 > data.len() {
+        c.ok = false
         return false
     }
-    let pos: u64 = 20u64
-    if pos + ni * 8u64 + nb > data.len() { return false }
+    let v = data[c.pos] != 0u8
+    c.pos += 1u64
+    v
+}
+
+pub fn HmrCursor.read_str(mut c: HmrCursor, data: [u8]) -> str {
+    let slen = c.read_u32(data).to_u64()
+    if !c.ok || c.pos + slen > data.len() {
+        c.ok = false
+        return ""
+    }
+    let s = std.text.from_utf8_lossy(data[c.pos..c.pos + slen])
+    c.pos += slen
+    s
+}
+
+/// Validates magic + schema_hash + signal counts, restores all runtime signals,
+/// and returns an `HmrCursor` positioned at the start of app-owned state.
+pub fn Runtime.hmr_open(mut rt: Runtime, schema_hash: u32, data: [u8]) -> HmrCursor {
+    let c = HmrCursor { pos: 0u64, ok: true }
+    let magic = c.read_u32(data)
+    let schema = c.read_u32(data)
+    let ni = c.read_u32(data).to_u64()
+    let nb = c.read_u32(data).to_u64()
+    let ns = c.read_u32(data).to_u64()
+    if !c.ok || magic != HMR_MAGIC || schema != schema_hash
+        || ni != rt.i64_vals.len() || nb != rt.bool_vals.len() || ns != rt.str_vals.len() {
+        c.ok = false
+        return c
+    }
     for i in 0..ni {
-        let v = read_u64_le(data, pos).to_i64()
+        let v = c.read_i64(data)
+        if !c.ok { return c }
         rt.set_i64(SigI64 { id: i.to_u32() }, v)
-        pos += 8u64
     }
     for i in 0..nb {
-        rt.set_bool(SigBool { id: i.to_u32() }, data[pos] != 0u8)
-        pos += 1u64
+        let v = c.read_bool(data)
+        if !c.ok { return c }
+        rt.set_bool(SigBool { id: i.to_u32() }, v)
     }
     for i in 0..ns {
-        if pos + 4u64 > data.len() { return false }
-        let slen = read_u32_le(data, pos).to_u64()
-        pos += 4u64
-        if pos + slen > data.len() { return false }
-        let s = std.text.from_utf8_lossy(data[pos..pos + slen])
+        let s = c.read_str(data)
+        if !c.ok { return c }
         rt.set_str(SigStr { id: i.to_u32() }, move s)
-        pos += slen
     }
-    true
+    c
+}
+
+/// Restores signal values if magic + schema_hash + signal counts match, marking changed signals dirty.
+pub fn Runtime.unpack_hmr(mut rt: Runtime, schema_hash: u32, data: [u8]) -> bool {
+    let c = rt.hmr_open(schema_hash, data)
+    c.ok
 }

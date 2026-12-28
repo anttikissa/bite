@@ -6,7 +6,11 @@ import zlib from "node:zlib";
 import { spawn } from "node:child_process";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
-const PORT = Number(process.env.PORT || 4177);
+const PROD = process.argv.includes("--prod");
+const portIdx = process.argv.indexOf("--port");
+const PORT = Number(
+  (portIdx !== -1 && process.argv[portIdx + 1]) || process.env.PORT || 4177
+);
 const hmrClients = new Set();
 
 function sendStatic(req, res, filePath, contentType) {
@@ -165,7 +169,7 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  if (url.pathname === "/__hmr") {
+  if (!PROD && url.pathname === "/__hmr") {
     res.writeHead(200, {
       "Content-Type": "text/event-stream",
       "Cache-Control": "no-store",
@@ -176,7 +180,7 @@ const server = http.createServer((req, res) => {
     req.on("close", () => hmrClients.delete(res));
     return;
   }
-  if (url.pathname === "/__trigger_hmr" && req.method === "POST") {
+  if (!PROD && url.pathname === "/__trigger_hmr" && req.method === "POST") {
     const mod = url.searchParams.get("module") || "app";
     const msg = `data: ${JSON.stringify({ module: mod, ts: Date.now() })}\n\n`;
     for (const c of hmrClients) c.write(msg);
@@ -204,12 +208,14 @@ function rebuild(mod) {
   });
 }
 
-for (const dir of ["pkg/bloodstream", "app", "extra", "examples/todo", "examples/bench", "examples/slack", "examples/monitor"]) {
-  const full = path.join(ROOT, dir);
-  if (fs.existsSync(full)) {
-    fs.watch(full, (_, fname) => {
-      if (fname && fname.endsWith(".blood")) rebuild(dir === "extra" ? "extra" : "app");
-    });
+if (!PROD) {
+  for (const dir of ["pkg/bloodstream", "app", "extra", "examples/todo", "examples/bench", "examples/slack", "examples/monitor"]) {
+    const full = path.join(ROOT, dir);
+    if (fs.existsSync(full)) {
+      fs.watch(full, (_, fname) => {
+        if (fname && fname.endsWith(".blood")) rebuild(dir === "extra" ? "extra" : "app");
+      });
+    }
   }
 }
 

@@ -176,41 +176,73 @@ try {
       await waitFor(() => document.querySelector(readySel));
     };
 
-    // 1. TodoMVC
+    // Helper to trigger in-page Hot Reload WASM button and wait for version bump
+    const clickHmr = async () => {
+      const prevVer = window.__BS_APP__.state.version;
+      document.getElementById("hub-hmr").click();
+      await waitFor(() => window.__BS_APP__.state.version > prevVer);
+    };
+
+    // 1. TodoMVC (+ full HMR state preservation check!)
     await switchTab("todo", ".td-input");
     const todoInput = document.querySelector(".td-input");
     todoInput.value = "Ship Bloodstream examples";
     todoInput.dispatchEvent(new Event("input", { bubbles: true }));
     document.querySelector(".td-form").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    todoInput.value = "Draft survives HMR";
+    todoInput.dispatchEvent(new Event("input", { bubbles: true }));
+    document.querySelectorAll(".td-pill")[1].click(); // Active filter
+    await clickHmr();
+    const isVis = (el) => getComputedStyle(el).display !== "none";
     const todoCountAfterAdd = document.querySelectorAll(".td-item").length;
     const todoRemaining = document.querySelector(".td-count").textContent;
-    document.querySelectorAll(".td-pill")[1].click(); // Active filter
-    const todoVisibleActive = [...document.querySelectorAll(".td-item")].filter(el => !el.hidden).length;
+    const todoVisibleActive = [...document.querySelectorAll(".td-item")].filter(isVis).length;
+    const todoDraftAfterHmr = document.querySelector(".td-input").value;
+    const todoHasAdded = [...document.querySelectorAll(".td-txt")].some(el => el.textContent === "Ship Bloodstream examples");
 
-    // 2. JS Framework Benchmark (1k + 10k)
+    // 2. JS Framework Benchmark (1k, swap, select, HMR preserves rows & selection, then 10k)
     await switchTab("bench", '[data-bs="1"]');
     const exBench1k = await benchClick('[data-bs="1"]');
     const exBenchSwap = await benchClick('[data-bs="5"]');
+    document.querySelector(".bs-table tbody tr:nth-child(2) .bs-lbl").click();
+    const benchRow1BeforeHmr = document.querySelector(".bs-table tbody tr:nth-child(2) .bs-lbl").textContent;
+    const benchSelBeforeHmr = document.querySelector('[data-bs="8"]').textContent;
+    await clickHmr();
+    const benchRowsAfterHmr = document.querySelectorAll(".bs-table tbody tr").length;
+    const benchRow1AfterHmr = document.querySelector(".bs-table tbody tr:nth-child(2) .bs-lbl").textContent;
+    const benchSelAfterHmr = document.querySelector('[data-bs="8"]').textContent;
     const exBench10k = await benchClick('[data-bs="2"]');
     const exBench10kRows = document.querySelectorAll(".bs-table tbody tr").length;
 
-    // 3. Slack Clone (switch channels, search, send msg, reaction, live stream)
+    // 3. Slack Clone (send msg, react, live stream, switch channel, HMR preserves all!)
     await switchTab("slack", ".sl-shell");
-    const slackInitMsgs = [...document.querySelectorAll(".sl-msg")].filter(el => !el.hidden).length;
+    const slackInitMsgs = [...document.querySelectorAll(".sl-msg")].filter(isVis).length;
     const slackInput = document.querySelector(".sl-input");
     slackInput.value = "Hello from Chromium test";
     slackInput.dispatchEvent(new Event("input", { bubbles: true }));
     document.querySelector(".sl-compose").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-    const slackAfterSend = [...document.querySelectorAll(".sl-msg")].filter(el => !el.hidden).length;
+    const slackAfterSend = [...document.querySelectorAll(".sl-msg")].filter(isVis).length;
+    document.querySelectorAll(".sl-ch")[1].click(); // switch to #engineering
+    const slackEngVisible = [...document.querySelectorAll(".sl-msg")].filter(isVis).length;
+    const slackEngHasGeneral = [...document.querySelectorAll(".sl-msg")].filter(isVis).some(el => el.textContent.includes("Hello from Chromium test"));
+    document.querySelectorAll(".sl-ch")[0].click(); // back to #general
     document.querySelector(".sl-rpill").click(); // react +1
     document.querySelector(".sl-feed-btn").click(); // start live feed
     await wait(1250);
     const slackLiveTotal = document.querySelectorAll(".sl-msg").length;
     document.querySelector(".sl-feed-btn").click(); // pause feed
+    await clickHmr();
+    const slackTotalAfterHmr = document.querySelectorAll(".sl-msg").length;
+    const slackHasSentAfterHmr = [...document.querySelectorAll(".sl-text")].some(el => el.textContent === "Hello from Chromium test");
+    const slackReactMineAfterHmr = document.querySelector(".sl-rpill").classList.contains("is-mine");
 
-    // 4. Fleet Monitor (live metrics stream, restart timer, log tail stream)
+    // 4. Fleet Monitor (live metrics stream, filter, HMR preserves filter, restart timer, log tail)
     await switchTab("monitor", ".mn-kpis");
     const monRows = document.querySelectorAll(".mn-tbl tbody tr").length;
+    document.querySelectorAll(".td-pill")[1].click(); // Degraded filter
+    await clickHmr();
+    const monFilterAfterHmr = document.querySelectorAll(".td-pill")[1].classList.contains("is-active");
+    document.querySelectorAll(".td-pill")[0].click(); // All filter
     document.querySelector(".mn-tbl tbody tr:nth-child(3) button:nth-child(1)").click(); // Logs
     await waitFor(() => document.querySelector('[data-bs="13"]').textContent.startsWith("Done"));
     const monLogLines = document.querySelector('[data-bs="15"]').textContent.trim().split("\\n").length;
@@ -235,10 +267,10 @@ try {
       swapOk: row1TextAfter === row998TextBefore && row998TextAfter === row1TextBefore,
       bench: { create1k: bCreate1k, update10th: bUpdate10th, selectRow500SyncMs: selSyncMs, swap: bSwap, clear: bClear },
       examples: {
-        todo: { countAfterAdd: todoCountAfterAdd, remaining: todoRemaining, visibleActive: todoVisibleActive },
-        bench: { create1k: exBench1k, swap: exBenchSwap, create10k: exBench10k, rows10k: exBench10kRows },
-        slack: { initVisible: slackInitMsgs, afterSend: slackAfterSend, totalWithLive: slackLiveTotal },
-        monitor: { rows: monRows, logLines: monLogLines, restarting: monRestarting, recovered: monRecovered },
+        todo: { countAfterAdd: todoCountAfterAdd, remaining: todoRemaining, visibleActive: todoVisibleActive, draftAfterHmr: todoDraftAfterHmr, hasAddedAfterHmr: todoHasAdded },
+        bench: { create1k: exBench1k, swap: exBenchSwap, hmrPreserved: benchRowsAfterHmr === 1000 && benchRow1AfterHmr === benchRow1BeforeHmr && benchSelAfterHmr === benchSelBeforeHmr, create10k: exBench10k, rows10k: exBench10kRows },
+        slack: { initVisible: slackInitMsgs, afterSend: slackAfterSend, engVisible: slackEngVisible, engLeakedGeneral: slackEngHasGeneral, totalWithLive: slackLiveTotal, totalAfterHmr: slackTotalAfterHmr, hasSentAfterHmr: slackHasSentAfterHmr, reactMineAfterHmr: slackReactMineAfterHmr },
+        monitor: { rows: monRows, filterAfterHmr: monFilterAfterHmr, logLines: monLogLines, restarting: monRestarting, recovered: monRecovered },
       },
     };
   })()`);
@@ -250,10 +282,19 @@ try {
     !report.suspenseHidden ||
     report.examples.todo.countAfterAdd !== 4 ||
     report.examples.todo.visibleActive !== 3 ||
+    report.examples.todo.draftAfterHmr !== "Draft survives HMR" ||
+    !report.examples.todo.hasAddedAfterHmr ||
+    !report.examples.bench.hmrPreserved ||
     report.examples.bench.rows10k !== 10000 ||
     report.examples.slack.afterSend !== 3 ||
+    report.examples.slack.engVisible !== 2 ||
+    report.examples.slack.engLeakedGeneral ||
     report.examples.slack.totalWithLive < 7 ||
+    report.examples.slack.totalAfterHmr !== report.examples.slack.totalWithLive ||
+    !report.examples.slack.hasSentAfterHmr ||
+    !report.examples.slack.reactMineAfterHmr ||
     report.examples.monitor.rows !== 6 ||
+    !report.examples.monitor.filterAfterHmr ||
     report.examples.monitor.logLines !== 4 ||
     report.examples.monitor.restarting !== "restarting" ||
     report.examples.monitor.recovered !== "healthy"

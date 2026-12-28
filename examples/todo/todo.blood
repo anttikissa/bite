@@ -3,7 +3,7 @@
 /// class/visibility updates without re-rendering siblings, and HMR state preservation.
 namespace ex_todo
 
-priv const HMR_SCHEMA: u32 = 0x544f_4401u32
+priv const HMR_SCHEMA: u32 = 0x544f_4402u32
 
 priv const TPL_SHELL: u32 = 1u32
 priv const TPL_ITEM: u32 = 2u32
@@ -111,9 +111,7 @@ priv fn sync_counts(mut a: TodoApp) {
     a.rt.set_bool(a.is_empty, a.items.len() == 0u64)
 }
 
-priv fn add_item(mut a: TodoApp, move text: str, done: bool) {
-    let id = a.next_id
-    a.next_id += 1u32
+priv fn add_item_with_id(mut a: TodoApp, id: u32, move text: str, done: bool) {
     let base = a.rt.mount(a.list_node, TPL_ITEM, 4u32)
     a.rt.ops.set_text(base + 2u32, text)
     if done {
@@ -136,6 +134,12 @@ priv fn add_item(mut a: TodoApp, move text: str, done: bool) {
         text: move text,
     })
     sync_counts(mut a)
+}
+
+priv fn add_item(mut a: TodoApp, move text: str, done: bool) {
+    let id = a.next_id
+    a.next_id += 1u32
+    add_item_with_id(mut a, id, move text, done)
 }
 
 priv fn apply_filter(mut a: TodoApp, f: i64) {
@@ -335,7 +339,16 @@ pub fn bs_async(handle: u64, _req_id: u32, _data: [u8], _done: u32, _is_err: u32
 @export("bs_export_state")
 pub fn bs_export_state(handle: u64, mut out: [u8]) -> u32 {
     let .Some(a) = std.hot.try_box_take<TodoApp>(handle) else { return 0u32 }
-    let n = a.rt.pack_hmr(HMR_SCHEMA, mut out)
+    let w = a.rt.hmr_begin(HMR_SCHEMA)
+    w.push_u32(a.next_id)
+    w.push_str(a.draft)
+    w.push_u32(a.items.len().to_u32())
+    for i in 0..a.items.len() {
+        w.push_u32(a.items[i].id)
+        w.push_bool(a.items[i].done)
+        w.push_str(a.items[i].text)
+    }
+    let n = w.finish_into(mut out)
     let _ = std.hot.try_box_put<TodoApp>(handle, move a)
     n
 }
@@ -344,10 +357,29 @@ pub fn bs_export_state(handle: u64, mut out: [u8]) -> u32 {
 pub fn bs_import_state(handle: u64, data: [u8], mut out: [u8]) -> u32 {
     let .Some(a) = std.hot.try_box_take<TodoApp>(handle) else { return 0u32 }
     a.rt.ops.clear()
-    if a.rt.unpack_hmr(HMR_SCHEMA, data) {
-        let f = a.rt.get_i64(a.filter)
-        apply_filter(mut a, f)
-        a.rt.flush()
+    let c = a.rt.hmr_open(HMR_SCHEMA, data)
+    if c.ok {
+        let next_id = c.read_u32(data)
+        let draft = c.read_str(data)
+        let count = c.read_u32(data).to_u64()
+        if c.ok {
+            a.rt.ops.clear_children(a.list_node)
+            a.items.clear()
+            a.next_id = next_id
+            a.draft = draft.clone()
+            a.rt.ops.set_prop(a.input_node, "value", draft)
+            for _ in 0..count {
+                let id = c.read_u32(data)
+                let done = c.read_bool(data)
+                let text = c.read_str(data)
+                if !c.ok { break }
+                add_item_with_id(mut a, id, move text, done)
+            }
+            sync_counts(mut a)
+            let f = a.rt.get_i64(a.filter)
+            apply_filter(mut a, f)
+            a.rt.flush()
+        }
     }
     let n = a.rt.ops.finish_into(mut out)
     let _ = std.hot.try_box_put<TodoApp>(handle, move a)
