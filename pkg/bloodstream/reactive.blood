@@ -1,0 +1,472 @@
+/// Fine-grained arena-indexed reactive runtime (SolidJS-style signals, glitch-free memos,
+/// surgical DOM bindings, streaming async Resources, and versioned HMR state snapshots).
+namespace bloodstream
+
+pub const HMR_MAGIC: u32 = 0x4d48_5342u32 // "BSHM" LE
+
+@derive(Copy, Eq)
+pub struct SigI64 { pub id: u32 }
+
+@derive(Copy, Eq)
+pub struct SigBool { pub id: u32 }
+
+@derive(Copy, Eq)
+pub struct SigStr { pub id: u32 }
+
+@derive(Copy, Eq)
+pub enum MemoOp {
+    Scale(i64)
+    AddConst(i64)
+    AddTwo(SigI64)
+}
+
+@derive(Copy)
+priv struct MemoI64 {
+    priv out: SigI64
+    priv src: SigI64
+    priv op: MemoOp
+}
+
+priv enum Binding {
+    TextI64 { node: u32, sig: SigI64 }
+    TextStr { node: u32, sig: SigStr }
+    ToggleClass { node: u32, sig: SigBool, cls: str }
+    Show { node: u32, sig: SigBool }
+    Hide { node: u32, sig: SigBool }
+    PropStr { node: u32, sig: SigStr, prop: str }
+}
+
+@derive(Copy, Eq)
+pub enum ResPhase {
+    Idle
+    Pending
+    Streaming
+    Ready
+    Failed
+}
+
+@derive(Copy)
+pub struct Resource {
+    pub id: u32
+    pub active_req: u32
+    pub phase: ResPhase
+    pub chunks: u32
+    pub pending: SigBool
+    pub ready: SigBool
+    pub failed: SigBool
+    pub status: SigStr
+    pub body: SigStr
+}
+
+pub struct Runtime {
+    pub ops: OpWriter
+    pub next_node: u32
+    pub next_req: u32
+    priv i64_vals: Vec<i64>
+    priv i64_dirty: Vec<u8>
+    priv bool_vals: Vec<bool>
+    priv bool_dirty: Vec<u8>
+    priv str_vals: Vec<str>
+    priv str_dirty: Vec<u8>
+    priv memos: Vec<MemoI64>
+    priv binds: Vec<Binding>
+    priv resources: Vec<Resource>
+    pub dirty_ops_emitted: u32
+}
+
+pub fn Runtime.new() -> Runtime {
+    Runtime {
+        ops: OpWriter.new(),
+        next_node: 1u32,
+        next_req: 1u32,
+        i64_vals: [],
+        i64_dirty: [],
+        bool_vals: [],
+        bool_dirty: [],
+        str_vals: [],
+        str_dirty: [],
+        memos: [],
+        binds: [],
+        resources: [],
+        dirty_ops_emitted: 0u32,
+    }
+}
+
+pub fn Runtime.alloc_nodes(mut rt: Runtime, count: u32) -> u32 {
+    let base = rt.next_node
+    rt.next_node += count
+    base
+}
+
+pub fn Runtime.mount(mut rt: Runtime, parent: u32, tpl_id: u32, slot_count: u32) -> u32 {
+    let base = rt.alloc_nodes(slot_count)
+    rt.ops.mount_tpl(parent, tpl_id, base, slot_count)
+    base
+}
+
+// ── Signals ──────────────────────────────────────────────────────────────────
+
+pub fn Runtime.sig_i64(mut rt: Runtime, init: i64) -> SigI64 {
+    let id = rt.i64_vals.len().to_u32()
+    rt.i64_vals.push(init)
+    rt.i64_dirty.push(1u8)
+    SigI64 { id }
+}
+
+pub fn Runtime.get_i64(rt: Runtime, s: SigI64) -> i64 {
+    rt.i64_vals[s.id.to_u64()]
+}
+
+pub fn Runtime.set_i64(mut rt: Runtime, s: SigI64, val: i64) {
+    let i = s.id.to_u64()
+    if rt.i64_vals[i] != val {
+        rt.i64_vals[i] = val
+        rt.i64_dirty[i] = 1u8
+    }
+}
+
+pub fn Runtime.sig_bool(mut rt: Runtime, init: bool) -> SigBool {
+    let id = rt.bool_vals.len().to_u32()
+    rt.bool_vals.push(init)
+    rt.bool_dirty.push(1u8)
+    SigBool { id }
+}
+
+pub fn Runtime.get_bool(rt: Runtime, s: SigBool) -> bool {
+    rt.bool_vals[s.id.to_u64()]
+}
+
+pub fn Runtime.set_bool(mut rt: Runtime, s: SigBool, val: bool) {
+    let i = s.id.to_u64()
+    if rt.bool_vals[i] != val {
+        rt.bool_vals[i] = val
+        rt.bool_dirty[i] = 1u8
+    }
+}
+
+pub fn Runtime.sig_str(mut rt: Runtime, move init: str) -> SigStr {
+    let id = rt.str_vals.len().to_u32()
+    rt.str_vals.push(move init)
+    rt.str_dirty.push(1u8)
+    SigStr { id }
+}
+
+pub fn Runtime.get_str(rt: Runtime, s: SigStr) -> str {
+    rt.str_vals[s.id.to_u64()].clone()
+}
+
+pub fn Runtime.set_str(mut rt: Runtime, s: SigStr, move val: str) {
+    let i = s.id.to_u64()
+    if rt.str_vals[i] != val {
+        rt.str_vals[i] = move val
+        rt.str_dirty[i] = 1u8
+    }
+}
+
+pub fn Runtime.append_str(mut rt: Runtime, s: SigStr, chunk: str) {
+    let i = s.id.to_u64()
+    if !chunk.is_empty() {
+        let cur = rt.str_vals[i].clone()
+        cur.push(chunk)
+        rt.str_vals[i] = move cur
+        rt.str_dirty[i] = 1u8
+    }
+}
+
+// ── Derived Memos (topological, glitch-free) ─────────────────────────────────
+
+priv fn eval_memo(rt: Runtime, src: SigI64, op: MemoOp) -> i64 {
+    let a = rt.i64_vals[src.id.to_u64()]
+    match op {
+        .Scale(k) => a * k,
+        .AddConst(c) => a + c,
+        .AddTwo(other) => a + rt.i64_vals[other.id.to_u64()],
+    }
+}
+
+pub fn Runtime.memo_i64(mut rt: Runtime, src: SigI64, op: MemoOp) -> SigI64 {
+    let init = eval_memo(rt, src, op)
+    let out = rt.sig_i64(init)
+    rt.memos.push(MemoI64 { out, src, op })
+    out
+}
+
+// ── Surgical DOM Bindings (O(1) per dirty binding, zero VDOM) ────────────────
+
+pub fn Runtime.bind_text_i64(mut rt: Runtime, node: u32, sig: SigI64) {
+    rt.binds.push(.TextI64 { node, sig })
+}
+
+pub fn Runtime.bind_text_str(mut rt: Runtime, node: u32, sig: SigStr) {
+    rt.binds.push(.TextStr { node, sig })
+}
+
+pub fn Runtime.bind_class(mut rt: Runtime, node: u32, sig: SigBool, cls: str) {
+    rt.binds.push(.ToggleClass { node, sig, cls: cls.clone() })
+}
+
+pub fn Runtime.bind_show(mut rt: Runtime, node: u32, sig: SigBool) {
+    rt.binds.push(.Show { node, sig })
+}
+
+pub fn Runtime.bind_hide(mut rt: Runtime, node: u32, sig: SigBool) {
+    rt.binds.push(.Hide { node, sig })
+}
+
+pub fn Runtime.bind_prop_str(mut rt: Runtime, node: u32, sig: SigStr, prop: str) {
+    rt.binds.push(.PropStr { node, sig, prop: prop.clone() })
+}
+
+/// Propagates memos in topological creation order, then flushes ONLY dirty bindings.
+pub fn Runtime.flush(mut rt: Runtime) {
+    // 1. Propagate derived memos (topological order -> glitch-free diamond graphs)
+    for i in 0..rt.memos.len() {
+        let m = rt.memos[i]
+        let src_dirty = rt.i64_dirty[m.src.id.to_u64()] != 0u8
+        let other_dirty = match m.op {
+            .AddTwo(o) => rt.i64_dirty[o.id.to_u64()] != 0u8,
+            _ => false,
+        }
+        if src_dirty || other_dirty {
+            let next_val = eval_memo(rt, m.src, m.op)
+            rt.set_i64(m.out, next_val)
+        }
+    }
+
+    // 2. Emit DOM ops ONLY for bindings whose signal actually changed
+    let emitted: u32 = 0u32
+    for i in 0..rt.binds.len() {
+        match rt.binds[i] {
+            .TextI64 { node, sig } => {
+                let idx = sig.id.to_u64()
+                if rt.i64_dirty[idx] != 0u8 {
+                    let s = ""
+                    std.text.push_i64(mut s, rt.i64_vals[idx])
+                    rt.ops.set_text(node, s)
+                    emitted += 1u32
+                }
+            }
+            .TextStr { node, sig } => {
+                let idx = sig.id.to_u64()
+                if rt.str_dirty[idx] != 0u8 {
+                    rt.ops.set_text(node, rt.str_vals[idx])
+                    emitted += 1u32
+                }
+            }
+            .ToggleClass { node, sig, cls } => {
+                let idx = sig.id.to_u64()
+                if rt.bool_dirty[idx] != 0u8 {
+                    rt.ops.toggle_class(node, cls, rt.bool_vals[idx])
+                    emitted += 1u32
+                }
+            }
+            .Show { node, sig } => {
+                let idx = sig.id.to_u64()
+                if rt.bool_dirty[idx] != 0u8 {
+                    rt.ops.set_hidden(node, !rt.bool_vals[idx])
+                    emitted += 1u32
+                }
+            }
+            .Hide { node, sig } => {
+                let idx = sig.id.to_u64()
+                if rt.bool_dirty[idx] != 0u8 {
+                    rt.ops.set_hidden(node, rt.bool_vals[idx])
+                    emitted += 1u32
+                }
+            }
+            .PropStr { node, sig, prop } => {
+                let idx = sig.id.to_u64()
+                if rt.str_dirty[idx] != 0u8 {
+                    rt.ops.set_prop(node, prop, rt.str_vals[idx])
+                    emitted += 1u32
+                }
+            }
+        }
+    }
+    rt.dirty_ops_emitted = emitted
+
+    // 3. Clear dirty flags
+    for i in 0..rt.i64_dirty.len() { rt.i64_dirty[i] = 0u8 }
+    for i in 0..rt.bool_dirty.len() { rt.bool_dirty[i] = 0u8 }
+    for i in 0..rt.str_dirty.len() { rt.str_dirty[i] = 0u8 }
+}
+
+pub fn Runtime.mark_all_dirty(mut rt: Runtime) {
+    for i in 0..rt.i64_dirty.len() { rt.i64_dirty[i] = 1u8 }
+    for i in 0..rt.bool_dirty.len() { rt.bool_dirty[i] = 1u8 }
+    for i in 0..rt.str_dirty.len() { rt.str_dirty[i] = 1u8 }
+}
+
+// ── Streaming Async Resources + Suspense + Cancellation ──────────────────────
+
+pub fn Runtime.create_resource(mut rt: Runtime) -> u32 {
+    let id = rt.resources.len().to_u32()
+    let pending = rt.sig_bool(false)
+    let ready = rt.sig_bool(false)
+    let failed = rt.sig_bool(false)
+    let status = rt.sig_str("Idle")
+    let body = rt.sig_str("")
+    rt.resources.push(Resource {
+        id,
+        active_req: 0u32,
+        phase: .Idle,
+        chunks: 0u32,
+        pending,
+        ready,
+        failed,
+        status,
+        body,
+    })
+    id
+}
+
+pub fn Runtime.resource(rt: Runtime, res_id: u32) -> Resource {
+    rt.resources[res_id.to_u64()]
+}
+
+pub fn Runtime.resource_fetch(mut rt: Runtime, res_id: u32, url: str) -> u32 {
+    let idx = res_id.to_u64()
+    let prev = rt.resources[idx].active_req
+    if prev != 0u32 {
+        rt.ops.abort(prev)
+    }
+    let req_id = rt.next_req
+    rt.next_req += 1u32
+    let r = rt.resources[idx]
+    r.active_req = req_id
+    r.phase = .Pending
+    r.chunks = 0u32
+    rt.resources[idx] = r
+    rt.set_bool(r.pending, true)
+    rt.set_bool(r.ready, false)
+    rt.set_bool(r.failed, false)
+    rt.set_str(r.status, "Streaming (waiting for first byte)...")
+    rt.set_str(r.body, "")
+    rt.ops.fetch_stream(req_id, url)
+    req_id
+}
+
+pub fn Runtime.resource_abort(mut rt: Runtime, res_id: u32) {
+    let idx = res_id.to_u64()
+    let r = rt.resources[idx]
+    if r.active_req != 0u32 {
+        rt.ops.abort(r.active_req)
+        r.active_req = 0u32
+        r.phase = .Idle
+        rt.resources[idx] = r
+        rt.set_bool(r.pending, false)
+        rt.set_str(r.status, "Aborted")
+    }
+}
+
+/// Feeds an incoming HTTP/SSE chunk directly into the matching Resource's signals.
+/// Stale chunks from aborted requests are dropped automatically.
+pub fn Runtime.on_async_chunk(mut rt: Runtime, req_id: u32, chunk: str, done: bool, is_err: bool) -> bool {
+    for i in 0..rt.resources.len() {
+        let r = rt.resources[i]
+        if r.active_req == req_id && req_id != 0u32 {
+            if is_err {
+                r.active_req = 0u32
+                r.phase = .Failed
+                rt.resources[i] = r
+                rt.set_bool(r.pending, false)
+                rt.set_bool(r.ready, false)
+                rt.set_bool(r.failed, true)
+                rt.set_str(r.status, "Error: $chunk")
+                return true
+            }
+            if !chunk.is_empty() {
+                r.chunks += 1u32
+                r.phase = .Streaming
+                rt.append_str(r.body, chunk)
+                rt.set_bool(r.pending, false)
+                rt.set_bool(r.ready, true)
+                rt.set_str(r.status, "Streaming (${r.chunks} chunks)")
+            }
+            if done {
+                r.active_req = 0u32
+                r.phase = .Ready
+                rt.set_bool(r.pending, false)
+                rt.set_bool(r.ready, true)
+                rt.set_str(r.status, "Done (${r.chunks} chunks)")
+            }
+            rt.resources[i] = r
+            return true
+        }
+    }
+    false
+}
+
+// ── State-Preserving HMR Snapshot (Version-Hashed Signal Arena) ──────────────
+
+pub fn Runtime.pack_hmr(rt: Runtime, schema_hash: u32, mut out: [u8]) -> u32 {
+    let b = std.bytes.Bytes.with_capacity(256u64)
+    b.push_u32_le(HMR_MAGIC)
+    b.push_u32_le(schema_hash)
+    b.push_u32_le(rt.i64_vals.len().to_u32())
+    b.push_u32_le(rt.bool_vals.len().to_u32())
+    b.push_u32_le(rt.str_vals.len().to_u32())
+    for i in 0..rt.i64_vals.len() {
+        let v = rt.i64_vals[i].to_u64()
+        b.push_u64_le(v)
+    }
+    for i in 0..rt.bool_vals.len() {
+        b.push_byte(if rt.bool_vals[i] { 1u8 } else { 0u8 })
+    }
+    for i in 0..rt.str_vals.len() {
+        let s = rt.str_vals[i]
+        b.push_u32_le(s.len().to_u32())
+        b.push_str(s)
+    }
+    let view = b.view_of()
+    let n = view.len()
+    if n <= out.len() {
+        for i in 0..n { out[i] = view[i] }
+    }
+    n.to_u32()
+}
+
+priv fn read_u32_le(buf: [u8], pos: u64) -> u32 {
+    buf[pos].to_u32()
+        | (buf[pos + 1u64].to_u32() << 8u32)
+        | (buf[pos + 2u64].to_u32() << 16u32)
+        | (buf[pos + 3u64].to_u32() << 24u32)
+}
+
+priv fn read_u64_le(buf: [u8], pos: u64) -> u64 {
+    read_u32_le(buf, pos).to_u64() | (read_u32_le(buf, pos + 4u64).to_u64() << 32u64)
+}
+
+/// Restores signal values if magic + schema_hash + signal counts match, marking changed signals dirty.
+pub fn Runtime.unpack_hmr(mut rt: Runtime, schema_hash: u32, data: [u8]) -> bool {
+    if data.len() < 20u64 { return false }
+    if read_u32_le(data, 0u64) != HMR_MAGIC { return false }
+    if read_u32_le(data, 4u64) != schema_hash { return false }
+    let ni = read_u32_le(data, 8u64).to_u64()
+    let nb = read_u32_le(data, 12u64).to_u64()
+    let ns = read_u32_le(data, 16u64).to_u64()
+    if ni != rt.i64_vals.len() || nb != rt.bool_vals.len() || ns != rt.str_vals.len() {
+        return false
+    }
+    let pos: u64 = 20u64
+    if pos + ni * 8u64 + nb > data.len() { return false }
+    for i in 0..ni {
+        let v = read_u64_le(data, pos).to_i64()
+        rt.set_i64(SigI64 { id: i.to_u32() }, v)
+        pos += 8u64
+    }
+    for i in 0..nb {
+        rt.set_bool(SigBool { id: i.to_u32() }, data[pos] != 0u8)
+        pos += 1u64
+    }
+    for i in 0..ns {
+        if pos + 4u64 > data.len() { return false }
+        let slen = read_u32_le(data, pos).to_u64()
+        pos += 4u64
+        if pos + slen > data.len() { return false }
+        let s = std.text.from_utf8_lossy(data[pos..pos + slen])
+        rt.set_str(SigStr { id: i.to_u32() }, move s)
+        pos += slen
+    }
+    true
+}

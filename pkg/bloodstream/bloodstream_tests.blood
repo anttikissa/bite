@@ -1,0 +1,80 @@
+/// Native Blood unit tests for glitch-free memos, surgical DOM patches, streaming Resources, and HMR.
+namespace bloodstream
+
+test "glitch-free diamond memo emits one DOM op per changed binding" {
+    let rt = Runtime.new()
+    let count = rt.sig_i64(1i64)
+    let dbl = rt.memo_i64(count, .Scale(2i64))
+    let sum = rt.memo_i64(count, .AddTwo(dbl)) // count + 2*count = 3*count
+    let untouched = rt.sig_i64(99i64)
+
+    rt.bind_text_i64(1u32, count)
+    rt.bind_text_i64(2u32, dbl)
+    rt.bind_text_i64(3u32, sum)
+    rt.bind_text_i64(4u32, untouched)
+
+    rt.flush()
+    assert rt.dirty_ops_emitted == 4u32
+    assert rt.get_i64(sum) == 3i64
+
+    rt.ops.clear()
+    rt.set_i64(count, 10i64)
+    rt.flush()
+    // Only count, dbl, sum emitted — untouched skipped!
+    assert rt.dirty_ops_emitted == 3u32
+    assert rt.get_i64(dbl) == 20i64
+    assert rt.get_i64(sum) == 30i64
+
+    // Setting same value emits 0 DOM ops!
+    rt.ops.clear()
+    rt.set_i64(count, 10i64)
+    rt.flush()
+    assert rt.dirty_ops_emitted == 0u32
+}
+
+test "streaming async Resource transitions Pending -> Streaming -> Ready and drops stale chunks" {
+    let rt = Runtime.new()
+    let res_id = rt.create_resource()
+    let r = rt.resource(res_id)
+    rt.bind_show(10u32, r.pending)
+    rt.bind_text_str(11u32, r.body)
+    rt.flush()
+
+    let req1 = rt.resource_fetch(res_id, "/api/stream")
+    rt.flush()
+    assert rt.get_bool(r.pending) == true
+
+    // Supersede req1 with req2 (auto-aborts req1)
+    let req2 = rt.resource_fetch(res_id, "/api/stream?v=2")
+    assert !rt.on_async_chunk(req1, "stale", false, false)
+
+    assert rt.on_async_chunk(req2, "hello ", false, false)
+    assert rt.get_bool(r.pending) == false
+    assert rt.get_bool(r.ready) == true
+    assert rt.get_str(r.body) == "hello "
+
+    assert rt.on_async_chunk(req2, "world", true, false)
+    assert rt.get_str(r.body) == "hello world"
+}
+
+test "HMR pack and unpack restores signal arena when schema matches and rejects mismatch" {
+    let rt1 = Runtime.new()
+    let c1 = rt1.sig_i64(42i64)
+    let f1 = rt1.sig_bool(true)
+    let s1 = rt1.sig_str("bloodstream")
+    let _ = (c1, f1, s1)
+
+    let buf: Vec<u8> = Vec.filled<u8>(256u64, 0u8)
+    let n = rt1.pack_hmr(0x1234_5678u32, mut buf.items.slice_mut(0u64, 256u64))
+    assert n > 20u32
+
+    let rt2 = Runtime.new()
+    let c2 = rt2.sig_i64(0i64)
+    let f2 = rt2.sig_bool(false)
+    let s2 = rt2.sig_str("")
+    assert !rt2.unpack_hmr(0xdead_beefu32, buf.view_of()[0..n.to_u64()])
+    assert rt2.unpack_hmr(0x1234_5678u32, buf.view_of()[0..n.to_u64()])
+    assert rt2.get_i64(c2) == 42i64
+    assert rt2.get_bool(f2) == true
+    assert rt2.get_str(s2) == "bloodstream"
+}

@@ -1,0 +1,211 @@
+/// Compact binary DOM + async opcode stream ("BSOP") with precomputed UTF-16 string offsets
+/// so the browser micro-host decodes all strings in a single TextDecoder call per flush.
+namespace bloodstream
+
+pub const BSOP_MAGIC: u32 = 0x504f_5342u32 // "BSOP" LE
+pub const ROOT_NODE: u32 = 0u32
+
+pub const OP_DEF_TPL: u8 = 1u8
+pub const OP_MOUNT_TPL: u8 = 2u8
+pub const OP_SET_TEXT: u8 = 3u8
+pub const OP_SET_ATTR: u8 = 4u8
+pub const OP_SET_PROP: u8 = 5u8
+pub const OP_TOGGLE_CLASS: u8 = 6u8
+pub const OP_SET_HIDDEN: u8 = 7u8
+pub const OP_REMOVE: u8 = 8u8
+pub const OP_CLEAR: u8 = 9u8
+pub const OP_SWAP: u8 = 10u8
+pub const OP_LISTEN: u8 = 11u8
+pub const OP_FETCH_STREAM: u8 = 12u8
+pub const OP_ABORT: u8 = 13u8
+pub const OP_TIMER: u8 = 14u8
+pub const OP_LOAD_MODULE: u8 = 15u8
+
+pub const EV_CLICK: u8 = 1u8
+pub const EV_INPUT: u8 = 2u8
+
+pub struct OpWriter {
+    pub ops: std.bytes.Bytes
+    pub strs: std.bytes.Bytes
+    pub utf16_pos: u32
+    pub encoded: std.bytes.Bytes
+}
+
+pub fn OpWriter.new() -> OpWriter {
+    OpWriter {
+        ops: std.bytes.Bytes.with_capacity(512u64),
+        strs: std.bytes.Bytes.with_capacity(512u64),
+        utf16_pos: 0u32,
+        encoded: std.bytes.Bytes.with_capacity(1024u64),
+    }
+}
+
+pub fn OpWriter.clear(mut w: OpWriter) {
+    w.ops.clear()
+    w.strs.clear()
+    w.utf16_pos = 0u32
+}
+
+pub fn OpWriter.push_u32(mut w: OpWriter, v: u32) {
+    let x = v
+    while x >= 128u32 {
+        w.ops.push_byte(((x & 127u32) | 128u32).to_u8())
+        x = x >> 7u32
+    }
+    w.ops.push_byte(x.to_u8())
+}
+
+/// Counts UTF-16 code units of a valid UTF-8 string so JS can slice `decodedAll.slice(off, off + len)`.
+priv fn utf16_len(s: str) -> u32 {
+    let n = s.len()
+    let i: u64 = 0u64
+    let units: u32 = 0u32
+    while i < n {
+        let b = s.byte(i)
+        if b < 0x80u8 {
+            i += 1u64
+            units += 1u32
+        } else if b < 0xe0u8 {
+            i += 2u64
+            units += 1u32
+        } else if b < 0xf0u8 {
+            i += 3u64
+            units += 1u32
+        } else {
+            i += 4u64
+            units += 2u32
+        }
+    }
+    units
+}
+
+pub fn OpWriter.push_str(mut w: OpWriter, s: str) {
+    let off = w.utf16_pos
+    let ulen = utf16_len(s)
+    w.strs.push_str(s)
+    w.utf16_pos += ulen
+    w.push_u32(off)
+    w.push_u32(ulen)
+}
+
+pub fn OpWriter.def_tpl(mut w: OpWriter, tpl_id: u32, html: str) {
+    w.ops.push_byte(OP_DEF_TPL)
+    w.push_u32(tpl_id)
+    w.push_str(html)
+}
+
+pub fn OpWriter.mount_tpl(mut w: OpWriter, parent_id: u32, tpl_id: u32, base_id: u32, slot_count: u32) {
+    w.ops.push_byte(OP_MOUNT_TPL)
+    w.push_u32(parent_id)
+    w.push_u32(tpl_id)
+    w.push_u32(base_id)
+    w.push_u32(slot_count)
+}
+
+pub fn OpWriter.set_text(mut w: OpWriter, node_id: u32, text: str) {
+    w.ops.push_byte(OP_SET_TEXT)
+    w.push_u32(node_id)
+    w.push_str(text)
+}
+
+pub fn OpWriter.set_attr(mut w: OpWriter, node_id: u32, name: str, val: str) {
+    w.ops.push_byte(OP_SET_ATTR)
+    w.push_u32(node_id)
+    w.push_str(name)
+    w.push_str(val)
+}
+
+pub fn OpWriter.set_prop(mut w: OpWriter, node_id: u32, name: str, val: str) {
+    w.ops.push_byte(OP_SET_PROP)
+    w.push_u32(node_id)
+    w.push_str(name)
+    w.push_str(val)
+}
+
+pub fn OpWriter.toggle_class(mut w: OpWriter, node_id: u32, cls: str, on: bool) {
+    w.ops.push_byte(OP_TOGGLE_CLASS)
+    w.push_u32(node_id)
+    w.push_str(cls)
+    w.ops.push_byte(if on { 1u8 } else { 0u8 })
+}
+
+pub fn OpWriter.set_hidden(mut w: OpWriter, node_id: u32, hidden: bool) {
+    w.ops.push_byte(OP_SET_HIDDEN)
+    w.push_u32(node_id)
+    w.ops.push_byte(if hidden { 1u8 } else { 0u8 })
+}
+
+pub fn OpWriter.remove(mut w: OpWriter, node_id: u32) {
+    w.ops.push_byte(OP_REMOVE)
+    w.push_u32(node_id)
+}
+
+pub fn OpWriter.clear_children(mut w: OpWriter, parent_id: u32) {
+    w.ops.push_byte(OP_CLEAR)
+    w.push_u32(parent_id)
+}
+
+pub fn OpWriter.swap(mut w: OpWriter, a: u32, b: u32) {
+    w.ops.push_byte(OP_SWAP)
+    w.push_u32(a)
+    w.push_u32(b)
+}
+
+pub fn OpWriter.listen(mut w: OpWriter, node_id: u32, ev_kind: u8, handler_id: u32, arg: u32) {
+    w.ops.push_byte(OP_LISTEN)
+    w.push_u32(node_id)
+    w.ops.push_byte(ev_kind)
+    w.push_u32(handler_id)
+    w.push_u32(arg)
+}
+
+pub fn OpWriter.fetch_stream(mut w: OpWriter, req_id: u32, url: str) {
+    w.ops.push_byte(OP_FETCH_STREAM)
+    w.push_u32(req_id)
+    w.push_str(url)
+}
+
+pub fn OpWriter.abort(mut w: OpWriter, req_id: u32) {
+    w.ops.push_byte(OP_ABORT)
+    w.push_u32(req_id)
+}
+
+pub fn OpWriter.timer(mut w: OpWriter, req_id: u32, ms: u32) {
+    w.ops.push_byte(OP_TIMER)
+    w.push_u32(req_id)
+    w.push_u32(ms)
+}
+
+pub fn OpWriter.load_module(mut w: OpWriter, slot_node_id: u32, url: str) {
+    w.ops.push_byte(OP_LOAD_MODULE)
+    w.push_u32(slot_node_id)
+    w.push_str(url)
+}
+
+/// Finalizes the frame into `w.encoded` and copies it into `out` if it fits.
+/// Always returns total encoded byte length (caller retries via `write_last` if `len > out.len()`).
+pub fn OpWriter.finish_into(mut w: OpWriter, mut out: [u8]) -> u32 {
+    w.encoded.clear()
+    let olen = w.ops.len().to_u32()
+    let slen = w.strs.len().to_u32()
+    if olen == 0u32 {
+        return 0u32
+    }
+    w.encoded.push_u32_le(BSOP_MAGIC)
+    w.encoded.push_u32_le(olen)
+    w.encoded.push_u32_le(slen)
+    w.encoded.push_bytes(w.ops.view_of())
+    w.encoded.push_bytes(w.strs.view_of())
+    w.write_last(mut out)
+}
+
+pub fn OpWriter.write_last(w: OpWriter, mut out: [u8]) -> u32 {
+    let view = w.encoded.view_of()
+    let n = view.len()
+    if n <= out.len() {
+        for i in 0..n {
+            out[i] = view[i]
+        }
+    }
+    n.to_u32()
+}
