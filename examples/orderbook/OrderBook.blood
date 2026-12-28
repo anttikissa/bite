@@ -1,0 +1,329 @@
+namespace ex_orderbook
+
+priv const HMR_SCHEMA: u32 = 0x4f726431u32
+
+pub struct OrderBookApp {
+    pub rt: bloodstream.Runtime
+    pub symbol: u32
+    pub fast: bool
+    pub paused: bool
+    pub cells: Vec<str>
+    pub tape: Vec<str>
+    pub head: u32
+    pub positions: Vec<i64>
+    pub qty: str
+    pub price: str
+    pub side: str
+    pub sending: bool
+    pub reply: str
+    pub connection: bloodstream.SigStr
+    pub fill: bloodstream.SigStr
+    pub patches: bloodstream.SigStr
+}
+
+priv fn symbol(i: u32) -> str {
+    if i == 1u32 { "ETH-USD" } else if i == 2u32 { "SOL-USD" } else { "BTC-USD" }
+}
+
+priv fn connect(mut a: OrderBookApp) {
+    a.rt.ops.abort(1u32)
+    for i in 0..3u64 { a.rt.ops.toggle_class(1u32 + i.to_u32(), "active", a.symbol == i.to_u32()) }
+    a.rt.ops.toggle_class(4u32, "active", !a.fast)
+    a.rt.ops.toggle_class(5u32, "active", a.fast)
+    a.rt.ops.set_text(6u32, if a.paused { "Resume" } else { "Pause" })
+    if a.paused { a.rt.set_str(a.connection, "Paused") }
+    else {
+        a.rt.set_str(a.connection, "Connecting")
+        let speed = if a.fast { "fast" } else { "normal" }
+        a.rt.ops.sse_open(1u32, "/api/orderbook/stream?symbol=${symbol(a.symbol)}&speed=${speed}")
+    }
+}
+
+priv fn build_app() -> OrderBookApp {
+    let rt = bloodstream.Runtime.new()
+    let s = "<section class='OrderBook Card'><header class='head'><h1>Order book</h1><span class='badge'>Made by Astra</span></header>"
+    s.push("<div class='head'><div class='row'><button class='Button ghost' data-bs='0'>BTC-USD</button><button class='Button ghost' data-bs='1'>ETH-USD</button><button class='Button ghost' data-bs='2'>SOL-USD</button></div>")
+    s.push("<div class='row'><button class='Button ghost' data-bs='3'>Normal</button><button class='Button ghost' data-bs='4'>Fast</button><button class='Button' data-bs='5'>Pause</button></div></div>")
+    s.push("<div class='head'><div class='row'>Mid <strong data-bs='6'></strong> Spread <strong data-bs='7'></strong><span class='badge' data-bs='8'></span></div><span class='muted' data-bs='9'></span></div>")
+    s.push("<div class='market'><div class='depth'>")
+    for i in 0..2u64 {
+        let side = if i == 0u64 { "Bids" } else { "Asks" }
+        s.push("<div class='${side}'><h2>${side}</h2><table class='Table'><thead><tr><th>USD</th><th>Size</th><th>Total</th></tr></thead><tbody data-bs='${i + 10u64}'></tbody></table></div>")
+    }
+    s.push("</div><div class='tape'><h2>Recent trades</h2><div class='legend'><span>Time</span><span>USD</span><span>Size</span></div><div data-bs='12'></div></div></div>")
+    s.push("<form class='row' data-bs='13'><h2>Simulated order</h2><select aria-label='Side' data-bs='14'><option>BUY</option><option>SELL</option></select>")
+    s.push("<label>Quantity<input data-bs='15' type='number' required min='0.001' max='100000' step='0.001' value='0.100'></label><label>USD price<input data-bs='16' type='number' min='0.01' step='0.01' placeholder='Market'></label>")
+    s.push("<button data-bs='17' class='Button'>Place order</button><span data-bs='18' role='status'></span></form>")
+    s.push("<div class='row positions'><h2>Net positions</h2><span data-bs='19'>BTC 0.000</span><span data-bs='20'>ETH 0.000</span><span data-bs='21'>SOL 0.000</span></div></section>")
+    rt.ops.def_tpl(1u32, s)
+    rt.ops.def_tpl(2u32, "<tr data-bs='0'><td data-bs='1'></td><td data-bs='2'></td><td data-bs='3'></td></tr>")
+    rt.ops.def_tpl(3u32, "<div class='trade' data-bs='0'><span data-bs='1'></span><span data-bs='2'></span><span data-bs='3'></span></div>")
+    let _ = rt.mount(0u32, 1u32, 22u32)
+    for i in 1..7u64 { rt.ops.listen(i.to_u32(), bloodstream.EV_CLICK, i.to_u32(), 0u32) }
+    rt.ops.listen(14u32, bloodstream.EV_SUBMIT, 14u32, 0u32)
+    rt.ops.listen(15u32, bloodstream.EV_CHANGE, 15u32, 0u32)
+    rt.ops.listen(16u32, bloodstream.EV_INPUT, 16u32, 0u32)
+    rt.ops.listen(17u32, bloodstream.EV_INPUT, 17u32, 0u32)
+    let connection = rt.sig_str("")
+    let fill = rt.sig_str("")
+    let patches = rt.sig_str("Waiting for a tick")
+    rt.bind_text_str(9u32, connection)
+    rt.bind_text_str(10u32, patches)
+    rt.bind_text_str(19u32, fill)
+    for i in 0..32u64 { let _ = rt.mount(11u32 + i.to_u32() / 16u32, 2u32, 4u32) }
+    let _ = rt.alloc_nodes(120u32)
+    let cells: Vec<str> = []
+    for _ in 0..130u64 { cells.push("") }
+    let a = OrderBookApp { rt: move rt, symbol: 0u32, fast: false, paused: false, cells: move cells, tape: [], head: 0u32, positions: [0i64, 0i64, 0i64], qty: "0.100", price: "", side: "BUY", sending: false, reply: "", connection, fill, patches }
+    connect(mut a)
+    a.rt.flush()
+    a
+}
+
+priv fn cell(mut a: OrderBookApp, i: u64, value: str) -> u32 {
+    if a.cells[i] == value { return 0u32 }
+    a.cells[i] = value.clone()
+    if i >= 128u64 { a.rt.ops.set_text(7u32 + (i - 128u64).to_u32(), value) }
+    else if i % 4u64 == 0u64 { a.rt.ops.set_style(23u32 + i.to_u32(), "--depth", "${value}%") }
+    else { a.rt.ops.set_text(23u32 + i.to_u32(), value) }
+    1u32
+}
+
+priv fn trade(mut a: OrderBookApp, line: str) {
+    let f = line.split("|")
+    if f.len() != 5u64 { return }
+    let slot = a.head
+    let n = 151u32 + slot * 4u32
+    if a.tape.len() == 30u64 {
+        a.rt.ops.remove(n)
+        a.tape[slot.to_u64()] = line.clone()
+    } else { a.tape.push(line.clone()) }
+    let before = if a.tape.len() == 1u64 { 0u32 } else { 151u32 + ((slot + 29u32) % 30u32) * 4u32 }
+    a.rt.ops.mount_before(13u32, before, 3u32, n, 4u32)
+    a.rt.ops.set_attr(n, "data-side", f[2])
+    a.rt.ops.set_text(n + 1u32, f[1])
+    a.rt.ops.set_text(n + 2u32, f[3])
+    a.rt.ops.set_text(n + 3u32, f[4])
+    a.head = (slot + 1u32) % 30u32
+}
+
+priv fn tick(mut a: OrderBookApp, text: str) {
+    let changed = 0u32
+    let bars = 0u32
+    let lines = text.lines()
+    for i in 0..lines.len() {
+        if lines[i].starts_with("TRADE|") { trade(mut a, lines[i]) }
+        else {
+            let f = lines[i].split("|")
+            if f.len() == 4u64 && f[0] == "SNAP" {
+                changed += cell(mut a, 128u64, f[2])
+                changed += cell(mut a, 129u64, f[3])
+            } else if f.len() == 7u64 && f[0] == "LVL" {
+                let offset = if f[1] == "B" { 0u64 } else { 64u64 }
+                let j = offset + 4u64 * bloodstream.parse_u32(f[2]).to_u64()
+                bars += cell(mut a, j, f[6])
+                for k in 1..4u64 { changed += cell(mut a, j + k, f[k + 2u64]) }
+            }
+        }
+    }
+    a.rt.set_str(a.patches, "Last tick: ${changed} / 98 book cells and ${bars} / 32 depth bars patched")
+    a.rt.set_str(a.connection, "Live")
+}
+
+priv fn position(mut a: OrderBookApp, i: u64) {
+    let v = a.positions[i]
+    let sign = if v < 0i64 { "-" } else { "" }
+    let abs = if v < 0i64 { 0i64 - v } else { v }
+    let frac = abs % 1000i64
+    let pad = if frac < 10i64 { "00" } else if frac < 100i64 { "0" } else { "" }
+    let sym = symbol(i.to_u32())
+    let asset = bloodstream.slice_str(sym, 0u64, 3u64)
+    a.rt.ops.set_text(20u32 + i.to_u32(), "${asset} ${sign}${abs / 1000i64}.${pad}${frac}")
+}
+
+priv fn event(mut a: OrderBookApp, h: u32, _arg: u32, value: str) {
+    if h >= 1u32 && h <= 6u32 {
+        if h <= 3u32 {
+            if a.symbol == h - 1u32 { return }
+            a.symbol = h - 1u32
+            a.rt.ops.clear_children(13u32)
+            a.tape.clear()
+            a.head = 0u32
+            a.price = ""
+            a.rt.ops.set_prop(17u32, "value", "")
+            for i in 0..130u64 {
+                let _ = cell(mut a, i, if i < 128u64 && i % 4u64 == 0u64 { "0" } else { "" })
+            }
+            a.paused = false
+            a.rt.set_str(a.patches, "Waiting for a tick")
+        } else if h == 6u32 { a.paused = !a.paused }
+        else {
+            if a.fast == (h == 5u32) { return }
+            a.fast = h == 5u32
+        }
+        connect(mut a)
+    } else if h == 15u32 { a.side = value.clone() }
+    else if h == 16u32 { a.qty = value.clone() }
+    else if h == 17u32 { a.price = value.clone() }
+    else if h == 14u32 && !a.sending {
+        a.sending = true
+        a.reply = ""
+        a.rt.ops.set_prop(18u32, "disabled", "1")
+        a.rt.set_str(a.fill, "Submitting")
+        a.rt.ops.post_stream(2u32, "/api/orderbook/order", "${symbol(a.symbol)}|${a.side}|${a.qty}|${a.price}")
+    }
+}
+
+priv fn receive(mut a: OrderBookApp, req: u32, text: str, done: u32, err: bool) {
+    if req == 1u32 {
+        if a.paused { return }
+        if done == bloodstream.ASYNC_SSE_META {
+            a.rt.set_str(a.connection, if err { "Reconnecting" } else { "Connected" })
+        } else if err {
+            a.paused = true
+            connect(mut a)
+            a.rt.set_str(a.connection, "Disconnected")
+        } else { tick(mut a, text) }
+    } else if req == 2u32 {
+        a.reply.push(text)
+        if done == 0u32 && !err { return }
+        a.sending = false
+        a.rt.ops.set_prop(18u32, "disabled", "")
+        let f = a.reply.trim().split("|")
+        if err || f.len() != 6u64 || f[0] != "FILL" {
+            a.rt.set_str(a.fill, "Order failed: ${text}")
+            return
+        }
+        let amount = bloodstream.parse_i64(f[4].replace(".", ""))
+        for i in 0..3u64 {
+            if f[2] == symbol(i.to_u32()) {
+                if f[3] == "BUY" { a.positions[i] += amount } else { a.positions[i] -= amount }
+                position(mut a, i)
+            }
+        }
+        a.rt.set_str(a.fill, "Filled #${f[1]}: ${f[3]} ${f[4]} ${f[2]} at ${f[5]}")
+    }
+}
+
+priv fn save(a: OrderBookApp, mut w: bloodstream.HmrWriter) {
+    w.push_u32(a.symbol)
+    w.push_bool(a.fast)
+    w.push_bool(a.paused)
+    w.push_str(a.side)
+    w.push_str(a.qty)
+    w.push_str(a.price)
+    w.push_bool(a.sending)
+    for i in 0..3u64 { w.push_i64(a.positions[i]) }
+    for i in 0..130u64 { w.push_str(a.cells[i]) }
+    w.push_u32(a.tape.len().to_u32())
+    let start = if a.tape.len() == 30u64 { a.head.to_u64() } else { 0u64 }
+    for i in 0..a.tape.len() { w.push_str(a.tape[(start + i) % 30u64]) }
+}
+
+priv fn restore(mut a: OrderBookApp, mut c: bloodstream.HmrCursor, data: [u8]) {
+    a.symbol = c.read_u32(data)
+    a.fast = c.read_bool(data)
+    a.paused = c.read_bool(data)
+    a.side = c.read_str(data)
+    a.qty = c.read_str(data)
+    a.price = c.read_str(data)
+    a.rt.ops.set_prop(15u32, "value", a.side)
+    a.rt.ops.set_prop(16u32, "value", a.qty)
+    a.rt.ops.set_prop(17u32, "value", a.price)
+    if c.read_bool(data) { a.rt.set_str(a.fill, "Reload interrupted order confirmation") }
+    for i in 0..3u64 {
+        a.positions[i] = c.read_i64(data)
+        position(mut a, i)
+    }
+    for i in 0..130u64 { let _ = cell(mut a, i, c.read_str(data)) }
+    let n = c.read_u32(data).to_u64()
+    for _ in 0..n { trade(mut a, c.read_str(data)) }
+    connect(mut a)
+}
+
+@export("bs_open")
+pub fn bs_open() -> u64 { std.hot.box_new(build_app()) }
+
+@export("bs_init")
+pub fn bs_init(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(a) = std.hot.try_box_take<OrderBookApp>(handle) else { return 0u32 }
+    let n = a.rt.ops.finish_into(mut out)
+    let _ = std.hot.try_box_put<OrderBookApp>(handle, move a)
+    n
+}
+
+@export("bs_flush")
+pub fn bs_flush(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(a) = std.hot.try_box_take<OrderBookApp>(handle) else { return 0u32 }
+    let n = a.rt.ops.write_last(mut out)
+    let _ = std.hot.try_box_put<OrderBookApp>(handle, move a)
+    n
+}
+
+@export("bs_event")
+pub fn bs_event(handle: u64, handler: u32, arg: u32, payload: [u8], mut out: [u8]) -> u32 {
+    let .Some(a) = std.hot.try_box_take<OrderBookApp>(handle) else { return 0u32 }
+    a.rt.ops.clear()
+    event(mut a, handler, arg, std.text.from_utf8_lossy(payload))
+    a.rt.flush()
+    let n = a.rt.ops.finish_into(mut out)
+    let _ = std.hot.try_box_put<OrderBookApp>(handle, move a)
+    n
+}
+
+@export("bs_async")
+pub fn bs_async(handle: u64, req: u32, data: [u8], done: u32, err: u32, mut out: [u8]) -> u32 {
+    let .Some(a) = std.hot.try_box_take<OrderBookApp>(handle) else { return 0u32 }
+    a.rt.ops.clear()
+    receive(mut a, req, std.text.from_utf8_lossy(data), done, err != 0u32)
+    a.rt.flush()
+    let n = a.rt.ops.finish_into(mut out)
+    let _ = std.hot.try_box_put<OrderBookApp>(handle, move a)
+    n
+}
+
+@export("bs_export_state")
+pub fn bs_export_state(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(a) = std.hot.try_box_take<OrderBookApp>(handle) else { return 0u32 }
+    let w = a.rt.hmr_begin(HMR_SCHEMA)
+    save(a, mut w)
+    let n = w.finish_into(mut out)
+    let _ = std.hot.try_box_put<OrderBookApp>(handle, move a)
+    n
+}
+
+@export("bs_import_state")
+pub fn bs_import_state(handle: u64, data: [u8], mut out: [u8]) -> u32 {
+    let .Some(a) = std.hot.try_box_take<OrderBookApp>(handle) else { return 0u32 }
+    a.rt.ops.clear()
+    let c = a.rt.hmr_open(HMR_SCHEMA, data)
+    if c.ok {
+        restore(mut a, mut c, data)
+        a.rt.flush()
+    }
+    let n = a.rt.ops.finish_into(mut out)
+    let _ = std.hot.try_box_put<OrderBookApp>(handle, move a)
+    n
+}
+
+@export("bs_close")
+pub fn bs_close(handle: u64) -> u32 {
+    if std.hot.try_box_drop<OrderBookApp>(handle) { 1u32 } else { 0u32 }
+}
+
+@export("bs_root")
+pub fn root(flag: u32) -> u32 {
+    if flag == 0x4f726431u32 {
+        let h = bs_open()
+        let inp: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+        let out: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+        let _ = bs_init(h, mut out)
+        let _ = bs_flush(h, mut out)
+        let _ = bs_event(h, 0u32, 0u32, inp, mut out)
+        let _ = bs_async(h, 0u32, inp, 0u32, 0u32, mut out)
+        let _ = bs_export_state(h, mut out)
+        let _ = bs_import_state(h, inp, mut out)
+        let _ = bs_close(h)
+    }
+    0x4f726431u32
+}

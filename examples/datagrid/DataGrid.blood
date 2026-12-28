@@ -1,0 +1,419 @@
+namespace ex_datagrid
+
+priv const HMR_SCHEMA: u32 = 0x44617431u32
+
+pub struct DataGridApp {
+    pub rt: bloodstream.Runtime
+    pub dept: u32
+    pub sort: u32
+    pub second: u32
+    pub desc: bool
+    pub desc2: bool
+    pub query: str
+    pub page: u32
+    pub jump: str
+    pub total: u32
+    pub salary: i64
+    pub score: i64
+    pub rows: Vec<Vec<str>>
+    pub response: str
+    pub loading: bool
+    pub saving: bool
+    pub queued: bool
+    pub status: bloodstream.SigStr
+}
+
+priv fn dept(i: u32) -> str {
+    if i == 1u32 { "eng" } else if i == 2u32 { "design" }
+    else if i == 3u32 { "ops" } else if i == 4u32 { "sales" }
+    else if i == 5u32 { "data" } else { "ALL" }
+}
+
+priv fn field(i: u32) -> str {
+    if i == 1u32 { "name" } else if i == 2u32 { "dept" }
+    else if i == 3u32 { "salary" } else if i == 4u32 { "score" } else { "id" }
+}
+
+priv fn direction(desc: bool) -> str { if desc { "desc" } else { "asc" } }
+
+priv fn last(a: DataGridApp) -> u32 {
+    if a.total == 0u32 { 1u32 } else { (a.total + 49u32) / 50u32 }
+}
+
+priv fn nav(mut a: DataGridApp) {
+    for i in 0..6u64 { a.rt.ops.toggle_class(2u32 + i.to_u32(), "active", i.to_u32() == a.dept) }
+    let labels: Vec<str> = ["ID", "Name", "Department", "Salary (USD)", "Score"]
+    for i in 0..5u64 {
+        let title = labels[i].clone()
+        if a.sort == i.to_u32() { title.push(if a.desc { " ↓1" } else { " ↑1" }) }
+        else if a.second == i.to_u32() { title.push(if a.desc2 { " ↓2" } else { " ↑2" }) }
+        a.rt.ops.set_text(8u32 + i.to_u32(), title)
+    }
+}
+
+priv fn fetch(mut a: DataGridApp, sync: bool) {
+    if a.saving {
+        a.queued = true
+        return
+    }
+    if a.loading { a.rt.ops.abort(1u32) }
+    a.loading = true
+    a.response = ""
+    let qs = "offset=${(a.page - 1u32) * 50u32}&limit=50&sort=${field(a.sort)}&dir=${direction(a.desc)}&sort2=${field(a.second)}&dir2=${direction(a.desc2)}&dept=${dept(a.dept)}&q=${bloodstream.url_encode(a.query)}"
+    if sync { a.rt.ops.set_query(qs) }
+    a.rt.ops.fetch_stream(1u32, "/api/datagrid/rows?${qs}")
+    a.rt.ops.set_prop(23u32, "disabled", "1")
+    a.rt.set_str(a.status, "Loading page ${a.page}")
+    nav(mut a)
+}
+
+priv fn build_app() -> DataGridApp {
+    let rt = bloodstream.Runtime.new()
+    let s = "<section class='DataGrid Card'><header class='head'><h1>Employee grid</h1><span class='badge'>Made by Astra</span></header>"
+    s.push("<div class='row'><input data-bs-search data-bs='0' type='search' aria-label='Search employees' placeholder='Name, role, status or ID'>")
+    let labels: Vec<str> = ["All", "Engineering", "Design", "Operations", "Sales", "Data"]
+    for i in 0..labels.len() { s.push("<button class='Button ghost small' data-bs='${i + 1u64}'>${labels[i]}</button>") }
+    s.push("</div><div class='head'><strong data-bs='12'></strong><span class='muted' data-bs='13'></span></div>")
+    s.push("<form class='row' data-bs='14'><button type='button' class='Button ghost small' data-bs='15'>First</button><button type='button' class='Button ghost small' data-bs='16'>Previous</button>")
+    s.push("<label>Page <input data-bs='17' type='number' min='1' required></label><span data-bs='18'></span><button class='Button small'>Go</button><button type='button' class='Button ghost small' data-bs='19'>Next</button><button type='button' class='Button ghost small' data-bs='20'>Last</button></form>")
+    s.push("<div class='muted'>Choose a column to sort. The previous column breaks ties. Select a status to cycle it.</div>")
+    s.push("<fieldset data-bs='22'><div class='viewport'><table class='Table'><thead><tr>")
+    for i in 0..5u64 {
+        if i == 3u64 { s.push("<th>Role</th>") }
+        s.push("<th><button class='Button ghost small' data-bs='${i + 7u64}'></button></th>")
+    }
+    s.push("<th>Status</th></tr></thead><tbody data-bs='21'></tbody></table></div></fieldset></section>")
+    let row = "<tr data-bs='0' hidden><td class='id' data-bs='1'></td><td data-bs='2'></td><td data-bs='3'></td><td data-bs='4'></td>"
+    row.push("<td><div class='actions'><span data-bs='5'></span><button class='Button ghost small' data-bs='6' aria-label='Raise salary by 1000'>+1k</button></div></td>")
+    row.push("<td><input data-bs='7' aria-label='Score' type='number' min='0' max='100'></td><td><button class='Button ghost small' data-bs='8'></button></td></tr>")
+    rt.ops.def_tpl(1u32, s)
+    rt.ops.def_tpl(2u32, row)
+    let _ = rt.mount(0u32, 1u32, 23u32)
+    rt.ops.listen(1u32, bloodstream.EV_INPUT, 1u32, 0u32)
+    for i in 0..6u64 { rt.ops.listen(2u32 + i.to_u32(), bloodstream.EV_CLICK, 2u32, i.to_u32()) }
+    for i in 0..5u64 { rt.ops.listen(8u32 + i.to_u32(), bloodstream.EV_CLICK, 3u32, i.to_u32()) }
+    rt.ops.listen(15u32, bloodstream.EV_SUBMIT, 15u32, 0u32)
+    rt.ops.listen(18u32, bloodstream.EV_INPUT, 18u32, 0u32)
+    let buttons: Vec<u32> = [16u32, 17u32, 20u32, 21u32]
+    for i in 0..buttons.len() { rt.ops.listen(buttons[i], bloodstream.EV_CLICK, buttons[i], 0u32) }
+    for i in 0..50u64 {
+        let b = rt.mount(22u32, 2u32, 9u32)
+        rt.ops.listen(b + 6u32, bloodstream.EV_CLICK, 30u32, i.to_u32())
+        rt.ops.listen(b + 7u32, bloodstream.EV_CHANGE, 31u32, i.to_u32())
+        rt.ops.listen(b + 8u32, bloodstream.EV_CLICK, 32u32, i.to_u32())
+        rt.ops.listen(b + 7u32, bloodstream.EV_INPUT, 33u32, i.to_u32())
+    }
+    let status = rt.sig_str("")
+    rt.bind_text_str(14u32, status)
+    let a = DataGridApp { rt: move rt, dept: 0u32, sort: 0u32, second: 0u32, desc: false, desc2: false, query: "", page: 1u32, jump: "1", total: 0u32, salary: 0i64, score: 0i64, rows: [], response: "", loading: false, saving: false, queued: false, status }
+    fetch(mut a, false)
+    a.rt.flush()
+    a
+}
+
+priv fn summary(mut a: DataGridApp) {
+    let n = a.total.to_i64()
+    if n == 0i64 { a.rt.ops.set_text(13u32, "No matching employees") }
+    else {
+        let sal = (a.salary + n / 2i64) / n
+        let score = (a.score + n / 2i64) / n
+        a.rt.ops.set_text(13u32, "${n} employees / Average salary USD ${sal} / Average score ${score}")
+    }
+}
+
+priv fn show_page(mut a: DataGridApp) {
+    summary(mut a)
+    a.rt.ops.set_prop(18u32, "value", a.jump)
+    a.rt.ops.set_attr(18u32, "max", "${last(a)}")
+    a.rt.ops.set_text(19u32, "of ${last(a)}")
+    let prev = if a.page == 1u32 { "1" } else { "" }
+    let next = if a.page >= last(a) { "1" } else { "" }
+    a.rt.ops.set_prop(16u32, "disabled", prev)
+    a.rt.ops.set_prop(17u32, "disabled", prev)
+    a.rt.ops.set_prop(20u32, "disabled", next)
+    a.rt.ops.set_prop(21u32, "disabled", next)
+    for i in 0..50u64 {
+        let b = 24u32 + 9u32 * i.to_u32()
+        a.rt.ops.set_hidden(b, i >= a.rows.len())
+        if i < a.rows.len() {
+            for k in 1..6u64 { a.rt.ops.set_text(b + k.to_u32(), a.rows[i][k]) }
+            a.rt.ops.set_prop(b + 7u32, "value", a.rows[i][8])
+            a.rt.ops.set_text(b + 8u32, a.rows[i][7])
+        }
+    }
+}
+
+priv fn load_query(mut a: DataGridApp, value: str) {
+    let params = value.split("&")
+    for i in 0..params.len() {
+        let pair = params[i].split("=")
+        if pair.len() != 2u64 { continue }
+        let key = pair[0].clone()
+        let val = bloodstream.url_decode(pair[1])
+        if key == "q" { a.query = val.clone() }
+        if key == "offset" { a.page = bloodstream.parse_u32(val) / 50u32 + 1u32 }
+        if key == "dir" { a.desc = val == "desc" }
+        if key == "dir2" { a.desc2 = val == "desc" }
+        for k in 0..6u64 {
+            let j = k.to_u32()
+            if key == "dept" && val == dept(j) { a.dept = j }
+            if key == "sort" && val == field(j) && j < 5u32 { a.sort = j }
+            if key == "sort2" && val == field(j) && j < 5u32 { a.second = j }
+        }
+    }
+    a.rt.ops.set_prop(1u32, "value", a.query)
+    fetch(mut a, false)
+}
+
+priv fn event(mut a: DataGridApp, h: u32, arg: u32, value: str) {
+    if h == 0u32 {
+        if value.contains("offset=") || value.contains("q=") || value.contains("dept=") || value.contains("sort=") { load_query(mut a, value) }
+        return
+    }
+    if h == 18u32 {
+        a.jump = value.clone()
+        return
+    }
+    if h >= 30u32 {
+        let i = arg.to_u64()
+        if a.loading || a.saving || i >= a.rows.len() { return }
+        if h == 33u32 {
+            a.rows[i][8] = value.clone()
+            return
+        }
+        let r = a.rows[i]
+        let body = if h == 30u32 { "${r[1]}|salary|${bloodstream.parse_u32(r[5]) + 1000u32}" }
+            else if h == 31u32 { "${r[1]}|score|${value}" }
+            else {
+                let next = if r[7] == "active" { "review" } else if r[7] == "review" { "remote" }
+                    else if r[7] == "remote" { "leave" } else { "active" }
+                "${r[1]}|status|${next}"
+            }
+        a.response = ""
+        a.saving = true
+        a.rt.ops.set_prop(23u32, "disabled", "1")
+        a.rt.ops.post_stream(2u32, "/api/datagrid/edit", body)
+        a.rt.set_str(a.status, "Saving")
+        return
+    }
+    if h == 1u32 { a.query = value.clone() }
+    else if h == 2u32 { a.dept = arg }
+    else if h == 3u32 {
+        if a.sort == arg { a.desc = !a.desc }
+        else {
+            a.second = a.sort
+            a.desc2 = a.desc
+            a.sort = arg
+            a.desc = false
+        }
+    } else if h == 15u32 { a.page = bloodstream.parse_u32(a.jump) }
+    else if h == 17u32 && a.page > 1u32 { a.page -= 1u32 }
+    else if h == 20u32 && a.page < last(a) { a.page += 1u32 }
+    else if h == 21u32 { a.page = last(a) }
+    if h <= 3u32 || h == 16u32 || a.page == 0u32 { a.page = 1u32 }
+    if a.page > last(a) { a.page = last(a) }
+    fetch(mut a, true)
+}
+
+priv fn patched(mut a: DataGridApp) {
+    let f = a.response.trim().split("|")
+    if f.len() != 5u64 || f[0] != "OK" { return }
+    for i in 0..a.rows.len() {
+        if a.rows[i][1] == f[1] {
+            let b = 24u32 + 9u32 * i.to_u32()
+            if a.rows[i][5] != f[2] {
+                a.salary += bloodstream.parse_i64(f[2]) - bloodstream.parse_i64(a.rows[i][5])
+                a.rows[i][5] = f[2].clone()
+                a.rt.ops.set_text(b + 5u32, f[2])
+            }
+            if a.rows[i][6] != f[3] || a.rows[i][8] != f[3] {
+                a.score += bloodstream.parse_i64(f[3]) - bloodstream.parse_i64(a.rows[i][6])
+                a.rows[i][6] = f[3].clone()
+                a.rows[i][8] = f[3].clone()
+                a.rt.ops.set_prop(b + 7u32, "value", f[3])
+            }
+            if a.rows[i][7] != f[4] {
+                a.rows[i][7] = f[4].clone()
+                a.rt.ops.set_text(b + 8u32, f[4])
+            }
+            summary(mut a)
+            a.rt.set_str(a.status, "Saved employee ${f[1]}")
+            return
+        }
+    }
+}
+
+priv fn receive(mut a: DataGridApp, req: u32, text: str, done: bool, err: bool) {
+    a.response.push(text)
+    if !done && !err { return }
+    a.rt.ops.set_prop(23u32, "disabled", "")
+    a.loading = false
+    a.saving = false
+    if err { a.rt.set_str(a.status, "Request failed: ${text}") }
+    else if req == 2u32 { patched(mut a) }
+    else {
+        let lines = a.response.lines()
+        a.rows.clear()
+        for i in 0..lines.len() {
+            let f = lines[i].split("|")
+            if f.len() == 8u64 && f[0] == "META" {
+                a.total = bloodstream.parse_u32(f[1])
+                a.salary = bloodstream.parse_i64(f[6])
+                a.score = bloodstream.parse_i64(f[7])
+            } else if f.len() == 8u64 && f[0] == "ROW" {
+                let draft = f[6].clone()
+                f.push(move draft)
+                a.rows.push(move f)
+            }
+        }
+        if a.page > last(a) {
+            a.page = last(a)
+            fetch(mut a, true)
+            return
+        }
+        a.jump = "${a.page}"
+        show_page(mut a)
+        a.rt.set_str(a.status, "${a.rows.len()} rows loaded")
+    }
+    a.response = ""
+    if a.queued {
+        a.queued = false
+        fetch(mut a, true)
+    }
+}
+
+priv fn save(a: DataGridApp, mut w: bloodstream.HmrWriter) {
+    w.push_u32(a.dept)
+    w.push_u32(a.sort)
+    w.push_u32(a.second)
+    w.push_bool(a.desc)
+    w.push_bool(a.desc2)
+    w.push_str(a.query)
+    w.push_u32(a.page)
+    w.push_str(a.jump)
+    w.push_bool(a.loading || a.saving)
+    w.push_u32(a.total)
+    w.push_i64(a.salary)
+    w.push_i64(a.score)
+    w.push_u32(a.rows.len().to_u32())
+    for i in 0..a.rows.len() {
+        for j in 0..9u64 { w.push_str(a.rows[i][j]) }
+    }
+}
+
+priv fn restore(mut a: DataGridApp, mut c: bloodstream.HmrCursor, data: [u8]) {
+    a.dept = c.read_u32(data)
+    a.sort = c.read_u32(data)
+    a.second = c.read_u32(data)
+    a.desc = c.read_bool(data)
+    a.desc2 = c.read_bool(data)
+    a.query = c.read_str(data)
+    a.page = c.read_u32(data)
+    a.jump = c.read_str(data)
+    a.rt.ops.set_prop(1u32, "value", a.query)
+    if c.read_bool(data) {
+        fetch(mut a, true)
+        return
+    }
+    a.rt.ops.abort(1u32)
+    a.loading = false
+    a.rt.ops.set_prop(23u32, "disabled", "")
+    a.total = c.read_u32(data)
+    a.salary = c.read_i64(data)
+    a.score = c.read_i64(data)
+    let count = c.read_u32(data).to_u64()
+    for _ in 0..count {
+        let row: Vec<str> = []
+        for _ in 0..9u64 { row.push(c.read_str(data)) }
+        a.rows.push(move row)
+    }
+    nav(mut a)
+    show_page(mut a)
+}
+
+@export("bs_open")
+pub fn bs_open() -> u64 { std.hot.box_new(build_app()) }
+
+@export("bs_init")
+pub fn bs_init(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(a) = std.hot.try_box_take<DataGridApp>(handle) else { return 0u32 }
+    let n = a.rt.ops.finish_into(mut out)
+    let _ = std.hot.try_box_put<DataGridApp>(handle, move a)
+    n
+}
+
+@export("bs_flush")
+pub fn bs_flush(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(a) = std.hot.try_box_take<DataGridApp>(handle) else { return 0u32 }
+    let n = a.rt.ops.write_last(mut out)
+    let _ = std.hot.try_box_put<DataGridApp>(handle, move a)
+    n
+}
+
+@export("bs_event")
+pub fn bs_event(handle: u64, handler: u32, arg: u32, payload: [u8], mut out: [u8]) -> u32 {
+    let .Some(a) = std.hot.try_box_take<DataGridApp>(handle) else { return 0u32 }
+    a.rt.ops.clear()
+    event(mut a, handler, arg, std.text.from_utf8_lossy(payload))
+    a.rt.flush()
+    let n = a.rt.ops.finish_into(mut out)
+    let _ = std.hot.try_box_put<DataGridApp>(handle, move a)
+    n
+}
+
+@export("bs_async")
+pub fn bs_async(handle: u64, req: u32, data: [u8], done: u32, err: u32, mut out: [u8]) -> u32 {
+    let .Some(a) = std.hot.try_box_take<DataGridApp>(handle) else { return 0u32 }
+    a.rt.ops.clear()
+    receive(mut a, req, std.text.from_utf8_lossy(data), done != 0u32, err != 0u32)
+    a.rt.flush()
+    let n = a.rt.ops.finish_into(mut out)
+    let _ = std.hot.try_box_put<DataGridApp>(handle, move a)
+    n
+}
+
+@export("bs_export_state")
+pub fn bs_export_state(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(a) = std.hot.try_box_take<DataGridApp>(handle) else { return 0u32 }
+    let w = a.rt.hmr_begin(HMR_SCHEMA)
+    save(a, mut w)
+    let n = w.finish_into(mut out)
+    let _ = std.hot.try_box_put<DataGridApp>(handle, move a)
+    n
+}
+
+@export("bs_import_state")
+pub fn bs_import_state(handle: u64, data: [u8], mut out: [u8]) -> u32 {
+    let .Some(a) = std.hot.try_box_take<DataGridApp>(handle) else { return 0u32 }
+    a.rt.ops.clear()
+    let c = a.rt.hmr_open(HMR_SCHEMA, data)
+    if c.ok {
+        restore(mut a, mut c, data)
+        a.rt.flush()
+    }
+    let n = a.rt.ops.finish_into(mut out)
+    let _ = std.hot.try_box_put<DataGridApp>(handle, move a)
+    n
+}
+
+@export("bs_close")
+pub fn bs_close(handle: u64) -> u32 {
+    if std.hot.try_box_drop<DataGridApp>(handle) { 1u32 } else { 0u32 }
+}
+
+@export("bs_root")
+pub fn root(flag: u32) -> u32 {
+    if flag == 0x44617431u32 {
+        let h = bs_open()
+        let inp: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+        let out: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+        let _ = bs_init(h, mut out)
+        let _ = bs_flush(h, mut out)
+        let _ = bs_event(h, 0u32, 0u32, inp, mut out)
+        let _ = bs_async(h, 0u32, inp, 0u32, 0u32, mut out)
+        let _ = bs_export_state(h, mut out)
+        let _ = bs_import_state(h, inp, mut out)
+        let _ = bs_close(h)
+    }
+    0x44617431u32
+}
