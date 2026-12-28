@@ -2,7 +2,7 @@
 
 A fine-grained, SolidJS-style reactive DOM framework for [Blood](https://github.com/anomalyco/blood) WebAssembly. No virtual DOM, no npm dependencies, and no experimental browser APIs (no JSPI).
 
-> Experimental early prototype built on Blood `0.0.25`.
+> Experimental early prototype. Bloodstream's `package.json` version tracks the compatible `blood` compiler version (`0.0.25`), enforced by `build.sh`.
 
 ## Why Bloodstream
 

@@ -4,6 +4,13 @@ set -eu
 export PATH="$HOME/.blood/bin:$PATH"
 mkdir -p dist dist/examples
 
+BLOOD_VER=$(blood --version | awk '{print $2}')
+PKG_VER=$(node -e 'console.log(JSON.parse(require("node:fs").readFileSync("package.json","utf8")).version)')
+if [ "$BLOOD_VER" != "$PKG_VER" ]; then
+  echo "error: package.json version ($PKG_VER) does not match blood compiler version ($BLOOD_VER)" >&2
+  exit 1
+fi
+
 blood check pkg/bloodstream/ app/ extra/ examples/todo/ examples/bench/ examples/slack/ examples/monitor/
 
 blood build app.root -o dist/app.raw.wasm --emit cdylib --target wasm32-unknown-unknown --opt z --lto full
