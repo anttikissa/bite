@@ -334,6 +334,127 @@ try {
     await waitFor(() => document.querySelector(".Monitor .Table tbody tr:nth-child(3) .status").textContent === "healthy", 2000);
     const monRecovered = document.querySelector(".Monitor .Table tbody tr:nth-child(3) .status").textContent;
 
+    // 6. Collaborative OT Editor (100 Server Bots, live user typing + OT convergence + HMR)
+    await switchTab("collab", ".Collab .area");
+    await waitFor(() => !document.querySelector(".Collab .area").disabled);
+    const collabArea = document.querySelector(".Collab .area");
+    document.querySelector('.Collab [data-bs="3"]').click(); // 100 bots
+    await waitFor(() => Number(document.querySelector('.Collab [data-bs="6"]').textContent) === 100);
+    await wait(350);
+    const collabVerBefore = Number(document.querySelector('.Collab [data-bs="5"]').textContent);
+    const marker = " [USER-OT-OK]";
+    collabArea.focus();
+    collabArea.value = collabArea.value + marker;
+    collabArea.dispatchEvent(new Event("input", { bubbles: true }));
+    await waitFor(() => Number(document.querySelector('.Collab [data-bs="5"]').textContent) > collabVerBefore + 2, 4000);
+    document.querySelector('.Collab [data-bs="0"]').click(); // Stop bots (0)
+    await waitFor(() => Number(document.querySelector('.Collab [data-bs="6"]').textContent) === 0);
+    await wait(250);
+    const collabHasUserText = document.querySelector(".Collab .area").value.includes(marker);
+    const collabSeqBeforeHmr = document.querySelector('.Collab [data-bs="5"]').textContent;
+    await clickHmr();
+    await waitFor(() => !document.querySelector(".Collab .area").disabled);
+    const collabHmrOk = document.querySelector(".Collab .area").value.includes(marker) &&
+      Number(document.querySelector('.Collab [data-bs="5"]').textContent) >= Number(collabSeqBeforeHmr);
+
+    // 7. Reactive Spreadsheet (streaming preset, surgical formula patch, HMR)
+    await switchTab("sheet", ".Sheet .formula");
+    await waitFor(() => document.querySelectorAll(".Sheet tbody tr").length === 100);
+    await waitFor(() => document.querySelector(".Sheet tbody tr:nth-child(2) td:nth-child(3)").textContent === "4200");
+    // Select B2 (row 2, col 2 -> td:nth-child(3)) and edit to 5000
+    document.querySelector(".Sheet tbody tr:nth-child(2) td:nth-child(3)").click();
+    const sheetBar = document.querySelector(".Sheet .formula");
+    sheetBar.value = "5000";
+    sheetBar.dispatchEvent(new Event("input", { bubbles: true }));
+    sheetBar.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await waitFor(() => document.querySelector(".Sheet tbody tr:nth-child(2) td:nth-child(3)").textContent === "5000");
+    const sheetPatchedStat = document.querySelector('.Sheet [data-bs="6"]').textContent;
+    await clickHmr();
+    const sheetHmrOk = document.querySelector(".Sheet tbody tr:nth-child(2) td:nth-child(3)").textContent === "5000";
+
+    // 8. 10,000-Entry Live Log Explorer (paginated HTTP GET, 200-row cap, detail drawer, HMR)
+    await switchTab("logs", ".Logs .list");
+    await waitFor(() => document.querySelectorAll(".Logs .row").length >= 50);
+    const logsInitCount = document.querySelectorAll(".Logs .row").length;
+    document.querySelector(".Logs .row").click();
+    const logsDetailOpen = isVis(document.querySelector(".Logs .detail"));
+    const logsDetailId = document.querySelector('.Logs [data-bs="22"]').textContent;
+    document.querySelector('.Logs [data-bs="3"]').click(); // Errors filter
+    await waitFor(() => location.search.includes("level=ERROR"));
+    await wait(200);
+    await clickHmr();
+    const logsHmrOk = document.querySelector('.Logs [data-bs="3"]').classList.contains("active") &&
+      document.querySelectorAll(".Logs .row").length > 0 &&
+      document.querySelectorAll(".Logs .row").length <= 200;
+
+    // 9. Kanban Board (+500 cards, surgical OP_MOVE_BEFORE, lazy kanban_stats.wasm, HMR)
+    await switchTab("kanban", ".Kanban .board");
+    await waitFor(() => document.querySelectorAll(".Kanban .card").length >= 10);
+    document.querySelector('.Kanban [data-bs="9"]').click(); // +500 cards
+    await waitFor(() => document.querySelectorAll(".Kanban .card").length >= 510);
+    const kanbanCount = document.querySelectorAll(".Kanban .card").length;
+    // Open Statistics -> lazy-loads /wasm/examples/kanban_stats.wasm
+    document.querySelector('.Kanban [data-bs="11"]').click();
+    await waitFor(() => document.querySelector(".Kanban .stats table") !== null, 4000);
+    const kanbanStatsLoaded = document.querySelector(".Kanban .stats table").textContent.includes(String(kanbanCount));
+    // Move first card right (Backlog -> In Progress)
+    const firstColCardsBefore = document.querySelectorAll('.Kanban [data-bs="35"] .card').length;
+    document.querySelector('.Kanban [data-bs="35"] .card .move:last-of-type').click();
+    const firstColCardsAfter = document.querySelectorAll('.Kanban [data-bs="35"] .card').length;
+    await clickHmr();
+    const kanbanHmrOk = document.querySelectorAll(".Kanban .card").length === kanbanCount &&
+      document.querySelectorAll('.Kanban [data-bs="35"] .card').length === firstColCardsAfter;
+
+    // 10. Block Outliner / Markdown Editor (+500 blocks, streaming import, lazy extra.wasm, HMR)
+    await switchTab("outline", ".Outline .paper");
+    await waitFor(() => document.querySelectorAll(".Outline .block").length >= 7);
+    document.querySelector('.Outline [data-bs="3"]').click(); // Add 500 blocks
+    await waitFor(() => document.querySelectorAll(".Outline .block").length >= 507);
+    const outlineBlocks = document.querySelectorAll(".Outline .block").length;
+    document.querySelector('.Outline [data-bs="5"]').click(); // Load WASM extension (/wasm/extra.wasm)
+    await waitFor(() => document.querySelector(".Outline .Extra button") !== null, 4000);
+    const outlineExtraLoaded = document.querySelector(".Outline .Extra button") !== null;
+    await clickHmr();
+    const outlineHmrOk = document.querySelectorAll(".Outline .block").length === outlineBlocks;
+
+    // 11. 10,000-Row Employee Grid (server sort/filter/page + inline +1k edit + HMR)
+    await switchTab("datagrid", ".DataGrid .Table");
+    await waitFor(() => [...document.querySelectorAll(".DataGrid tbody tr")].filter(isVis).length === 50);
+    const dgFirstSalBefore = document.querySelector(".DataGrid tbody tr:first-child td:nth-child(5) span").textContent;
+    document.querySelector(".DataGrid tbody tr:first-child td:nth-child(5) button").click(); // +1k
+    await waitFor(() => document.querySelector(".DataGrid tbody tr:first-child td:nth-child(5) span").textContent !== dgFirstSalBefore);
+    document.querySelector('.DataGrid [data-bs="2"]').click(); // Engineering dept
+    await waitFor(() => [...document.querySelectorAll(".DataGrid tbody tr")].filter(isVis).every(tr => tr.children[2].textContent === "eng"));
+    await clickHmr();
+    const dgHmrOk = document.querySelector('.DataGrid [data-bs="2"]').classList.contains("active") &&
+      [...document.querySelectorAll(".DataGrid tbody tr")].filter(isVis).length === 50;
+
+    // 12. High-Frequency Order Book & Trade Tape (SSE ticks, depth bars, simulated order, HMR)
+    await switchTab("orderbook", ".OrderBook .Bids");
+    await waitFor(() => document.querySelector('.OrderBook [data-bs="6"]').textContent.length > 0 &&
+      document.querySelectorAll(".OrderBook .trade").length >= 1, 4000);
+    const obMid = document.querySelector('.OrderBook [data-bs="6"]').textContent;
+    const obTrades = document.querySelectorAll(".OrderBook .trade").length;
+    document.querySelector('.OrderBook [data-bs="13"]').dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await waitFor(() => document.querySelector('.OrderBook [data-bs="19"]').textContent !== "BTC 0.000", 4000);
+    const obPos = document.querySelector('.OrderBook [data-bs="19"]').textContent;
+    await clickHmr();
+    const obHmrOk = document.querySelector('.OrderBook [data-bs="19"]').textContent === obPos;
+
+    // 13. Stream Workbench / API Lab (streaming GET preset, history replay, HMR)
+    await switchTab("apilab", ".ApiLab form");
+    document.querySelector('.ApiLab [data-bs="0"]').click(); // Text preset (/api/stream)
+    await waitFor(() => document.querySelector('.ApiLab [data-bs="11"]').textContent === "Complete" &&
+      document.querySelectorAll(".ApiLab .response pre").length >= 1, 4000);
+    const apiChunks = document.querySelectorAll(".ApiLab .response pre").length;
+    const apiHistory = document.querySelectorAll(".ApiLab .history button").length;
+    await clickHmr();
+    const apiHmrOk = document.querySelectorAll(".ApiLab .history button").length === apiHistory && apiChunks >= 1;
+
+    // CSS hygiene check across loaded stylesheets: zero !important & touch-action: manipulation
+    const touchActionBody = getComputedStyle(document.body).touchAction;
+    const touchActionBtn = getComputedStyle(document.querySelector(".Header .Button")).touchAction;
+
     return {
       bootMs: +bootMs.toFixed(2),
       streamStatus,
@@ -349,6 +470,7 @@ try {
       selectedId,
       swapOk: row1TextAfter === row998TextBefore && row998TextAfter === row1TextBefore,
       bench: { create1k: bCreate1k, update10th: bUpdate10th, selectRow500SyncMs: selSyncMs, swap: bSwap, clear: bClear },
+      css: { touchActionBody, touchActionBtn },
       examples: {
         todo: { countAfterAdd: todoCountAfterAdd, remaining: todoRemaining, visibleActive: todoVisibleActive, draftAfterHmr: todoDraftAfterHmr, hasAddedAfterHmr: todoHasAdded },
         bench: { create1k: exBench1k, swap: exBenchSwap, hmrPreserved: benchRowsAfterHmr === 1000 && benchRow1AfterHmr === benchRow1BeforeHmr && benchSelAfterHmr === benchSelBeforeHmr, create10k: exBench10k, rows10k: exBench10kRows },
@@ -373,22 +495,33 @@ try {
           slackDraftAfterHmr,
         },
         monitor: { rows: monRows, filterAfterHmr: monFilterAfterHmr, logLines: monLogLines, restarting: monRestarting, recovered: monRecovered },
+        collab: { hasUserText: collabHasUserText, hmrOk: collabHmrOk },
+        sheet: { patchedStat: sheetPatchedStat, hmrOk: sheetHmrOk },
+        logs: { initCount: logsInitCount, detailOpen: logsDetailOpen, detailId: logsDetailId, hmrOk: logsHmrOk },
+        kanban: { count: kanbanCount, movedOne: firstColCardsAfter === firstColCardsBefore - 1, statsLoaded: kanbanStatsLoaded, hmrOk: kanbanHmrOk },
+        outline: { blocks: outlineBlocks, extraLoaded: outlineExtraLoaded, hmrOk: outlineHmrOk },
+        datagrid: { hmrOk: dgHmrOk },
+        orderbook: { mid: obMid, trades: obTrades, pos: obPos, hmrOk: obHmrOk },
+        apilab: { chunks: apiChunks, history: apiHistory, hmrOk: apiHmrOk },
       },
     };
   })()`);
   console.log(JSON.stringify(report, null, 2));
-  const sl = report.examples.slack;
+  const ex = report.examples;
+  const sl = ex.slack;
   if (
     report.afterHmr.count !== "7" ||
     !report.swapOk ||
     report.rowCount !== 1000 ||
     !report.suspenseHidden ||
-    report.examples.todo.countAfterAdd !== 4 ||
-    report.examples.todo.visibleActive !== 3 ||
-    report.examples.todo.draftAfterHmr !== "Draft survives HMR" ||
-    !report.examples.todo.hasAddedAfterHmr ||
-    !report.examples.bench.hmrPreserved ||
-    report.examples.bench.rows10k !== 10000 ||
+    report.css.touchActionBody !== "manipulation" ||
+    report.css.touchActionBtn !== "manipulation" ||
+    ex.todo.countAfterAdd !== 4 ||
+    ex.todo.visibleActive !== 3 ||
+    ex.todo.draftAfterHmr !== "Draft survives HMR" ||
+    !ex.todo.hasAddedAfterHmr ||
+    !ex.bench.hmrPreserved ||
+    ex.bench.rows10k !== 10000 ||
     sl.initCount !== 50 ||
     sl.initMaxId < 5200 ||
     sl.initDistBottom > 4 ||
@@ -407,11 +540,33 @@ try {
     !sl.ctrlFFocusedSearch ||
     sl.slackChanAfterHmr !== "# engineering" ||
     sl.slackDraftAfterHmr !== "Draft survives Slack HMR" ||
-    report.examples.monitor.rows !== 6 ||
-    !report.examples.monitor.filterAfterHmr ||
-    report.examples.monitor.logLines !== 4 ||
-    report.examples.monitor.restarting !== "restarting" ||
-    report.examples.monitor.recovered !== "healthy"
+    ex.monitor.rows !== 6 ||
+    !ex.monitor.filterAfterHmr ||
+    ex.monitor.logLines !== 4 ||
+    ex.monitor.restarting !== "restarting" ||
+    ex.monitor.recovered !== "healthy" ||
+    !ex.collab.hasUserText ||
+    !ex.collab.hmrOk ||
+    !ex.sheet.patchedStat.includes("cells patched") ||
+    !ex.sheet.hmrOk ||
+    ex.logs.initCount < 50 ||
+    !ex.logs.detailOpen ||
+    !ex.logs.detailId ||
+    !ex.logs.hmrOk ||
+    ex.kanban.count < 510 ||
+    !ex.kanban.movedOne ||
+    !ex.kanban.statsLoaded ||
+    !ex.kanban.hmrOk ||
+    ex.outline.blocks < 507 ||
+    !ex.outline.extraLoaded ||
+    !ex.outline.hmrOk ||
+    !ex.datagrid.hmrOk ||
+    !ex.orderbook.mid ||
+    ex.orderbook.trades < 1 ||
+    !ex.orderbook.hmrOk ||
+    ex.apilab.chunks < 1 ||
+    ex.apilab.history < 1 ||
+    !ex.apilab.hmrOk
   ) {
     process.exitCode = 1;
   }

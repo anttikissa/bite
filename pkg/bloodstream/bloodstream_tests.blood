@@ -78,3 +78,27 @@ test "HMR pack and unpack restores signal arena when schema matches and rejects 
     assert rt2.get_bool(f2) == true
     assert rt2.get_str(s2) == "bloodstream"
 }
+
+test "text helpers split, parse, escape, utf16_to_byte, and LineBuffer work" {
+    let parts = split("a|b|c", 124u8)
+    assert parts.len() == 3u64
+    assert parts[0] == "a" && parts[1] == "b" && parts[2] == "c"
+    let p3 = split_n("LOG|1|msg|with|pipes", 124u8, 3u64)
+    assert p3.len() == 3u64 && p3[0] == "LOG" && p3[1] == "1" && p3[2] == "msg|with|pipes"
+    let rt = Runtime.new()
+    assert rt.alloc_req() == 1u32 && rt.alloc_req() == 2u32
+    assert parse_u32("420") == 420u32
+    assert parse_i64("-73") == -73i64
+    assert trim_ascii("  hi \n") == "hi"
+    assert contains_ci("BloodStream", "stream")
+    assert url_decode(url_encode("a b+c&d")) == "a b+c&d"
+    let esc = escape_line("a\\b\nc")
+    assert unescape_line(esc) == "a\\b\nc"
+    assert utf16_len("ab") == 2u32
+    assert utf16_to_byte("ab", 1u32) == 1u64
+    let lb = LineBuffer.new()
+    let l1 = lb.push_lines("one\ntw")
+    assert l1.len() == 1u64 && l1[0] == "one"
+    let l2 = lb.push_lines("o\nthree\n")
+    assert l2.len() == 2u64 && l2[0] == "two" && l2[1] == "three"
+}

@@ -11,31 +11,44 @@ if [ "$BLOOD_VER" != "$PKG_VER" ]; then
   exit 1
 fi
 
-blood check pkg/bloodstream/ app/ extra/ examples/todo/ examples/bench/ examples/slack/ examples/monitor/
+blood check pkg/bloodstream/ app/ extra/ \
+  examples/todo/ examples/bench/ examples/slack/ examples/monitor/ \
+  examples/collab/ examples/sheet/ examples/logs/ examples/kanban/ examples/kanban_stats/ \
+  examples/outline/ examples/datagrid/ examples/orderbook/ examples/apilab/
 
-blood build app.root -o dist/app.raw.wasm --emit cdylib --target wasm32-unknown-unknown --opt z --lto full
-blood build extra.root -o dist/extra.raw.wasm --emit cdylib --target wasm32-unknown-unknown --opt z --lto full
-blood build ex_todo.root -o dist/examples/todo.raw.wasm --emit cdylib --target wasm32-unknown-unknown --opt z --lto full
-blood build ex_bench.root -o dist/examples/bench.raw.wasm --emit cdylib --target wasm32-unknown-unknown --opt z --lto full
-blood build ex_slack.root -o dist/examples/slack.raw.wasm --emit cdylib --target wasm32-unknown-unknown --opt z --lto full
-blood build ex_monitor.root -o dist/examples/monitor.raw.wasm --emit cdylib --target wasm32-unknown-unknown --opt z --lto full
+TARGETS="
+app.root:dist/app
+extra.root:dist/extra
+ex_todo.root:dist/examples/todo
+ex_bench.root:dist/examples/bench
+ex_slack.root:dist/examples/slack
+ex_monitor.root:dist/examples/monitor
+ex_collab.root:dist/examples/collab
+ex_sheet.root:dist/examples/sheet
+ex_logs.root:dist/examples/logs
+ex_kanban.root:dist/examples/kanban
+ex_kanban_stats.root:dist/examples/kanban_stats
+ex_outline.root:dist/examples/outline
+ex_datagrid.root:dist/examples/datagrid
+ex_orderbook.root:dist/examples/orderbook
+ex_apilab.root:dist/examples/apilab
+"
 
 WFLAGS="--enable-bulk-memory --enable-simd --enable-sign-ext --enable-nontrapping-float-to-int --enable-mutable-globals --enable-multivalue"
-for pair in \
-  "dist/app.raw.wasm:dist/app.wasm" \
-  "dist/extra.raw.wasm:dist/extra.wasm" \
-  "dist/examples/todo.raw.wasm:dist/examples/todo.wasm" \
-  "dist/examples/bench.raw.wasm:dist/examples/bench.wasm" \
-  "dist/examples/slack.raw.wasm:dist/examples/slack.wasm" \
-  "dist/examples/monitor.raw.wasm:dist/examples/monitor.wasm"
-do
-  src="${pair%%:*}"
-  dst="${pair##*:}"
+ALL_FILES="dist/bs-host.min.js"
+
+for pair in $TARGETS; do
+  entry="${pair%%:*}"
+  base="${pair##*:}"
+  raw="${base}.raw.wasm"
+  out="${base}.wasm"
+  blood build "$entry" -o "$raw" --emit cdylib --target wasm32-unknown-unknown --opt z --lto full
   if command -v wasm-opt >/dev/null 2>&1; then
-    wasm-opt -Oz $WFLAGS --strip-debug --strip-producers "$src" -o "$dst"
+    wasm-opt -Oz $WFLAGS --strip-debug --strip-producers "$raw" -o "$out"
   else
-    cp "$src" "$dst"
+    cp "$raw" "$out"
   fi
+  ALL_FILES="$ALL_FILES $out"
 done
 
 if command -v bun >/dev/null 2>&1; then
@@ -44,7 +57,6 @@ else
   cp host/bs-host.js dist/bs-host.min.js
 fi
 
-ALL_FILES="dist/bs-host.min.js dist/app.wasm dist/extra.wasm dist/examples/todo.wasm dist/examples/bench.wasm dist/examples/slack.wasm dist/examples/monitor.wasm"
 if command -v brotli >/dev/null 2>&1; then
   brotli -q 11 -f -k $ALL_FILES
 fi
@@ -55,8 +67,8 @@ for f in $ALL_FILES; do
   name="${f#dist/}"
   if command -v brotli >/dev/null 2>&1; then
     br=$(brotli -q 11 -c "$f" | wc -c | tr -d ' ')
-    printf "%-24s raw=%6s B  gzip=%6s B  brotli=%6s B\n" "$name" "$raw" "$gz" "$br"
+    printf "%-30s raw=%7s B  gzip=%6s B  brotli=%6s B\n" "$name" "$raw" "$gz" "$br"
   else
-    printf "%-24s raw=%6s B  gzip=%6s B\n" "$name" "$raw" "$gz"
+    printf "%-30s raw=%7s B  gzip=%6s B\n" "$name" "$raw" "$gz"
   fi
 done

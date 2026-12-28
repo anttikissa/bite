@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
 import { spawn } from "node:child_process";
+import { handleExampleApis } from "./apis.mjs";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const PROD = process.argv.includes("--prod");
@@ -244,6 +245,15 @@ const WASM_ROUTES = {
   "/wasm/examples/bench.wasm": "dist/examples/bench.wasm",
   "/wasm/examples/slack.wasm": "dist/examples/slack.wasm",
   "/wasm/examples/monitor.wasm": "dist/examples/monitor.wasm",
+  "/wasm/examples/collab.wasm": "dist/examples/collab.wasm",
+  "/wasm/examples/sheet.wasm": "dist/examples/sheet.wasm",
+  "/wasm/examples/logs.wasm": "dist/examples/logs.wasm",
+  "/wasm/examples/kanban.wasm": "dist/examples/kanban.wasm",
+  "/wasm/examples/kanban_stats.wasm": "dist/examples/kanban_stats.wasm",
+  "/wasm/examples/outline.wasm": "dist/examples/outline.wasm",
+  "/wasm/examples/datagrid.wasm": "dist/examples/datagrid.wasm",
+  "/wasm/examples/orderbook.wasm": "dist/examples/orderbook.wasm",
+  "/wasm/examples/apilab.wasm": "dist/examples/apilab.wasm",
 };
 
 const server = http.createServer(async (req, res) => {
@@ -263,6 +273,8 @@ const server = http.createServer(async (req, res) => {
   if (WASM_ROUTES[url.pathname]) {
     return sendStatic(req, res, path.join(ROOT, WASM_ROUTES[url.pathname]), "application/wasm");
   }
+
+  if (await handleExampleApis(req, res, url)) return;
 
   // ── Slack paginated HTTP GET API (5,200+ messages/channel on server, never all in browser) ──
   if (url.pathname === "/api/slack/messages" && req.method === "GET") {
@@ -522,11 +534,19 @@ function rebuild(mod) {
 }
 
 if (!PROD) {
-  for (const dir of ["pkg/bloodstream", "app", "extra", "examples/todo", "examples/bench", "examples/slack", "examples/monitor"]) {
+  for (const dir of [
+    "pkg/bloodstream", "app", "extra",
+    "examples/todo", "examples/bench", "examples/slack", "examples/monitor",
+    "examples/collab", "examples/sheet", "examples/logs", "examples/kanban", "examples/kanban_stats",
+    "examples/outline", "examples/datagrid", "examples/orderbook", "examples/apilab",
+  ]) {
     const full = path.join(ROOT, dir);
     if (fs.existsSync(full)) {
       fs.watch(full, (_, fname) => {
-        if (fname && fname.endsWith(".blood")) rebuild(dir === "extra" ? "extra" : "app");
+        if (fname && fname.endsWith(".blood")) {
+          const mod = dir === "extra" ? "extra" : dir === "examples/kanban_stats" ? "kanban_stats" : "app";
+          rebuild(mod);
+        }
       });
     }
   }

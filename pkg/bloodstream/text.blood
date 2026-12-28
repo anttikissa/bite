@@ -1,0 +1,286 @@
+/// Shared zero-dependency text, UTF-16 indexing, URL encoding, line escaping, and chunked
+/// stream line-buffering helpers for Bloodstream WASM applications.
+namespace bloodstream
+
+pub fn slice_str(s: str, start: u64, end: u64) -> str {
+    let n = s.len()
+    let a = if start > n { n } else { start }
+    let b = if end > n { n } else { end }
+    if b <= a {
+        return ""
+    }
+    let out = std.bytes.Bytes.with_capacity(b - a)
+    for i in a..b {
+        out.push_byte(s.byte(i))
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn split(s: str, separator: u8) -> Vec<str> {
+    let parts: Vec<str> = []
+    let n = s.len()
+    let start: u64 = 0u64
+    for i in 0..n {
+        if s.byte(i) == separator {
+            parts.push(slice_str(s, start, i))
+            start = i + 1u64
+        }
+    }
+    parts.push(slice_str(s, start, n))
+    parts
+}
+
+/// Splits `s` into at most `max` fields on `separator`; the final field retains any remaining separators.
+pub fn split_n(s: str, separator: u8, max: u64) -> Vec<str> {
+    let parts: Vec<str> = []
+    if max == 0u64 { return parts }
+    let n = s.len()
+    let start: u64 = 0u64
+    for i in 0..n {
+        if parts.len() + 1u64 >= max {
+            break
+        }
+        if s.byte(i) == separator {
+            parts.push(slice_str(s, start, i))
+            start = i + 1u64
+        }
+    }
+    parts.push(slice_str(s, start, n))
+    parts
+}
+
+pub fn trim_ascii(s: str) -> str {
+    let n = s.len()
+    let start: u64 = 0u64
+    while start < n && (s.byte(start) == 32u8 || s.byte(start) == 9u8 || s.byte(start) == 10u8 || s.byte(start) == 13u8) {
+        start += 1u64
+    }
+    let end = n
+    while end > start && (s.byte(end - 1u64) == 32u8 || s.byte(end - 1u64) == 9u8 || s.byte(end - 1u64) == 10u8 || s.byte(end - 1u64) == 13u8) {
+        end -= 1u64
+    }
+    if start == 0u64 && end == n {
+        return s.clone()
+    }
+    slice_str(s, start, end)
+}
+
+pub fn parse_u32(s: str) -> u32 {
+    let v: u64 = 0u64
+    let started = false
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= 48u8 && b <= 57u8 {
+            started = true
+            let next = v * 10u64 + (b - 48u8).to_u64()
+            v = if next > 0xffff_ffffu64 { 0xffff_ffffu64 } else { next }
+        } else if started {
+            break
+        }
+    }
+    v.to_u32()
+}
+
+pub fn parse_i64(s: str) -> i64 {
+    let n = s.len()
+    let i: u64 = 0u64
+    while i < n && (s.byte(i) == 32u8 || s.byte(i) == 9u8) {
+        i += 1u64
+    }
+    let neg = false
+    if i < n && s.byte(i) == 45u8 {
+        neg = true
+        i += 1u64
+    } else if i < n && s.byte(i) == 43u8 {
+        i += 1u64
+    }
+    let v: i64 = 0i64
+    while i < n {
+        let b = s.byte(i)
+        if b >= 48u8 && b <= 57u8 {
+            v = v * 10i64 + (b - 48u8).to_i64()
+            i += 1u64
+        } else {
+            break
+        }
+    }
+    if neg { 0i64 - v } else { v }
+}
+
+priv fn to_lower_ascii(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+}
+
+pub fn contains_ci(haystack: str, needle: str) -> bool {
+    let hn = haystack.len()
+    let nn = needle.len()
+    if nn == 0u64 { return true }
+    if nn > hn { return false }
+    let limit = hn - nn + 1u64
+    for i in 0..limit {
+        let ok = true
+        for j in 0..nn {
+            if to_lower_ascii(haystack.byte(i + j)) != to_lower_ascii(needle.byte(j)) {
+                ok = false
+                break
+            }
+        }
+        if ok { return true }
+    }
+    false
+}
+
+priv fn hex_digit(v: u8) -> u8 {
+    if v < 10u8 { 48u8 + v } else { 55u8 + v }
+}
+
+priv fn from_hex(b: u8) -> i64 {
+    if b >= 48u8 && b <= 57u8 { (b - 48u8).to_i64() }
+    else if b >= 65u8 && b <= 70u8 { (b - 55u8).to_i64() }
+    else if b >= 97u8 && b <= 102u8 { (b - 87u8).to_i64() }
+    else { -1i64 }
+}
+
+pub fn url_encode(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 16u64)
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let unreserved = (b >= 65u8 && b <= 90u8)
+            || (b >= 97u8 && b <= 122u8)
+            || (b >= 48u8 && b <= 57u8)
+            || b == 45u8 || b == 95u8 || b == 46u8 || b == 126u8
+        if unreserved {
+            out.push_byte(b)
+        } else {
+            out.push_byte(37u8) // '%'
+            out.push_byte(hex_digit((b >> 4u8) & 15u8))
+            out.push_byte(hex_digit(b & 15u8))
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn url_decode(s: str) -> str {
+    let n = s.len()
+    let out = std.bytes.Bytes.with_capacity(n)
+    let i: u64 = 0u64
+    while i < n {
+        let b = s.byte(i)
+        if b == 43u8 {
+            out.push_byte(32u8)
+            i += 1u64
+        } else if b == 37u8 && i + 2u64 < n {
+            let hi = from_hex(s.byte(i + 1u64))
+            let lo = from_hex(s.byte(i + 2u64))
+            if hi >= 0i64 && lo >= 0i64 {
+                out.push_byte(((hi << 4i64) | lo).to_u8())
+                i += 3u64
+            } else {
+                out.push_byte(b)
+                i += 1u64
+            }
+        } else {
+            out.push_byte(b)
+            i += 1u64
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Converts a UTF-16 code unit offset (matching JS `string.length` / `selectionStart`)
+/// to a UTF-8 byte offset in `s` (clamped to `s.len()`).
+pub fn utf16_to_byte(s: str, utf16_off: u32) -> u64 {
+    let n = s.len()
+    let i: u64 = 0u64
+    let units: u32 = 0u32
+    while i < n && units < utf16_off {
+        let b = s.byte(i)
+        if b < 0x80u8 {
+            i += 1u64
+            units += 1u32
+        } else if b < 0xe0u8 {
+            i += 2u64
+            units += 1u32
+        } else if b < 0xf0u8 {
+            i += 3u64
+            units += 1u32
+        } else {
+            i += 4u64
+            units += 2u32
+        }
+    }
+    if i > n { n } else { i }
+}
+
+pub fn escape_line(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 8u64)
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 92u8 {
+            out.push_byte(92u8)
+            out.push_byte(92u8)
+        } else if b == 10u8 {
+            out.push_byte(92u8)
+            out.push_byte(110u8)
+        } else if b != 13u8 {
+            out.push_byte(b)
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn unescape_line(s: str) -> str {
+    let n = s.len()
+    let out = std.bytes.Bytes.with_capacity(n)
+    let i: u64 = 0u64
+    while i < n {
+        let b = s.byte(i)
+        if b == 92u8 && i + 1u64 < n {
+            let nxt = s.byte(i + 1u64)
+            if nxt == 110u8 {
+                out.push_byte(10u8)
+                i += 2u64
+            } else if nxt == 92u8 {
+                out.push_byte(92u8)
+                i += 2u64
+            } else {
+                out.push_byte(b)
+                i += 1u64
+            }
+        } else {
+            out.push_byte(b)
+            i += 1u64
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Incremental line splitter for chunked HTTP / SSE text streams.
+pub struct LineBuffer {
+    pub rem: str
+}
+
+pub fn LineBuffer.new() -> LineBuffer {
+    LineBuffer { rem: "" }
+}
+
+pub fn LineBuffer.clear(mut lb: LineBuffer) {
+    lb.rem = ""
+}
+
+pub fn LineBuffer.push_lines(mut lb: LineBuffer, chunk: str) -> Vec<str> {
+    let combined = lb.rem.clone()
+    combined.push(chunk)
+    let lines: Vec<str> = []
+    let n = combined.len()
+    let start: u64 = 0u64
+    for i in 0..n {
+        if combined.byte(i) == 10u8 {
+            let end = if i > start && combined.byte(i - 1u64) == 13u8 { i - 1u64 } else { i }
+            lines.push(slice_str(combined, start, end))
+            start = i + 1u64
+        }
+    }
+    lb.rem = slice_str(combined, start, n)
+    lines
+}

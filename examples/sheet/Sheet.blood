@@ -1,0 +1,500 @@
+/// Practical Example 6: Spreadsheet in Bloodstream (zero VDOM).
+/// Grid.blood finds which cells an edit affects. This file patches only the cells whose
+/// visible value changed, and shows how many that was.
+namespace ex_sheet
+
+priv const HMR_SCHEMA: u32 = 0x5348_5401u32
+priv const ROOT_MAGIC: u32 = 0x5348_5441u32
+
+priv const TPL_SHELL: u32 = 1u32
+priv const TPL_ROW: u32 = 2u32
+priv const ROW_SLOTS: u32 = 9u32
+
+priv const H_URL_INIT: u32 = 0u32
+priv const H_CELL: u32 = 1u32
+priv const H_GRID_KEY: u32 = 2u32
+priv const H_DRAFT: u32 = 3u32
+priv const H_BAR_KEY: u32 = 4u32
+priv const H_PRESET: u32 = 5u32
+priv const H_CLEAR: u32 = 6u32
+priv const H_SCROLL: u32 = 7u32
+
+pub struct SheetApp {
+    pub rt: bloodstream.Runtime
+    pub input_node: u32
+    pub grid_node: u32
+    pub first_cell: u32
+    pub name: bloodstream.SigStr
+    pub patched: bloodstream.SigStr
+    pub note: bloodstream.SigStr
+    pub on: Vec<bloodstream.SigBool>
+    pub cells: Vec<Cell>
+    pub shown: Vec<str>
+    pub kinds: Vec<u8>
+    pub hit: Vec<bool>
+    pub hits: Vec<u64>
+    pub lit: bool
+    pub selected: u32
+    pub draft: str
+    pub editing: bool
+    pub scroll_top: u32
+    pub preset: u32
+    pub loading: bool
+    pub load_req: u32
+    pub load_buf: bloodstream.LineBuffer
+    pub loaded: Vec<bool>
+}
+
+priv fn preset_name(p: u32) -> str {
+    if p == 1u32 { "metrics" } else if p == 2u32 { "stress" } else { "budget" }
+}
+
+priv fn shell_html() -> str {
+    let s = "<section class=\"Sheet\">"
+    s.push("<header class=\"head\"><div><h1>Spreadsheet</h1><div class=\"sub\">Formulas and dependency tracking in Blood WASM</div></div><span class=\"made\">Made by Opus</span></header>")
+    s.push("<div class=\"controls\" role=\"group\" aria-label=\"Sample data\">")
+    s.push("<button type=\"button\" class=\"Button ghost\" data-bs=\"0\">Budget</button>")
+    s.push("<button type=\"button\" class=\"Button ghost\" data-bs=\"1\">Metrics</button>")
+    s.push("<button type=\"button\" class=\"Button ghost\" data-bs=\"2\">Stress</button>")
+    s.push("<button type=\"button\" class=\"Button danger\" data-bs=\"3\">Clear all</button></div>")
+    s.push("<div class=\"bar\"><label class=\"name\" for=\"sheet-formula\" data-bs=\"4\"></label>")
+    s.push("<input id=\"sheet-formula\" class=\"formula\" data-bs=\"5\" data-bs-keys=\"Enter Escape\" type=\"text\" maxlength=\"200\" autocomplete=\"off\" autocapitalize=\"off\" spellcheck=\"false\" enterkeyhint=\"done\" placeholder=\"Value or formula, for example =SUM(A1:A10)\"></div>")
+    s.push("<div class=\"stat\" role=\"status\"><strong data-bs=\"6\"></strong><span data-bs=\"7\"></span></div>")
+    s.push("<div class=\"grid\" data-bs=\"8\"><table role=\"grid\" aria-label=\"Spreadsheet\"><thead><tr><th class=\"corner\"></th>")
+    for c in ["A", "B", "C", "D", "E", "F", "G", "H"] { s.push("<th scope=\"col\">${c}</th>") }
+    s.push("</tr></thead><tbody data-bs=\"9\" data-bs-keys=\"ArrowUp ArrowDown ArrowLeft ArrowRight Enter Backspace\"></tbody></table></div></section>")
+    s
+}
+
+priv fn row_html() -> str {
+    let s = "<tr><th scope=\"row\" data-bs=\"0\"></th>"
+    for c in 1u32..COLS + 1u32 { s.push("<td role=\"gridcell\" tabindex=\"-1\" data-bs=\"${c}\"></td>") }
+    s.push("</tr>")
+    s
+}
+
+priv fn cell_node(a: SheetApp, i: u32) -> u32 {
+    a.first_cell + (i / COLS) * ROW_SLOTS + i % COLS
+}
+
+// ── Patching ─────────────────────────────────────────────────────────────────
+
+/// Starts a new patch count and removes the highlight of the previous edit.
+priv fn begin_patch(mut a: SheetApp) {
+    for i in a.hits {
+        a.hit[i] = false
+        if a.lit { a.rt.ops.toggle_class(cell_node(a, i.to_u32()), "hit", false) }
+    }
+    a.hits.clear()
+    a.lit = false
+}
+
+priv fn patch(mut a: SheetApp, cells: Vec<u64>) {
+    for i in cells {
+        let text = show(a.cells[i].val)
+        let kind = a.cells[i].val.kind
+        if a.shown[i] == text && a.kinds[i] == kind { continue }
+        let node = cell_node(a, i.to_u32())
+        if a.shown[i] != text { a.rt.ops.set_text(node, text) }
+        if (a.kinds[i] == K_NUM) != (kind == K_NUM) { a.rt.ops.toggle_class(node, "num", kind == K_NUM) }
+        if (a.kinds[i] == K_ERR) != (kind == K_ERR) { a.rt.ops.toggle_class(node, "err", kind == K_ERR) }
+        a.shown[i] = move text
+        a.kinds[i] = kind
+        if !a.hit[i] {
+            a.hit[i] = true
+            a.hits.push(i)
+        }
+    }
+}
+
+priv fn show_patched(mut a: SheetApp) {
+    a.rt.set_str(a.patched, "${a.hits.len()} / ${a.cells.len()} cells patched")
+}
+
+priv fn show_bar(mut a: SheetApp) {
+    a.editing = false
+    a.draft = a.cells[a.selected.to_u64()].raw.clone()
+    a.rt.ops.set_prop(a.input_node, "value", a.draft)
+    a.rt.set_str(a.name, cell_name(a.selected))
+}
+
+priv fn mark_selected(mut a: SheetApp, on: bool) {
+    let node = cell_node(a, a.selected)
+    a.rt.ops.toggle_class(node, "selected", on)
+    a.rt.ops.set_attr(node, "aria-selected", if on { "true" } else { "false" })
+    a.rt.ops.set_attr(node, "tabindex", if on { "0" } else { "-1" })
+}
+
+priv fn commit(mut a: SheetApp, raw: str) {
+    let i = a.selected.to_u64()
+    if bloodstream.trim_ascii(raw) != a.cells[i].raw {
+        // An edit during a load belongs to that load, and the load must not erase it.
+        if a.loading { a.loaded[i] = true } else { begin_patch(mut a) }
+        set_raw(mut a.cells[i], raw)
+        let done = recalc(mut a.cells, [i])
+        patch(mut a, done)
+        if !a.loading {
+            for k in a.hits { a.rt.ops.toggle_class(cell_node(a, k.to_u32()), "hit", true) }
+            a.lit = true
+            show_patched(mut a)
+            a.rt.set_str(a.note, "Edited ${cell_name(a.selected)}, recalculated ${done.len()}. Patched cells are highlighted.")
+        }
+    }
+    show_bar(mut a)
+}
+
+priv fn finish_draft(mut a: SheetApp) {
+    if a.editing {
+        let raw = a.draft.clone()
+        commit(mut a, raw)
+    }
+}
+
+priv fn select(mut a: SheetApp, i: u32, focus: bool) {
+    if i != a.selected {
+        mark_selected(mut a, false)
+        a.selected = i
+        mark_selected(mut a, true)
+        show_bar(mut a)
+    }
+    if focus { a.rt.ops.focus(cell_node(a, i)) }
+}
+
+// ── Sample data ──────────────────────────────────────────────────────────────
+
+priv fn mark_preset(mut a: SheetApp) {
+    for p in 0u64..a.on.len() { a.rt.set_bool(a.on[p], a.preset == p.to_u32()) }
+}
+
+priv fn stop_load(mut a: SheetApp) {
+    if a.loading { a.rt.ops.abort(a.load_req) }
+    a.loading = false
+    a.load_req = 0u32
+}
+
+priv fn load_preset(mut a: SheetApp, p: u32) {
+    stop_load(mut a)
+    begin_patch(mut a)
+    a.preset = p
+    a.loading = true
+    a.load_buf.clear()
+    for i in 0u64..a.loaded.len() { a.loaded[i] = false }
+    a.load_req = a.rt.next_req
+    a.rt.next_req += 1u32
+    a.rt.ops.fetch_stream(a.load_req, "/api/sheet/stream?preset=${preset_name(p)}")
+    a.rt.set_str(a.note, "Streaming ${preset_name(p)}...")
+    mark_preset(mut a)
+}
+
+/// Lines: `row|col|raw`. A chunk becomes one recalculation.
+priv fn receive_chunk(mut a: SheetApp, chunk: str) {
+    let changed: Vec<u64> = []
+    for line in a.load_buf.push_lines(chunk) {
+        let p1 = line.find("|") ?? { continue }
+        let p2 = p1 + 1u64 + (line[p1 + 1u64..line.len()].find("|") ?? { continue })
+        let r = bloodstream.parse_u32(line[0u64..p1])
+        let c = bloodstream.parse_u32(line[p1 + 1u64..p2])
+        if r >= ROWS || c >= COLS { continue }
+        let i = (r * COLS + c).to_u64()
+        set_raw(mut a.cells[i], line[p2 + 1u64..line.len()].clone())
+        a.loaded[i] = true
+        changed.push(i)
+    }
+    patch(mut a, recalc(mut a.cells, changed))
+    show_patched(mut a)
+}
+
+/// Empties every cell that the preset did not fill.
+priv fn clear_unloaded(mut a: SheetApp) {
+    let changed: Vec<u64> = []
+    for i in 0u64..a.cells.len() {
+        if !a.loaded[i] && !a.cells[i].raw.is_empty() {
+            set_raw(mut a.cells[i], "")
+            changed.push(i)
+        }
+    }
+    patch(mut a, recalc(mut a.cells, changed))
+    show_patched(mut a)
+}
+
+priv fn receive_load(mut a: SheetApp, text: str, done: bool, failed: bool) {
+    if failed {
+        a.loading = false
+        a.rt.set_str(a.note, "Loading ${preset_name(a.preset)} failed. Select it again to retry.")
+        return
+    }
+    receive_chunk(mut a, if done { "${text}\n" } else { text.clone() })
+    if done {
+        a.loading = false
+        clear_unloaded(mut a)
+        a.rt.set_str(a.note, "Loaded ${preset_name(a.preset)} as a stream.")
+    }
+    if !a.editing { show_bar(mut a) }
+}
+
+// ── Keyboard ─────────────────────────────────────────────────────────────────
+
+/// Payload: `key|ctrl|meta|shift|alt`. The key itself may be "|".
+priv fn grid_key(mut a: SheetApp, payload: str) {
+    if payload.len() < 9u64 { return }
+    let end = payload.len() - 8u64
+    let key = payload[0u64..end]
+    let flags = payload[end..payload.len()]
+    if flags.byte(1u64) == 49u8 || flags.byte(3u64) == 49u8 { return }
+    let i = a.selected
+    if key == "ArrowUp" { select(mut a, if i >= COLS { i - COLS } else { i }, true) }
+    else if key == "ArrowDown" { select(mut a, if i / COLS + 1u32 < ROWS { i + COLS } else { i }, true) }
+    else if key == "ArrowLeft" { select(mut a, if i % COLS > 0u32 { i - 1u32 } else { i }, true) }
+    else if key == "ArrowRight" { select(mut a, if i % COLS + 1u32 < COLS { i + 1u32 } else { i }, true) }
+    else if key == "Enter" || key == "F2" { a.rt.ops.focus(a.input_node) }
+    else if key == "Delete" || key == "Backspace" { commit(mut a, "") }
+    else if bloodstream.utf16_len(key) == 1u32 {
+        // The browser types this character into the formula bar, because focus moves there first.
+        a.draft = ""
+        a.editing = true
+        a.rt.ops.set_prop(a.input_node, "value", "")
+        a.rt.ops.focus(a.input_node)
+    }
+}
+
+priv fn bar_key(mut a: SheetApp, payload: str) {
+    if payload.starts_with("Enter|") {
+        finish_draft(mut a)
+        let i = a.selected
+        select(mut a, if i / COLS + 1u32 < ROWS { i + COLS } else { i }, true)
+    } else if payload.starts_with("Escape|") {
+        show_bar(mut a)
+        a.rt.ops.focus(cell_node(a, a.selected))
+    } else if payload.starts_with("Tab|") {
+        finish_draft(mut a)
+    }
+}
+
+// ── App ──────────────────────────────────────────────────────────────────────
+
+priv fn build_app() -> SheetApp {
+    let rt = bloodstream.Runtime.new()
+    let name = rt.sig_str("A1")
+    let patched = rt.sig_str("")
+    let note = rt.sig_str("")
+    let on: Vec<bloodstream.SigBool> = []
+    for _ in 0u32..3u32 { on.push(rt.sig_bool(false)) }
+
+    rt.ops.def_tpl(TPL_SHELL, shell_html())
+    rt.ops.def_tpl(TPL_ROW, row_html())
+    let b = rt.mount(bloodstream.ROOT_NODE, TPL_SHELL, 10u32)
+    for p in 0u32..3u32 {
+        rt.ops.listen(b + p, bloodstream.EV_CLICK, H_PRESET, p)
+        rt.bind_class(b + p, on[p.to_u64()], "active")
+    }
+    rt.ops.listen(b + 3u32, bloodstream.EV_CLICK, H_CLEAR, 0u32)
+    rt.bind_text_str(b + 4u32, name)
+    rt.ops.listen(b + 5u32, bloodstream.EV_INPUT, H_DRAFT, 0u32)
+    rt.ops.listen(b + 5u32, bloodstream.EV_KEYDOWN, H_BAR_KEY, 0u32)
+    rt.bind_text_str(b + 6u32, patched)
+    rt.bind_text_str(b + 7u32, note)
+    rt.ops.listen(b + 8u32, bloodstream.EV_SCROLL, H_SCROLL, 0u32)
+    rt.ops.scroll_ctrl(b + 8u32, bloodstream.SCROLL_UNFOLLOW, 0u32)
+    rt.ops.listen(b + 9u32, bloodstream.EV_KEYDOWN, H_GRID_KEY, 0u32)
+
+    let first = rt.next_node + 1u32
+    let cells: Vec<Cell> = []
+    let shown: Vec<str> = []
+    let kinds: Vec<u8> = []
+    let hit: Vec<bool> = []
+    let loaded: Vec<bool> = []
+    for r in 0u32..ROWS {
+        let base = rt.mount(b + 9u32, TPL_ROW, ROW_SLOTS)
+        rt.ops.set_text(base, "${r + 1u32}")
+        for c in 0u32..COLS {
+            rt.ops.listen(base + 1u32 + c, bloodstream.EV_CLICK, H_CELL, r * COLS + c)
+            cells.push(empty_cell())
+            shown.push("")
+            kinds.push(K_EMPTY)
+            hit.push(false)
+            loaded.push(false)
+        }
+    }
+
+    let app = SheetApp {
+        rt: move rt,
+        input_node: b + 5u32,
+        grid_node: b + 8u32,
+        first_cell: first,
+        name, patched, note,
+        on: move on,
+        cells: move cells,
+        shown: move shown,
+        kinds: move kinds,
+        hit: move hit,
+        hits: [],
+        lit: false,
+        selected: 0u32,
+        draft: "",
+        editing: false,
+        scroll_top: 0u32,
+        preset: 0u32,
+        loading: false,
+        load_req: 0u32,
+        load_buf: bloodstream.LineBuffer.new(),
+        loaded: move loaded,
+    }
+    mark_selected(mut app, true)
+    load_preset(mut app, 0u32)
+    app.rt.flush()
+    app
+}
+
+@export("bs_open")
+pub fn bs_open() -> u64 { std.hot.box_new(build_app()) }
+
+@export("bs_init")
+pub fn bs_init(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(a) = std.hot.try_box_take<SheetApp>(handle) else { return 0u32 }
+    let n = a.rt.ops.finish_into(mut out)
+    let _ = std.hot.try_box_put<SheetApp>(handle, move a)
+    n
+}
+
+@export("bs_flush")
+pub fn bs_flush(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(a) = std.hot.try_box_take<SheetApp>(handle) else { return 0u32 }
+    let n = a.rt.ops.write_last(mut out)
+    let _ = std.hot.try_box_put<SheetApp>(handle, move a)
+    n
+}
+
+@export("bs_event")
+pub fn bs_event(handle: u64, handler: u32, arg: u32, payload: [u8], mut out: [u8]) -> u32 {
+    let .Some(a) = std.hot.try_box_take<SheetApp>(handle) else { return 0u32 }
+    a.rt.ops.clear()
+    let text = std.text.from_utf8_lossy(payload)
+    if handler == H_URL_INIT {
+        for p in 1u32..3u32 {
+            if "&${text}&".contains("&preset=${preset_name(p)}&") { load_preset(mut a, p) }
+        }
+    } else if handler == H_CELL && arg < ROWS * COLS {
+        finish_draft(mut a)
+        select(mut a, arg, false)
+    } else if handler == H_GRID_KEY {
+        grid_key(mut a, text)
+    } else if handler == H_DRAFT {
+        a.draft = move text
+        a.editing = true
+    } else if handler == H_BAR_KEY {
+        bar_key(mut a, text)
+    } else if handler == H_PRESET {
+        load_preset(mut a, arg)
+        show_bar(mut a)
+        a.rt.ops.set_query("preset=${preset_name(arg)}")
+    } else if handler == H_CLEAR {
+        stop_load(mut a)
+        begin_patch(mut a)
+        a.preset = 3u32
+        mark_preset(mut a)
+        for i in 0u64..a.loaded.len() { a.loaded[i] = false }
+        clear_unloaded(mut a)
+        show_bar(mut a)
+        a.rt.set_str(a.note, "Cleared the sheet.")
+    } else if handler == H_SCROLL {
+        a.scroll_top = bloodstream.parse_u32(text)
+    }
+    a.rt.flush()
+    let n = a.rt.ops.finish_into(mut out)
+    let _ = std.hot.try_box_put<SheetApp>(handle, move a)
+    n
+}
+
+@export("bs_async")
+pub fn bs_async(handle: u64, req_id: u32, data: [u8], done: u32, is_err: u32, mut out: [u8]) -> u32 {
+    let .Some(a) = std.hot.try_box_take<SheetApp>(handle) else { return 0u32 }
+    a.rt.ops.clear()
+    if a.loading && req_id == a.load_req {
+        receive_load(mut a, std.text.from_utf8_lossy(data), done == 1u32, is_err != 0u32)
+    }
+    a.rt.flush()
+    let n = a.rt.ops.finish_into(mut out)
+    let _ = std.hot.try_box_put<SheetApp>(handle, move a)
+    n
+}
+
+@export("bs_export_state")
+pub fn bs_export_state(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(a) = std.hot.try_box_take<SheetApp>(handle) else { return 0u32 }
+    let w = a.rt.hmr_begin(HMR_SCHEMA)
+    w.push_u32(a.selected)
+    w.push_bool(a.editing)
+    w.push_str(a.draft)
+    w.push_u32(a.scroll_top)
+    w.push_u32(a.preset)
+    w.push_bool(a.loading)
+    w.push_u32(a.cells.len().to_u32())
+    for c in a.cells { w.push_str(c.raw) }
+    let n = w.finish_into(mut out)
+    let _ = std.hot.try_box_put<SheetApp>(handle, move a)
+    n
+}
+
+@export("bs_import_state")
+pub fn bs_import_state(handle: u64, data: [u8], mut out: [u8]) -> u32 {
+    let .Some(a) = std.hot.try_box_take<SheetApp>(handle) else { return 0u32 }
+    a.rt.ops.clear()
+    let c = a.rt.hmr_open(HMR_SCHEMA, data)
+    if c.ok {
+        stop_load(mut a)
+        let selected = c.read_u32(data)
+        let editing = c.read_bool(data)
+        let draft = c.read_str(data)
+        a.scroll_top = c.read_u32(data)
+        a.preset = c.read_u32(data)
+        let loading = c.read_bool(data)
+        let count = c.read_u32(data)
+        let changed: Vec<u64> = []
+        for i in 0u64..count.to_u64() {
+            let raw = c.read_str(data)
+            if !c.ok || i >= a.cells.len() { break }
+            set_raw(mut a.cells[i], raw)
+            changed.push(i)
+        }
+        patch(mut a, recalc(mut a.cells, changed))
+        begin_patch(mut a)
+        if selected < ROWS * COLS { select(mut a, selected, false) }
+        show_bar(mut a)
+        if editing {
+            a.editing = true
+            a.draft = move draft
+            a.rt.ops.set_prop(a.input_node, "value", a.draft)
+        }
+        a.rt.ops.set_prop(a.grid_node, "scrollTop", "${a.scroll_top}")
+        if loading {
+            let p = a.preset
+            load_preset(mut a, p)
+        }
+    }
+    a.rt.flush()
+    let n = a.rt.ops.finish_into(mut out)
+    let _ = std.hot.try_box_put<SheetApp>(handle, move a)
+    n
+}
+
+@export("bs_close")
+pub fn bs_close(handle: u64) -> u32 {
+    if std.hot.try_box_drop<SheetApp>(handle) { 1u32 } else { 0u32 }
+}
+
+@export("bs_root")
+pub fn root(flag: u32) -> u32 {
+    if flag == ROOT_MAGIC {
+        let h = bs_open()
+        let inp: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+        let out: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+        let _ = bs_init(h, mut out)
+        let _ = bs_flush(h, mut out)
+        let _ = bs_event(h, 0u32, 0u32, inp, mut out)
+        let _ = bs_async(h, 0u32, inp, 0u32, 0u32, mut out)
+        let _ = bs_export_state(h, mut out)
+        let _ = bs_import_state(h, inp, mut out)
+        let _ = bs_close(h)
+    }
+    ROOT_MAGIC
+}

@@ -1,0 +1,619 @@
+/// Practical Example 5: Collaborative OT editor in Bloodstream (zero VDOM).
+/// Keystrokes show at once and queue as single edits. The queue goes to the server one edit
+/// at a time. Remote edits (humans or up to 100 server bots) are transformed against that
+/// queue and spliced into the textarea, so the caret and the scroll position stay put.
+namespace ex_collab
+
+priv const HMR_SCHEMA: u32 = 0x434f_4c01u32
+priv const ROOT_MAGIC: u32 = 0x434f_4c41u32
+
+priv const TPL_SHELL: u32 = 1u32
+priv const TPL_ROW: u32 = 2u32
+priv const ROW_SLOTS: u32 = 4u32
+
+priv const H_EDIT: u32 = 1u32
+priv const H_BOTS: u32 = 2u32
+priv const H_RESET: u32 = 3u32
+priv const H_KEEP_MINE: u32 = 4u32
+priv const H_ACCEPT_SERVER: u32 = 5u32
+priv const H_FEED_SCROLL: u32 = 6u32
+
+priv const FEED_MAX: u64 = 30u64
+priv const RETRY_MS: u32 = 1500u32
+priv const BOT_RATE_MS: u32 = 180u32
+
+priv struct Pending {
+    pub id: str
+    pub edit: Edit
+}
+
+priv struct FeedRow {
+    pub node: u32
+    pub seq: u32
+    pub who: str
+    pub size: str
+    pub text: str
+}
+
+pub struct CollabApp {
+    pub rt: bloodstream.Runtime
+    pub area_node: u32
+    pub feed_node: u32
+    pub rows_node: u32
+    pub version: bloodstream.SigI64
+    pub bots: bloodstream.SigI64
+    pub rate: bloodstream.SigStr
+    pub total: bloodstream.SigI64
+    pub queued: bloodstream.SigI64
+    pub status: bloodstream.SigStr
+    pub status_ok: bloodstream.SigBool
+    pub status_warn: bloodstream.SigBool
+    pub b0_on: bloodstream.SigBool
+    pub b10_on: bloodstream.SigBool
+    pub b50_on: bloodstream.SigBool
+    pub b100_on: bloodstream.SigBool
+    pub conflict_on: bloodstream.SigBool
+    pub conflict_text: bloodstream.SigStr
+    pub feed_empty: bloodstream.SigBool
+    pub ready: bool
+    pub online: bool
+    pub clashing: bool
+    pub waiting: bool
+    pub client_id: str
+    pub next_edit: u32
+    pub base_seq: u32
+    pub base_text: str
+    pub text: str
+    pub pending: Vec<Pending>
+    pub feed: Vec<FeedRow>
+    pub state_req: u32
+    pub state_buf: str
+    pub sse_req: u32
+    pub patch_req: u32
+    pub retry_req: u32
+}
+
+priv fn shell_html() -> str {
+    let s = "<section class=\"Collab\">"
+    s.push("<header class=\"head\"><div><h1>Collaborative Editor</h1><div class=\"sub\">Operational transformation in Blood WASM</div></div><span class=\"made\">Made by Opus</span></header>")
+    s.push("<div class=\"controls\"><span class=\"label\" id=\"collab-bots\">Server bots</span>")
+    s.push("<div class=\"presets\" role=\"group\" aria-labelledby=\"collab-bots\">")
+    s.push("<button type=\"button\" class=\"Button ghost\" data-bs=\"0\">0</button>")
+    s.push("<button type=\"button\" class=\"Button ghost\" data-bs=\"1\">10</button>")
+    s.push("<button type=\"button\" class=\"Button ghost\" data-bs=\"2\">50</button>")
+    s.push("<button type=\"button\" class=\"Button ghost\" data-bs=\"3\">100</button>")
+    s.push("</div><button type=\"button\" class=\"Button danger\" data-bs=\"4\">Reset document</button></div>")
+    s.push("<dl class=\"kpis\">")
+    s.push("<div><dt>Version</dt><dd data-bs=\"5\"></dd></div>")
+    s.push("<div><dt>Active bots</dt><dd data-bs=\"6\"></dd></div>")
+    s.push("<div><dt>Edits per second</dt><dd data-bs=\"7\"></dd></div>")
+    s.push("<div><dt>Total edits</dt><dd data-bs=\"8\"></dd></div>")
+    s.push("<div><dt>Your unsent edits</dt><dd data-bs=\"9\"></dd></div>")
+    s.push("<div><dt>Sync</dt><dd class=\"sync\" data-bs=\"10\" role=\"status\"></dd></div>")
+    s.push("</dl>")
+    s.push("<div class=\"conflict\" data-bs=\"11\" role=\"alert\"><strong>Your draft and the server version changed the same text.</strong>")
+    s.push("<span>Your draft is in the editor. This is the server version:</span>")
+    s.push("<pre class=\"saved\" data-bs=\"12\"></pre>")
+    s.push("<div class=\"choices\"><button type=\"button\" class=\"Button\" data-bs=\"13\">Keep mine</button><button type=\"button\" class=\"Button ghost\" data-bs=\"14\">Accept server version</button></div></div>")
+    s.push("<textarea class=\"area\" data-bs=\"15\" aria-label=\"Shared document\" maxlength=\"16000\" spellcheck=\"false\" disabled></textarea>")
+    s.push("<h2>Recent edits</h2>")
+    s.push("<div class=\"empty\" data-bs=\"16\">No edits yet. Type above, or start some bots.</div>")
+    s.push("<div class=\"feed\" data-bs=\"17\"><ol class=\"rows\" data-bs=\"18\"></ol></div>")
+    s.push("</section>")
+    s
+}
+
+priv fn row_html() -> str {
+    "<li class=\"edit\" data-bs=\"0\"><span class=\"who\" data-bs=\"1\"></span><span class=\"size\" data-bs=\"2\"></span><span class=\"ins\" data-bs=\"3\"></span></li>"
+}
+
+/// Splits into at most `max` fields. The last field keeps any further separators.
+priv fn fields(s: str, max: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0u64
+    for i in 0u64..s.len() {
+        if out.len() + 1u64 == max { break }
+        if s.byte(i) == 124u8 {
+            out.push(bloodstream.slice_str(s, start, i))
+            start = i + 1u64
+        }
+    }
+    out.push(bloodstream.slice_str(s, start, s.len()))
+    out
+}
+
+priv fn alloc_req(mut a: CollabApp) -> u32 {
+    let req = a.rt.next_req
+    a.rt.next_req += 1u32
+    req
+}
+
+priv fn sync_view(mut a: CollabApp) {
+    a.rt.set_i64(a.version, a.base_seq.to_i64())
+    a.rt.set_i64(a.queued, a.pending.len().to_i64())
+    let label = if !a.ready { "Connecting" }
+        else if a.clashing { "Conflict" }
+        else if !a.online { "Offline" }
+        else if a.pending.len() > 0u64 { "Sending" }
+        else { "Synced" }
+    a.rt.set_bool(a.status_ok, label == "Synced")
+    a.rt.set_bool(a.status_warn, label == "Conflict" || label == "Offline")
+    a.rt.set_str(a.status, label.clone())
+    a.rt.set_bool(a.conflict_on, a.clashing)
+    a.rt.set_str(a.conflict_text, if a.clashing { a.base_text.clone() } else { "".clone() })
+    a.rt.set_bool(a.feed_empty, a.feed.is_empty())
+}
+
+// ── Connection ───────────────────────────────────────────────────────────────
+
+priv fn fetch_state(mut a: CollabApp) {
+    let req = alloc_req(mut a)
+    a.state_req = req
+    a.state_buf = ""
+    a.rt.ops.fetch_stream(req, "/api/collab/state")
+}
+
+priv fn open_events(mut a: CollabApp) {
+    if a.sse_req != 0u32 { a.rt.ops.abort(a.sse_req) }
+    let req = alloc_req(mut a)
+    a.sse_req = req
+    a.rt.ops.sse_open(req, "/api/collab/events?since=${a.base_seq}")
+}
+
+/// Drops the stream and reconnects later, asking only for edits after `base_seq`.
+priv fn lose_connection(mut a: CollabApp) {
+    a.online = false
+    if a.sse_req != 0u32 {
+        a.rt.ops.abort(a.sse_req)
+        a.sse_req = 0u32
+    }
+    if a.retry_req == 0u32 {
+        let req = alloc_req(mut a)
+        a.retry_req = req
+        a.rt.ops.timer(req, RETRY_MS)
+    }
+}
+
+/// Sends the oldest unconfirmed edit. The next one waits until this edit returns by SSE.
+priv fn send_next(mut a: CollabApp) {
+    if a.waiting || !a.online || a.pending.is_empty() { return }
+    let req = alloc_req(mut a)
+    a.patch_req = req
+    a.waiting = true
+    let body = "${a.base_seq}|"
+    body.push(a.pending[0u64].id)
+    body.push("|${a.pending[0u64].edit.at}|${a.pending[0u64].edit.del}|")
+    body.push(a.pending[0u64].edit.ins)
+    a.rt.ops.post_stream(req, "/api/collab/patch", body)
+}
+
+// ── Merging ──────────────────────────────────────────────────────────────────
+
+/// Changes the visible text through a splice, so the caret keeps its place.
+priv fn display(mut a: CollabApp, move next: str) {
+    if a.text == next { return }
+    let e = diff(a.text, next, bloodstream.utf16_len(next))
+    a.rt.ops.splice_value(a.area_node, e.at.to_u32(), e.del.to_u32(), e.ins)
+    a.text = move next
+}
+
+priv fn enqueue(mut a: CollabApp, move e: Edit) {
+    let id = "${a.client_id}-${a.next_edit}"
+    a.next_edit += 1u32
+    a.pending.push(Pending { id: move id, edit: move e })
+    send_next(mut a)
+}
+
+/// Gives up on merging the queue. The writer compares both drafts and chooses.
+priv fn clash(mut a: CollabApp) {
+    a.pending.clear()
+    a.waiting = false
+    a.clashing = a.text != a.base_text
+}
+
+/// Moves `remote` past the queue and the queue past `remote`. None means a conflict.
+priv fn rebase(mut a: CollabApp, move remote: Edit) -> Option<Edit> {
+    let r = move remote
+    for i in 0u64..a.pending.len() {
+        if conflicts(a.pending[i].edit, r) { return .None }
+        let next = transform(r, a.pending[i].edit, true)
+        let local = transform(a.pending[i].edit, r, false)
+        a.pending[i].edit = move local
+        r = move next
+    }
+    .Some(move r)
+}
+
+priv fn replace_base(mut a: CollabApp, seq: u32, move text: str) {
+    a.base_seq = seq
+    a.base_text = move text
+    if a.clashing || !a.pending.is_empty() {
+        clash(mut a)
+    } else {
+        display(mut a, a.base_text.clone())
+    }
+}
+
+priv fn mount_feed_row(mut a: CollabApp, seq: u32, move who: str, move size: str, move text: str) {
+    let base = a.rt.mount(a.rows_node, TPL_ROW, ROW_SLOTS)
+    a.rt.ops.set_text(base + 1u32, "v${seq} ${who}")
+    a.rt.ops.set_text(base + 2u32, size)
+    a.rt.ops.set_text(base + 3u32, text)
+    a.feed.push(FeedRow { node: base, seq, who: move who, size: move size, text: move text })
+}
+
+priv fn push_feed(mut a: CollabApp, seq: u32, id: str, author: str, e: Edit) {
+    let prefix = "${a.client_id}-"
+    let who = if id.starts_with(prefix) { "You".clone() }
+        else if author == "You" { "Guest".clone() }
+        else { author.clone() }
+    let snip = e.ins.replace("\n", " ")
+    let short = if snip.len() > 90u64 { "${snip[0u64..snip.floor_char_boundary(90u64)]}..." } else { move snip }
+    a.rt.ops.scroll_ctrl(a.feed_node, bloodstream.SCROLL_ANCHOR_SAVE, 0u32)
+    if a.feed.len() >= FEED_MAX {
+        a.rt.ops.remove(a.feed[0u64].node)
+        let _ = a.feed.try_remove(0u64)
+    }
+    mount_feed_row(mut a, seq, move who, "+${bloodstream.utf16_len(e.ins)} -${e.del}", move short)
+    a.rt.ops.scroll_ctrl(a.feed_node, bloodstream.SCROLL_ANCHOR_RESTORE, 0u32)
+    a.rt.ops.scroll_ctrl(a.feed_node, bloodstream.SCROLL_FOLLOW_BOTTOM, 0u32)
+}
+
+/// Line: `EDIT|seq|id|author|at|del|escapedIns`
+priv fn receive_edit(mut a: CollabApp, line: str) {
+    let f = fields(line, 7u64)
+    if f.len() < 7u64 { return }
+    let seq = bloodstream.parse_u32(f[1u64])
+    if seq <= a.base_seq { return }
+    let e = Edit {
+        at: bloodstream.parse_i64(f[4u64]),
+        del: bloodstream.parse_i64(f[5u64]),
+        ins: bloodstream.unescape_line(f[6u64]),
+    }
+    a.base_text = apply(a.base_text, e)
+    a.base_seq = seq
+    push_feed(mut a, seq, f[2u64], f[3u64], e)
+    if a.clashing { return }
+    if !a.pending.is_empty() && a.pending[0u64].id == f[2u64] {
+        let _ = a.pending.try_remove(0u64)
+        a.waiting = false
+        send_next(mut a)
+        return
+    }
+    let .Some(r) = rebase(mut a, move e) else {
+        clash(mut a)
+        return
+    }
+    a.rt.ops.splice_value(a.area_node, r.at.to_u32(), r.del.to_u32(), r.ins)
+    a.text = apply(a.text, r)
+}
+
+priv fn show_bots(mut a: CollabApp, n: u32) {
+    a.rt.set_i64(a.bots, n.to_i64())
+    a.rt.set_bool(a.b0_on, n == 0u32)
+    a.rt.set_bool(a.b10_on, n == 10u32)
+    a.rt.set_bool(a.b50_on, n == 50u32)
+    a.rt.set_bool(a.b100_on, n == 100u32)
+}
+
+priv fn receive_line(mut a: CollabApp, line: str) {
+    if line.starts_with("EDIT|") {
+        receive_edit(mut a, line)
+    } else if line.starts_with("BOTS|") {
+        let f = fields(line, 5u64)
+        if f.len() < 5u64 { return }
+        show_bots(mut a, bloodstream.parse_u32(f[1u64]))
+        a.rt.set_str(a.rate, f[3u64].clone())
+        a.rt.set_i64(a.total, bloodstream.parse_i64(f[4u64]))
+    } else if line.starts_with("RESET|") {
+        let f = fields(line, 3u64)
+        if f.len() < 3u64 { return }
+        replace_base(mut a, bloodstream.parse_u32(f[1u64]), bloodstream.unescape_line(f[2u64]))
+    }
+}
+
+/// First line: `STATE|seq|bots|rateMs|total|clientId`. The rest is the document.
+priv fn receive_state(mut a: CollabApp) {
+    let buf = std.mem.take(mut a.state_buf)
+    let nl = buf.find("\n") ?? buf.len()
+    let f = fields(buf[0u64..nl], 6u64)
+    if f.len() < 6u64 || nl == buf.len() {
+        lose_connection(mut a)
+        return
+    }
+    a.base_seq = bloodstream.parse_u32(f[1u64])
+    show_bots(mut a, bloodstream.parse_u32(f[2u64]))
+    a.rt.set_i64(a.total, bloodstream.parse_i64(f[4u64]))
+    a.client_id = f[5u64].clone()
+    a.base_text = buf[nl + 1u64..buf.len()].clone()
+    a.text = a.base_text.clone()
+    a.rt.ops.set_prop(a.area_node, "value", a.text)
+    a.rt.ops.set_prop(a.area_node, "disabled", "")
+    a.ready = true
+    open_events(mut a)
+}
+
+priv fn build_app() -> CollabApp {
+    let rt = bloodstream.Runtime.new()
+    let version = rt.sig_i64(0i64)
+    let bots = rt.sig_i64(0i64)
+    let rate = rt.sig_str("0")
+    let total = rt.sig_i64(0i64)
+    let queued = rt.sig_i64(0i64)
+    let status = rt.sig_str("Connecting")
+    let status_ok = rt.sig_bool(false)
+    let status_warn = rt.sig_bool(false)
+    let b0_on = rt.sig_bool(false)
+    let b10_on = rt.sig_bool(false)
+    let b50_on = rt.sig_bool(false)
+    let b100_on = rt.sig_bool(false)
+    let conflict_on = rt.sig_bool(false)
+    let conflict_text = rt.sig_str("")
+    let feed_empty = rt.sig_bool(true)
+
+    rt.ops.def_tpl(TPL_SHELL, shell_html())
+    rt.ops.def_tpl(TPL_ROW, row_html())
+    let b = rt.mount(bloodstream.ROOT_NODE, TPL_SHELL, 19u32)
+
+    rt.ops.listen(b + 0u32, bloodstream.EV_CLICK, H_BOTS, 0u32)
+    rt.ops.listen(b + 1u32, bloodstream.EV_CLICK, H_BOTS, 10u32)
+    rt.ops.listen(b + 2u32, bloodstream.EV_CLICK, H_BOTS, 50u32)
+    rt.ops.listen(b + 3u32, bloodstream.EV_CLICK, H_BOTS, 100u32)
+    rt.bind_class(b + 0u32, b0_on, "active")
+    rt.bind_class(b + 1u32, b10_on, "active")
+    rt.bind_class(b + 2u32, b50_on, "active")
+    rt.bind_class(b + 3u32, b100_on, "active")
+    rt.ops.listen(b + 4u32, bloodstream.EV_CLICK, H_RESET, 0u32)
+    rt.bind_text_i64(b + 5u32, version)
+    rt.bind_text_i64(b + 6u32, bots)
+    rt.bind_text_str(b + 7u32, rate)
+    rt.bind_text_i64(b + 8u32, total)
+    rt.bind_text_i64(b + 9u32, queued)
+    rt.bind_text_str(b + 10u32, status)
+    rt.bind_class(b + 10u32, status_ok, "ok")
+    rt.bind_class(b + 10u32, status_warn, "warn")
+    rt.bind_show(b + 11u32, conflict_on)
+    rt.bind_text_str(b + 12u32, conflict_text)
+    rt.ops.listen(b + 13u32, bloodstream.EV_CLICK, H_KEEP_MINE, 0u32)
+    rt.ops.listen(b + 14u32, bloodstream.EV_CLICK, H_ACCEPT_SERVER, 0u32)
+    rt.ops.listen(b + 15u32, bloodstream.EV_EDIT, H_EDIT, 0u32)
+    rt.bind_show(b + 16u32, feed_empty)
+    rt.bind_hide(b + 17u32, feed_empty)
+    rt.ops.listen(b + 17u32, bloodstream.EV_SCROLL, H_FEED_SCROLL, 0u32)
+
+    let app = CollabApp {
+        rt: move rt,
+        area_node: b + 15u32,
+        feed_node: b + 17u32,
+        rows_node: b + 18u32,
+        version, bots, rate, total, queued,
+        status, status_ok, status_warn,
+        b0_on, b10_on, b50_on, b100_on,
+        conflict_on, conflict_text, feed_empty,
+        ready: false,
+        online: false,
+        clashing: false,
+        waiting: false,
+        client_id: "",
+        next_edit: 1u32,
+        base_seq: 0u32,
+        base_text: "",
+        text: "",
+        pending: [],
+        feed: [],
+        state_req: 0u32,
+        state_buf: "",
+        sse_req: 0u32,
+        patch_req: 0u32,
+        retry_req: 0u32,
+    }
+    fetch_state(mut app)
+    app.rt.flush()
+    app
+}
+
+@export("bs_open")
+pub fn bs_open() -> u64 { std.hot.box_new(build_app()) }
+
+@export("bs_init")
+pub fn bs_init(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(a) = std.hot.try_box_take<CollabApp>(handle) else { return 0u32 }
+    let n = a.rt.ops.finish_into(mut out)
+    let _ = std.hot.try_box_put<CollabApp>(handle, move a)
+    n
+}
+
+@export("bs_flush")
+pub fn bs_flush(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(a) = std.hot.try_box_take<CollabApp>(handle) else { return 0u32 }
+    let n = a.rt.ops.write_last(mut out)
+    let _ = std.hot.try_box_put<CollabApp>(handle, move a)
+    n
+}
+
+@export("bs_event")
+pub fn bs_event(handle: u64, handler: u32, arg: u32, payload: [u8], mut out: [u8]) -> u32 {
+    let .Some(a) = std.hot.try_box_take<CollabApp>(handle) else { return 0u32 }
+    a.rt.ops.clear()
+    if handler == H_EDIT && a.ready {
+        let f = fields(std.text.from_utf8_lossy(payload), 3u64)
+        if f.len() == 3u64 && f[2u64] != a.text {
+            let e = diff(a.text, f[2u64], bloodstream.parse_u32(f[0u64]))
+            a.text = f[2u64].clone()
+            if !a.clashing { enqueue(mut a, move e) }
+        }
+    } else if handler == H_BOTS {
+        let req = alloc_req(mut a)
+        a.rt.ops.post_stream(req, "/api/collab/bots", "${arg}|${BOT_RATE_MS}")
+    } else if handler == H_RESET {
+        let req = alloc_req(mut a)
+        a.rt.ops.post_stream(req, "/api/collab/reset", "")
+    } else if handler == H_KEEP_MINE && a.clashing {
+        a.clashing = false
+        if a.text != a.base_text {
+            let e = diff(a.base_text, a.text, bloodstream.utf16_len(a.text))
+            enqueue(mut a, move e)
+        }
+    } else if handler == H_ACCEPT_SERVER && a.clashing {
+        a.clashing = false
+        display(mut a, a.base_text.clone())
+    }
+    sync_view(mut a)
+    a.rt.flush()
+    let n = a.rt.ops.finish_into(mut out)
+    let _ = std.hot.try_box_put<CollabApp>(handle, move a)
+    n
+}
+
+@export("bs_async")
+pub fn bs_async(handle: u64, req_id: u32, data: [u8], done: u32, is_err: u32, mut out: [u8]) -> u32 {
+    let .Some(a) = std.hot.try_box_take<CollabApp>(handle) else { return 0u32 }
+    a.rt.ops.clear()
+    let text = std.text.from_utf8_lossy(data)
+    if req_id == a.sse_req {
+        if is_err != 0u32 {
+            lose_connection(mut a)
+        } else if done == bloodstream.ASYNC_SSE_META {
+            // Any edit sent before the drop may be lost. The server ignores duplicates by id.
+            a.online = true
+            a.waiting = false
+            send_next(mut a)
+        } else {
+            for line in text.lines() { receive_line(mut a, line) }
+        }
+    } else if req_id == a.state_req {
+        if is_err != 0u32 {
+            a.state_req = 0u32
+            lose_connection(mut a)
+        } else {
+            a.state_buf.push(text)
+            if done == 1u32 {
+                a.state_req = 0u32
+                receive_state(mut a)
+            }
+        }
+    } else if req_id == a.retry_req {
+        a.retry_req = 0u32
+        if a.ready { open_events(mut a) } else { fetch_state(mut a) }
+    } else if req_id == a.patch_req && is_err != 0u32 {
+        a.patch_req = 0u32
+        if text.starts_with("HTTP 409|CONFLICT|") {
+            let f = fields(text, 4u64)
+            let seq = bloodstream.parse_u32(f[2u64])
+            // SSE may already have delivered something newer than this reply.
+            if f.len() == 4u64 && seq >= a.base_seq {
+                a.base_seq = seq
+                a.base_text = bloodstream.unescape_line(f[3u64])
+            }
+            clash(mut a)
+        } else {
+            lose_connection(mut a)
+        }
+    }
+    sync_view(mut a)
+    a.rt.flush()
+    let n = a.rt.ops.finish_into(mut out)
+    let _ = std.hot.try_box_put<CollabApp>(handle, move a)
+    n
+}
+
+@export("bs_export_state")
+pub fn bs_export_state(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(a) = std.hot.try_box_take<CollabApp>(handle) else { return 0u32 }
+    let w = a.rt.hmr_begin(HMR_SCHEMA)
+    w.push_bool(a.ready)
+    w.push_bool(a.clashing)
+    w.push_str(a.client_id)
+    w.push_u32(a.next_edit)
+    w.push_u32(a.base_seq)
+    w.push_str(a.base_text)
+    w.push_str(a.text)
+    w.push_u32(a.pending.len().to_u32())
+    for p in a.pending {
+        w.push_str(p.id)
+        w.push_i64(p.edit.at)
+        w.push_i64(p.edit.del)
+        w.push_str(p.edit.ins)
+    }
+    w.push_u32(a.feed.len().to_u32())
+    for r in a.feed {
+        w.push_u32(r.seq)
+        w.push_str(r.who)
+        w.push_str(r.size)
+        w.push_str(r.text)
+    }
+    let n = w.finish_into(mut out)
+    let _ = std.hot.try_box_put<CollabApp>(handle, move a)
+    n
+}
+
+@export("bs_import_state")
+pub fn bs_import_state(handle: u64, data: [u8], mut out: [u8]) -> u32 {
+    let .Some(a) = std.hot.try_box_take<CollabApp>(handle) else { return 0u32 }
+    a.rt.ops.clear()
+    let c = a.rt.hmr_open(HMR_SCHEMA, data)
+    let ready = c.read_bool(data)
+    // Without a loaded document there is nothing to restore: the boot fetch goes on.
+    if c.ok && ready {
+        a.ready = true
+        a.clashing = c.read_bool(data)
+        a.client_id = c.read_str(data)
+        a.next_edit = c.read_u32(data)
+        a.base_seq = c.read_u32(data)
+        a.base_text = c.read_str(data)
+        a.text = c.read_str(data)
+        let queued = c.read_u32(data)
+        for _ in 0u32..queued {
+            let id = c.read_str(data)
+            let at = c.read_i64(data)
+            let del = c.read_i64(data)
+            let ins = c.read_str(data)
+            if !c.ok { break }
+            a.pending.push(Pending { id: move id, edit: Edit { at, del, ins: move ins } })
+        }
+        let rows = c.read_u32(data)
+        for _ in 0u32..rows {
+            let seq = c.read_u32(data)
+            let who = c.read_str(data)
+            let size = c.read_str(data)
+            let text = c.read_str(data)
+            if !c.ok { break }
+            mount_feed_row(mut a, seq, move who, move size, move text)
+        }
+        a.rt.ops.abort(a.state_req)
+        a.state_req = 0u32
+        a.rt.ops.set_prop(a.area_node, "value", a.text)
+        a.rt.ops.set_prop(a.area_node, "disabled", "")
+        open_events(mut a)
+    }
+    sync_view(mut a)
+    a.rt.flush()
+    if !a.feed.is_empty() {
+        a.rt.ops.scroll_ctrl(a.feed_node, bloodstream.SCROLL_BOTTOM, 0u32)
+    }
+    let n = a.rt.ops.finish_into(mut out)
+    let _ = std.hot.try_box_put<CollabApp>(handle, move a)
+    n
+}
+
+@export("bs_close")
+pub fn bs_close(handle: u64) -> u32 {
+    if std.hot.try_box_drop<CollabApp>(handle) { 1u32 } else { 0u32 }
+}
+
+@export("bs_root")
+pub fn root(flag: u32) -> u32 {
+    if flag == ROOT_MAGIC {
+        let h = bs_open()
+        let inp: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+        let out: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+        let _ = bs_init(h, mut out)
+        let _ = bs_flush(h, mut out)
+        let _ = bs_event(h, 0u32, 0u32, inp, mut out)
+        let _ = bs_async(h, 0u32, inp, 0u32, 0u32, mut out)
+        let _ = bs_export_state(h, mut out)
+        let _ = bs_import_state(h, inp, mut out)
+        let _ = bs_close(h)
+    }
+    ROOT_MAGIC
+}

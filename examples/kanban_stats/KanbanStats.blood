@@ -1,0 +1,148 @@
+/// Statistics panel of the Kanban example, as its own lazily loaded WASM module.
+/// The board sends 12 card counts after each change. Signals patch only the numbers that
+/// differ, and memos derive the totals.
+namespace ex_kanban_stats
+
+priv const HMR_SCHEMA: u32 = 0x4b53_5401u32
+priv const ROOT_MAGIC: u32 = 0x4b53_5441u32
+priv const TPL_PANEL: u32 = 1u32
+priv const TOPIC_COUNTS: u32 = 1u32
+
+pub struct StatsApp {
+    pub rt: bloodstream.Runtime
+    /// Card counts by `col * 3 + prio`.
+    pub counts: Vec<bloodstream.SigI64>
+}
+
+/// Rows are priorities plus a total, columns are board columns plus a total: 20 numbers.
+priv fn panel_html() -> str {
+    let s = "<table><caption>Cards by priority and column</caption><thead><tr><th scope=\"col\">Priority</th><th scope=\"col\">Backlog</th><th scope=\"col\">In progress</th><th scope=\"col\">Review</th><th scope=\"col\">Done</th><th scope=\"col\">Total</th></tr></thead><tbody>"
+    let slot = 0u32
+    for name in ["P0", "P1", "P2", "Total"] {
+        s.push("<tr><th scope=\"row\">${name}</th>")
+        for _ in 0u32..5u32 {
+            s.push("<td data-bs=\"${slot}\"></td>")
+            slot += 1u32
+        }
+        s.push("</tr>")
+    }
+    s.push("</tbody></table>")
+    s
+}
+
+priv fn sum(mut rt: bloodstream.Runtime, sigs: Vec<bloodstream.SigI64>) -> bloodstream.SigI64 {
+    let acc = sigs[0u64]
+    for i in 1u64..sigs.len() { acc = rt.memo_i64(acc, .AddTwo(sigs[i])) }
+    acc
+}
+
+priv fn build_app() -> StatsApp {
+    let rt = bloodstream.Runtime.new()
+    rt.ops.def_tpl(TPL_PANEL, panel_html())
+    let b = rt.mount(bloodstream.ROOT_NODE, TPL_PANEL, 20u32)
+    let counts: Vec<bloodstream.SigI64> = []
+    for _ in 0u32..12u32 { counts.push(rt.sig_i64(0i64)) }
+    let totals: Vec<bloodstream.SigI64> = []
+    for p in 0u64..3u64 {
+        let line: Vec<bloodstream.SigI64> = []
+        for c in 0u64..4u64 {
+            line.push(counts[c * 3u64 + p])
+            rt.bind_text_i64(b + (p * 5u64 + c).to_u32(), counts[c * 3u64 + p])
+        }
+        let total = sum(mut rt, line)
+        rt.bind_text_i64(b + (p * 5u64 + 4u64).to_u32(), total)
+        totals.push(total)
+    }
+    for c in 0u64..4u64 {
+        let total = sum(mut rt, [counts[c * 3u64], counts[c * 3u64 + 1u64], counts[c * 3u64 + 2u64]])
+        rt.bind_text_i64(b + 15u32 + c.to_u32(), total)
+    }
+    let all = sum(mut rt, totals)
+    rt.bind_text_i64(b + 19u32, all)
+    rt.flush()
+    StatsApp { rt: move rt, counts: move counts }
+}
+
+@export("bs_open")
+pub fn bs_open() -> u64 { std.hot.box_new(build_app()) }
+
+@export("bs_init")
+pub fn bs_init(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(a) = std.hot.try_box_take<StatsApp>(handle) else { return 0u32 }
+    let n = a.rt.ops.finish_into(mut out)
+    let _ = std.hot.try_box_put<StatsApp>(handle, move a)
+    n
+}
+
+@export("bs_flush")
+pub fn bs_flush(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(a) = std.hot.try_box_take<StatsApp>(handle) else { return 0u32 }
+    let n = a.rt.ops.write_last(mut out)
+    let _ = std.hot.try_box_put<StatsApp>(handle, move a)
+    n
+}
+
+@export("bs_event")
+pub fn bs_event(handle: u64, handler: u32, arg: u32, payload: [u8], mut out: [u8]) -> u32 {
+    let .Some(a) = std.hot.try_box_take<StatsApp>(handle) else { return 0u32 }
+    a.rt.ops.clear()
+    if handler == bloodstream.EV_MODULE_MSG && arg == TOPIC_COUNTS {
+        let f = bloodstream.split(std.text.from_utf8_lossy(payload), 124u8)
+        for i in 0u64..a.counts.len() {
+            if i < f.len() { a.rt.set_i64(a.counts[i], bloodstream.parse_i64(f[i])) }
+        }
+    }
+    a.rt.flush()
+    let n = a.rt.ops.finish_into(mut out)
+    let _ = std.hot.try_box_put<StatsApp>(handle, move a)
+    n
+}
+
+@export("bs_async")
+pub fn bs_async(_handle: u64, _req_id: u32, _data: [u8], _done: u32, _is_err: u32, mut _out: [u8]) -> u32 { 0u32 }
+
+@export("bs_export_state")
+pub fn bs_export_state(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(a) = std.hot.try_box_take<StatsApp>(handle) else { return 0u32 }
+    let w = a.rt.hmr_begin(HMR_SCHEMA)
+    for s in a.counts { w.push_i64(a.rt.get_i64(s)) }
+    let n = w.finish_into(mut out)
+    let _ = std.hot.try_box_put<StatsApp>(handle, move a)
+    n
+}
+
+@export("bs_import_state")
+pub fn bs_import_state(handle: u64, data: [u8], mut out: [u8]) -> u32 {
+    let .Some(a) = std.hot.try_box_take<StatsApp>(handle) else { return 0u32 }
+    a.rt.ops.clear()
+    let c = a.rt.hmr_open(HMR_SCHEMA, data)
+    if c.ok {
+        for i in 0u64..a.counts.len() { a.rt.set_i64(a.counts[i], c.read_i64(data)) }
+    }
+    a.rt.flush()
+    let n = a.rt.ops.finish_into(mut out)
+    let _ = std.hot.try_box_put<StatsApp>(handle, move a)
+    n
+}
+
+@export("bs_close")
+pub fn bs_close(handle: u64) -> u32 {
+    if std.hot.try_box_drop<StatsApp>(handle) { 1u32 } else { 0u32 }
+}
+
+@export("bs_root")
+pub fn root(flag: u32) -> u32 {
+    if flag == ROOT_MAGIC {
+        let h = bs_open()
+        let inp: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+        let out: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+        let _ = bs_init(h, mut out)
+        let _ = bs_flush(h, mut out)
+        let _ = bs_event(h, 0u32, 0u32, inp, mut out)
+        let _ = bs_async(h, 0u32, inp, 0u32, 0u32, mut out)
+        let _ = bs_export_state(h, mut out)
+        let _ = bs_import_state(h, inp, mut out)
+        let _ = bs_close(h)
+    }
+    ROOT_MAGIC
+}

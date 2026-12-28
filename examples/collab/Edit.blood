@@ -1,0 +1,80 @@
+/// Operational transformation on plain text, ported from app-boilerplate's shared/edit.ts.
+/// Positions count UTF-16 units, the same way a browser text field does.
+namespace ex_collab
+
+/// Skip `at` units, remove `del` units, then insert `ins` in their place.
+pub struct Edit {
+    pub at: i64
+    pub del: i64
+    pub ins: str
+}
+
+priv fn units(s: str) -> i64 { bloodstream.utf16_len(s).to_i64() }
+
+priv fn max0(n: i64) -> i64 { if n > 0i64 { n } else { 0i64 } }
+
+priv fn is_cont(b: u8) -> bool { (b & 0xc0u8) == 0x80u8 }
+
+pub fn apply(text: str, e: Edit) -> str {
+    let from = bloodstream.utf16_to_byte(text, e.at.to_u32())
+    let to = bloodstream.utf16_to_byte(text, (e.at + e.del).to_u32())
+    let out = std.bytes.Bytes.with_capacity(text.len() + e.ins.len())
+    out.push_str(text[0u64..from])
+    out.push_str(e.ins)
+    out.push_str(text[to..text.len()])
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Finds the single edit that turns `a` into `b`. The caret (in UTF-16 units of `b`) tells
+/// which of several equal letters was typed. Never splits a UTF-8 character.
+pub fn diff(a: str, b: str, caret: u32) -> Edit {
+    let na = a.len()
+    let nb = b.len()
+    let limit = if na < nb { na } else { nb }
+    let after_caret = nb - bloodstream.utf16_to_byte(b, caret)
+    let stop = if after_caret < limit { after_caret } else { limit }
+    let start: u64 = 0u64
+    let end: u64 = 0u64
+    while end < stop && a.byte(na - 1u64 - end) == b.byte(nb - 1u64 - end) { end += 1u64 }
+    while start < limit - end && a.byte(start) == b.byte(start) { start += 1u64 }
+    while end < limit - start && a.byte(na - 1u64 - end) == b.byte(nb - 1u64 - end) { end += 1u64 }
+    while start > 0u64 && ((start < na && is_cont(a.byte(start))) || (start < nb && is_cont(b.byte(start)))) {
+        start -= 1u64
+    }
+    while end > 0u64 && is_cont(a.byte(na - end)) { end -= 1u64 }
+    Edit {
+        at: units(a[0u64..start]),
+        del: units(a[start..na - end]),
+        ins: b[start..nb - end].clone(),
+    }
+}
+
+/// Would `a` erase the text that `b` adds? An insertion at either edge survives.
+priv fn swallows(a: Edit, b: Edit) -> bool {
+    !b.ins.is_empty() && a.at < b.at && a.at + a.del > b.at + b.del
+}
+
+pub fn conflicts(a: Edit, b: Edit) -> bool { swallows(a, b) || swallows(b, a) }
+
+/// Adjusts `e` so it applies after `p`. `e_first` means the server accepted `e` before `p`.
+pub fn transform(e: Edit, p: Edit, e_first: bool) -> Edit {
+    let p_end = p.at + p.del
+    let e_end = e.at + e.del
+    let p_ins = units(p.ins)
+    if p_end <= e.at && !(e_first && p.at == e.at) {
+        return Edit { at: e.at + p_ins - p.del, del: e.del, ins: e.ins.clone() }
+    }
+    if p.at >= e_end { return e.clone() }
+    let before = max0(p.at - e.at)
+    let after = max0(e_end - p_end)
+    if before > 0i64 && after > 0i64 {
+        return Edit { at: e.at, del: before + p_ins + after, ins: e.ins.clone() }
+    }
+    if p.at < e.at && p_end > e_end { return Edit { at: p.at, del: 0i64, ins: "" } }
+    let first = e.at < p.at || (e.at == p.at && (e_end < p_end || (e_end == p_end && e_first)))
+    Edit {
+        at: if first { e.at } else { p.at + p_ins },
+        del: before + after,
+        ins: e.ins.clone(),
+    }
+}

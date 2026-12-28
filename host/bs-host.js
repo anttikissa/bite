@@ -2,6 +2,7 @@
 // Zero dependencies, zero experimental APIs (no JSPI): uses WebAssembly.instantiateStreaming,
 // ReadableStream, AbortController, <template>, EventSource, and a compact binary DOM flush.
 const MAGIC = 0x504f5342; // "BSOP"
+const EV_MODULE_MSG = 0xffffffff;
 const TD = new TextDecoder("utf-8", { ignoreBOM: true });
 const TE = new TextEncoder();
 
@@ -20,8 +21,12 @@ export async function mountModule(url, rootEl, opts = {}) {
     scrollMap: new WeakMap(),
     aborts: new Map(),
     sseMap: new Map(),
-    children: new Map(),
+    timers: new Map(),
+    children: new Map(),      // modUrl -> child handle
+    slotChildren: new Map(),  // slotNodeId -> { url, child, queue }
+    savedChildStates: new Map(), // modUrl -> Uint8Array (preserved across parent HMR)
     destroyed: false,
+    reloading: false,
     version: 0,
     bootMs: 0,
   };
@@ -41,6 +46,7 @@ export async function mountModule(url, rootEl, opts = {}) {
   }
 
   function runBatch(call) {
+    if (state.destroyed || !state.ex || !state.handle) return;
     ensureOut(4096);
     let n = call(state.outPtr, state.outCap) >>> 0;
     if (!n) return;
@@ -48,19 +54,62 @@ export async function mountModule(url, rootEl, opts = {}) {
       ensureOut(n);
       n = state.ex.bs_flush(state.handle, state.outPtr, state.outCap) >>> 0;
     }
-    if (n) applyOps(new Uint8Array(state.ex.memory.buffer, state.outPtr, n));
+    if (n) {
+      // Copy frame before applying so any nested/sync callback cannot clobber outPtr.
+      const copy = new Uint8Array(state.ex.memory.buffer, state.outPtr, n).slice();
+      applyOps(copy);
+    }
   }
 
   function emitEvent(hid, arg, payloadStr) {
-    if (state.destroyed || !state.ex || !state.handle) return;
+    if (state.destroyed || state.reloading || !state.ex || !state.handle) return;
     const payload = payloadStr ? TE.encode(payloadStr) : new Uint8Array(0);
     const t0 = opts.onTiming ? performance.now() : 0;
     runBatch((op, oc) => withIn(payload, (ip, il) =>
-      state.ex.bs_event(state.handle, hid, arg, ip, il, op, oc)
+      state.ex.bs_event(state.handle, hid >>> 0, arg >>> 0, ip, il, op, oc)
     ));
-    if (opts.onTiming && hid !== 0) {
+    if (opts.onTiming && hid !== 0 && hid !== EV_MODULE_MSG) {
       const syncMs = performance.now() - t0;
       requestAnimationFrame(() => opts.onTiming({ handler: hid, arg, syncMs, paintMs: performance.now() - t0 }));
+    }
+  }
+
+  function emitAsync(reqId, text, doneCode, isErr) {
+    if (state.destroyed || state.reloading || !state.ex || !state.handle) return;
+    const bytes = text ? TE.encode(text) : new Uint8Array(0);
+    const dc = typeof doneCode === "number" ? (doneCode >>> 0) : (doneCode ? 1 : 0);
+    runBatch((op, oc) => withIn(bytes, (ip, il) =>
+      state.ex.bs_async(state.handle, reqId >>> 0, ip, il, dc, isErr ? 1 : 0, op, oc)
+    ));
+  }
+
+  function releaseSubtree(el, includeSelf) {
+    if (!el) return;
+    if (includeSelf && el.__bsId !== undefined) {
+      state.nodes[el.__bsId] = null;
+      const sc = state.slotChildren.get(el.__bsId);
+      if (sc) {
+        if (sc.child) sc.child.destroy();
+        state.children.delete(sc.url);
+        state.slotChildren.delete(el.__bsId);
+      }
+      el.__bsId = undefined;
+    }
+    if (el.querySelectorAll) {
+      const kids = el.querySelectorAll("[data-bs]");
+      for (let i = 0; i < kids.length; i++) {
+        const k = kids[i];
+        if (k.__bsId !== undefined) {
+          state.nodes[k.__bsId] = null;
+          const sc = state.slotChildren.get(k.__bsId);
+          if (sc) {
+            if (sc.child) sc.child.destroy();
+            state.children.delete(sc.url);
+            state.slotChildren.delete(k.__bsId);
+          }
+          k.__bsId = undefined;
+        }
+      }
     }
   }
 
@@ -68,19 +117,18 @@ export async function mountModule(url, rootEl, opts = {}) {
     const ac = new AbortController();
     state.aborts.set(reqId, ac);
     const feed = (text, done, isErr) => {
-      if (state.destroyed || state.aborts.get(reqId) !== ac) return;
+      if (state.destroyed || state.reloading || state.aborts.get(reqId) !== ac) return;
       if (done || isErr) state.aborts.delete(reqId);
-      const bytes = text ? TE.encode(text) : new Uint8Array(0);
-      runBatch((op, oc) => withIn(bytes, (ip, il) =>
-        state.ex.bs_async(state.handle, reqId, ip, il, done ? 1 : 0, isErr ? 1 : 0, op, oc)
-      ));
+      emitAsync(reqId, text, done, isErr);
     };
 
     if (postBody === null) {
       const pre = preloadMap.get(reqUrl);
       if (pre) {
         preloadMap.delete(reqUrl);
-        pre.attach(feed, ac.signal);
+        queueMicrotask(() => {
+          if (!state.destroyed && state.aborts.get(reqId) === ac) pre.attach(feed, ac.signal);
+        });
         return;
       }
     }
@@ -91,7 +139,11 @@ export async function mountModule(url, rootEl, opts = {}) {
           ? { signal: ac.signal }
           : { method: "POST", headers: { "Content-Type": "text/plain; charset=utf-8" }, body: postBody, signal: ac.signal };
         const res = await fetch(reqUrl, init);
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        if (!res.ok) {
+          let errBody = "";
+          try { errBody = (await res.text()).trim(); } catch {}
+          throw new Error(errBody ? `HTTP ${res.status}|${errBody}` : `HTTP ${res.status}`);
+        }
         const reader = res.body.getReader();
         const dec = new TextDecoder("utf-8", { ignoreBOM: true });
         for (;;) {
@@ -114,12 +166,19 @@ export async function mountModule(url, rootEl, opts = {}) {
     if (prev) prev.close();
     const es = new EventSource(sseUrl);
     state.sseMap.set(reqId, es);
+    es.onopen = () => {
+      if (state.destroyed || state.reloading || state.sseMap.get(reqId) !== es) return;
+      emitAsync(reqId, "SSE|open\n", 2, false);
+    };
     es.onmessage = (ev) => {
-      if (state.destroyed || state.sseMap.get(reqId) !== es) return;
-      const bytes = TE.encode(ev.data + "\n");
-      runBatch((op, oc) => withIn(bytes, (ip, il) =>
-        state.ex.bs_async(state.handle, reqId, ip, il, 0, 0, op, oc)
-      ));
+      if (state.destroyed || state.reloading || state.sseMap.get(reqId) !== es) return;
+      emitAsync(reqId, ev.data + "\n", 0, false);
+    };
+    es.onerror = () => {
+      if (state.destroyed || state.reloading || state.sseMap.get(reqId) !== es) return;
+      const closed = es.readyState === 2;
+      if (closed) state.sseMap.delete(reqId);
+      emitAsync(reqId, "SSE|error\n", closed ? 1 : 2, true);
     };
   }
 
@@ -168,14 +227,14 @@ export async function mountModule(url, rootEl, opts = {}) {
     if (ss.bound) return;
     ss.bound = true;
     const onScroll = () => {
-      if (state.destroyed) return;
+      if (state.destroyed || state.reloading) return;
       if (ss.prog > 0) return;
       const dist = el.scrollHeight - el.clientHeight - el.scrollTop;
       ss.following = dist <= 40;
       if (!ss.raf) {
         ss.raf = requestAnimationFrame(() => {
           ss.raf = 0;
-          if (state.destroyed) return;
+          if (state.destroyed || state.reloading) return;
           const st = Math.round(el.scrollTop);
           const sh = Math.round(el.scrollHeight);
           const ch = Math.round(el.clientHeight);
@@ -187,7 +246,7 @@ export async function mountModule(url, rootEl, opts = {}) {
     el.addEventListener("scroll", onScroll, { passive: true });
     if (typeof ResizeObserver === "function") {
       const ro = new ResizeObserver(() => {
-        if (!state.destroyed && ss.following) setScrollTopProg(el, ss, el.scrollHeight);
+        if (!state.destroyed && !state.reloading && ss.following) setScrollTopProg(el, ss, el.scrollHeight);
       });
       ro.observe(el);
       ss.ro = ro;
@@ -199,12 +258,16 @@ export async function mountModule(url, rootEl, opts = {}) {
     const nodes = state.nodes;
     const first = frag.firstElementChild;
     if (first && first.hasAttribute("data-bs")) {
-      nodes[base + (first.getAttribute("data-bs") | 0)] = first;
+      const id = base + (first.getAttribute("data-bs") | 0);
+      nodes[id] = first;
+      first.__bsId = id;
     }
     const slots = frag.querySelectorAll("[data-bs]");
     for (let i = 0; i < slots.length; i++) {
       const el = slots[i];
-      nodes[base + (el.getAttribute("data-bs") | 0)] = el;
+      const id = base + (el.getAttribute("data-bs") | 0);
+      nodes[id] = el;
+      el.__bsId = id;
     }
     return frag;
   }
@@ -246,8 +309,23 @@ export async function mountModule(url, rootEl, opts = {}) {
         case 5: { const n = nodes[u()], k = str(), v = str(); if (n) n[k] = k === "checked" ? v === "1" : v; break; }
         case 6: { const n = nodes[u()], c = str(), on = bytes[p++]; if (n) n.classList.toggle(c, !!on); break; }
         case 7: { const n = nodes[u()], h = bytes[p++]; if (n) n.hidden = !!h; break; }
-        case 8: { const id = u(), n = nodes[id]; if (n) { n.remove(); nodes[id] = null; } break; }
-        case 9: { const n = nodes[u()]; if (n) n.textContent = ""; break; }
+        case 8: { // REMOVE (releases root + all descendant node slots)
+          const id = u(), n = nodes[id];
+          if (n) {
+            releaseSubtree(n, true);
+            n.remove();
+            nodes[id] = null;
+          }
+          break;
+        }
+        case 9: { // CLEAR (releases all descendant node slots)
+          const n = nodes[u()];
+          if (n) {
+            releaseSubtree(n, false);
+            n.textContent = "";
+          }
+          break;
+        }
         case 10: { // O(1) SWAP
           const a = nodes[u()], b = nodes[u()];
           if (a && b && a.parentNode === b.parentNode) {
@@ -271,23 +349,47 @@ export async function mountModule(url, rootEl, opts = {}) {
           break;
         }
         case 12: { const rid = u(), u2 = str(); startStream(rid, u2, null); break; }
-        case 13: {
+        case 13: { // ABORT (HTTP fetch, SSE, or timer)
           const rid = u();
           const ac = state.aborts.get(rid);
           if (ac) { state.aborts.delete(rid); ac.abort(); }
           const es = state.sseMap.get(rid);
           if (es) { state.sseMap.delete(rid); es.close(); }
+          const tid = state.timers.get(rid);
+          if (tid !== undefined) { state.timers.delete(rid); clearTimeout(tid); }
           break;
         }
-        case 14: {
+        case 14: { // TIMER (tracked so ABORT / hotReload / destroy cancel it)
           const rid = u(), ms = u();
-          setTimeout(() => { if (!state.destroyed) runBatch((op, oc) => state.ex.bs_async(state.handle, rid, 0, 0, 1, 0, op, oc)); }, ms);
+          const prev = state.timers.get(rid);
+          if (prev !== undefined) clearTimeout(prev);
+          const tid = setTimeout(() => {
+            if (state.timers.get(rid) !== tid) return;
+            state.timers.delete(rid);
+            emitAsync(rid, "", true, false);
+          }, ms);
+          state.timers.set(rid, tid);
           break;
         }
-        case 15: { // LOAD_MODULE
+        case 15: { // LOAD_MODULE (restores child HMR state if present, flushes queued OP_POST_MODULE msgs)
           const sid = u(), modUrl = str(), slot = nodes[sid];
           if (slot) {
-            mountModule(modUrl, slot).then(child => state.children.set(modUrl, child));
+            const prevEntry = state.slotChildren.get(sid);
+            if (prevEntry && prevEntry.child) prevEntry.child.destroy();
+            const entry = { url: modUrl, child: null, queue: prevEntry ? prevEntry.queue : [] };
+            state.slotChildren.set(sid, entry);
+            const savedChild = state.savedChildStates.get(modUrl) || null;
+            state.savedChildStates.delete(modUrl);
+            mountModule(modUrl, slot, { initialSavedState: savedChild }).then((child) => {
+              if (state.destroyed || state.slotChildren.get(sid) !== entry) {
+                child.destroy();
+                return;
+              }
+              entry.child = child;
+              state.children.set(modUrl, child);
+              for (const [topic, payload] of entry.queue) child.postMessage(topic, payload);
+              entry.queue.length = 0;
+            });
           }
           break;
         }
@@ -356,22 +458,87 @@ export async function mountModule(url, rootEl, opts = {}) {
           }
           break;
         }
+        case 22: { // SPLICE_VALUE (OT-safe textarea/input splice preserving caret & scrollTop)
+          const n = nodes[u()], at = u(), del = u(), ins = str();
+          if (n && typeof n.value === "string") {
+            const focused = document.activeElement === n;
+            const a = n.selectionStart ?? 0, b = n.selectionEnd ?? 0, dir = n.selectionDirection || "none";
+            const st = n.scrollTop;
+            const cur = n.value;
+            const sAt = Math.min(at, cur.length);
+            const sEnd = Math.min(sAt + del, cur.length);
+            n.value = cur.slice(0, sAt) + ins + cur.slice(sEnd);
+            if (focused && typeof n.setSelectionRange === "function") {
+              const move = (pos) => {
+                if (pos <= sAt) return pos;
+                if (pos >= sEnd) return pos + ins.length - (sEnd - sAt);
+                return sAt + ins.length;
+              };
+              n.setSelectionRange(move(a), move(b), dir);
+            }
+            n.scrollTop = st;
+          }
+          break;
+        }
+        case 23: { // SET_STYLE (CSS custom property or style property)
+          const n = nodes[u()], prop = str(), val = str();
+          if (n && n.style) n.style.setProperty(prop, val);
+          break;
+        }
+        case 24: { // MOVE_BEFORE (O(1) cross-parent move preserving focus)
+          const nid = u(), pid = u(), bid = u();
+          const n = nodes[nid], par = nodes[pid], ref = bid ? nodes[bid] : null;
+          if (n && par) {
+            const active = document.activeElement;
+            const restoreFocus = active && (active === n || n.contains(active));
+            if (ref && ref.parentNode === par) par.insertBefore(n, ref);
+            else par.appendChild(n);
+            if (restoreFocus && typeof active.focus === "function") active.focus();
+          }
+          break;
+        }
+        case 25: { // POST_MODULE (parent -> lazy child module message, queued until booted)
+          const sid = u(), topic = u(), payload = str();
+          let entry = state.slotChildren.get(sid);
+          if (!entry) {
+            entry = { url: "", child: null, queue: [] };
+            state.slotChildren.set(sid, entry);
+          }
+          if (entry.child) entry.child.postMessage(topic, payload);
+          else entry.queue.push([topic, payload]);
+          break;
+        }
       }
     }
   }
 
   function onDelegated(evKind, ev) {
+    if (evKind === 7 && ev.isComposing) return;
     let cur = ev.target;
     while (cur && cur !== rootEl.parentNode) {
       const m = state.evMap.get(cur);
-      if (m && m[evKind]) {
-        if (evKind === 3) ev.preventDefault();
-        const [hid, arg] = m[evKind];
-        let val = "";
-        if (evKind === 2 && cur.value !== undefined) val = cur.value;
-        else if (evKind === 4) val = cur.type === "checkbox" ? (cur.checked ? "1" : "0") : (cur.value ?? "");
-        emitEvent(hid, arg, val);
-        return;
+      if (m) {
+        if (evKind === 2 && m[6]) { // EV_EDIT: caretStart|caretEnd|value
+          const [hid, arg] = m[6];
+          const a = cur.selectionStart ?? 0;
+          const b = cur.selectionEnd ?? a;
+          emitEvent(hid, arg, `${a}|${b}|${cur.value ?? ""}`);
+          return;
+        }
+        if (m[evKind]) {
+          if (evKind === 3) ev.preventDefault();
+          if (evKind === 7) {
+            const keysAttr = cur.getAttribute && cur.getAttribute("data-bs-keys");
+            if (keysAttr && keysAttr.split(/\s+/).includes(ev.key)) ev.preventDefault();
+          }
+          const [hid, arg] = m[evKind];
+          let val = "";
+          if (evKind === 2 && cur.value !== undefined) val = cur.value;
+          else if (evKind === 4) val = cur.type === "checkbox" ? (cur.checked ? "1" : "0") : (cur.value ?? "");
+          else if (evKind === 7) val = `${ev.key}|${ev.ctrlKey ? 1 : 0}|${ev.metaKey ? 1 : 0}|${ev.shiftKey ? 1 : 0}|${ev.altKey ? 1 : 0}`;
+          emitEvent(hid, arg, val);
+          return;
+        }
       }
       cur = cur.parentNode;
     }
@@ -381,10 +548,12 @@ export async function mountModule(url, rootEl, opts = {}) {
   const onInput = (e) => onDelegated(2, e);
   const onSubmit = (e) => onDelegated(3, e);
   const onChange = (e) => onDelegated(4, e);
+  const onKeydown = (e) => onDelegated(7, e);
   rootEl.addEventListener("click", onClick);
   rootEl.addEventListener("input", onInput);
   rootEl.addEventListener("submit", onSubmit);
   rootEl.addEventListener("change", onChange);
+  rootEl.addEventListener("keydown", onKeydown);
 
   async function boot(wasmUrl, savedState = null) {
     const t0 = performance.now();
@@ -398,6 +567,7 @@ export async function mountModule(url, rootEl, opts = {}) {
     state.tpls = [];
     rootEl.textContent = "";
     state.handle = ex.bs_open();
+    state.reloading = false;
     runBatch((op, oc) => ex.bs_init(state.handle, op, oc));
     if (savedState && savedState.length) {
       runBatch((op, oc) => withIn(savedState, (ip, il) => ex.bs_import_state(state.handle, ip, il, op, oc)));
@@ -408,11 +578,15 @@ export async function mountModule(url, rootEl, opts = {}) {
     state.version++;
   }
 
-  await boot(url);
+  await boot(url, opts.initialSavedState || null);
 
   return {
     state,
+    postMessage(topic, payloadStr) {
+      emitEvent(EV_MODULE_MSG, topic >>> 0, payloadStr || "");
+    },
     exportState() {
+      if (!state.ex || !state.handle) return new Uint8Array(0);
       ensureOut(4096);
       let n = state.ex.bs_export_state(state.handle, state.outPtr, state.outCap) >>> 0;
       if (n > state.outCap) {
@@ -423,29 +597,70 @@ export async function mountModule(url, rootEl, opts = {}) {
     },
     async hotReload(nextUrl) {
       const saved = this.exportState();
+      const savedScrolls = [];
+      for (let i = 0; i < state.nodes.length; i++) {
+        const el = state.nodes[i];
+        if (el && (el.scrollTop || el.scrollLeft)) {
+          savedScrolls.push([i, el.scrollTop, el.scrollLeft]);
+        }
+      }
+      state.reloading = true;
       for (const ac of state.aborts.values()) ac.abort();
       state.aborts.clear();
       for (const es of state.sseMap.values()) es.close();
       state.sseMap.clear();
+      for (const tid of state.timers.values()) clearTimeout(tid);
+      state.timers.clear();
+      state.savedChildStates.clear();
+      for (const [modUrl, child] of state.children.entries()) {
+        try { state.savedChildStates.set(modUrl, child.exportState()); } catch {}
+        child.destroy();
+      }
+      state.children.clear();
+      state.slotChildren.clear();
       state.ex.bs_close(state.handle);
-      if (state.outPtr) state.ex.blood_free(state.outPtr, state.outCap);
+      state.handle = 0n;
+      if (state.outPtr) {
+        state.ex.blood_free(state.outPtr, state.outCap);
+        state.outPtr = 0;
+        state.outCap = 0;
+      }
       await boot(nextUrl, saved);
+      for (const [id, st, sl] of savedScrolls) {
+        const el = state.nodes[id];
+        if (el) {
+          const ss = state.scrollMap.get(el);
+          if (ss) setScrollTopProg(el, ss, st);
+          else el.scrollTop = st;
+          el.scrollLeft = sl;
+        }
+      }
     },
     destroy() {
       if (state.destroyed) return;
       state.destroyed = true;
+      state.reloading = false;
       for (const ac of state.aborts.values()) ac.abort();
       state.aborts.clear();
       for (const es of state.sseMap.values()) es.close();
       state.sseMap.clear();
+      for (const tid of state.timers.values()) clearTimeout(tid);
+      state.timers.clear();
       for (const c of state.children.values()) c.destroy();
       state.children.clear();
+      state.slotChildren.clear();
       rootEl.removeEventListener("click", onClick);
       rootEl.removeEventListener("input", onInput);
       rootEl.removeEventListener("submit", onSubmit);
       rootEl.removeEventListener("change", onChange);
+      rootEl.removeEventListener("keydown", onKeydown);
       if (state.ex && state.handle) state.ex.bs_close(state.handle);
-      if (state.outPtr) state.ex.blood_free(state.outPtr, state.outCap);
+      state.handle = 0n;
+      if (state.outPtr) {
+        state.ex.blood_free(state.outPtr, state.outCap);
+        state.outPtr = 0;
+        state.outCap = 0;
+      }
       rootEl.textContent = "";
     },
   };

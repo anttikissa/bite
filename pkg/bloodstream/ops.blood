@@ -26,12 +26,24 @@ pub const OP_POST_STREAM: u8 = 18u8
 pub const OP_FOCUS: u8 = 19u8
 pub const OP_SSE_OPEN: u8 = 20u8
 pub const OP_SET_QUERY: u8 = 21u8
+pub const OP_SPLICE_VALUE: u8 = 22u8
+pub const OP_SET_STYLE: u8 = 23u8
+pub const OP_MOVE_BEFORE: u8 = 24u8
+pub const OP_POST_MODULE: u8 = 25u8
+
+pub const EV_MODULE_MSG: u32 = 0xffff_ffffu32
+
+pub const ASYNC_CHUNK: u32 = 0u32
+pub const ASYNC_DONE: u32 = 1u32
+pub const ASYNC_SSE_META: u32 = 2u32
 
 pub const EV_CLICK: u8 = 1u8
 pub const EV_INPUT: u8 = 2u8
 pub const EV_SUBMIT: u8 = 3u8
 pub const EV_CHANGE: u8 = 4u8
 pub const EV_SCROLL: u8 = 5u8
+pub const EV_EDIT: u8 = 6u8
+pub const EV_KEYDOWN: u8 = 7u8
 
 pub const SCROLL_BOTTOM: u8 = 1u8
 pub const SCROLL_FOLLOW_BOTTOM: u8 = 2u8
@@ -71,7 +83,7 @@ pub fn OpWriter.push_u32(mut w: OpWriter, v: u32) {
 }
 
 /// Counts UTF-16 code units of a valid UTF-8 string so JS can slice `decodedAll.slice(off, off + len)`.
-priv fn utf16_len(s: str) -> u32 {
+pub fn utf16_len(s: str) -> u32 {
     let n = s.len()
     let i: u64 = 0u64
     let units: u32 = 0u32
@@ -234,6 +246,35 @@ pub fn OpWriter.sse_open(mut w: OpWriter, req_id: u32, url: str) {
 pub fn OpWriter.set_query(mut w: OpWriter, query: str) {
     w.ops.push_byte(OP_SET_QUERY)
     w.push_str(query)
+}
+
+pub fn OpWriter.splice_value(mut w: OpWriter, node_id: u32, at: u32, del: u32, ins: str) {
+    w.ops.push_byte(OP_SPLICE_VALUE)
+    w.push_u32(node_id)
+    w.push_u32(at)
+    w.push_u32(del)
+    w.push_str(ins)
+}
+
+pub fn OpWriter.set_style(mut w: OpWriter, node_id: u32, prop: str, val: str) {
+    w.ops.push_byte(OP_SET_STYLE)
+    w.push_u32(node_id)
+    w.push_str(prop)
+    w.push_str(val)
+}
+
+pub fn OpWriter.move_before(mut w: OpWriter, node_id: u32, parent_id: u32, before_id: u32) {
+    w.ops.push_byte(OP_MOVE_BEFORE)
+    w.push_u32(node_id)
+    w.push_u32(parent_id)
+    w.push_u32(before_id)
+}
+
+pub fn OpWriter.post_module(mut w: OpWriter, slot_node_id: u32, topic: u32, payload: str) {
+    w.ops.push_byte(OP_POST_MODULE)
+    w.push_u32(slot_node_id)
+    w.push_u32(topic)
+    w.push_str(payload)
 }
 
 /// Finalizes the frame into `w.encoded` and copies it into `out` if it fits.

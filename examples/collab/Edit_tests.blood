@@ -1,0 +1,45 @@
+namespace ex_collab
+
+priv fn ed(at: i64, del: i64, ins: str) -> Edit { Edit { at, del, ins: ins.clone() } }
+
+priv fn same(e: Edit, at: i64, del: i64, ins: str) -> bool { e.at == at && e.del == del && e.ins == ins }
+
+test "apply and diff follow the reference examples" {
+    assert apply("cat", ed(1i64, 0i64, "o")) == "coat"
+    assert same(diff("cast", "fast", 1u32), 0i64, 1i64, "f")
+    assert same(diff("book", "boook", 2u32), 1i64, 0i64, "o")
+    assert same(diff("book", "boook", 4u32), 3i64, 0i64, "o")
+}
+
+test "diff counts UTF-16 units and keeps characters whole" {
+    // The two emoji share their first three UTF-8 bytes.
+    let e = diff("a😀b", "a😁b", 3u32)
+    assert same(e, 1i64, 2i64, "😁")
+    assert apply("a😀b", e) == "a😁b"
+    let u = diff("ä", "ö", 1u32)
+    assert same(u, 0i64, 1i64, "ö")
+}
+
+test "both sides converge on red coats" {
+    let bob = ed(1i64, 0i64, "o")
+    let red = ed(0i64, 0i64, "red ")
+    let shown = transform(bob, red, true)
+    assert apply("red cat", shown) == "red coat"
+    let red2 = transform(red, bob, false)
+    assert apply("coat", red2) == "red coat"
+}
+
+test "same-word replacements keep both words in accepted order" {
+    let alice = ed(0i64, 3i64, "Stop")
+    let bob = ed(0i64, 3i64, "Go")
+    assert !conflicts(alice, bob)
+    assert apply(apply("Run!", alice), transform(bob, alice, false)) == "StopGo!"
+    assert apply(apply("Run!", bob), transform(alice, bob, true)) == "StopGo!"
+}
+
+test "deleting around another writer's word conflicts" {
+    let del = ed(0i64, 26i64, "")
+    let word = ed(11i64, 3i64, "chased")
+    assert conflicts(del, word)
+    assert conflicts(word, del)
+}
