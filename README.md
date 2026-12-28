@@ -22,7 +22,7 @@ All examples compile to zero-import freestanding `wasm32-unknown-unknown` module
 1. **`examples/todo/Todo.blood` (TodoMVC):** Form submission, checkboxes, live remaining counter, `All`/`Active`/`Completed` filtering, `Toggle all`, `Clear completed`.
 2. **`examples/bench/Bench.blood` (JS Framework Benchmark):** Classic Krausest-style keyed table (`Create 1,000`, `Create 10,000`, `Append 1,000`, `Update every 10th`, `O(1)` `Swap #1 & #998`, `O(1)` `Select row`, `Delete`, `Clear`).
 3. **`examples/slack/Chat.blood` + `Message.blood` (Slack Clone):** 5,200+ server-stored messages per channel (never preloaded into browser memory), lazy `HTTP GET` scroll pagination, sliding-window eviction capping DOM and WASM memory at 200 messages, `0.0 px` scroll-anchor preservation across prepends and edits, live SSE (`NEW`, `EDIT`, `REACT`), URL state, `Cmd/Ctrl+F` search focus, and mobile navigation.
-4. **`examples/monitor/Monitor.blood` (Fleet Monitor):** Live streaming telemetry (`/api/metrics-stream`), reactive KPI cards, status filters, non-blocking `Restart` timers, and a streaming log tailer (`/api/logs`) with `<Suspense>` and `AbortController`.
+4. **`examples/monitor/Monitor.blood` (Fleet Monitor, 120 Nodes):** Live streaming telemetry (`/api/metrics-stream`) pulsing across 120 nodes in 6 regions, reactive KPI cards, search/region/status filters, non-blocking `Restart` timers, and a streaming log tailer (`/api/logs`) with `<Suspense>` and `AbortController`.
 5. **`app/Showcase.blood` + `extra/Extra.blood` (Core Showcase):** Diamond memos, keyed table, parallel HTTP stream + Suspense, and lazy code-streaming of `extra.wasm`.
 
 ### Made by Opus (4)
@@ -30,7 +30,7 @@ All examples compile to zero-import freestanding `wasm32-unknown-unknown` module
 6. **`examples/collab/Collab.blood` + `Edit.blood` (Collaborative OT Editor, 100 Server Bots):** Real operational transformation (`diff`, `transform`, `rebase`, `apply`) in Blood WASM with selection-preserving `OP_SPLICE_VALUE`, up to 100 concurrent server bots over SSE, offline queueing, and conflict resolution.
 7. **`examples/sheet/Sheet.blood` + `Grid.blood` (Reactive Spreadsheet):** 100x8 formula grid (`SUM`, `AVG`, `MIN`, `MAX`, arithmetic, cycle detection) with fine-grained dependency-graph patching (editing a cell patches only dependent cells), keyboard navigation (`data-bs-keys`), and streaming HTTP presets.
 8. **`examples/logs/Logs.blood` (10,000-Entry Live Log Explorer):** Server-stored 10,000+ structured logs with paginated `HTTP GET`, 200-row sliding-window eviction, shared multi-tab SSE stream, level/search filters in URL, and detail side drawer.
-9. **`examples/kanban/Kanban.blood` + `examples/kanban_stats/KanbanStats.blood` (Kanban Board, 500+ Cards):** Surgical cross-column card moves via `OP_MOVE_BEFORE` (touching one DOM node among 500+), streaming card import, and lazy-loaded `kanban_stats.wasm` fed live counts via `OP_POST_MODULE`.
+9. **`examples/kanban/Kanban.blood` + `examples/kanban_stats/KanbanStats.blood` (Kanban Board, 500+ Cards):** Drag-and-drop cards across lanes and within lanes (`EV_DROP` + `OP_MOVE_BEFORE`, touching one DOM node among 500+), streaming card import, and lazy-loaded `kanban_stats.wasm` fed live counts via `OP_POST_MODULE`.
 
 ### Made by Astra (4)
 

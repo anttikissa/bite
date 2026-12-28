@@ -46,6 +46,17 @@ function otApply(text, e) {
   return text.slice(0, e.at) + e.ins + text.slice(e.at + e.del);
 }
 
+function otDiff(from, to) {
+  let at = 0;
+  while (at < from.length && at < to.length && from[at] === to[at]) at++;
+  let end = 0;
+  const max = Math.min(from.length, to.length) - at;
+  while (end < max && from[from.length - 1 - end] === to[to.length - 1 - end]) end++;
+  const del = from.length - at - end;
+  const ins = to.slice(at, to.length - end);
+  return del || ins ? { at, del, ins } : null;
+}
+
 function otSwallows(a, b) {
   return b.ins.length > 0 && a.at < b.at && a.at + a.del > b.at + b.del;
 }
@@ -163,6 +174,71 @@ function collabSave(baseSeq, rawEdit, editId, author) {
 const BOT_TAGS = ["[region-eu]", "[region-us]", "[region-ap]", "[wasm-opt]", "[ot-queue]"];
 const BOT_STATES = ["nominal", "optimal", "warming", "canary", "synced"];
 
+// Surgical token-level edit so bots mutate only one metric token on a line,
+// never overwriting user text or resetting a user's caret on that same line.
+function makeSurgicalTokenEdit(baseText, lineStart, end, tag, seed, botName) {
+  const line = baseText.slice(lineStart, end);
+  let pattern = null;
+  let nextToken = null;
+  const pick = (seed >>> 2) % 4;
+  if (tag === "[wasm-opt]") {
+    if (pick === 0) {
+      pattern = /bundle=[\d.]+kb/;
+      nextToken = `bundle=${(18.2 + (seed % 35) / 10).toFixed(1)}kb`;
+    } else if (pick === 1) {
+      pattern = /frames=[\d.]+ms/;
+      nextToken = `frames=${(0.11 + (seed % 22) / 100).toFixed(2)}ms`;
+    } else if (pick === 2) {
+      pattern = /dirty_ops=\d+/;
+      nextToken = `dirty_ops=${1 + (seed % 12)}`;
+    } else {
+      pattern = /\(bot-\d+\)/;
+      nextToken = `(${botName})`;
+    }
+  } else if (tag === "[ot-queue]") {
+    if (pick === 0) {
+      pattern = /merges=\d+/;
+      nextToken = `merges=${collab.totalEdits + 1}`;
+    } else if (pick === 1) {
+      pattern = /bots=\d+/;
+      nextToken = `bots=${collab.botCount}`;
+    } else if (pick === 2) {
+      pattern = /rate=\d+ms/;
+      nextToken = `rate=${collab.rateMs}ms`;
+    } else {
+      pattern = /\(bot-\d+\)/;
+      nextToken = `(${botName})`;
+    }
+  } else {
+    if (pick === 0) {
+      pattern = /status=[a-z]+/;
+      nextToken = `status=${BOT_STATES[seed % BOT_STATES.length]}`;
+    } else if (pick === 1) {
+      pattern = /p99=\d+ms/;
+      nextToken = `p99=${8 + (seed % 28)}ms`;
+    } else if (pick === 2) {
+      pattern = /throughput=\d+rps/;
+      nextToken = `throughput=${3200 + (seed % 3400)}rps`;
+    } else {
+      pattern = /\(bot-\d+\)/;
+      nextToken = `(${botName})`;
+    }
+  }
+  const m = pattern.exec(line);
+  if (m) {
+    const d = otDiff(m[0], nextToken);
+    if (d) return { at: lineStart + m.index + d.at, del: d.del, ins: d.ins };
+    return null;
+  }
+  // If user edited away that metric token, only update/append the trailing bot badge cleanly.
+  const badge = /\(bot-\d+\)/.exec(line);
+  if (badge) {
+    const d = otDiff(badge[0], `(${botName})`);
+    return d ? { at: lineStart + badge.index + d.at, del: d.del, ins: d.ins } : null;
+  }
+  return { at: end, del: 0, ins: ` (${botName})` };
+}
+
 function runCollabBotTick() {
   if (collabClients.size === 0 || collab.botCount <= 0) return;
   const batch = Math.max(1, Math.min(8, Math.ceil(collab.botCount / 14)));
@@ -177,28 +253,13 @@ function runCollabBotTick() {
     const baseText = lag > 0 ? collab.log[collab.log.length - lag].before : collab.text;
     const tag = BOT_TAGS[idx % BOT_TAGS.length];
     const lineStart = baseText.indexOf(`- ${tag}`);
-    let edit;
+    let edit = null;
     if (lineStart >= 0) {
       const lineEnd = baseText.indexOf("\n", lineStart);
       const end = lineEnd >= 0 ? lineEnd : baseText.length;
       const seed = (collab.seq * 31 + idx * 17) & 0xffff;
-      let replacement;
-      if (tag === "[wasm-opt]") {
-        const kb = (18.2 + (seed % 35) / 10).toFixed(1);
-        const ms = (0.11 + (seed % 22) / 100).toFixed(2);
-        const ops = 1 + (seed % 12);
-        replacement = `- ${tag}  bundle=${kb}kb frames=${ms}ms dirty_ops=${ops} (${botName})`;
-      } else if (tag === "[ot-queue]") {
-        replacement = `- ${tag}  merges=${collab.totalEdits + 1} bots=${collab.botCount} rate=${collab.rateMs}ms (${botName})`;
-      } else {
-        const st = BOT_STATES[seed % BOT_STATES.length];
-        const p99 = 8 + (seed % 28);
-        const rps = 3200 + (seed % 3400);
-        replacement = `- ${tag} status=${st} p99=${p99}ms throughput=${rps}rps (${botName})`;
-      }
-      edit = { at: lineStart, del: end - lineStart, ins: replacement };
-      const eid = `b${idx}_${collab.seq}_${b}`;
-      collabSave(baseSeq, edit, eid, botName);
+      edit = makeSurgicalTokenEdit(baseText, lineStart, end, tag, seed, botName);
+      if (edit) collabSave(baseSeq, edit, `b${idx}_${collab.seq}_${b}`, botName);
     } else {
       // Fallback: update end of first line if user deleted the bot scratchpad
       const eol = baseText.indexOf("\n");
@@ -206,11 +267,12 @@ function runCollabBotTick() {
       const note = ` [${botName} @v${collab.seq}]`;
       const prevTag = baseText.slice(0, pos).indexOf(" [bot-");
       if (prevTag >= 0) {
-        edit = { at: prevTag, del: pos - prevTag, ins: note };
+        const d = otDiff(baseText.slice(prevTag, pos), note);
+        if (d) edit = { at: prevTag + d.at, del: d.del, ins: d.ins };
       } else {
         edit = { at: pos, del: 0, ins: note };
       }
-      collabSave(baseSeq, edit, `bf${idx}_${collab.seq}_${b}`, botName);
+      if (edit) collabSave(baseSeq, edit, `bf${idx}_${collab.seq}_${b}`, botName);
     }
   }
 }

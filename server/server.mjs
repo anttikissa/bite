@@ -445,27 +445,34 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  // Fleet monitor live telemetry stream
+  // Fleet monitor live telemetry stream (120 nodes, 10 surgical updates per 220 ms tick)
   if (url.pathname === "/api/metrics-stream") {
     res.writeHead(200, {
       "Content-Type": "text/plain; charset=utf-8",
       "Cache-Control": "no-store",
       "Transfer-Encoding": "chunked",
     });
+    const NODE_COUNT = 120;
     let tick = 0;
-    const baseRps = [4800, 5100, 2900, 1400, 1900, 9200];
-    const baseCpu = [28, 34, 82, 19, 45, 12];
-    const baseP99 = [14, 22, 145, 11, 31, 3];
     const timer = setInterval(() => {
       if (res.writableEnded || res.destroyed) { clearInterval(timer); return; }
-      const idx = tick % 6;
-      const wave = ((tick * 17) % 23) - 11;
-      const cpu = Math.max(5, Math.min(98, baseCpu[idx] + wave));
-      const p99 = Math.max(2, baseP99[idx] + wave * 2);
-      const rps = Math.max(200, baseRps[idx] + wave * 40);
-      res.write(`${idx}|${cpu}|${p99}|${rps}\n`);
+      let chunk = "";
+      for (let k = 0; k < 10; k++) {
+        const idx = (tick * 10 + k * 7) % NODE_COUNT;
+        const seed = ((idx + 1) * 2654435761 + tick * 97) >>> 0;
+        const hot = idx % 13 === 2;
+        const baseCpu = hot ? 76 + (idx % 16) : 14 + (idx % 48);
+        const baseP99 = hot ? 115 + (idx % 60) : 6 + (idx % 38);
+        const baseRps = 900 + ((idx * 173) % 7200);
+        const wave = ((seed >>> 4) % 21) - 10;
+        const cpu = Math.max(4, Math.min(99, baseCpu + wave));
+        const p99 = Math.max(2, baseP99 + wave * 2);
+        const rps = Math.max(120, baseRps + wave * 35);
+        chunk += `${idx}|${cpu}|${p99}|${rps}\n`;
+      }
+      res.write(chunk);
       tick++;
-    }, 650);
+    }, 220);
     req.on("close", () => clearInterval(timer));
     return;
   }

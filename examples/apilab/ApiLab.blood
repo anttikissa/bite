@@ -38,7 +38,7 @@ priv fn build_app() -> ApiLabApp {
         s.push("<button class='Button ghost small' data-bs='${i}'>${names[i]}</button>")
     }
     s.push("</div><form data-bs='6'><select aria-label='Method' data-bs='7'><option value='GET'>GET stream</option><option value='POST'>POST stream</option><option>SSE</option></select>")
-    s.push("<input data-bs='8' aria-label='Request URL' required spellcheck='false' value='/api/stream'><button class='Button'>Send</button><button type='button' class='Button danger' data-bs='9' disabled>Cancel</button>")
+    s.push("<input data-bs='8' aria-label='Request URL' required spellcheck='false' value='/api/stream'><button class='Button'>Send</button><button type='button' class='Button danger' data-bs='9' hidden>Stop stream</button>")
     s.push("<textarea data-bs='10' aria-label='POST body' placeholder='POST body' hidden></textarea></form>")
     s.push("<div class='panes'><div><div class='head'><h2 data-bs='11'></h2><span class='muted' data-bs='12'>0 chunks / 0 bytes</span></div>")
     s.push("<div class='response' data-bs='13'></div><div class='muted'>Most recent 200 chunks. Counts include the entire response.</div></div>")
@@ -86,13 +86,13 @@ priv fn start(mut a: ApiLabApp) {
     if r.mode == "POST" { a.rt.ops.post_stream(a.active, r.url, r.body) }
     else if r.mode == "SSE" { a.rt.ops.sse_open(a.active, r.url) }
     else { a.rt.ops.fetch_stream(a.active, r.url) }
-    a.rt.ops.set_prop(10u32, "disabled", "")
+    a.rt.ops.set_hidden(10u32, false)
     a.rt.set_str(a.status, "Connecting")
 }
 
 priv fn stop(mut a: ApiLabApp, move status: str) {
     a.active = 0u32
-    a.rt.ops.set_prop(10u32, "disabled", "1")
+    a.rt.ops.set_hidden(10u32, true)
     a.rt.set_str(a.status, move status)
 }
 
@@ -104,7 +104,7 @@ priv fn event(mut a: ApiLabApp, h: u32, arg: u32, value: str) {
     else if h == 6u32 { a.draft.body = value.clone() }
     else if h == 5u32 {
         a.rt.ops.abort(a.active)
-        stop(mut a, "Canceled")
+        stop(mut a, "Stopped")
     } else if h == 1u32 || h == 2u32 || h == 7u32 {
         if h == 1u32 { a.draft = preset(arg) }
         if h == 7u32 {

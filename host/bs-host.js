@@ -472,7 +472,7 @@ export async function mountModule(url, rootEl, opts = {}) {
               const move = (pos) => {
                 if (pos <= sAt) return pos;
                 if (pos >= sEnd) return pos + ins.length - (sEnd - sAt);
-                return sAt + ins.length;
+                return sAt + Math.min(pos - sAt, ins.length);
               };
               n.setSelectionRange(move(a), move(b), dir);
             }
@@ -544,6 +544,88 @@ export async function mountModule(url, rootEl, opts = {}) {
     }
   }
 
+  let dragSrc = null;
+  let dragOverZone = null;
+  let dragBeforeCard = null;
+  function clearDragUi() {
+    if (dragSrc) { dragSrc.el.classList.remove("dragging"); dragSrc = null; }
+    if (dragOverZone) { dragOverZone.classList.remove("drag-over"); dragOverZone = null; }
+    if (dragBeforeCard) { dragBeforeCard.classList.remove("drop-before"); dragBeforeCard = null; }
+  }
+  function findDropZone(target) {
+    let cur = target;
+    while (cur && cur !== rootEl.parentNode) {
+      const m = state.evMap.get(cur);
+      if (m && m[8]) return { el: cur, handler: m[8] };
+      cur = cur.parentNode;
+    }
+    return null;
+  }
+  function findDropBefore(zoneEl, clientY) {
+    const cards = zoneEl.querySelectorAll("[data-bs-drag]");
+    for (let i = 0; i < cards.length; i++) {
+      const c = cards[i];
+      if (dragSrc && c === dragSrc.el) continue;
+      if (c.hidden || !c.offsetParent) continue;
+      const r = c.getBoundingClientRect();
+      if (clientY < r.top + r.height * 0.5) return c;
+    }
+    return null;
+  }
+  const onDragStart = (e) => {
+    if (e.target && e.target.closest && e.target.closest("button, input, select, textarea, a")) {
+      e.preventDefault();
+      return;
+    }
+    const card = e.target && e.target.closest ? e.target.closest("[data-bs-drag]") : null;
+    if (!card || !rootEl.contains(card)) return;
+    const dragId = card.getAttribute("data-bs-drag") || "";
+    dragSrc = { id: dragId, el: card };
+    card.classList.add("dragging");
+    if (e.dataTransfer) {
+      e.dataTransfer.effectAllowed = "move";
+      e.dataTransfer.setData("text/plain", dragId);
+    }
+  };
+  const onDragOver = (e) => {
+    const z = findDropZone(e.target);
+    if (!z) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+    if (dragOverZone !== z.el) {
+      if (dragOverZone) dragOverZone.classList.remove("drag-over");
+      dragOverZone = z.el;
+      dragOverZone.classList.add("drag-over");
+    }
+    const before = findDropBefore(z.el, e.clientY);
+    if (dragBeforeCard !== before) {
+      if (dragBeforeCard) dragBeforeCard.classList.remove("drop-before");
+      dragBeforeCard = before;
+      if (dragBeforeCard) dragBeforeCard.classList.add("drop-before");
+    }
+  };
+  const onDragLeave = (e) => {
+    if (dragOverZone && !dragOverZone.contains(e.relatedTarget)) {
+      dragOverZone.classList.remove("drag-over");
+      dragOverZone = null;
+      if (dragBeforeCard) { dragBeforeCard.classList.remove("drop-before"); dragBeforeCard = null; }
+    }
+  };
+  const onDrop = (e) => {
+    const z = findDropZone(e.target);
+    if (!z) { clearDragUi(); return; }
+    e.preventDefault();
+    const dragId = dragSrc ? dragSrc.id : (e.dataTransfer ? e.dataTransfer.getData("text/plain") : "");
+    const beforeEl = findDropBefore(z.el, e.clientY);
+    const beforeId = beforeEl ? (beforeEl.getAttribute("data-bs-drag") || "") : "";
+    clearDragUi();
+    if (dragId) {
+      const [hid, arg] = z.handler;
+      emitEvent(hid, arg, `${dragId}|${beforeId}`);
+    }
+  };
+  const onDragEnd = () => clearDragUi();
+
   const onClick = (e) => onDelegated(1, e);
   const onInput = (e) => onDelegated(2, e);
   const onSubmit = (e) => onDelegated(3, e);
@@ -554,6 +636,11 @@ export async function mountModule(url, rootEl, opts = {}) {
   rootEl.addEventListener("submit", onSubmit);
   rootEl.addEventListener("change", onChange);
   rootEl.addEventListener("keydown", onKeydown);
+  rootEl.addEventListener("dragstart", onDragStart);
+  rootEl.addEventListener("dragover", onDragOver);
+  rootEl.addEventListener("dragleave", onDragLeave);
+  rootEl.addEventListener("drop", onDrop);
+  rootEl.addEventListener("dragend", onDragEnd);
 
   async function boot(wasmUrl, savedState = null) {
     const t0 = performance.now();
@@ -654,6 +741,12 @@ export async function mountModule(url, rootEl, opts = {}) {
       rootEl.removeEventListener("submit", onSubmit);
       rootEl.removeEventListener("change", onChange);
       rootEl.removeEventListener("keydown", onKeydown);
+      rootEl.removeEventListener("dragstart", onDragStart);
+      rootEl.removeEventListener("dragover", onDragOver);
+      rootEl.removeEventListener("dragleave", onDragLeave);
+      rootEl.removeEventListener("drop", onDrop);
+      rootEl.removeEventListener("dragend", onDragEnd);
+      clearDragUi();
       if (state.ex && state.handle) state.ex.bs_close(state.handle);
       state.handle = 0n;
       if (state.outPtr) {

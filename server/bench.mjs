@@ -319,7 +319,7 @@ try {
     const slackChanAfterHmr = document.querySelector(".Chat .channel-info h2").textContent;
     const slackDraftAfterHmr = document.querySelector(".Chat .input").value;
 
-    // 4. Fleet Monitor (live metrics stream, filter, HMR preserves filter, restart timer, log tail)
+    // 4. Fleet Monitor (120 live nodes, metrics stream, search/region/status filter, HMR, restart timer, log tail)
     await switchTab("monitor", ".Monitor .kpis");
     const monRows = document.querySelectorAll(".Monitor .Table tbody tr").length;
     document.querySelectorAll(".Monitor .Card .row .Button")[1].click(); // Degraded filter
@@ -334,19 +334,27 @@ try {
     await waitFor(() => document.querySelector(".Monitor .Table tbody tr:nth-child(3) .status").textContent === "healthy", 2000);
     const monRecovered = document.querySelector(".Monitor .Table tbody tr:nth-child(3) .status").textContent;
 
-    // 6. Collaborative OT Editor (100 Server Bots, live user typing + OT convergence + HMR)
+    // 6. Collaborative OT Editor (100 Server Bots, same-line typing keeps caret stable + OT convergence + HMR)
     await switchTab("collab", ".Collab .area");
     await waitFor(() => !document.querySelector(".Collab .area").disabled);
     const collabArea = document.querySelector(".Collab .area");
     document.querySelector('.Collab [data-bs="3"]').click(); // 100 bots
     await waitFor(() => Number(document.querySelector('.Collab [data-bs="6"]').textContent) === 100);
-    await wait(350);
-    const collabVerBefore = Number(document.querySelector('.Collab [data-bs="5"]').textContent);
-    const marker = " [USER-OT-OK]";
+    await wait(300);
+    // Place caret right inside the [region-eu] bot line (after "- [region-eu]") and type while bots mutate that line!
+    const euPos = collabArea.value.indexOf("- [region-eu]");
+    const caretTarget = euPos + 13;
     collabArea.focus();
-    collabArea.value = collabArea.value + marker;
+    collabArea.setSelectionRange(caretTarget, caretTarget);
+    const collabVerBefore = Number(document.querySelector('.Collab [data-bs="5"]').textContent);
+    const marker = " USER-SAME-LINE";
+    collabArea.value = collabArea.value.slice(0, caretTarget) + marker + collabArea.value.slice(caretTarget);
+    collabArea.setSelectionRange(caretTarget + marker.length, caretTarget + marker.length);
     collabArea.dispatchEvent(new Event("input", { bubbles: true }));
-    await waitFor(() => Number(document.querySelector('.Collab [data-bs="5"]').textContent) > collabVerBefore + 2, 4000);
+    await waitFor(() => Number(document.querySelector('.Collab [data-bs="5"]').textContent) > collabVerBefore + 6, 4000);
+    const euLineEnd = collabArea.value.indexOf("\\n", collabArea.value.indexOf("- [region-eu]"));
+    const caretAfterBots = collabArea.selectionStart;
+    const collabCaretStable = caretAfterBots === caretTarget + marker.length && caretAfterBots < euLineEnd;
     document.querySelector('.Collab [data-bs="0"]').click(); // Stop bots (0)
     await waitFor(() => Number(document.querySelector('.Collab [data-bs="6"]').textContent) === 0);
     await wait(250);
@@ -401,9 +409,20 @@ try {
     const firstColCardsBefore = document.querySelectorAll('.Kanban [data-bs="35"] .card').length;
     document.querySelector('.Kanban [data-bs="35"] .card .move:last-of-type').click();
     const firstColCardsAfter = document.querySelectorAll('.Kanban [data-bs="35"] .card').length;
+    // Drag a card directly from Backlog -> Review column via HTML5 drag/drop
+    const dragCard = document.querySelector('.Kanban [data-bs="35"] .card');
+    const reviewCol = document.querySelector('.Kanban [data-bs="25"]');
+    const reviewBeforeDrag = document.querySelectorAll('.Kanban [data-bs="37"] .card').length;
+    const dt = new DataTransfer();
+    dragCard.dispatchEvent(new DragEvent("dragstart", { bubbles: true, cancelable: true, dataTransfer: dt }));
+    reviewCol.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: dt, clientY: 9999 }));
+    reviewCol.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: dt, clientY: 9999 }));
+    dragCard.dispatchEvent(new DragEvent("dragend", { bubbles: true, cancelable: true, dataTransfer: dt }));
+    const kanbanDraggedOk = document.querySelectorAll('.Kanban [data-bs="37"] .card').length === reviewBeforeDrag + 1 &&
+      document.querySelectorAll('.Kanban [data-bs="35"] .card').length === firstColCardsAfter - 1;
     await clickHmr();
     const kanbanHmrOk = document.querySelectorAll(".Kanban .card").length === kanbanCount &&
-      document.querySelectorAll('.Kanban [data-bs="35"] .card').length === firstColCardsAfter;
+      document.querySelectorAll('.Kanban [data-bs="35"] .card').length === firstColCardsAfter - 1;
 
     // 10. Block Outliner / Markdown Editor (+500 blocks, streaming import, lazy extra.wasm, HMR)
     await switchTab("outline", ".Outline .paper");
@@ -441,8 +460,10 @@ try {
     await clickHmr();
     const obHmrOk = document.querySelector('.OrderBook [data-bs="19"]').textContent === obPos;
 
-    // 13. Stream Workbench / API Lab (streaming GET preset, history replay, HMR)
+    // 13. Stream Workbench / API Lab (streaming GET preset, Stop stream hidden when idle, base-select, HMR)
     await switchTab("apilab", ".ApiLab form");
+    const apiStopHiddenIdle = !isVis(document.querySelector('.ApiLab [data-bs="9"]'));
+    const selectAppearance = getComputedStyle(document.querySelector(".ApiLab select")).appearance;
     document.querySelector('.ApiLab [data-bs="0"]').click(); // Text preset (/api/stream)
     await waitFor(() => document.querySelector('.ApiLab [data-bs="11"]').textContent === "Complete" &&
       document.querySelectorAll(".ApiLab .response pre").length >= 1, 4000);
@@ -470,7 +491,7 @@ try {
       selectedId,
       swapOk: row1TextAfter === row998TextBefore && row998TextAfter === row1TextBefore,
       bench: { create1k: bCreate1k, update10th: bUpdate10th, selectRow500SyncMs: selSyncMs, swap: bSwap, clear: bClear },
-      css: { touchActionBody, touchActionBtn },
+      css: { touchActionBody, touchActionBtn, selectAppearance },
       examples: {
         todo: { countAfterAdd: todoCountAfterAdd, remaining: todoRemaining, visibleActive: todoVisibleActive, draftAfterHmr: todoDraftAfterHmr, hasAddedAfterHmr: todoHasAdded },
         bench: { create1k: exBench1k, swap: exBenchSwap, hmrPreserved: benchRowsAfterHmr === 1000 && benchRow1AfterHmr === benchRow1BeforeHmr && benchSelAfterHmr === benchSelBeforeHmr, create10k: exBench10k, rows10k: exBench10kRows },
@@ -495,14 +516,14 @@ try {
           slackDraftAfterHmr,
         },
         monitor: { rows: monRows, filterAfterHmr: monFilterAfterHmr, logLines: monLogLines, restarting: monRestarting, recovered: monRecovered },
-        collab: { hasUserText: collabHasUserText, hmrOk: collabHmrOk },
+        collab: { hasUserText: collabHasUserText, caretStable: collabCaretStable, hmrOk: collabHmrOk },
         sheet: { patchedStat: sheetPatchedStat, hmrOk: sheetHmrOk },
         logs: { initCount: logsInitCount, detailOpen: logsDetailOpen, detailId: logsDetailId, hmrOk: logsHmrOk },
-        kanban: { count: kanbanCount, movedOne: firstColCardsAfter === firstColCardsBefore - 1, statsLoaded: kanbanStatsLoaded, hmrOk: kanbanHmrOk },
+        kanban: { count: kanbanCount, movedOne: firstColCardsAfter === firstColCardsBefore - 1, draggedOk: kanbanDraggedOk, statsLoaded: kanbanStatsLoaded, hmrOk: kanbanHmrOk },
         outline: { blocks: outlineBlocks, extraLoaded: outlineExtraLoaded, hmrOk: outlineHmrOk },
         datagrid: { hmrOk: dgHmrOk },
         orderbook: { mid: obMid, trades: obTrades, pos: obPos, hmrOk: obHmrOk },
-        apilab: { chunks: apiChunks, history: apiHistory, hmrOk: apiHmrOk },
+        apilab: { chunks: apiChunks, history: apiHistory, stopHiddenIdle: apiStopHiddenIdle, hmrOk: apiHmrOk },
       },
     };
   })()`);
@@ -540,12 +561,13 @@ try {
     !sl.ctrlFFocusedSearch ||
     sl.slackChanAfterHmr !== "# engineering" ||
     sl.slackDraftAfterHmr !== "Draft survives Slack HMR" ||
-    ex.monitor.rows !== 6 ||
+    ex.monitor.rows !== 120 ||
     !ex.monitor.filterAfterHmr ||
     ex.monitor.logLines !== 4 ||
     ex.monitor.restarting !== "restarting" ||
     ex.monitor.recovered !== "healthy" ||
     !ex.collab.hasUserText ||
+    !ex.collab.caretStable ||
     !ex.collab.hmrOk ||
     !ex.sheet.patchedStat.includes("cells patched") ||
     !ex.sheet.hmrOk ||
@@ -555,6 +577,7 @@ try {
     !ex.logs.hmrOk ||
     ex.kanban.count < 510 ||
     !ex.kanban.movedOne ||
+    !ex.kanban.draggedOk ||
     !ex.kanban.statsLoaded ||
     !ex.kanban.hmrOk ||
     ex.outline.blocks < 507 ||
@@ -566,7 +589,9 @@ try {
     !ex.orderbook.hmrOk ||
     ex.apilab.chunks < 1 ||
     ex.apilab.history < 1 ||
-    !ex.apilab.hmrOk
+    !ex.apilab.stopHiddenIdle ||
+    !ex.apilab.hmrOk ||
+    report.css.selectAppearance !== "base-select"
   ) {
     process.exitCode = 1;
   }
