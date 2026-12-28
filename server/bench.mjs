@@ -43,14 +43,14 @@ const chrome = spawn(findChrome(), [
   "--no-sandbox",
   "--disable-gpu",
   `--remote-debugging-port=${CDP_PORT}`,
-  `http://127.0.0.1:${PORT}/`,
+  "about:blank",
 ], { stdio: ["ignore", "pipe", "pipe"] });
 
 let wsUrl = null;
 for (let i = 0; i < 40; i++) {
   try {
     const list = await (await fetch(`http://127.0.0.1:${CDP_PORT}/json/list`)).json();
-    const page = list.find((t) => t.type === "page" && t.url.includes(`127.0.0.1:${PORT}`));
+    const page = list.find((t) => t.type === "page");
     if (page?.webSocketDebuggerUrl) { wsUrl = page.webSocketDebuggerUrl; break; }
   } catch {}
   await new Promise((r) => setTimeout(r, 150));
@@ -61,8 +61,14 @@ const ws = new WebSocket(wsUrl);
 await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
 let seq = 1;
 const pending = new Map();
+let onLoadResolve = null;
 ws.onmessage = (ev) => {
   const m = JSON.parse(ev.data);
+  if (m.method === "Page.loadEventFired" && onLoadResolve) {
+    const r = onLoadResolve;
+    onLoadResolve = null;
+    r();
+  }
   if (m.id && pending.has(m.id)) {
     const { res, rej } = pending.get(m.id);
     pending.delete(m.id);
@@ -80,6 +86,11 @@ const evalJs = async (expr) => {
   if (r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails));
   return r.result.value;
 };
+
+await cdp("Page.enable");
+const loaded = new Promise((resolve) => { onLoadResolve = resolve; });
+await cdp("Page.navigate", { url: `http://127.0.0.1:${PORT}/` });
+await loaded;
 
 try {
   const report = await evalJs(`(async () => {
