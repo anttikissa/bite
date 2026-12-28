@@ -3,83 +3,388 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Bloodstream — Fine-Grained Blood WASM DOM</title>
+  <title>Bloodstream - Practical Blood WASM Examples</title>
   <style>
     :where(*) { touch-action: manipulation; box-sizing: border-box; }
+    :root {
+      --bg: #0c0f16;
+      --surface: #151a25;
+      --surface-2: #1c2333;
+      --surface-3: #242d42;
+      --border: #2e3a54;
+      --border-strong: #49608d;
+      --text: #eef2fa;
+      --muted: #98a8c7;
+      --accent: #2c5cc5;
+      --accent-hover: #366be0;
+      --accent-border: #5584e8;
+      --ok-bg: #132c22;
+      --ok-fg: #6ee7b7;
+      --ok-bd: #245a44;
+      --warn-bg: #352414;
+      --warn-fg: #fbbf24;
+      --warn-bd: #6b451f;
+      --danger-bg: #321820;
+      --danger-fg: #fda4af;
+      --danger-bd: #692e3f;
+    }
     body {
       margin: 0;
-      background: #0d1017;
-      color: #e6ebf5;
-      font: 15px/1.5 system-ui, -apple-system, sans-serif;
-      padding: 24px;
+      background: var(--bg);
+      color: var(--text);
+      font: 15px/1.5 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      padding: 16px;
     }
-    .bs-app { max-width: 820px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
-    .bs-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-    .bs-head h1 { margin: 0; font-size: 22px; letter-spacing: -0.02em; }
-    .bs-badge {
-      font-size: 12px; padding: 4px 10px; border-radius: 999px;
-      background: #1b2333; border: 1px solid #30415f; color: #9ec1ff;
+    button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible {
+      outline: none;
+      border-color: #82b1ff !important;
     }
-    .bs-card {
-      background: #151a24; border: 1px solid #283247; border-radius: 10px; padding: 16px;
+    @media (forced-colors: active) {
+      button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible {
+        outline: 2px solid Highlight;
+      }
+    }
+
+    /* Top example switcher & telemetry bar */
+    .hub-bar {
+      max-width: 1020px; margin: 0 auto 14px;
       display: flex; flex-direction: column; gap: 10px;
     }
-    .bs-card h2 { margin: 0; font-size: 15px; color: #c7d4ec; }
+    .hub-nav {
+      display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 10px; padding: 10px;
+    }
+    .hub-brand {
+      font-weight: 700; font-size: 15px; letter-spacing: -0.01em;
+      padding: 0 8px 0 4px; color: #ffffff;
+    }
+    .hub-tab {
+      background: var(--surface-2); color: #d4dff4;
+      border: 1px solid var(--border); border-radius: 8px;
+      padding: 8px 13px; font: inherit; font-size: 14px; font-weight: 500;
+      cursor: pointer; min-height: 38px;
+    }
+    .hub-tab:hover { background: var(--surface-3); }
+    .hub-tab.is-active {
+      background: var(--accent); color: #ffffff; border-color: var(--accent-border);
+    }
+    .hub-meta-bar {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 10px; padding: 9px 14px;
+    }
+    .hub-stat {
+      font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+      color: #a6c4ff;
+    }
+    .hub-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .hub-link {
+      color: #9ec1ff; text-decoration: none; font-size: 13px;
+      padding: 6px 10px; border: 1px solid var(--border); border-radius: 7px;
+      background: var(--surface-2);
+    }
+    .hub-link:hover { background: var(--surface-3); }
+
+    /* Shared Bloodstream controls */
+    .bs-app { max-width: 1020px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+    .bs-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+    .bs-head h1 { margin: 0; font-size: 22px; letter-spacing: -0.02em; }
+    .bs-badge {
+      font-size: 12.5px; padding: 5px 10px; border-radius: 999px;
+      background: var(--surface-2); border: 1px solid var(--border-strong); color: #b7d0ff;
+    }
+    .bs-card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 16px;
+      display: flex; flex-direction: column; gap: 12px;
+    }
+    .bs-card h2 { margin: 0; font-size: 15px; color: #d6e1f7; }
     .bs-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
     .bs-btn {
-      background: #234788; color: #f4f7ff; border: 1px solid #3c69ba;
-      border-radius: 7px; padding: 7px 13px; font: inherit; cursor: pointer;
+      background: var(--accent); color: #ffffff; border: 1px solid var(--accent-border);
+      border-radius: 7px; padding: 8px 14px; font: inherit; font-size: 14px; font-weight: 500;
+      cursor: pointer; min-height: 38px;
     }
-    .bs-btn:hover { background: #2c57a6; }
-    .bs-btn-ghost { background: #1e2534; border-color: #36425b; color: #c5d1e8; }
-    .bs-btn-ghost:hover { background: #273146; }
+    .bs-btn:hover { background: var(--accent-hover); }
+    .bs-btn-ghost { background: var(--surface-2); border-color: var(--border-strong); color: #d6e0f5; }
+    .bs-btn-ghost:hover { background: var(--surface-3); }
     .bs-num { font: 700 20px/1 ui-monospace, monospace; min-width: 36px; text-align: center; }
-    .bs-meta { color: #95a5c2; font-size: 13px; }
+    .bs-meta { color: var(--muted); font-size: 13px; }
     .bs-suspense {
-      padding: 10px 12px; border-radius: 7px; background: #1c2436;
-      border: 1px solid #334668; color: #9ec1ff; font-size: 13px;
+      padding: 10px 12px; border-radius: 7px; background: var(--surface-2);
+      border: 1px solid var(--border-strong); color: #b3ceff; font-size: 13px;
     }
     .bs-stream {
-      margin: 0; padding: 10px 12px; border-radius: 7px; background: #0e131d;
-      border: 1px solid #242e42; font: 12.5px/1.45 ui-monospace, monospace;
-      color: #a8e6b8; white-space: pre-wrap; max-height: 160px; overflow: auto;
+      margin: 0; padding: 10px 12px; border-radius: 7px; background: #0a0e16;
+      border: 1px solid var(--border); font: 12.5px/1.5 ui-monospace, monospace;
+      color: #a8e6b8; white-space: pre-wrap; max-height: 220px; overflow: auto;
     }
     .bs-extra {
-      padding: 10px 12px; border-radius: 7px; background: #1b2434;
-      border: 1px solid #37507a; display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+      padding: 10px 12px; border-radius: 7px; background: var(--surface-2);
+      border: 1px solid var(--border-strong); display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
     }
-    .bs-table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+    .bs-table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    .bs-table th { text-align: left; font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); padding: 8px; border-bottom: 1px solid var(--border); }
     .bs-table tr { border-bottom: 1px solid #222b3e; }
-    .bs-table tr.is-sel { background: #1e3357; }
-    .bs-table td { padding: 5px 8px; }
-    .bs-id { width: 64px; color: #8b9bb8; font-family: ui-monospace, monospace; }
+    .bs-table tr.is-sel { background: #1e355e; }
+    .bs-table td { padding: 7px 8px; }
+    .bs-id { width: 64px; color: var(--muted); font-family: ui-monospace, monospace; }
     .bs-lbl { cursor: pointer; }
     .bs-del {
-      background: #2b1d24; border: 1px solid #593242; color: #f3a6b8;
-      border-radius: 5px; padding: 2px 8px; cursor: pointer;
+      background: var(--danger-bg); border: 1px solid var(--danger-bd); color: var(--danger-fg);
+      border-radius: 6px; padding: 4px 10px; font: inherit; font-size: 13px; cursor: pointer;
+    }
+    .bs-del:hover { background: #45212c; }
+
+    /* TodoMVC */
+    .td-wrap {
+      max-width: 680px; margin: 0 auto;
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 12px; padding: 18px; display: flex; flex-direction: column; gap: 14px;
+    }
+    .td-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+    .td-head h1 { margin: 0; font-size: 26px; letter-spacing: -0.02em; }
+    .td-sub { color: var(--muted); font-size: 13px; }
+    .td-form { display: flex; align-items: center; gap: 8px; }
+    .td-toggle-all {
+      width: 44px; height: 44px; flex: 0 0 44px;
+      background: var(--surface-2); border: 1px solid var(--border-strong); color: #c7d6f2;
+      border-radius: 8px; font: inherit; cursor: pointer;
+    }
+    .td-toggle-all:hover { background: var(--surface-3); }
+    .td-input {
+      flex: 1; height: 44px; padding: 0 12px; font: inherit;
+      background: #0d121c; color: var(--text); border: 1px solid var(--border-strong); border-radius: 8px;
+    }
+    .td-empty {
+      padding: 18px; text-align: center; color: var(--muted);
+      background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px;
+    }
+    .td-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+    .td-item {
+      display: flex; align-items: center; gap: 12px; padding: 10px 12px;
+      background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px;
+    }
+    .td-item.is-done .td-txt { text-decoration: line-through; color: var(--muted); }
+    .td-chk { width: 18px; height: 18px; cursor: pointer; accent-color: #4f86f7; }
+    .td-txt { flex: 1; cursor: pointer; }
+    .td-foot {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+      padding-top: 8px; border-top: 1px solid var(--border);
+    }
+    .td-count { font-size: 13.5px; color: var(--muted); }
+    .td-filters { display: flex; gap: 8px; flex-wrap: wrap; }
+    .td-pill {
+      background: var(--surface-2); border: 1px solid var(--border); color: #cdd9f0;
+      border-radius: 7px; padding: 6px 12px; font: inherit; font-size: 13px; cursor: pointer;
+    }
+    .td-pill:hover { background: var(--surface-3); }
+    .td-pill.is-active { background: var(--accent); border-color: var(--accent-border); color: #ffffff; }
+    .td-clear {
+      background: var(--surface-2); border: 1px solid var(--border-strong); color: #e2e8f6;
+      border-radius: 7px; padding: 6px 12px; font: inherit; font-size: 13px; cursor: pointer;
+    }
+    .td-clear:hover { background: var(--surface-3); }
+
+    /* Slack Clone */
+    .sl-shell {
+      max-width: 1020px; margin: 0 auto; min-height: 540px;
+      display: grid; grid-template-columns: 240px 1fr;
+      background: var(--surface); border: 1px solid var(--border); border-radius: 12px; overflow: hidden;
+    }
+    .sl-side {
+      background: #101520; border-right: 1px solid var(--border);
+      padding: 14px; display: flex; flex-direction: column; gap: 8px;
+    }
+    .sl-ws { display: flex; flex-direction: column; gap: 2px; padding-bottom: 10px; border-bottom: 1px solid var(--border); }
+    .sl-ws-sub { font-size: 12px; color: #8fb4ff; }
+    .sl-sec { font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); margin-top: 4px; }
+    .sl-ch {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      background: var(--surface); border: 1px solid var(--border); color: #d6e1f7;
+      border-radius: 7px; padding: 8px 10px; font: inherit; font-size: 14px; cursor: pointer; text-align: left;
+    }
+    .sl-ch:hover { background: var(--surface-2); }
+    .sl-ch.is-active { background: var(--accent); border-color: var(--accent-border); color: #ffffff; }
+    .sl-ubadge {
+      background: #c83e4d; color: #ffffff; font-size: 11.5px; font-weight: 700;
+      padding: 2px 7px; border-radius: 999px;
+    }
+    .sl-side-foot { margin-top: auto; padding-top: 10px; border-top: 1px solid var(--border); }
+    .sl-feed-btn { width: 100%; }
+    .sl-main { display: flex; flex-direction: column; min-width: 0; }
+    .sl-top {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+      padding: 12px 16px; border-bottom: 1px solid var(--border); background: var(--surface);
+    }
+    .sl-title { margin: 0; font-size: 17px; }
+    .sl-topic { font-size: 12.5px; color: var(--muted); }
+    .sl-search {
+      height: 38px; padding: 0 11px; min-width: 190px; font: inherit; font-size: 13.5px;
+      background: #0d121c; color: var(--text); border: 1px solid var(--border-strong); border-radius: 7px;
+    }
+    .sl-msgs {
+      flex: 1; padding: 14px 16px; display: flex; flex-direction: column; gap: 12px;
+      max-height: 400px; overflow-y: auto;
+    }
+    .sl-msg {
+      display: flex; gap: 12px; padding: 10px 12px;
+      background: var(--surface-2); border: 1px solid var(--border); border-radius: 9px;
+    }
+    .sl-av {
+      width: 36px; height: 36px; flex: 0 0 36px; border-radius: 8px;
+      background: #27447a; border: 1px solid #446cb5; color: #eaf1ff;
+      display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px;
+    }
+    .sl-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+    .sl-meta { display: flex; align-items: baseline; gap: 8px; }
+    .sl-author { font-size: 14px; }
+    .sl-time { font-size: 12px; color: var(--muted); }
+    .sl-text { font-size: 14px; line-height: 1.45; word-break: break-word; }
+    .sl-reacts { display: flex; gap: 8px; margin-top: 4px; flex-wrap: wrap; }
+    .sl-rpill {
+      background: var(--surface); border: 1px solid var(--border-strong); color: #cdd9f0;
+      border-radius: 999px; padding: 3px 10px; font: inherit; font-size: 12px; cursor: pointer;
+    }
+    .sl-rpill:hover { background: var(--surface-3); }
+    .sl-rpill.is-mine { background: #1e3b73; border-color: #6094f5; color: #ffffff; }
+    .sl-compose {
+      display: flex; gap: 8px; padding: 12px 16px;
+      border-top: 1px solid var(--border); background: #111622;
+    }
+    .sl-input {
+      flex: 1; height: 44px; padding: 0 12px; font: inherit;
+      background: #0b0f18; color: var(--text); border: 1px solid var(--border-strong); border-radius: 8px;
+    }
+
+    /* Fleet Monitor */
+    .mn-kpis {
+      display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px;
+    }
+    .mn-kpi {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+      padding: 14px; display: flex; flex-direction: column; gap: 4px;
+    }
+    .mn-klbl { font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+    .mn-kval { font: 700 22px/1.2 ui-monospace, monospace; }
+    .mn-ok { color: var(--ok-fg); }
+    .mn-warn { color: var(--warn-fg); }
+    .mn-name { font-weight: 600; font-family: ui-monospace, monospace; }
+    .mn-mono { font-family: ui-monospace, monospace; font-size: 13.5px; }
+    .mn-pill {
+      display: inline-block; padding: 2px 9px; border-radius: 999px;
+      font-size: 12px; font-weight: 600; border: 1px solid var(--border);
+    }
+    .mn-pill.is-ok { background: var(--ok-bg); color: var(--ok-fg); border-color: var(--ok-bd); }
+    .mn-pill.is-warn { background: var(--warn-bg); color: var(--warn-fg); border-color: var(--warn-bd); }
+    .mn-pill.is-boot { background: #1c2c4a; color: #9ec1ff; border-color: #3d63a8; }
+    .mn-acts { display: flex; gap: 8px; flex-wrap: wrap; }
+    .mn-sm { padding: 5px 10px; min-height: 32px; font-size: 13px; }
+
+    @media (max-width: 760px) {
+      body { padding: 10px; }
+      .sl-shell { grid-template-columns: 1fr; }
+      .sl-side { border-right: none; border-bottom: 1px solid var(--border); }
+      .mn-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .mn-tbl { display: block; overflow-x: auto; }
     }
   </style>
 </head>
 <body>
+  <div class="hub-bar">
+    <nav class="hub-nav" aria-label="Bloodstream examples">
+      <span class="hub-brand">Bloodstream</span>
+      <button type="button" class="hub-tab" data-ex="todo">1. TodoMVC</button>
+      <button type="button" class="hub-tab" data-ex="bench">2. JS Bench (1k / 10k)</button>
+      <button type="button" class="hub-tab" data-ex="slack">3. Slack Clone</button>
+      <button type="button" class="hub-tab" data-ex="monitor">4. Fleet Monitor</button>
+      <button type="button" class="hub-tab" data-ex="core">5. Core Showcase</button>
+    </nav>
+    <div class="hub-meta-bar">
+      <span class="hub-stat" id="hub-stat">Loading WASM...</span>
+      <div class="hub-actions">
+        <button type="button" class="bs-btn bs-btn-ghost" id="hub-hmr">Hot Reload WASM (keep state)</button>
+      </div>
+    </div>
+  </div>
   <div id="root"></div>
   <script type="module">
     import { mountModule, preloadStream, connectHmr } from "/bs-host.js";
 
-    // Start data stream IN PARALLEL with WebAssembly.instantiateStreaming (zero waterfall!)
-    const preload = new Map();
-    preload.set("/api/stream?boot=1", preloadStream("/api/stream?boot=1"));
+    const EXAMPLES = {
+      todo:    { url: "/wasm/examples/todo.wasm",    label: "todo.wasm" },
+      bench:   { url: "/wasm/examples/bench.wasm",   label: "bench.wasm" },
+      slack:   { url: "/wasm/examples/slack.wasm",   label: "slack.wasm" },
+      monitor: { url: "/wasm/examples/monitor.wasm", label: "monitor.wasm" },
+      core:    { url: "/wasm/app.wasm",              label: "app.wasm" },
+    };
 
-    const app = await mountModule("/wasm/app.wasm", document.getElementById("root"), { preload });
-    window.__BS_APP__ = app;
+    const rootEl = document.getElementById("root");
+    const statEl = document.getElementById("hub-stat");
+    const tabs = [...document.querySelectorAll(".hub-tab")];
+    let currentKey = null;
+    let currentApp = null;
+
+    function getRequestedKey() {
+      const p = new URLSearchParams(location.search).get("ex");
+      return p && EXAMPLES[p] ? p : "todo";
+    }
+
+    async function loadExample(key, pushUrl = true) {
+      const spec = EXAMPLES[key] || EXAMPLES.todo;
+      currentKey = key;
+      for (const t of tabs) t.classList.toggle("is-active", t.dataset.ex === key);
+      if (pushUrl) {
+        const u = new URL(location.href);
+        u.searchParams.set("ex", key);
+        history.pushState({ ex: key }, "", u);
+      }
+      if (currentApp) {
+        currentApp.destroy();
+        currentApp = null;
+      }
+      statEl.textContent = `Streaming ${spec.label}...`;
+      const preload = new Map();
+      if (key === "core") {
+        preload.set("/api/stream?boot=1", preloadStream("/api/stream?boot=1"));
+      }
+      const app = await mountModule(spec.url, rootEl, {
+        preload,
+        onTiming({ syncMs, paintMs }) {
+          statEl.textContent = `${spec.label} v${app.state.version} | last event: ${syncMs.toFixed(2)} ms sync / ${paintMs.toFixed(1)} ms paint`;
+        },
+      });
+      currentApp = app;
+      window.__BS_APP__ = app;
+      statEl.textContent = `${spec.label} v${app.state.version} booted in ${app.state.bootMs.toFixed(1)} ms`;
+    }
+
+    for (const t of tabs) {
+      t.addEventListener("click", () => loadExample(t.dataset.ex, true));
+    }
+
+    document.getElementById("hub-hmr").addEventListener("click", async () => {
+      if (!currentApp || !currentKey) return;
+      const spec = EXAMPLES[currentKey];
+      const t0 = performance.now();
+      await currentApp.hotReload(`${spec.url}?v=${Date.now()}`);
+      statEl.textContent = `HMR ${spec.label} v${currentApp.state.version} swapped in ${(performance.now() - t0).toFixed(1)} ms (state preserved)`;
+    });
+
+    window.addEventListener("popstate", () => loadExample(getRequestedKey(), false));
+
+    await loadExample(getRequestedKey(), false);
 
     connectHmr(async ({ module, ts }) => {
-      if (module === "app") {
-        await app.hotReload(`/wasm/app.wasm?v=${ts}`);
-        window.__BS_HMR_COUNT__ = (window.__BS_HMR_COUNT__ || 0) + 1;
-      } else if (module === "extra") {
-        const child = app.state.children.get("/wasm/extra.wasm");
+      if (!currentApp || !currentKey) return;
+      if (module === "extra") {
+        const child = currentApp.state.children.get("/wasm/extra.wasm");
         if (child) await child.hotReload(`/wasm/extra.wasm?v=${ts}`);
+        return;
       }
+      const spec = EXAMPLES[currentKey];
+      await currentApp.hotReload(`${spec.url}?v=${ts}`);
+      window.__BS_HMR_COUNT__ = (window.__BS_HMR_COUNT__ || 0) + 1;
     });
   </script>
 </body>

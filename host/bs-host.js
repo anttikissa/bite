@@ -19,6 +19,7 @@ export async function mountModule(url, rootEl, opts = {}) {
     evMap: new WeakMap(),
     aborts: new Map(),
     children: new Map(),
+    destroyed: false,
     version: 0,
     bootMs: 0,
   };
@@ -52,7 +53,7 @@ export async function mountModule(url, rootEl, opts = {}) {
     const ac = new AbortController();
     state.aborts.set(reqId, ac);
     const feed = (text, done, isErr) => {
-      if (state.aborts.get(reqId) !== ac) return;
+      if (state.destroyed || state.aborts.get(reqId) !== ac) return;
       if (done || isErr) state.aborts.delete(reqId);
       const bytes = text ? TE.encode(text) : new Uint8Array(0);
       runBatch((op, oc) => withIn(bytes, (ip, il) =>
@@ -132,7 +133,7 @@ export async function mountModule(url, rootEl, opts = {}) {
         }
         case 3: { const n = nodes[u()], t = str(); if (n) n.textContent = t; break; }
         case 4: { const n = nodes[u()], k = str(), v = str(); if (n) n.setAttribute(k, v); break; }
-        case 5: { const n = nodes[u()], k = str(), v = str(); if (n) n[k] = v; break; }
+        case 5: { const n = nodes[u()], k = str(), v = str(); if (n) n[k] = k === "checked" ? v === "1" : v; break; }
         case 6: { const n = nodes[u()], c = str(), on = bytes[p++]; if (n) n.classList.toggle(c, !!on); break; }
         case 7: { const n = nodes[u()], h = bytes[p++]; if (n) n.hidden = !!h; break; }
         case 8: { const id = u(), n = nodes[id]; if (n) { n.remove(); nodes[id] = null; } break; }
@@ -159,7 +160,7 @@ export async function mountModule(url, rootEl, opts = {}) {
         case 13: { const rid = u(), ac = state.aborts.get(rid); if (ac) { state.aborts.delete(rid); ac.abort(); } break; }
         case 14: {
           const rid = u(), ms = u();
-          setTimeout(() => runBatch((op, oc) => state.ex.bs_async(state.handle, rid, 0, 0, 1, 0, op, oc)), ms);
+          setTimeout(() => { if (!state.destroyed) runBatch((op, oc) => state.ex.bs_async(state.handle, rid, 0, 0, 1, 0, op, oc)); }, ms);
           break;
         }
         case 15: { // LOAD_MODULE (on-demand instantiateStreaming!)
@@ -178,11 +179,20 @@ export async function mountModule(url, rootEl, opts = {}) {
     while (cur && cur !== rootEl.parentNode) {
       const m = state.evMap.get(cur);
       if (m && m[evKind]) {
+        if (evKind === 3) ev.preventDefault();
         const [hid, arg] = m[evKind];
-        const payload = evKind === 2 && cur.value !== undefined ? TE.encode(cur.value) : new Uint8Array(0);
+        let val = "";
+        if (evKind === 2 && cur.value !== undefined) val = cur.value;
+        else if (evKind === 4) val = cur.type === "checkbox" ? (cur.checked ? "1" : "0") : (cur.value ?? "");
+        const payload = val ? TE.encode(val) : new Uint8Array(0);
+        const t0 = opts.onTiming ? performance.now() : 0;
         runBatch((op, oc) => withIn(payload, (ip, il) =>
           state.ex.bs_event(state.handle, hid, arg, ip, il, op, oc)
         ));
+        if (opts.onTiming) {
+          const syncMs = performance.now() - t0;
+          requestAnimationFrame(() => opts.onTiming({ handler: hid, arg, syncMs, paintMs: performance.now() - t0 }));
+        }
         return;
       }
       cur = cur.parentNode;
@@ -191,8 +201,12 @@ export async function mountModule(url, rootEl, opts = {}) {
 
   const onClick = (e) => onDelegated(1, e);
   const onInput = (e) => onDelegated(2, e);
+  const onSubmit = (e) => onDelegated(3, e);
+  const onChange = (e) => onDelegated(4, e);
   rootEl.addEventListener("click", onClick);
   rootEl.addEventListener("input", onInput);
+  rootEl.addEventListener("submit", onSubmit);
+  rootEl.addEventListener("change", onChange);
 
   async function boot(wasmUrl, savedState = null) {
     const t0 = performance.now();
@@ -234,6 +248,21 @@ export async function mountModule(url, rootEl, opts = {}) {
       state.ex.bs_close(state.handle);
       if (state.outPtr) state.ex.blood_free(state.outPtr, state.outCap);
       await boot(nextUrl, saved);
+    },
+    destroy() {
+      if (state.destroyed) return;
+      state.destroyed = true;
+      for (const ac of state.aborts.values()) ac.abort();
+      state.aborts.clear();
+      for (const c of state.children.values()) c.destroy();
+      state.children.clear();
+      rootEl.removeEventListener("click", onClick);
+      rootEl.removeEventListener("input", onInput);
+      rootEl.removeEventListener("submit", onSubmit);
+      rootEl.removeEventListener("change", onChange);
+      if (state.ex && state.handle) state.ex.bs_close(state.handle);
+      if (state.outPtr) state.ex.blood_free(state.outPtr, state.outCap);
+      rootEl.textContent = "";
     },
   };
 }

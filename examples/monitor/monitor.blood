@@ -1,0 +1,470 @@
+/// Practical Example 4: Real-Time Server & Fleet Dashboard in Bloodstream.
+/// Demonstrates live streaming metrics (`/api/metrics-stream`) feeding fine-grained
+/// KPI signals, surgical per-node row updates, non-blocking node restart timers (`OP_TIMER`),
+/// status filtering, and a streaming log tailer (`Resource` + `<Suspense>` + `AbortController`).
+namespace ex_monitor
+
+priv const HMR_SCHEMA: u32 = 0x4d4f_4e01u32
+
+priv const TPL_SHELL: u32 = 1u32
+priv const TPL_NODE: u32 = 2u32
+
+priv const H_TOGGLE_STREAM: u32 = 1u32
+priv const H_FILTER: u32 = 2u32
+priv const H_RESTART: u32 = 3u32
+priv const H_LOGS: u32 = 4u32
+priv const H_CLOSE_LOGS: u32 = 5u32
+
+priv const ST_HEALTHY: u32 = 0u32
+priv const ST_DEGRADED: u32 = 1u32
+priv const ST_RESTARTING: u32 = 2u32
+
+priv struct ServiceNode {
+    pub id: u32
+    pub name: str
+    pub zone: str
+    pub root_node: u32
+    pub status_node: u32
+    pub cpu_node: u32
+    pub p99_node: u32
+    pub rps_node: u32
+    pub status: u32
+    pub cpu: u32
+    pub p99: u32
+    pub rps: u32
+    pub restart_req: u32
+}
+
+pub struct MonitorApp {
+    pub rt: bloodstream.Runtime
+    pub tbody_node: u32
+    pub total_rps: bloodstream.SigI64
+    pub max_p99: bloodstream.SigI64
+    pub healthy_cnt: bloodstream.SigI64
+    pub degraded_cnt: bloodstream.SigI64
+    pub stream_btn: bloodstream.SigStr
+    pub stream_status: bloodstream.SigStr
+    pub f_all: bloodstream.SigBool
+    pub f_deg: bloodstream.SigBool
+    pub f_ok: bloodstream.SigBool
+    pub filter_mode: i64
+    pub logs_open: bloodstream.SigBool
+    pub logs_title: bloodstream.SigStr
+    pub logs_res: u32
+    pub metrics_req: u32
+    pub metrics_buf: str
+    pub nodes: Vec<ServiceNode>
+}
+
+priv fn slice_str(s: str, start: u64, end: u64) -> str {
+    let b = std.bytes.Bytes.with_capacity(end - start)
+    for i in start..end { b.push_byte(s.byte(i)) }
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+priv fn parse_u32(s: str) -> u32 {
+    let v: u32 = 0u32
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= 48u8 && b <= 57u8 {
+            v = v * 10u32 + (b - 48u8).to_u32()
+        }
+    }
+    v
+}
+
+priv fn shell_html() -> str {
+    let s = "<div class=\"bs-app\">"
+    s.push("<div class=\"bs-head\">")
+    s.push("<div><h1>Fleet Monitor</h1><div class=\"bs-meta\" data-bs=\"0\"></div></div>")
+    s.push("<div class=\"bs-row\"><button type=\"button\" class=\"bs-btn\" data-bs=\"1\"></button></div>")
+    s.push("</div>")
+    s.push("<div class=\"mn-kpis\">")
+    s.push("<div class=\"mn-kpi\"><span class=\"mn-klbl\">Throughput</span><strong class=\"mn-kval\"><span data-bs=\"2\"></span> req/s</strong></div>")
+    s.push("<div class=\"mn-kpi\"><span class=\"mn-klbl\">Worst p99</span><strong class=\"mn-kval\"><span data-bs=\"3\"></span> ms</strong></div>")
+    s.push("<div class=\"mn-kpi\"><span class=\"mn-klbl\">Healthy</span><strong class=\"mn-kval mn-ok\"><span data-bs=\"4\"></span> / 6</strong></div>")
+    s.push("<div class=\"mn-kpi\"><span class=\"mn-klbl\">Degraded</span><strong class=\"mn-kval mn-warn\" data-bs=\"5\"></strong></div>")
+    s.push("</div>")
+    s.push("<div class=\"bs-card\">")
+    s.push("<div class=\"bs-row\">")
+    s.push("<button type=\"button\" class=\"td-pill\" data-bs=\"6\">All (6)</button>")
+    s.push("<button type=\"button\" class=\"td-pill\" data-bs=\"7\">Degraded</button>")
+    s.push("<button type=\"button\" class=\"td-pill\" data-bs=\"8\">Healthy</button>")
+    s.push("</div>")
+    s.push("<table class=\"bs-table mn-tbl\"><thead><tr><th>Service</th><th>Region</th><th>Status</th><th>CPU</th><th>p99</th><th>Req/s</th><th>Actions</th></tr></thead><tbody data-bs=\"9\"></tbody></table>")
+    s.push("</div>")
+    s.push("<div class=\"bs-card\" data-bs=\"10\">")
+    s.push("<div class=\"bs-head\"><h2 data-bs=\"11\"></h2><button type=\"button\" class=\"bs-btn bs-btn-ghost\" data-bs=\"12\">Close &amp; Abort</button></div>")
+    s.push("<div class=\"bs-meta\" data-bs=\"13\"></div>")
+    s.push("<div class=\"bs-suspense\" data-bs=\"14\">Connecting to log stream (Suspense)...</div>")
+    s.push("<pre class=\"bs-stream\" data-bs=\"15\"></pre>")
+    s.push("</div></div>")
+    s
+}
+
+priv fn node_html() -> str {
+    let s = "<tr data-bs=\"0\">"
+    s.push("<td class=\"mn-name\" data-bs=\"1\"></td>")
+    s.push("<td class=\"bs-meta\" data-bs=\"2\"></td>")
+    s.push("<td><span class=\"mn-pill\" data-bs=\"3\"></span></td>")
+    s.push("<td class=\"mn-mono\" data-bs=\"4\"></td>")
+    s.push("<td class=\"mn-mono\" data-bs=\"5\"></td>")
+    s.push("<td class=\"mn-mono\" data-bs=\"6\"></td>")
+    s.push("<td class=\"mn-acts\"><button type=\"button\" class=\"bs-btn bs-btn-ghost mn-sm\" data-bs=\"7\">Logs</button> <button type=\"button\" class=\"bs-btn bs-btn-ghost mn-sm\" data-bs=\"8\">Restart</button></td>")
+    s.push("</tr>")
+    s
+}
+
+priv fn paint_node_metrics(mut a: MonitorApp, idx: u64) {
+    let st = a.nodes[idx].status
+    let pill = a.nodes[idx].status_node
+    if st == ST_HEALTHY {
+        a.rt.ops.set_text(pill, "healthy")
+        a.rt.ops.toggle_class(pill, "is-ok", true)
+        a.rt.ops.toggle_class(pill, "is-warn", false)
+        a.rt.ops.toggle_class(pill, "is-boot", false)
+    } else if st == ST_DEGRADED {
+        a.rt.ops.set_text(pill, "degraded")
+        a.rt.ops.toggle_class(pill, "is-ok", false)
+        a.rt.ops.toggle_class(pill, "is-warn", true)
+        a.rt.ops.toggle_class(pill, "is-boot", false)
+    } else {
+        a.rt.ops.set_text(pill, "restarting")
+        a.rt.ops.toggle_class(pill, "is-ok", false)
+        a.rt.ops.toggle_class(pill, "is-warn", false)
+        a.rt.ops.toggle_class(pill, "is-boot", true)
+    }
+    a.rt.ops.set_text(a.nodes[idx].cpu_node, "${a.nodes[idx].cpu}%")
+    a.rt.ops.set_text(a.nodes[idx].p99_node, "${a.nodes[idx].p99} ms")
+    a.rt.ops.set_text(a.nodes[idx].rps_node, "${a.nodes[idx].rps}")
+    let hide = (a.filter_mode == 1i64 && st != ST_DEGRADED) || (a.filter_mode == 2i64 && st != ST_HEALTHY)
+    a.rt.ops.set_hidden(a.nodes[idx].root_node, hide)
+}
+
+priv fn recompute_kpis(mut a: MonitorApp) {
+    let rps_sum: i64 = 0i64
+    let worst: i64 = 0i64
+    let ok: i64 = 0i64
+    let deg: i64 = 0i64
+    for i in 0..a.nodes.len() {
+        rps_sum += a.nodes[i].rps.to_i64()
+        let p = a.nodes[i].p99.to_i64()
+        if p > worst { worst = p }
+        if a.nodes[i].status == ST_HEALTHY { ok += 1i64 }
+        else if a.nodes[i].status == ST_DEGRADED { deg += 1i64 }
+    }
+    a.rt.set_i64(a.total_rps, rps_sum)
+    a.rt.set_i64(a.max_p99, worst)
+    a.rt.set_i64(a.healthy_cnt, ok)
+    a.rt.set_i64(a.degraded_cnt, deg)
+}
+
+priv fn add_service(mut a: MonitorApp, id: u32, name: str, zone: str, st: u32, cpu: u32, p99: u32, rps: u32) {
+    let base = a.rt.mount(a.tbody_node, TPL_NODE, 9u32)
+    a.rt.ops.set_text(base + 1u32, name)
+    a.rt.ops.set_text(base + 2u32, zone)
+    a.rt.ops.listen(base + 7u32, bloodstream.EV_CLICK, H_LOGS, id)
+    a.rt.ops.listen(base + 8u32, bloodstream.EV_CLICK, H_RESTART, id)
+    a.nodes.push(ServiceNode {
+        id,
+        name: name.clone(),
+        zone: zone.clone(),
+        root_node: base,
+        status_node: base + 3u32,
+        cpu_node: base + 4u32,
+        p99_node: base + 5u32,
+        rps_node: base + 6u32,
+        status: st,
+        cpu,
+        p99,
+        rps,
+        restart_req: 0u32,
+    })
+    let idx = a.nodes.len() - 1u64
+    paint_node_metrics(mut a, idx)
+}
+
+priv fn apply_filter(mut a: MonitorApp, mode: i64) {
+    a.filter_mode = mode
+    a.rt.set_bool(a.f_all, mode == 0i64)
+    a.rt.set_bool(a.f_deg, mode == 1i64)
+    a.rt.set_bool(a.f_ok, mode == 2i64)
+    for i in 0..a.nodes.len() {
+        let st = a.nodes[i].status
+        let hide = (mode == 1i64 && st != ST_DEGRADED) || (mode == 2i64 && st != ST_HEALTHY)
+        a.rt.ops.set_hidden(a.nodes[i].root_node, hide)
+    }
+}
+
+priv fn start_metrics(mut a: MonitorApp) {
+    if a.metrics_req != 0u32 { return }
+    let req = a.rt.next_req
+    a.rt.next_req += 1u32
+    a.metrics_req = req
+    a.metrics_buf = ""
+    a.rt.ops.fetch_stream(req, "/api/metrics-stream")
+    a.rt.set_str(a.stream_btn, "Pause telemetry")
+    a.rt.set_str(a.stream_status, "Streaming live metrics (ReadableStream)")
+}
+
+priv fn stop_metrics(mut a: MonitorApp) {
+    if a.metrics_req == 0u32 { return }
+    a.rt.ops.abort(a.metrics_req)
+    a.metrics_req = 0u32
+    a.rt.set_str(a.stream_btn, "Resume telemetry")
+    a.rt.set_str(a.stream_status, "Telemetry paused")
+}
+
+/// Parses telemetry line `idx|cpu|p99|rps` and surgically patches only that row + KPIs.
+priv fn apply_metric_line(mut a: MonitorApp, line: str) {
+    let n = line.len()
+    let p1: u64 = n
+    let p2: u64 = n
+    let p3: u64 = n
+    for i in 0..n {
+        if line.byte(i) == 124u8 {
+            if p1 == n { p1 = i }
+            else if p2 == n { p2 = i }
+            else if p3 == n { p3 = i; break }
+        }
+    }
+    if p3 >= n { return }
+    let idx = parse_u32(slice_str(line, 0u64, p1)).to_u64()
+    if idx >= a.nodes.len() { return }
+    if a.nodes[idx].status == ST_RESTARTING { return }
+    let cpu = parse_u32(slice_str(line, p1 + 1u64, p2))
+    let p99 = parse_u32(slice_str(line, p2 + 1u64, p3))
+    let rps = parse_u32(slice_str(line, p3 + 1u64, n))
+    a.nodes[idx].cpu = cpu
+    a.nodes[idx].p99 = p99
+    a.nodes[idx].rps = rps
+    a.nodes[idx].status = if p99 >= 120u32 || cpu >= 85u32 { ST_DEGRADED } else { ST_HEALTHY }
+    paint_node_metrics(mut a, idx)
+    recompute_kpis(mut a)
+}
+
+priv fn build_app() -> MonitorApp {
+    let rt = bloodstream.Runtime.new()
+    let total_rps = rt.sig_i64(0i64)
+    let max_p99 = rt.sig_i64(0i64)
+    let healthy_cnt = rt.sig_i64(0i64)
+    let degraded_cnt = rt.sig_i64(0i64)
+    let stream_btn = rt.sig_str("Pause telemetry")
+    let stream_status = rt.sig_str("Starting stream...")
+    let f_all = rt.sig_bool(true)
+    let f_deg = rt.sig_bool(false)
+    let f_ok = rt.sig_bool(false)
+    let logs_open = rt.sig_bool(false)
+    let logs_title = rt.sig_str("Service logs")
+    let logs_res = rt.create_resource()
+    let lres = rt.resource(logs_res)
+
+    rt.ops.def_tpl(TPL_SHELL, shell_html())
+    rt.ops.def_tpl(TPL_NODE, node_html())
+    let b = rt.mount(bloodstream.ROOT_NODE, TPL_SHELL, 16u32)
+
+    rt.bind_text_str(b + 0u32, stream_status)
+    rt.ops.listen(b + 1u32, bloodstream.EV_CLICK, H_TOGGLE_STREAM, 0u32)
+    rt.bind_text_str(b + 1u32, stream_btn)
+    rt.bind_text_i64(b + 2u32, total_rps)
+    rt.bind_text_i64(b + 3u32, max_p99)
+    rt.bind_text_i64(b + 4u32, healthy_cnt)
+    rt.bind_text_i64(b + 5u32, degraded_cnt)
+    rt.ops.listen(b + 6u32, bloodstream.EV_CLICK, H_FILTER, 0u32)
+    rt.ops.listen(b + 7u32, bloodstream.EV_CLICK, H_FILTER, 1u32)
+    rt.ops.listen(b + 8u32, bloodstream.EV_CLICK, H_FILTER, 2u32)
+    rt.bind_class(b + 6u32, f_all, "is-active")
+    rt.bind_class(b + 7u32, f_deg, "is-active")
+    rt.bind_class(b + 8u32, f_ok, "is-active")
+    rt.bind_show(b + 10u32, logs_open)
+    rt.bind_text_str(b + 11u32, logs_title)
+    rt.ops.listen(b + 12u32, bloodstream.EV_CLICK, H_CLOSE_LOGS, 0u32)
+    rt.bind_text_str(b + 13u32, lres.status)
+    rt.bind_show(b + 14u32, lres.pending)
+    rt.bind_text_str(b + 15u32, lres.body)
+
+    let app = MonitorApp {
+        rt: move rt,
+        tbody_node: b + 9u32,
+        total_rps,
+        max_p99,
+        healthy_cnt,
+        degraded_cnt,
+        stream_btn,
+        stream_status,
+        f_all,
+        f_deg,
+        f_ok,
+        filter_mode: 0i64,
+        logs_open,
+        logs_title,
+        logs_res,
+        metrics_req: 0u32,
+        metrics_buf: "",
+        nodes: [],
+    }
+
+    add_service(mut app, 0u32, "edge-eu-1", "hel-1", ST_HEALTHY, 28u32, 14u32, 4820u32)
+    add_service(mut app, 1u32, "edge-us-1", "iad-1", ST_HEALTHY, 34u32, 22u32, 5110u32)
+    add_service(mut app, 2u32, "api-core", "hel-1", ST_DEGRADED, 88u32, 164u32, 2940u32)
+    add_service(mut app, 3u32, "auth-worker", "fra-1", ST_HEALTHY, 19u32, 11u32, 1420u32)
+    add_service(mut app, 4u32, "pg-primary", "hel-1", ST_HEALTHY, 46u32, 31u32, 1890u32)
+    add_service(mut app, 5u32, "redis-cache", "hel-1", ST_HEALTHY, 12u32, 3u32, 9240u32)
+    recompute_kpis(mut app)
+    start_metrics(mut app)
+    app.rt.flush()
+    app
+}
+
+@export("bs_open")
+pub fn bs_open() -> u64 { std.hot.box_new(build_app()) }
+
+@export("bs_init")
+pub fn bs_init(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(a) = std.hot.try_box_take<MonitorApp>(handle) else { return 0u32 }
+    let n = a.rt.ops.finish_into(mut out)
+    let _ = std.hot.try_box_put<MonitorApp>(handle, move a)
+    n
+}
+
+@export("bs_flush")
+pub fn bs_flush(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(a) = std.hot.try_box_take<MonitorApp>(handle) else { return 0u32 }
+    let n = a.rt.ops.write_last(mut out)
+    let _ = std.hot.try_box_put<MonitorApp>(handle, move a)
+    n
+}
+
+@export("bs_event")
+pub fn bs_event(handle: u64, handler: u32, arg: u32, _payload: [u8], mut out: [u8]) -> u32 {
+    let .Some(a) = std.hot.try_box_take<MonitorApp>(handle) else { return 0u32 }
+    a.rt.ops.clear()
+    if handler == H_TOGGLE_STREAM {
+        if a.metrics_req != 0u32 { stop_metrics(mut a) } else { start_metrics(mut a) }
+    } else if handler == H_FILTER {
+        apply_filter(mut a, arg.to_i64())
+    } else if handler == H_RESTART {
+        let idx = arg.to_u64()
+        if idx < a.nodes.len() {
+            let req = a.rt.next_req
+            a.rt.next_req += 1u32
+            a.nodes[idx].status = ST_RESTARTING
+            a.nodes[idx].cpu = 5u32
+            a.nodes[idx].p99 = 0u32
+            a.nodes[idx].rps = 0u32
+            a.nodes[idx].restart_req = req
+            paint_node_metrics(mut a, idx)
+            recompute_kpis(mut a)
+            a.rt.ops.timer(req, 900u32)
+        }
+    } else if handler == H_LOGS {
+        let idx = arg.to_u64()
+        if idx < a.nodes.len() {
+            let nm = a.nodes[idx].name.clone()
+            a.rt.set_bool(a.logs_open, true)
+            a.rt.set_str(a.logs_title, "Live logs: ${nm}")
+            let _ = a.rt.resource_fetch(a.logs_res, "/api/logs?svc=${nm}")
+        }
+    } else if handler == H_CLOSE_LOGS {
+        a.rt.resource_abort(a.logs_res)
+        a.rt.set_bool(a.logs_open, false)
+    }
+    a.rt.flush()
+    let n = a.rt.ops.finish_into(mut out)
+    let _ = std.hot.try_box_put<MonitorApp>(handle, move a)
+    n
+}
+
+@export("bs_async")
+pub fn bs_async(handle: u64, req_id: u32, data: [u8], done: u32, is_err: u32, mut out: [u8]) -> u32 {
+    let .Some(a) = std.hot.try_box_take<MonitorApp>(handle) else { return 0u32 }
+    a.rt.ops.clear()
+    let text = std.text.from_utf8_lossy(data)
+    if a.rt.on_async_chunk(req_id, text, done != 0u32, is_err != 0u32) {
+        // Handled by logs Resource
+    } else if req_id == a.metrics_req && req_id != 0u32 {
+        if is_err != 0u32 {
+            a.metrics_req = 0u32
+            a.rt.set_str(a.stream_btn, "Resume telemetry")
+            a.rt.set_str(a.stream_status, "Stream error")
+        } else {
+            if !text.is_empty() {
+                a.metrics_buf.push(text)
+                let start: u64 = 0u64
+                let total = a.metrics_buf.len()
+                for i in 0..total {
+                    if a.metrics_buf.byte(i) == 10u8 {
+                        let line = slice_str(a.metrics_buf, start, i)
+                        apply_metric_line(mut a, line)
+                        start = i + 1u64
+                    }
+                }
+                if start > 0u64 {
+                    a.metrics_buf = slice_str(a.metrics_buf, start, total)
+                }
+            }
+            if done != 0u32 {
+                a.metrics_req = 0u32
+                a.rt.set_str(a.stream_btn, "Resume telemetry")
+                a.rt.set_str(a.stream_status, "Stream ended")
+            }
+        }
+    } else {
+        // Check if this is a node restart timer completing
+        for i in 0..a.nodes.len() {
+            if a.nodes[i].restart_req == req_id && req_id != 0u32 {
+                a.nodes[i].restart_req = 0u32
+                a.nodes[i].status = ST_HEALTHY
+                a.nodes[i].cpu = 24u32
+                a.nodes[i].p99 = 16u32
+                a.nodes[i].rps = 3200u32
+                paint_node_metrics(mut a, i)
+                recompute_kpis(mut a)
+            }
+        }
+    }
+    a.rt.flush()
+    let n = a.rt.ops.finish_into(mut out)
+    let _ = std.hot.try_box_put<MonitorApp>(handle, move a)
+    n
+}
+
+@export("bs_export_state")
+pub fn bs_export_state(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(a) = std.hot.try_box_take<MonitorApp>(handle) else { return 0u32 }
+    let n = a.rt.pack_hmr(HMR_SCHEMA, mut out)
+    let _ = std.hot.try_box_put<MonitorApp>(handle, move a)
+    n
+}
+
+@export("bs_import_state")
+pub fn bs_import_state(handle: u64, data: [u8], mut out: [u8]) -> u32 {
+    let .Some(a) = std.hot.try_box_take<MonitorApp>(handle) else { return 0u32 }
+    a.rt.ops.clear()
+    if a.rt.unpack_hmr(HMR_SCHEMA, data) { a.rt.flush() }
+    let n = a.rt.ops.finish_into(mut out)
+    let _ = std.hot.try_box_put<MonitorApp>(handle, move a)
+    n
+}
+
+@export("bs_close")
+pub fn bs_close(handle: u64) -> u32 {
+    if std.hot.try_box_drop<MonitorApp>(handle) { 1u32 } else { 0u32 }
+}
+
+@export("bs_root")
+pub fn root(flag: u32) -> u32 {
+    if flag == 0x4d4f_4e31u32 {
+        let h = bs_open()
+        let inp: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+        let out: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+        let _ = bs_init(h, mut out)
+        let _ = bs_flush(h, mut out)
+        let _ = bs_event(h, 0u32, 0u32, inp, mut out)
+        let _ = bs_async(h, 0u32, inp, 0u32, 0u32, mut out)
+        let _ = bs_export_state(h, mut out)
+        let _ = bs_import_state(h, inp, mut out)
+        let _ = bs_close(h)
+    }
+    0x4d4f_4e31u32
+}

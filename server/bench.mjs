@@ -89,7 +89,7 @@ const evalJs = async (expr) => {
 
 await cdp("Page.enable");
 const loaded = new Promise((resolve) => { onLoadResolve = resolve; });
-await cdp("Page.navigate", { url: `http://127.0.0.1:${PORT}/` });
+await cdp("Page.navigate", { url: `http://127.0.0.1:${PORT}/?ex=core` });
 await loaded;
 
 try {
@@ -170,6 +170,55 @@ try {
 
     const bClear = await benchClick('[data-bs="19"]');
 
+    // Switch and verify all 4 practical examples in-page!
+    const switchTab = async (ex, readySel) => {
+      document.querySelector(\`.hub-tab[data-ex="\${ex}"]\`).click();
+      await waitFor(() => document.querySelector(readySel));
+    };
+
+    // 1. TodoMVC
+    await switchTab("todo", ".td-input");
+    const todoInput = document.querySelector(".td-input");
+    todoInput.value = "Ship Bloodstream examples";
+    todoInput.dispatchEvent(new Event("input", { bubbles: true }));
+    document.querySelector(".td-form").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    const todoCountAfterAdd = document.querySelectorAll(".td-item").length;
+    const todoRemaining = document.querySelector(".td-count").textContent;
+    document.querySelectorAll(".td-pill")[1].click(); // Active filter
+    const todoVisibleActive = [...document.querySelectorAll(".td-item")].filter(el => !el.hidden).length;
+
+    // 2. JS Framework Benchmark (1k + 10k)
+    await switchTab("bench", '[data-bs="1"]');
+    const exBench1k = await benchClick('[data-bs="1"]');
+    const exBenchSwap = await benchClick('[data-bs="5"]');
+    const exBench10k = await benchClick('[data-bs="2"]');
+    const exBench10kRows = document.querySelectorAll(".bs-table tbody tr").length;
+
+    // 3. Slack Clone (switch channels, search, send msg, reaction, live stream)
+    await switchTab("slack", ".sl-shell");
+    const slackInitMsgs = [...document.querySelectorAll(".sl-msg")].filter(el => !el.hidden).length;
+    const slackInput = document.querySelector(".sl-input");
+    slackInput.value = "Hello from Chromium test";
+    slackInput.dispatchEvent(new Event("input", { bubbles: true }));
+    document.querySelector(".sl-compose").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    const slackAfterSend = [...document.querySelectorAll(".sl-msg")].filter(el => !el.hidden).length;
+    document.querySelector(".sl-rpill").click(); // react +1
+    document.querySelector(".sl-feed-btn").click(); // start live feed
+    await wait(1250);
+    const slackLiveTotal = document.querySelectorAll(".sl-msg").length;
+    document.querySelector(".sl-feed-btn").click(); // pause feed
+
+    // 4. Fleet Monitor (live metrics stream, restart timer, log tail stream)
+    await switchTab("monitor", ".mn-kpis");
+    const monRows = document.querySelectorAll(".mn-tbl tbody tr").length;
+    document.querySelector(".mn-tbl tbody tr:nth-child(3) button:nth-child(1)").click(); // Logs
+    await waitFor(() => document.querySelector('[data-bs="13"]').textContent.startsWith("Done"));
+    const monLogLines = document.querySelector('[data-bs="15"]').textContent.trim().split("\\n").length;
+    document.querySelector(".mn-tbl tbody tr:nth-child(3) button:nth-child(2)").click(); // Restart
+    const monRestarting = document.querySelector(".mn-tbl tbody tr:nth-child(3) .mn-pill").textContent;
+    await waitFor(() => document.querySelector(".mn-tbl tbody tr:nth-child(3) .mn-pill").textContent === "healthy", 2000);
+    const monRecovered = document.querySelector(".mn-tbl tbody tr:nth-child(3) .mn-pill").textContent;
+
     return {
       bootMs: +bootMs.toFixed(2),
       streamStatus,
@@ -185,10 +234,30 @@ try {
       selectedId,
       swapOk: row1TextAfter === row998TextBefore && row998TextAfter === row1TextBefore,
       bench: { create1k: bCreate1k, update10th: bUpdate10th, selectRow500SyncMs: selSyncMs, swap: bSwap, clear: bClear },
+      examples: {
+        todo: { countAfterAdd: todoCountAfterAdd, remaining: todoRemaining, visibleActive: todoVisibleActive },
+        bench: { create1k: exBench1k, swap: exBenchSwap, create10k: exBench10k, rows10k: exBench10kRows },
+        slack: { initVisible: slackInitMsgs, afterSend: slackAfterSend, totalWithLive: slackLiveTotal },
+        monitor: { rows: monRows, logLines: monLogLines, restarting: monRestarting, recovered: monRecovered },
+      },
     };
   })()`);
   console.log(JSON.stringify(report, null, 2));
-  if (report.afterHmr.count !== "7" || !report.swapOk || report.rowCount !== 1000 || !report.suspenseHidden) {
+  if (
+    report.afterHmr.count !== "7" ||
+    !report.swapOk ||
+    report.rowCount !== 1000 ||
+    !report.suspenseHidden ||
+    report.examples.todo.countAfterAdd !== 4 ||
+    report.examples.todo.visibleActive !== 3 ||
+    report.examples.bench.rows10k !== 10000 ||
+    report.examples.slack.afterSend !== 3 ||
+    report.examples.slack.totalWithLive < 7 ||
+    report.examples.monitor.rows !== 6 ||
+    report.examples.monitor.logLines !== 4 ||
+    report.examples.monitor.restarting !== "restarting" ||
+    report.examples.monitor.recovered !== "healthy"
+  ) {
     process.exitCode = 1;
   }
 } finally {
