@@ -6,6 +6,7 @@ namespace bite_server
 
 pub const HMR_TOPIC: str = "bite:__hmr"
 pub const WATCH_INTERVAL_MS: u64 = 150u64
+pub const DEFAULT_MAX_CONNS: u64 = 32768u64
 
 pub const ROUTE_INDEX: u32 = 1u32
 pub const ROUTE_BITE_JS: u32 = 2u32
@@ -29,6 +30,7 @@ pub struct Config {
     pub prod: bool,
     pub showcase: bool,
     pub port: u16,
+    pub max_conns: u64,
     pub root: str,
     pub app_entry: str,
     pub app_name: str,
@@ -877,7 +879,7 @@ pub layer BiteExchange(cfg: Config): http.Exchange needs {
     }
 }
 
-priv fn detect_config(prod: bool, port: u16, root: str, proxies: Vec<ProxyRule>) -> Config needs { std.sys.Fs, std.sys.Env } {
+priv fn detect_config(prod: bool, port: u16, max_conns: u64, root: str, proxies: Vec<ProxyRule>) -> Config needs { std.sys.Fs, std.sys.Env } {
     let showcase = file_exists(join_path(root, "host/index.html")) && file_exists(join_path(root, "examples/todo/package.blood"))
     let app_name: str = ""
     let app_entry: str = ""
@@ -896,6 +898,7 @@ priv fn detect_config(prod: bool, port: u16, root: str, proxies: Vec<ProxyRule>)
         prod,
         showcase,
         port,
+        max_conns,
         root: root.clone(),
         app_entry,
         app_name,
@@ -939,6 +942,7 @@ pub fn serve(move cfg: Config) needs {
     let srv_cfg = http.ServerConfig {
         addr: http.LOOPBACK,
         port: cfg.port,
+        max_conns: cfg.max_conns,
         tick_ms,
     }
 
@@ -966,11 +970,11 @@ pub fn serve(move cfg: Config) needs {
 
 priv fn print_usage() needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("Usage:")
-    std.sys.Stdio.eprintln("  bite dev [--port 4177] [--root DIR] [--proxy /api=http://127.0.0.1:8080]")
+    std.sys.Stdio.eprintln("  bite dev [--port 4177] [--max-conns 32768] [--root DIR] [--proxy /api=http://127.0.0.1:8080]")
     std.sys.Stdio.eprintln("  bite build [--root DIR]")
-    std.sys.Stdio.eprintln("  bite serve [--port 4177] [--root DIR] [--proxy /api=http://127.0.0.1:8080]")
+    std.sys.Stdio.eprintln("  bite serve [--port 4177] [--max-conns 32768] [--root DIR] [--proxy /api=http://127.0.0.1:8080]")
     std.sys.Stdio.eprintln("  bite --check-wasm FILE.wasm...")
-    std.sys.Stdio.eprintln("  bite-server [--prod] [--port 4177] [--root DIR]")
+    std.sys.Stdio.eprintln("  bite-server [--prod] [--port 4177] [--max-conns 32768] [--root DIR]")
 }
 
 pub fn main() -> u8 {
@@ -979,6 +983,7 @@ pub fn main() -> u8 {
         let prod = false
         let do_build = false
         let port: u16 = 4177u16
+        let max_conns: u64 = DEFAULT_MAX_CONNS
         let root: str = "."
         let check_wasm = false
         let wasm_paths: Vec<str> = []
@@ -996,6 +1001,10 @@ pub fn main() -> u8 {
             } else if a == "--port" && i + 1u64 < args.len() {
                 i += 1u64
                 port = slack_api.parse_u64_default(args[i], 4177u64).to_u16()
+            } else if a == "--max-conns" && i + 1u64 < args.len() {
+                i += 1u64
+                let parsed_conns = slack_api.parse_u64_default(args[i], DEFAULT_MAX_CONNS)
+                max_conns = if parsed_conns == 0u64 { DEFAULT_MAX_CONNS } else { parsed_conns }
             } else if a == "--root" && i + 1u64 < args.len() {
                 i += 1u64
                 root = args[i].clone()
@@ -1023,7 +1032,7 @@ pub fn main() -> u8 {
             return check_wasm_files(wasm_paths)
         }
 
-        let cfg = detect_config(prod, port, root, proxies)
+        let cfg = detect_config(prod, port, max_conns, root, proxies)
         if do_build {
             if cfg.app_entry.is_empty() {
                 std.sys.Stdio.eprintln("bite build: no package.blood found in '${cfg.root}'")
@@ -1098,6 +1107,7 @@ test "BiteExchange serves showcase Slack API, HTML, and SPA fallback over pkg/ht
         prod: false,
         showcase: true,
         port: 4177u16,
+        max_conns: DEFAULT_MAX_CONNS,
         root: ".",
         app_entry: "",
         app_name: "",
