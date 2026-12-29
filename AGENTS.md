@@ -4,3 +4,12 @@
 - Keep `VERSION` in `<blood-version>.<bite-release>` format, starting at `.1` for each new Blood release (e.g. `0.0.26.1`).
 - Never require Node.js, Bun, npm, or any JS runtime in the build or server. Ship the browser host unminified by default, and keep all example WASMs zero-import.
 - Publishing a release: update `VERSION` and `CHANGELOG.md`, run tests and build, commit and push `main`, then create and push the matching git tag (`git tag -a v<VERSION> -m "Release v<VERSION>" && git push origin v<VERSION>`) so `blood pkg add github:anttikissa/bite@v<VERSION> --path pkg/bite` resolves.
+- Keep `CHANGELOG.md` short and user-facing: state what changed or what is supported, drop filler verbs ("Added"), internal symbol lists, file paths unless useful, and misleading contrasts.
+  - Too verbose:
+    - `Replaced the hand-rolled HTTP/1.1 server with Blood's first-party http package (BoundServer, Exchange, SseHub, Ticker, PipeLane).`
+    - `Added code-first client routing (bite.Url, bite.Params, cx.url(), cx.navigate()) and History API <a href> interception in host/bite.js.`
+    - `Fixed mobile viewport locking, single vertical scrolling, keyboard sizing, and iOS focus zoom. Switched mobile Editor to a Write/View toggle, synced textarea selection, and fixed mobile Kanban and Slack layouts.`
+  - Desired verbosity:
+    - `Switched the server to Blood's http package.`
+    - `Client routing with History API and <a href> navigation.`
+    - `Fixed basic mobile browser errors in initial examples.`

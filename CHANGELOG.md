@@ -2,10 +2,10 @@
 
 ## 0.0.26.2 — 2026-12-29
 
-- Replaced the hand-rolled HTTP/1.1 server with Blood's first-party `http` package (`BoundServer`, `Exchange`, `SseHub`, `Ticker`, `PipeLane`).
-- Added code-first client routing (`bite.Url`, `bite.Params`, `cx.url()`, `cx.navigate()`) and History API `<a href>` interception in `host/bite.js`.
-- Moved Slack's backend out of Bite's server into `examples/slack_api/routes/api/` using `@derive(http.Api)`, `@derive(http.Query)`, and `http.SseHub`, and wired Slack channel/thread URLs.
-- Added standalone app CLI modes (`bite dev`, `bite build`, `bite serve`, `--proxy`), `./install.sh`, and one-step `./dev`.
+- Switched the server to Blood's `http` package.
+- Client routing with History API and `<a href>` navigation.
+- Standalone CLI (`bite dev`, `bite build`, `bite serve`, `--proxy`) and `./install.sh`.
+- Moved Slack's API routes into `examples/slack_api/` with channel and thread URLs.
 
 ## 0.0.26.1 — 2026-12-29
 
