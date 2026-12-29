@@ -409,21 +409,8 @@ impl bite.Ui<Node> for SlackApp {
             .Workspace => {
                 let thread_id = a.thread_parent.get(mut cx)
                 let has_thread = thread_id != 0u64
-                let active = a.active_ch.get(mut cx)
-                let ch_ids = a.channels.ids(mut cx)
                 bite.html"""
                 <section class="Slack" class:with-thread=${has_thread}>
-                  <div class="mobile-bar">
-                    <select aria-label="Channel" prop:value=${"${active}"} on:change=${cx.on(Msg.SelectChannelMobile)}>
-                      ${bite.each_view(ch_ids, { id =>
-                          let name = match a.channels.get(mut cx, id) {
-                              .Some(c) => "#${c.name}"
-                              .None => "#channel"
-                          }
-                          bite.html"<option value=${"${id}"}>${name}</option>"
-                      })}
-                    </select>
-                  </div>
                   ${bite.child(Node.ChannelList)}
                   ${bite.child(Node.Feed)}
                   ${if has_thread { bite.child(Node.ThreadDrawer { parent_id: thread_id }) } else { bite.empty() }}
@@ -494,6 +481,7 @@ impl bite.Ui<Node> for SlackApp {
                 let has_more = a.has_more.get(mut cx)
                 let loading_older = a.loading_older.get(mut cx)
                 let unread_below = a.unread_below.get(mut cx)
+                let ch_ids = a.channels.ids(mut cx)
                 bite.html"""
                 <div class="main-pane">
                   <header class="feed-head">
@@ -501,9 +489,18 @@ impl bite.Ui<Node> for SlackApp {
                       <h2 data-shown-channel=${"${shown_ch}"}># ${ch_name}</h2>
                       <p class="topic">${ch_topic}</p>
                     </div>
+                    <select class="mobile-ch" aria-label="Channel" prop:value=${"${active}"} on:change=${cx.on(Msg.SelectChannelMobile)}>
+                      ${bite.each_view(ch_ids, { id =>
+                          let name = match a.channels.get(mut cx, id) {
+                              .Some(c) => "#${c.name}"
+                              .None => "#channel"
+                          }
+                          bite.html"<option value=${"${id}"}>${name}</option>"
+                      })}
+                    </select>
                     <div class="head-actions">
                       <button type="button" class="Button ghost small" data-action="sim-react" on:click=${cx.on(Msg.SimReact)}>Live +1</button>
-                      <button type="button" class="Button ghost small" data-action="sim-msg" on:click=${cx.on(Msg.SimMsg)}>Live message</button>
+                      <button type="button" class="Button ghost small" data-action="sim-msg" on:click=${cx.on(Msg.SimMsg)}>Live msg</button>
                     </div>
                   </header>
                   ${if is_refreshing {
@@ -514,19 +511,21 @@ impl bite.Ui<Node> for SlackApp {
                       _ => bite.none()
                   }}
                   <div class="feed-scroll" ${a.feed_ref} on:scroll=${cx.on(Msg.FeedScroll)}>
-                    ${if has_more {
-                        bite.html"""
-                        <div class="older-wrap">
-                          <button type="button" class="Button ghost small" data-action="load-older" disabled=${loading_older} on:click=${cx.on(Msg.LoadOlder)}>
-                            ${if loading_older { "Loading older..." } else { "Load older messages" }}
-                          </button>
-                        </div>
-                        """
-                    } else { bite.none() }}
-                    ${bite.loading(q_state, bite.LoadingOpts { fallback: bite.html"<div class='loading-box'>Streaming channel history...</div>" }) { ready_ch =>
-                        let ids = a.messages.group_ids(mut cx, ready_ch)
-                        bite.each(ids, { id => id }, { id => Node.Message { id } })
-                    }}
+                    <div class="feed-body">
+                      ${if has_more {
+                          bite.html"""
+                          <div class="older-wrap">
+                            <button type="button" class="Button ghost small" data-action="load-older" disabled=${loading_older} on:click=${cx.on(Msg.LoadOlder)}>
+                              ${if loading_older { "Loading older..." } else { "Load older messages" }}
+                            </button>
+                          </div>
+                          """
+                      } else { bite.none() }}
+                      ${bite.loading(q_state, bite.LoadingOpts { fallback: bite.html"<div class='loading-box'>Streaming channel history...</div>" }) { ready_ch =>
+                          let ids = a.messages.group_ids(mut cx, ready_ch)
+                          bite.each(ids, { id => id }, { id => Node.Message { id } })
+                      }}
+                    </div>
                   </div>
                   ${if unread_below > 0u32 {
                       bite.html"<button type='button' class='unread-jump' data-action='jump-bottom' on:click=${cx.on(Msg.JumpBottom)}>${unread_below} new — Jump to latest</button>"
@@ -595,24 +594,26 @@ impl bite.Ui<Node> for SlackApp {
                     <div>${p_text}</div>
                   </div>
                   <div class="thread-scroll">
-                    ${bite.loading(tq, bite.LoadingOpts { fallback: bite.html"<div class='loading-box'>Loading replies...</div>" }) { pid =>
-                        let rids = a.replies.group_ids(mut cx, pid)
-                        if rids.is_empty() {
-                            bite.html"<div class='loading-box'>No replies yet.</div>"
-                        } else {
-                            bite.html"""
-                            <div class="msg-list">
-                              ${bite.each_view(rids, { rid =>
-                                  let r = a.replies.get(mut cx, rid)
-                                  let ra = match r { .Some(v) => v.author.clone(), .None => "" }
-                                  let rt = match r { .Some(v) => v.time.clone(), .None => "" }
-                                  let rx = match r { .Some(v) => v.text.clone(), .None => "" }
-                                  bite.html"<div class='reply-card'><div class='meta'><strong>${ra}</strong><span>${rt}</span></div><div>${rx}</div></div>"
-                              })}
-                            </div>
-                            """
-                        }
-                    }}
+                    <div class="thread-body">
+                      ${bite.loading(tq, bite.LoadingOpts { fallback: bite.html"<div class='loading-box'>Loading replies...</div>" }) { pid =>
+                          let rids = a.replies.group_ids(mut cx, pid)
+                          if rids.is_empty() {
+                              bite.html"<div class='loading-box'>No replies yet.</div>"
+                          } else {
+                              bite.html"""
+                              <div class="msg-list">
+                                ${bite.each_view(rids, { rid =>
+                                    let r = a.replies.get(mut cx, rid)
+                                    let ra = match r { .Some(v) => v.author.clone(), .None => "" }
+                                    let rt = match r { .Some(v) => v.time.clone(), .None => "" }
+                                    let rx = match r { .Some(v) => v.text.clone(), .None => "" }
+                                    bite.html"<div class='reply-card'><div class='meta'><strong>${ra}</strong><span>${rt}</span></div><div>${rx}</div></div>"
+                                })}
+                              </div>
+                              """
+                          }
+                      }}
+                    </div>
                   </div>
                   <form class="composer" on:submit=${cx.on(Msg.SendReply)}>
                     <input type="text" placeholder="Reply in thread..." aria-label="Thread reply" ${a.reply_ref} prop:value=${rdraft} on:input=${cx.on(Msg.ReplyInput)}>

@@ -6,6 +6,7 @@
 
   html {
     background: var(--page);
+    overflow-x: clip;
   }
 
   body {
@@ -14,6 +15,7 @@
     color: var(--text);
     font: 15px/1.5 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     padding: 14px;
+    overflow-x: clip;
     -webkit-tap-highlight-color: transparent;
   }
 
@@ -121,20 +123,19 @@
     }
   }
 
-  /* Normal-flow viewport shell for full-height single-scroller apps (single vertical scroll container + iOS keyboard pan). */
+  /* Single-scroller viewport shell for app views (Kanban, Editor, Slack):
+     lock html/body to the visible viewport with zero outer scroll so inner panes own vertical scroll. */
   html:has(.Kanban, .Editor, .Slack) {
-    height: min(100lvh, calc(100% + env(safe-area-inset-top)));
-    overflow-x: hidden;
-    overflow-y: auto;
-    scrollbar-width: none;
-
-    &::-webkit-scrollbar {
-      display: none;
-    }
+    height: min(100dvh, calc(100% + env(safe-area-inset-top)));
+    overflow: hidden;
+    overscroll-behavior: none;
+    touch-action: pan-x pinch-zoom;
 
     & body {
-      height: calc(100% + 1px);
+      height: 100%;
       min-height: 0;
+      overflow: hidden;
+      overscroll-behavior: none;
       padding: 12px 14px 12px;
       display: flex;
       flex-direction: column;
@@ -146,6 +147,7 @@
       min-height: 0;
       display: flex;
       flex-direction: column;
+      overflow: hidden;
     }
   }
 
@@ -190,17 +192,22 @@
       padding: env(safe-area-inset-top) 0 0;
       gap: 0;
     }
-    input,
-    textarea,
-    select {
-      font-size: 16px;
-    }
   }
 }
 
 @layer states {
   [hidden] {
     display: none;
+  }
+
+  /* Keep touch inputs at least 16px in the states layer so component `font: inherit` rules
+     never drop below 16px and trigger iOS Safari auto-zoom on focus. */
+  @media (pointer: coarse), (max-width: 760px) {
+    input:not([type="checkbox"]),
+    textarea,
+    select {
+      font-size: max(16px, 1rem);
+    }
   }
 
   :is(button, a, select, summary):focus-visible,
