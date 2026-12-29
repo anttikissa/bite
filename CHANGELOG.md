@@ -2,22 +2,25 @@
 
 ## 0.0.26.1 — 2026-12-29
 
-- Upgraded to Blood `0.0.26`.
-- Added `AGENTS.md`.
+- Blood `0.0.26` toolchain upgrade.
 - Fixed DOM sibling order when an owner swaps its root template.
-- Fixed mobile viewport locking, single vertical scrolling, keyboard sizing, and iOS focus zoom.
-- Switched mobile Editor to a `Write`/`View` toggle, synced textarea selection, and fixed mobile Kanban and Slack layouts.
+- Fixed basic mobile browser errors in initial examples.
 
 ## 0.0.25.3 — 2026-12-29
 
-- Added `Query<K, T>` keyed async state with auto-abort and HMR sanitization.
-- Added `LineFramer` for UTF-8-safe streaming and SSE without JSON in WASM.
-- Added async fetch, abort, timer, animation, parent messaging, and scroll events.
-- Added mock Slack HTTP/SSE endpoints and the `examples/slack` slice.
+- `Query<K, T>`: keyed async state with auto-abort on key switch or disposal.
+- `LineFramer`: faster line-based streaming and SSE without JSON in WASM.
+- Async fetch, abort, timers, animations, parent messaging, and scroll events.
+- Rebuilt the Slack example with pure Blood HTTP/SSE endpoints using these primitives.
 
 ## 0.0.25.2 — 2026-12-29
 
-- Built the Bite reactive DOM runtime (`bite.html`, `Cells`/`Store`/`Local`, two-pass adoption flush, schema-hashed HMR, `BTOP` binary ops).
-- Built the zero-dependency browser host (`host/bite.js`) with portals, geometry queries, and trap recovery.
-- Replaced Node.js with the pure Blood `bite-server` (Brotli, SSE reload, zero-import WASM checks).
-- Shipped `examples/todo`, `examples/kanban`, and `examples/editor`.
+- New native HTML template DSL (`bite.html"""..."""`) with no preprocessor.
+- Rebuilt reactive runtime (`Cells`, `Store`, `Local`, cross-parent adoption, schema-hashed HMR).
+- Zero-dependency browser host (`host/bite.js`) with portals, geometry queries, and trap recovery.
+- Replaced Node.js with the pure Blood `bite-server` (Brotli, SSE live reload, zero-import WASM checks).
+- Three focused examples: `todo`, `kanban`, and `editor`.
+
+## 0.0.25.1 — 2026-12-28
+
+- Initial prototype with a Node.js dev server, fine-grained WASM DOM updates, HMR, and 13 examples.
