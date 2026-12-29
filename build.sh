@@ -25,9 +25,9 @@ if [ "${1:-}" = "--dev" ] && [ -n "${2:-}" ]; then
   exit 0
 fi
 
-MINIFY=0
-if [ "${1:-}" = "--minify" ]; then
-  MINIFY=1
+UNMINIFIED=0
+if [ "${1:-}" = "--unminified" ]; then
+  UNMINIFIED=1
 fi
 
 blood check pkg/bite/ pkg/bite.server/ server/ examples/todo/ examples/kanban/ examples/editor/ examples/slack/
@@ -61,11 +61,19 @@ for pair in $TARGETS; do
   ALL_FILES="$ALL_FILES $out"
 done
 
-# Bundle browser bridge unminified by default; optional --minify uses bun if installed.
-if [ "$MINIFY" -eq 1 ] && command -v bun >/dev/null 2>&1; then
-  bun build host/bite.js --minify --outfile=dist/bite.js >/dev/null
-else
+# Prod ships pre-minified host/bite.min.js (zero JS runtime required for users; bun refreshes it when host/bite.js changes).
+if [ "$UNMINIFIED" -eq 1 ]; then
   cp host/bite.js dist/bite.js
+else
+  if [ ! -f host/bite.min.js ] || [ host/bite.js -nt host/bite.min.js ]; then
+    if command -v bun >/dev/null 2>&1; then
+      bun build host/bite.js --minify --outfile=host/bite.min.js >/dev/null
+    elif [ ! -f host/bite.min.js ]; then
+      echo "error: host/bite.min.js is missing and bun is not installed" >&2
+      exit 1
+    fi
+  fi
+  cp host/bite.min.js dist/bite.js
 fi
 
 if command -v brotli >/dev/null 2>&1; then
