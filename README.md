@@ -14,7 +14,7 @@ The text below was AI-written, and you can probably ignore most of it. It contai
 
 A zero-VDOM, zero-dependency reactive DOM framework for [Blood](https://github.com/anomalyco/blood) WebAssembly.
 
-> Version format: `<blood-version>.<bite-release>` (for example `0.0.25.3`), enforced by `build.sh`.
+> Version format: `<blood-version>.<bite-release>` (for example `0.0.26.1`), enforced by `build.sh`.
 
 ## Core architecture
 
@@ -27,7 +27,7 @@ A zero-VDOM, zero-dependency reactive DOM framework for [Blood](https://github.c
 
 ## Quick start
 
-Zero Node.js, Bun, or npm required — only the Blood compiler (`0.0.25`).
+Zero Node.js, Bun, or npm required — only the Blood compiler (`0.0.26`).
 
 ```sh
 ./build.sh
