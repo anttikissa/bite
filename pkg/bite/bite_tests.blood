@@ -747,3 +747,337 @@ test "sse sync state deduplicates replay and popover flips inside viewport" {
     let p_bot = compute_popover_pos(1200.0f32, 740.0f32, 60.0f32, 32.0f32, 260.0f32, 220.0f32, 1280.0f32, 800.0f32, false)
     assert p_bot.placed_above && p_bot.x <= 1008i64 && p_bot.y <= 520i64
 }
+
+@derive(Copy, Eq, bind.Pack)
+priv enum TBoundNode {
+    Root
+    PaneA
+    PaneB
+    Inner
+    Tip
+}
+
+@derive(Copy, Eq, bind.Pack)
+priv enum TBoundMsg {
+    Retry
+    JsReply
+    AttachEv
+    PostCmd
+}
+
+priv struct TBoundApp {
+    pub boundary: Boundary
+    pub inner_boundary: Boundary
+    pub a: Cell<Async<str>>
+    pub b: Cell<Async<str>>
+    pub inner_src: Cell<Async<str>>
+    pub show_portal: Cell<bool>
+    pub attach_cfg: Cell<str>
+    pub show_attach: Cell<bool>
+    pub canvas_ref: DomRef
+    pub last_js_kind: u8
+    pub last_js_data: str
+    pub js_count: u32
+}
+
+priv fn TBoundApp.new() -> TBoundApp {
+    let cs = Cells.new()
+    TBoundApp {
+        boundary: cs.boundary()
+        inner_boundary: cs.boundary()
+        a: cs.cell(Async<str>.Pending)
+        b: cs.cell(Async<str>.Pending)
+        inner_src: cs.cell(Async<str>.Ready("ok"))
+        show_portal: cs.cell(false)
+        attach_cfg: cs.cell("v1")
+        show_attach: cs.cell(true)
+        canvas_ref: cs.dom_ref()
+        last_js_kind: 0u8
+        last_js_data: ""
+        js_count: 0u32
+    }
+}
+
+impl Ui<TBoundNode> for TBoundApp {
+    fn view(a: Self, node: TBoundNode, mut cx: Cx) -> View {
+        match node {
+            .Root => {
+                let show_a = a.show_attach.get(mut cx)
+                let cfg = a.attach_cfg.get(mut cx)
+                let attach_hole = if show_a {
+                    a.canvas_ref.attach("my.canvas", cfg, cx.on(TBoundMsg.AttachEv))
+                } else {
+                    empty()
+                }
+                let post_hole = if show_a {
+                    a.canvas_ref.attach_post("my.observer", "obs")
+                } else {
+                    empty()
+                }
+                let body = bite.html"""
+                <div class="panes">
+                  ${child(TBoundNode.PaneA)}
+                  ${child(TBoundNode.PaneB)}
+                  ${child(TBoundNode.Inner)}
+                </div>
+                """
+                let loading = bite.html"<div class='loading'>Loading...</div>"
+                bite.html"""
+                <main>
+                  <canvas ${attach_hole} ${post_hole}></canvas>
+                  ${a.boundary.show(mut cx, body, loading, { err, mut cx =>
+                      bite.html"<div class='err'>${err}<button on:click=${cx.on(TBoundMsg.Retry)}>Retry</button></div>"
+                  })}
+                </main>
+                """
+            }
+            .PaneA => {
+                let st = a.a.get(mut cx)
+                let show_p = a.show_portal.get(mut cx)
+                await_view(st, { txt =>
+                    bite.html"""
+                    <section class="a">${txt}${if show_p { portal("body", TBoundNode.Tip) } else { empty() }}</section>
+                    """
+                })
+            }
+            .PaneB => {
+                let st = a.b.get(mut cx)
+                await_view(st, { txt => bite.html"<section class='b'>${txt}</section>" })
+            }
+            .Inner => {
+                let st = a.inner_src.get(mut cx)
+                let inner_body = await_view(st, { txt => bite.html"<span>${txt}</span>" })
+                a.inner_boundary.show(mut cx, inner_body, bite.html"<em>inner-loading</em>", { e, mut _cx =>
+                    bite.html"<b>inner-err:${e}</b>"
+                })
+            }
+            .Tip => bite.html"<div class='tip'>portal</div>"
+        }
+    }
+
+    fn on(mut a: Self, _node: TBoundNode, msg: [u8], ev: Event, mut cx: Cx) {
+        let .Some(m) = unpack<TBoundMsg>(msg) else { return }
+        match m {
+            .Retry => {
+                a.a.set(mut cx, Async.Ready("recovered"))
+                a.boundary.reset(mut cx)
+            }
+            .JsReply | .AttachEv => {
+                if ev is .Js { kind, data, .. } {
+                    a.js_count += 1u32
+                    a.last_js_kind = match kind {
+                        .Data => 1u8
+                        .Done => 2u8
+                        .Error => 3u8
+                    }
+                    a.last_js_data = bytes_to_str(data)
+                }
+            }
+            .PostCmd => {
+                let _ = cx.js("web.storage.get", "theme", cx.on(TBoundMsg.JsReply))
+                cx.post_js(.Some(a.canvas_ref), "web.canvas.draw", [1u8, 2u8, 3u8])
+            }
+        }
+    }
+}
+
+priv fn read_var_u32(ops: [u8], mut p: u64) -> u32 {
+    let n = ops.len()
+    let res: u32 = 0u32
+    let sh: u32 = 0u32
+    while p < n {
+        let b = ops[p]
+        p += 1u64
+        res = res | ((b & 127u8).to_u32() << sh)
+        if (b & 128u8) == 0u8 { break }
+        sh += 7u32
+    }
+    res
+}
+
+priv fn count_op_bytes(ops: [u8], target: u8) -> u32 {
+    let c: u32 = 0u32
+    let p: u64 = 0u64
+    let n = ops.len()
+    while p < n {
+        let op = ops[p]
+        p += 1u64
+        if op == target { c += 1u32 }
+        if op == OP_DEF_TPL { let _ = read_var_u32(ops, mut p); let _ = read_var_u32(ops, mut p); let _ = read_var_u32(ops, mut p) }
+        else if op == OP_MOUNT_INST { for _ in 0..7 { let _ = read_var_u32(ops, mut p) } }
+        else if op == OP_MOUNT_PORTAL { for _ in 0..6 { let _ = read_var_u32(ops, mut p) } }
+        else if op == OP_MOVE_INST { for _ in 0..4 { let _ = read_var_u32(ops, mut p) } }
+        else if op == OP_REMOVE_INST || op == OP_ABORT { let _ = read_var_u32(ops, mut p) }
+        else if op == OP_CLEAR_SLOT || op == OP_HOLE_CLEAR { let _ = read_var_u32(ops, mut p); let _ = read_var_u32(ops, mut p) }
+        else if op == OP_HOLE_TEXT || op == OP_HOLE_RAW_HTML { for _ in 0..4 { let _ = read_var_u32(ops, mut p) } }
+        else if op == OP_HOLE_FLAG { let _ = read_var_u32(ops, mut p); let _ = read_var_u32(ops, mut p); p += 1u64 }
+        else if op == OP_HOLE_EVENT { for _ in 0..4 { let _ = read_var_u32(ops, mut p) }; p += 1u64 }
+        else if op == OP_HOLE_REF { for _ in 0..3 { let _ = read_var_u32(ops, mut p) } }
+        else if op == OP_HOLE_BEH { for _ in 0..5 { let _ = read_var_u32(ops, mut p) } }
+        else if op == OP_PARK { let _ = read_var_u32(ops, mut p); p += 1u64 }
+        else if op == OP_JS {
+            for _ in 0..4 { let _ = read_var_u32(ops, mut p) }
+            let blen = read_var_u32(ops, mut p).to_u64()
+            p += blen
+        }
+        else { break }
+    }
+    c
+}
+
+test "coordinated suspense parks until all descendants settle and error boundary latches and resets" {
+    let app = TBoundApp.new()
+    let rt = Runtime.new()
+    let _ = rt.mount_root<TBoundApp, TBoundNode>(app, TBoundNode.Root)
+
+    // Initial mount: both PaneA and PaneB are Pending -> outer boundary must park in ONE flush!
+    assert rt.boundary_insts.len() == 2u64
+    let outer_bid = rt.boundary_insts[0u64]
+    let outer_inst = if rt.insts[outer_bid.to_u64()].boundary_cell == app.boundary.cell {
+        outer_bid
+    } else {
+        rt.boundary_insts[1u64]
+    }
+    assert rt.insts[outer_inst.to_u64()].parked
+    assert count_op_bytes(rt.ops.ops.view_of(), OP_PARK) == 1u32
+    // Both declarative attachments emitted OP_JS on mount
+    assert count_op_bytes(rt.ops.ops.view_of(), OP_JS) == 2u32
+
+    // Resolve PaneA only (with a portal inside it): PaneB is still Pending -> outer MUST stay parked,
+    // AND the newly mounted descendant portal must ALSO be parked!
+    rt.ops.clear()
+    let cx1 = Cx.new(0u32, 1u32, move rt.locals)
+    app.a.set(mut cx1, Async.Ready("A-ready"))
+    app.show_portal.set(mut cx1, true)
+    rt.locals = move cx1.locals
+    rt.wake(cx1.writes)
+    rt.flush<TBoundApp, TBoundNode>(app)
+    assert rt.insts[outer_inst.to_u64()].parked
+    assert count_op_bytes(rt.ops.ops.view_of(), OP_PARK) == 1u32 // portal parked
+
+    // Resolve PaneB: now ALL descendants are ready -> outer boundary AND portal unpark atomically!
+    rt.ops.clear()
+    let cx2 = Cx.new(0u32, 1u32, move rt.locals)
+    app.b.set(mut cx2, Async.Ready("B-ready"))
+    rt.locals = move cx2.locals
+    rt.wake(cx2.writes)
+    rt.flush<TBoundApp, TBoundNode>(app)
+    assert !rt.insts[outer_inst.to_u64()].parked
+    assert count_op_bytes(rt.ops.ops.view_of(), OP_PARK) == 2u32 // boundary + portal unparked
+
+    // Refreshing must NOT re-trigger suspense!
+    rt.ops.clear()
+    let cx3 = Cx.new(0u32, 1u32, move rt.locals)
+    app.a.set(mut cx3, Async.Refreshing("A-ready"))
+    rt.locals = move cx3.locals
+    rt.wake(cx3.writes)
+    rt.flush<TBoundApp, TBoundNode>(app)
+    assert !rt.insts[outer_inst.to_u64()].parked
+    assert count_op_bytes(rt.ops.ops.view_of(), OP_PARK) == 0u32
+
+    // Nested boundary isolates inner error without tripping outer boundary!
+    rt.ops.clear()
+    let cx4 = Cx.new(0u32, 1u32, move rt.locals)
+    app.inner_src.set(mut cx4, Async.Failed { err: "inner-boom", old: .None })
+    rt.locals = move cx4.locals
+    rt.wake(cx4.writes)
+    rt.flush<TBoundApp, TBoundNode>(app)
+    let cx_check = Cx.new(0u32, 1u32, move rt.locals)
+    assert app.boundary.error(mut cx_check) is .None
+    rt.locals = move cx_check.locals
+
+    // Outer failure latches ErrorBoundary and disposes PaneA/PaneB/Inner/Tip owners!
+    let owners_before_err = rt.live_owners()
+    let cx5 = Cx.new(0u32, 1u32, move rt.locals)
+    app.a.set(mut cx5, Async.Failed { err: "network down", old: .None })
+    rt.locals = move cx5.locals
+    rt.wake(cx5.writes)
+    rt.flush<TBoundApp, TBoundNode>(app)
+    assert rt.live_owners() < owners_before_err
+    let cx_err = Cx.new(0u32, 1u32, move rt.locals)
+    assert app.boundary.error(mut cx_err) == .Some("network down")
+    rt.locals = move cx_err.locals
+
+    // Reset boundary via Retry handler -> recovers and remounts body!
+    let retry_h = Handler { owner: 0u32, gen: 1u32, msg: pack(TBoundMsg.Retry) }
+    rt.dispatch_handler<TBoundApp, TBoundNode>(mut app, retry_h, Event.None)
+    let cx_rec = Cx.new(0u32, 1u32, move rt.locals)
+    assert app.boundary.error(mut cx_rec) is .None
+    rt.locals = move cx_rec.locals
+    assert rt.live_owners() == owners_before_err
+}
+
+test "declarative ref attach lifecycle, imperative js bridge, and web binary helpers" {
+    let app = TBoundApp.new()
+    let rt = Runtime.new()
+    let _ = rt.mount_root<TBoundApp, TBoundNode>(app, TBoundNode.Root)
+
+    // Re-rendering without changing attach config must NOT emit OP_JS or OP_ABORT!
+    rt.ops.clear()
+    let cx0 = Cx.new(0u32, 1u32, move rt.locals)
+    app.a.set(mut cx0, Async.Ready("done"))
+    app.b.set(mut cx0, Async.Ready("done"))
+    rt.locals = move cx0.locals
+    rt.wake(cx0.writes)
+    rt.flush<TBoundApp, TBoundNode>(app)
+    assert count_op_bytes(rt.ops.ops.view_of(), OP_JS) == 0u32
+    assert count_op_bytes(rt.ops.ops.view_of(), OP_ABORT) == 0u32
+
+    // Deliver streaming JS data to the first attachment (req_id == 1) -> retains handler!
+    rt.fire_async<TBoundApp, TBoundNode>(mut app, 1u32, ASYNC_JS_DATA, 0u32, "frame-1")
+    assert app.js_count == 1u32 && app.last_js_kind == 1u8 && app.last_js_data == "frame-1"
+    rt.fire_async<TBoundApp, TBoundNode>(mut app, 1u32, ASYNC_JS_DATA, 0u32, "frame-2")
+    assert app.js_count == 2u32 && app.last_js_data == "frame-2"
+
+    // Changing attach_cfg aborts old req_id and starts a fresh OP_JS!
+    rt.ops.clear()
+    let cx1 = Cx.new(0u32, 1u32, move rt.locals)
+    app.attach_cfg.set(mut cx1, "v2")
+    rt.locals = move cx1.locals
+    rt.wake(cx1.writes)
+    rt.flush<TBoundApp, TBoundNode>(app)
+    assert count_op_bytes(rt.ops.ops.view_of(), OP_ABORT) == 1u32
+    assert count_op_bytes(rt.ops.ops.view_of(), OP_JS) == 1u32
+
+    // Removing both attachments (including attach_post) must abort BOTH nonzero req_ids!
+    rt.ops.clear()
+    let cx2 = Cx.new(0u32, 1u32, move rt.locals)
+    app.show_attach.set(mut cx2, false)
+    rt.locals = move cx2.locals
+    rt.wake(cx2.writes)
+    rt.flush<TBoundApp, TBoundNode>(app)
+    assert count_op_bytes(rt.ops.ops.view_of(), OP_ABORT) == 2u32
+
+    // Imperative cx.js + cx.post_js + Done reply retiring handler
+    rt.ops.clear()
+    let post_h = Handler { owner: 0u32, gen: 1u32, msg: pack(TBoundMsg.PostCmd) }
+    rt.dispatch_handler<TBoundApp, TBoundNode>(mut app, post_h, Event.None)
+    assert count_op_bytes(rt.ops.ops.view_of(), OP_JS) == 2u32
+    let req_id = rt.pending_async[0u64].0
+    rt.fire_async<TBoundApp, TBoundNode>(mut app, req_id, ASYNC_JS_DONE, 0u32, "dark")
+    assert app.last_js_kind == 2u8 && app.last_js_data == "dark"
+    assert rt.pending_async.is_empty()
+
+    // Binary helpers in web.blood round-trip cleanly
+    let rb = std.bytes.Bytes.with_capacity(12u64)
+    rb.push_u32_le(std.f32.to_bits(640.5f32))
+    rb.push_u32_le(std.f32.to_bits(480.0f32))
+    rb.push_u32_le(std.f32.to_bits(2.0f32))
+    let .Some(ri) = decode_resize(rb.view_of()) else { assert false; return }
+    assert ri.width == 640.5f32 && ri.height == 480.0f32 && ri.dpr == 2.0f32
+
+    let gb = std.bytes.Bytes.with_capacity(28u64)
+    gb.push_u64_le(std.f64.to_bits(60.1699f64))
+    gb.push_u64_le(std.f64.to_bits(24.9384f64))
+    gb.push_u32_le(std.f32.to_bits(12.5f32))
+    gb.push_u32_le(std.f32.to_bits(90.0f32))
+    gb.push_u32_le(std.f32.to_bits(1.5f32))
+    let .Some(gp) = decode_geo_pos(gb.view_of()) else { assert false; return }
+    assert gp.lat == 60.1699f64 && gp.lng == 24.9384f64 && gp.accuracy_m == 12.5f32
+
+    let cv = CanvasCmds.new()
+    cv.resize(300.0f32, 200.0f32)
+    cv.fill_style("#3b82f6")
+    cv.fill_rect(10.0f32, 20.0f32, 50.0f32, 40.0f32)
+    assert cv.bytes().len() > 20u64
+}

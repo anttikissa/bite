@@ -45,7 +45,7 @@ Bite was born on 2026-12-28. Because version numbers track Blood compiler releas
 
 | Phase | Goal | Progress | Status |
 |---|---|---|---|
-| **Phase 1: Feature parity** | Match modern React / Solid 2 app capabilities | ~65% | Core reactive UI, routing, portals, HMR, and async queries work; JS interop and Suspense remain |
+| **Phase 1: Feature parity** | Match modern React / Solid 2 app capabilities | ~90% | Core reactive UI, routing, portals, HMR, Suspense/ErrorBoundary, DOM ref lifecycle, and zero-bundler JS interop work; `Memo<T>` and context remain |
 | **Phase 2: Performance & footprint** | Within 10% of Solid 2 on DOM speed; less RAM than JS frameworks on real apps; < 50 KB Brotli hello-world transfer | Targets hit | Initial benchmarks are clear across server load, DOM speed vs Solid 2, browser memory, and transfer size (49.6 KB Brotli) |
 | **Phase 3: Ideal Blood DX** | Find the best way to express DOM UI in Blood | ~15% | Next up -- `bite.html"""..."""` is our current best bet, but expect breaking changes or a full rewrite if a cleaner design emerges |
 
@@ -58,9 +58,9 @@ Bite was born on 2026-12-28. Because version numbers track Blood compiler releas
 | Portals | Done | Render overlays (menus, dialogs) into `document.body` or any selector |
 | Routing & smart `<a href>` | Done | `cx.url()`, `match_path`, History API link interception; route transitions still to come |
 | Dev hot reloading (HMR) | Done | Auto-rebuild with `@derive(bite.Schema)` state preservation |
-| Async, streaming & loading | Partial | `Query<K, T>`, `Async<T>`, `fetch`/`stream_get`/`sse`, auto-abort; coordinated Suspense and error boundaries still to come |
-| DOM refs | Partial | `DomRef` supports focus, selection, scroll, animation, and geometry queries; arbitrary element/canvas/observer access still to come |
-| Arbitrary JS / Web API interop | Planned | Clean zero-bundler bridge story for WebAudio, geolocation, `localStorage`, Canvas, and third-party JS |
+| Async, streaming & loading | Done | `Query<K, T>`, `Async<T>`, `fetch`/`stream_get`/`sse`, auto-abort, `await_view`/`failed`, and wrapper-free coordinated `Boundary` (Suspense + ErrorBoundary) |
+| DOM refs | Done | `DomRef` supports focus, selection, scroll, animation, geometry queries, and declarative `.attach()` / `.observe_resize()` / `.observe_intersect()` / Canvas / element access |
+| Arbitrary JS / Web API interop | Done | Zero-bundler `client/bridge.js` auto-discovery, binary `OP_JS` bridge (`cx.js`/`cx.js_at`/`cx.post_js`/`r.attach`), and lazy-loaded `bite-web.js` (`localStorage`, IndexedDB, geolocation, Canvas 2D, `AudioWorklet` DSP) |
 
 ## Benchmarks
 

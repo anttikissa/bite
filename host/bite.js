@@ -20,6 +20,9 @@ const ASYNC_DATA = 1;
 const ASYNC_DONE = 2;
 const ASYNC_ERROR = 3;
 const ASYNC_TIMER = 4;
+const ASYNC_JS_DATA = 5;
+const ASYNC_JS_DONE = 6;
+const ASYNC_JS_ERROR = 7;
 
 // Each slot kind selects how to write its value in applyOps.
 const SK_TEXT = 1;
@@ -306,12 +309,31 @@ function measureCaretRect(el) {
   return [x, y, w, h];
 }
 
+function liveNodes(inst) {
+  if (!inst) return null;
+  if ((inst.flags & F_PORTAL) && inst.extra?.parkPh) return [inst.extra.parkPh];
+  if (inst.root) return [inst.root];
+  if (inst.extra?.isBoundary && inst.slots) {
+    const a = inst.slots[inst.tpl.slotMap[0]];
+    const c = inst.slots[inst.tpl.slotMap[2]];
+    if (a && c && a.parentNode) {
+      const out = [];
+      for (let n = a; n; n = n.nextSibling) {
+        out.push(n);
+        if (n === c) break;
+      }
+      return out;
+    }
+  }
+  return inst.extra?.topNodes;
+}
+
 // Native moveBefore preserves browser state but can reject moves between
 // disconnected trees. Fall back per node for fragments and older browsers.
 // insertBefore can blur an editor, so save its selection before removing it
 // and restore focus without scrolling only if the browser actually lost it.
 function moveInstPreservingState(inst, par, ref) {
-  const nodes = inst.root ? [inst.root] : inst.extra?.topNodes;
+  const nodes = liveNodes(inst);
   if (!nodes) return;
   let focused, start, end, direction;
   for (const n of nodes) {
@@ -363,6 +385,7 @@ export async function mountModule(url, rootEl, opts = {}) {
     tpls: [],
     insts: [null],
     refs: new Map(),
+    refBinds: new Map(),
     evMap: new WeakMap(),
     aborts: new Map(),
     sources: new Map(),
@@ -644,10 +667,176 @@ export async function mountModule(url, rootEl, opts = {}) {
     return new Uint8Array(buf);
   }
 
+  let webBridge = null;
+  let webBridgeLoading = null;
+
+  function resolveBridge(name) {
+    const b = opts.bridge;
+    if (b) {
+      const fn = b[name] ?? b.bridge?.[name] ?? b.default?.[name];
+      if (typeof fn === "function") return fn;
+    }
+    if (name.startsWith("web.")) {
+      if (webBridge) return webBridge[name] || null;
+      webBridgeLoading ??= import(new URL("./bite-web.js", import.meta.url))
+        .then((m) => (webBridge = m.bridge || m.default || m));
+      return webBridgeLoading.then((m) => m[name]);
+    }
+    return null;
+  }
+
+  function toBytes(val) {
+    if (val == null) return EMPTY_BYTES;
+    if (val instanceof Uint8Array) return val;
+    if (val instanceof ArrayBuffer) return new Uint8Array(val);
+    if (ArrayBuffer.isView(val)) return new Uint8Array(val.buffer, val.byteOffset, val.byteLength);
+    return TE.encode(String(val));
+  }
+
+  // Run JS bridge calls synchronously after DOM mounts/properties so browser
+  // user activation survives; queue WASM replies as microtasks to prevent reentry.
+  function runJsCall(reqId, refId, name, data, ac) {
+    if (ac?.signal.aborted) return;
+    let settled = false;
+    let cleanup = null;
+    const runCleanup = () => {
+      if (!cleanup) return;
+      const fn = cleanup;
+      cleanup = null;
+      try { fn(); } catch {}
+    };
+    if (ac) ac.signal.addEventListener("abort", runCleanup, { once: true });
+
+    const reply = (kind, payload) => {
+      if (!reqId || settled || (ac && (ac.signal.aborted || state.aborts.get(reqId) !== ac))) return;
+      if (kind !== ASYNC_JS_DATA) {
+        settled = true;
+        if (ac && state.aborts.get(reqId) === ac) state.aborts.delete(reqId);
+      }
+      const bytes = toBytes(payload);
+      queueMicrotask(() => {
+        if (ac && ac.signal.aborted) return;
+        deliverAsync(reqId, kind, 0, bytes);
+      });
+    };
+
+    const fail = (err) => reply(ASYNC_JS_ERROR, String(err?.message || err));
+    const emit = (payload) => reply(ASYNC_JS_DATA, payload);
+
+    const invoke = (fn) => {
+      if (ac?.signal.aborted) return;
+      if (typeof fn !== "function") {
+        if (reqId) fail(`bite: unknown JS bridge "${name}"`);
+        return;
+      }
+      const el = refId ? (state.refs.get(refId) || null) : null;
+      const ctx = {
+        reqId,
+        el,
+        data,
+        signal: ac ? ac.signal : new AbortController().signal,
+        emit,
+        fail,
+        wasm: { memory: state.ex?.memory, exports: state.ex },
+      };
+      const finishVal = (val) => {
+        if (typeof val === "function") {
+          cleanup = val;
+          if (ac?.signal.aborted) runCleanup();
+        } else if (reqId) {
+          reply(ASYNC_JS_DONE, val);
+        }
+      };
+      try {
+        const res = fn(ctx);
+        if (res && typeof res.then === "function") {
+          res.then(finishVal, fail);
+        } else {
+          finishVal(res);
+        }
+      } catch (err) {
+        fail(err);
+      }
+    };
+
+    const resolved = resolveBridge(name);
+    if (resolved && typeof resolved.then === "function") {
+      resolved.then(invoke, fail);
+    } else {
+      invoke(resolved);
+    }
+  }
+
+  function unbindRefSlot(inst, slot) {
+    const rs = inst.extra?.refSlots;
+    const prev = rs?.[slot];
+    if (!prev) return;
+    rs[slot] = null;
+    const [id, el] = prev;
+    const entry = state.refBinds.get(id);
+    if (entry && entry[0] === el && --entry[1] <= 0) {
+      state.refBinds.delete(id);
+      if (state.refs.get(id) === el) state.refs.delete(id);
+    }
+  }
+
+  function bindRefSlot(inst, slot, id, el) {
+    unbindRefSlot(inst, slot);
+    if (!id || !el) return;
+    const rs = ensureExtra(inst).refSlots ??= [];
+    rs[slot] = [id, el];
+    const entry = state.refBinds.get(id);
+    if (entry && entry[0] === el) entry[1]++;
+    else state.refBinds.set(id, [el, 1]);
+    state.refs.set(id, el);
+  }
+
+  function parkInst(inst, hidden) {
+    if (!inst) return;
+    const ex = ensureExtra(inst);
+    if (inst.flags & F_PORTAL) {
+      if (hidden) {
+        if (ex.parked) return;
+        const nodes = inst.root ? [inst.root] : ex.topNodes;
+        if (!nodes?.length || !nodes[0].parentNode) return;
+        const ph = document.createComment("");
+        nodes[0].parentNode.insertBefore(ph, nodes[0]);
+        const frag = document.createDocumentFragment();
+        for (const n of nodes) frag.appendChild(n);
+        ex.parked = frag;
+        ex.parkPh = ph;
+      } else if (ex.parked) {
+        const { parked, parkPh } = ex;
+        ex.parked = ex.parkPh = null;
+        if (parkPh?.parentNode) parkPh.replaceWith(parked);
+      }
+      return;
+    }
+    ex.isBoundary = true;
+    const a = getSlotNode(inst, 0);
+    const b = getSlotNode(inst, 1);
+    if (!a || !b) return;
+    if (hidden) {
+      if (ex.parked) return;
+      const frag = document.createDocumentFragment();
+      for (let n = a.nextSibling; n; ) {
+        const nx = n.nextSibling;
+        frag.appendChild(n);
+        if (n === b) break;
+        n = nx;
+      }
+      ex.parked = frag;
+    } else if (ex.parked) {
+      const frag = ex.parked;
+      ex.parked = null;
+      if (a.parentNode) a.after(frag);
+    }
+  }
+
   // Ordinary single-root rows need none of these tables. Allocate them only
   // for fragments, raw markup, nested child lists or explicit DOM references.
   function ensureExtra(inst) {
-    return inst.extra ??= { topNodes: null, slotRaw: null, slotBoxes: null, refIds: null };
+    return inst.extra ??= { topNodes: null, slotRaw: null, slotBoxes: null, refSlots: null };
   }
 
   // A box associates an owner's list hole with its children. Before any move
@@ -759,7 +948,9 @@ export async function mountModule(url, rootEl, opts = {}) {
     inst.box = null;
     const ex = inst.extra;
     if (!ex) return;
-    if (ex.refIds) for (const id of ex.refIds) state.refs.delete(id);
+    if (ex.refSlots) {
+      for (let i = 0; i < ex.refSlots.length; i++) unbindRefSlot(inst, i);
+    }
     if (ex.slotBoxes) {
       for (const box of ex.slotBoxes) {
         if (!box) continue;
@@ -768,7 +959,7 @@ export async function mountModule(url, rootEl, opts = {}) {
         if (box.parEl.__btBox === box) box.parEl.__btBox = null;
       }
     }
-    ex.refIds = ex.slotBoxes = ex.slotRaw = null;
+    ex.refSlots = ex.slotBoxes = ex.slotRaw = ex.parked = ex.parkPh = null;
   }
 
   function removeInstObj(inst) {
@@ -778,8 +969,9 @@ export async function mountModule(url, rootEl, opts = {}) {
     if (ex?.slotRaw) {
       for (let i = 0; i < ex.slotRaw.length; i++) clearRaw(inst, i);
     }
-    if (inst.root) inst.root.remove();
-    else if (ex?.topNodes) for (const node of ex.topNodes) node.remove();
+    const nodes = liveNodes(inst);
+    if (nodes) for (const node of nodes) node.remove();
+    if (ex?.parkPh) ex.parkPh.remove();
     releaseInstTree(inst);
   }
 
@@ -835,6 +1027,7 @@ export async function mountModule(url, rootEl, opts = {}) {
     const str = () => { const o = u(), l = u(); return l ? allStr.slice(o, o + l) : ""; };
 
     const deferredProps = [];
+    const deferredJs = [];
     const queries = [];
 
     const insts = state.insts;
@@ -1152,11 +1345,7 @@ export async function mountModule(url, rootEl, opts = {}) {
           const el = getSlotNode(inst, slot);
           if (!el) break;
           if (behavior) el.dataset.biteBeh = behavior;
-          else {
-            state.refs.set(id, el);
-            const ex = ensureExtra(inst);
-            (ex.refIds ??= []).push(id);
-          }
+          else bindRefSlot(inst, slot, id, el);
           break;
         }
         case 13: { // OP_FOCUS
@@ -1311,6 +1500,25 @@ export async function mountModule(url, rootEl, opts = {}) {
           }
           break;
         }
+        case 26: { // OP_JS
+          const reqId = u(), refId = u(), name = str(), blen = u();
+          const data = blen ? bytes.subarray(p, p + blen) : EMPTY_BYTES;
+          p += blen;
+          let ac = null;
+          if (reqId) {
+            state.aborts.get(reqId)?.abort();
+            ac = new AbortController();
+            state.aborts.set(reqId, ac);
+          }
+          deferredJs.push([reqId, refId, name, data, ac]);
+          break;
+        }
+        case 27: { // OP_PARK
+          flushMount();
+          const instId = u(), hidden = !!bytes[p++];
+          parkInst(insts[instId], hidden);
+          break;
+        }
       }
     }
 
@@ -1320,6 +1528,10 @@ export async function mountModule(url, rootEl, opts = {}) {
     // property such as select.value. Skip equal writes to preserve the caret.
     for (const [node, propName, val] of deferredProps) {
       if (node[propName] !== val) node[propName] = val;
+    }
+
+    for (const [reqId, refId, name, data, ac] of deferredJs) {
+      runJsCall(reqId, refId, name, data, ac);
     }
 
     return (flags & FLAG_NEED_QUERY) ? queries : [];
@@ -1652,6 +1864,7 @@ export async function mountModule(url, rootEl, opts = {}) {
     state.tpls = [];
     state.insts = [null];
     state.refs.clear();
+    state.refBinds.clear();
     rootEl.textContent = "";
     state.handle = ex.bite_open();
     state.reloading = false;

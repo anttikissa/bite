@@ -11,6 +11,12 @@ cp host/bite.js "$SHARE_DIR/bite.js"
 if [ -f host/bite.min.js ]; then
   cp host/bite.min.js "$SHARE_DIR/bite.min.js"
 fi
+if [ -f host/bite-web.js ]; then
+  cp host/bite-web.js "$SHARE_DIR/bite-web.js"
+fi
+if [ -f host/bite-audio-worklet.js ]; then
+  cp host/bite-audio-worklet.js "$SHARE_DIR/bite-audio-worklet.js"
+fi
 
 echo "Installed bite CLI to $BIN_DIR/bite"
-echo "Installed browser bridges to $SHARE_DIR/bite.js and $SHARE_DIR/bite.min.js"
+echo "Installed browser bridges to $SHARE_DIR/"

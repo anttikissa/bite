@@ -15,6 +15,20 @@ pub struct Handler {
 @derive(Copy, Eq, bind.Pack)
 pub struct DomRef { pub id: u32 }
 
+/// Declaratively attaches a JS bridge handler to this element on mount or config change.
+/// Implicitly binds `r` to the element and aborts automatically on unmount or clear.
+pub fn DomRef.attach(r: DomRef, name: str, data: [u8], reply: Handler) -> Hole {
+    let copy = slice_copy_range(data, 0u64, data.len())
+    Hole.Attach { r, name: name.clone(), data: move copy, reply: .Some(reply.clone()) }
+}
+
+/// Declaratively attaches a JS bridge handler with no reply callback; still receives a
+/// nonzero request ID so its cleanup runs automatically when the element unmounts.
+pub fn DomRef.attach_post(r: DomRef, name: str, data: [u8]) -> Hole {
+    let copy = slice_copy_range(data, 0u64, data.len())
+    Hole.Attach { r, name: name.clone(), data: move copy, reply: .None }
+}
+
 /// Typed element behavior (compile-time checked, no string registry).
 @derive(Copy, Eq)
 pub struct Behavior { pub kind: u16, pub arg: u64 }
@@ -49,6 +63,14 @@ pub enum NetKind {
     Error
 }
 
+/// JS bridge reply / stream delivery kind for `Event.Js`.
+@derive(Copy, Eq)
+pub enum JsKind {
+    Data
+    Done
+    Error
+}
+
 /// Browser event payload passed beside `Msg` in `Ui.on`.
 pub enum Event {
     None
@@ -60,6 +82,7 @@ pub enum Event {
     Measure { rects: Vec<Rect> }
     Scroll { top: f32, height: f32, client_height: f32, left: f32 }
     Net { req_id: u32, kind: NetKind, status: u16, data: Vec<u8> }
+    Js { req_id: u32, kind: JsKind, data: Vec<u8> }
     Timer { req_id: u32 }
     Navigate { url: Url }
 }
@@ -134,7 +157,11 @@ pub enum Hole {
     RawHtml { html: str }
     On { h: Handler }
     Ref { r: DomRef }
+    Attach { r: DomRef, name: str, data: Vec<u8>, reply: Option<Handler> }
     Beh { b: Behavior }
+    BoundaryMark { cell: u32 }
+    Suspend
+    Fail { msg: str }
     Sub { chunk: u32 }
     Subs { chunks: Vec<u32> }
     Kids { keys: Vec<u64>, nodes_data: Vec<u8>, node_ends: Vec<u32>, keyed: bool }
@@ -190,6 +217,9 @@ pub fn same_hole_val(a: Hole, b: Hole) -> bool {
         .RawHtml { html } => if b is .RawHtml { html: bh } { str_eq(html, bh) } else { false }
         .Ref { r } => if b is .Ref { r: br } { r.id == br.id } else { false }
         .Beh { b: ab } => if b is .Beh { b: bb } { ab.kind == bb.kind && ab.arg == bb.arg } else { false }
+        .BoundaryMark { cell } => if b is .BoundaryMark { cell: bc } { cell == bc } else { false }
+        .Suspend => b is .Suspend
+        .Fail { msg } => if b is .Fail { msg: bm } { str_eq(msg, bm) } else { false }
         _ => false
     }
 }
@@ -393,6 +423,37 @@ pub fn loading<T, R: IntoHole>(src: Async<T>, opts: LoadingOpts, ready: T -> R) 
         .Ready(v) | .Refreshing(v) => bite.html"${ready(v)}"
         .Failed { old: .Some(v), .. } => bite.html"${ready(v)}"
         _ => opts.fallback.clone()
+    }
+}
+
+/// Emits a Suspense wait marker caught by the nearest enclosing `Boundary`.
+pub fn suspend() -> View {
+    bite.html"${Hole.Suspend}"
+}
+
+/// Emits an error marker caught by the nearest enclosing `Boundary`.
+pub fn failed(message: str) -> View {
+    bite.html"${Hole.Fail { msg: message.clone() }}"
+}
+
+/// Coordinated async view: renders `ready(v)` for `Ready`, `Refreshing`, and `Failed` with
+/// prior data; emits a wait marker for `Pending`, an error marker for `Failed` with no prior
+/// data, and nothing for `Idle`. Caught by the nearest enclosing `Boundary`.
+pub fn await_view<T, R: IntoHole>(src: Async<T>, ready: T -> R) -> View {
+    match src {
+        .Ready(v) | .Refreshing(v) => bite.html"${ready(v)}"
+        .Failed { old: .Some(v), .. } => bite.html"${ready(v)}"
+        .Pending => suspend()
+        .Failed { err, old: .None } => failed(err)
+        .Idle => none()
+    }
+}
+
+/// Propagates a checked Blood `Result` failure to the nearest enclosing `Boundary`.
+pub fn await_result<T, E, R: IntoHole>(res: Result<T, E>, fmt_err: E -> str, ready: T -> R) -> View {
+    match res {
+        .Ok(v) => bite.html"${ready(v)}"
+        .Err(e) => failed(fmt_err(e))
     }
 }
 

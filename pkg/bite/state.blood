@@ -14,10 +14,11 @@ pub struct LocalKey { pub owner: u32, pub gen: u32, pub cell: u32 }
 /// Runtime-backed per-owner local storage (freed automatically on owner disposal).
 pub struct LocalStore {
     pub slots: Vec<(LocalKey, Vec<u8>)>
+    pub bounds: Vec<(LocalKey, u8, str)>
 }
 
 pub fn LocalStore.new() -> LocalStore {
-    LocalStore { slots: [] }
+    LocalStore { slots: [], bounds: [] }
 }
 
 pub fn LocalStore.get(ls: LocalStore, k: LocalKey) -> Option<Vec<u8>> {
@@ -39,6 +40,26 @@ pub fn LocalStore.set(mut ls: LocalStore, k: LocalKey, move v: Vec<u8>) {
 
 pub fn LocalStore.drop_owner(mut ls: LocalStore, owner: u32, gen: u32) {
     ls.slots.retain({ entry => entry.0.owner != owner || entry.0.gen != gen })
+    if !ls.bounds.is_empty() {
+        ls.bounds.retain({ entry => entry.0.owner != owner || entry.0.gen != gen })
+    }
+}
+
+pub fn LocalStore.get_bound(ls: LocalStore, k: LocalKey) -> (u8, str) {
+    for entry in ls.bounds {
+        if entry.0 == k { return (entry.1, entry.2.clone()) }
+    }
+    (0u8, "")
+}
+
+pub fn LocalStore.set_bound(mut ls: LocalStore, k: LocalKey, status: u8, move err: str) {
+    for i in 0..ls.bounds.len() {
+        if ls.bounds[i].0 == k {
+            ls.bounds[i] = (k, status, move err)
+            return
+        }
+    }
+    ls.bounds.push((k, status, move err))
 }
 
 /// Imperative side-effect command queued during `Ui.on` and flushed with the `BTOP` frame.
@@ -54,6 +75,7 @@ pub enum Cmd {
     Animate { ref_id: u32, kind: u8, ms: u32 }
     PostParent { tag: str, payload: str }
     Navigate { url: str, replace: bool }
+    Js { req_id: u32, ref_id: u32, name: str, data: Vec<u8>, reply: Option<Handler> }
 }
 
 /// Execution context passed into `Ui.view` and `Ui.on`.
@@ -205,6 +227,29 @@ pub fn Cx.animate(mut cx: Cx, r: DomRef, kind: u8, ms: u32) {
 
 pub fn Cx.post_parent(mut cx: Cx, tag: str, payload: str) {
     cx.cmds.push(Cmd.PostParent { tag: tag.clone(), payload: payload.clone() })
+}
+
+/// Invokes a JS bridge handler by `name` with raw `data` bytes and routes replies to `reply` as `Event.Js`.
+pub fn Cx.js(mut cx: Cx, name: str, data: [u8], reply: Handler) -> u32 {
+    let req_id = cx.alloc_req()
+    let copy = slice_copy_range(data, 0u64, data.len())
+    cx.cmds.push(Cmd.Js { req_id, ref_id: 0u32, name: name.clone(), data: move copy, reply: .Some(reply.clone()) })
+    req_id
+}
+
+/// Invokes a JS bridge handler bound to a mounted `DomRef` element and routes replies to `reply`.
+pub fn Cx.js_at(mut cx: Cx, r: DomRef, name: str, data: [u8], reply: Handler) -> u32 {
+    let req_id = cx.alloc_req()
+    let copy = slice_copy_range(data, 0u64, data.len())
+    cx.cmds.push(Cmd.Js { req_id, ref_id: r.id, name: name.clone(), data: move copy, reply: .Some(reply.clone()) })
+    req_id
+}
+
+/// Fire-and-forget JS bridge command with an optional `DomRef` target (no reply handler allocated).
+pub fn Cx.post_js(mut cx: Cx, r: Option<DomRef>, name: str, data: [u8]) {
+    let ref_id = match r { .Some(dr) => dr.id, .None => 0u32 }
+    let copy = slice_copy_range(data, 0u64, data.len())
+    cx.cmds.push(Cmd.Js { req_id: 0u32, ref_id, name: name.clone(), data: move copy, reply: .None })
 }
 
 /// Reads the current browser URL and subscribes this owner to route changes.
@@ -545,6 +590,71 @@ pub fn Local.set<T: bind.Pack>(l: Local<T>, mut cx: Cx, v: T) {
     cx.wrote(Dep { cell: l.cell, key: cx.owner.to_u64() })
 }
 
+pub const BOUNDARY_READY: u8 = 0u8
+pub const BOUNDARY_PENDING: u8 = 1u8
+pub const BOUNDARY_ERROR: u8 = 2u8
+
+/// Coordinated Suspense + Error boundary handle (packable on `App`, state stored per owner).
+@derive(Copy, Eq, bind.Pack)
+pub struct Boundary { pub cell: u32 }
+
+pub fn Boundary.new(cell: u32) -> Boundary { Boundary { cell } }
+
+priv fn Boundary.read_state(b: Boundary, mut cx: Cx) -> (u8, str) {
+    let k = LocalKey { owner: cx.owner, gen: cx.gen, cell: b.cell }
+    cx.read(Dep { cell: b.cell, key: cx.owner.to_u64() })
+    cx.locals.get_bound(k)
+}
+
+/// Wraps `body` in a coordinated Suspense + Error boundary without extra wrapper DOM elements.
+/// While any descendant emits `suspend()`/`await_view(Pending)`, `body` stays live (parked)
+/// and `loading` is shown until all descendants settle. Any descendant `failed()` latches
+/// error state, disposes `body`, and renders `failed(err)` until `b.reset(mut cx)` is called.
+pub fn Boundary.show(b: Boundary, mut cx: Cx, body: View, loading: View, failed: (str, mut Cx) -> View) -> View {
+    let (status, err) = b.read_state(mut cx)
+    let mark = Hole.BoundaryMark { cell: b.cell }
+    if status == BOUNDARY_ERROR {
+        let fv = failed(err, mut cx)
+        bite.html"${mark}${empty()}${fv}"
+    } else if status == BOUNDARY_PENDING {
+        bite.html"${mark}${body}${loading}"
+    } else {
+        bite.html"${mark}${body}${empty()}"
+    }
+}
+
+pub fn Boundary.is_pending(b: Boundary, mut cx: Cx) -> bool {
+    b.read_state(mut cx).0 == BOUNDARY_PENDING
+}
+
+pub fn Boundary.error(b: Boundary, mut cx: Cx) -> Option<str> {
+    let (status, err) = b.read_state(mut cx)
+    if status == BOUNDARY_ERROR { .Some(err) } else { .None }
+}
+
+/// Clears latched error state on this boundary and schedules a re-render.
+/// Works whether invoked from the boundary's own owner or from a child/parent retry handler.
+pub fn Boundary.reset(b: Boundary, mut cx: Cx) {
+    let self_key = LocalKey { owner: cx.owner, gen: cx.gen, cell: b.cell }
+    let matched_self = false
+    for entry in cx.locals.bounds {
+        if entry.0 == self_key { matched_self = true; break }
+    }
+    if matched_self {
+        cx.locals.set_bound(self_key, BOUNDARY_READY, "")
+        cx.wrote(Dep { cell: b.cell, key: cx.owner.to_u64() })
+        return
+    }
+    let matched: Vec<LocalKey> = []
+    for entry in cx.locals.bounds {
+        if entry.0.cell == b.cell { matched.push(entry.0) }
+    }
+    for k in matched {
+        cx.locals.set_bound(k, BOUNDARY_READY, "")
+        cx.wrote(Dep { cell: b.cell, key: k.owner.to_u64() })
+    }
+}
+
 /// Monotonic allocator preventing duplicate cell and DomRef IDs.
 pub struct Cells { next_cell: u32, next_ref: u32 }
 
@@ -580,6 +690,10 @@ pub fn Cells.dom_ref(mut c: Cells) -> DomRef {
 
 pub fn Cells.query<K, T>(mut c: Cells) -> Query<K, T> {
     Query.new<K, T>(c.alloc())
+}
+
+pub fn Cells.boundary(mut c: Cells) -> Boundary {
+    Boundary.new(c.alloc())
 }
 
 /// Component rendering and event dispatch interface implemented by every Bite app.

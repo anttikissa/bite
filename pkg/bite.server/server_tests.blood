@@ -123,3 +123,55 @@ test "bundle_component_css includes used component CSS and excludes unused compo
         assert files.len() == 2u64
     }
 }
+
+test "auto-detects client/bridge.js in index and SPA fallback and serves safe /client/*.js only" {
+    provide { std.sys.Host } {
+        let root = "/tmp/hal-90-mon-bridge-test"
+        let _ = try std.sys.Fs.make_dir_all("${root}/client")
+        std.sys.Fs.write("${root}/client/bridge.js", std.bytes.of_str("export function ping() { return 'pong'; }\n"))?
+        std.sys.Fs.write("${root}/client/worklet.js", std.bytes.of_str("// worklet\n"))?
+        std.sys.Fs.write("${root}/client/secret.txt", std.bytes.of_str("nope\n"))?
+        let cfg = Config {
+            prod: false,
+            showcase: false,
+            port: 4177u16,
+            root: root.clone(),
+            app_name: "BridgeDemo",
+            bite_js_fallback: "/root/bite/host/bite.js",
+        }
+        provide {
+            http.SseHub.Memory(http.SseHubConfig { max_pending_per_conn: 1024u64, max_topics: 1024u64, max_topics_per_conn: 64u64 }),
+            AppRoutes.Empty,
+            DevWatch.Live(cfg.clone()),
+            BiteExchange(cfg),
+        } {
+            let srv = http.TestServer.new()?
+            let idx = srv.get("/")
+            assert idx.status == 200u16
+            let idx_body = std.text.from_utf8_lossy(idx.body)
+            assert idx_body.contains("import * as bridge from \"/bridge.js\"")
+            assert idx_body.contains("{ bridge }")
+
+            let spa = srv.get("/channels/123")
+            assert spa.status == 200u16
+            assert std.text.from_utf8_lossy(spa.body).contains("import * as bridge from \"/bridge.js\"")
+
+            let br = srv.get("/bridge.js")
+            assert br.status == 200u16
+            assert std.text.from_utf8_lossy(br.body).contains("export function ping")
+
+            let wk = srv.get("/client/worklet.js")
+            assert wk.status == 200u16
+
+            let bad = srv.get("/client/secret.txt")
+            assert bad.status == 404u16
+
+            let web = srv.get("/bite-web.js")
+            assert web.status == 200u16
+            assert std.text.from_utf8_lossy(web.body).contains("web.storage.get")
+
+            let aw = srv.get("/bite-audio-worklet.js")
+            assert aw.status == 200u16
+        }
+    }
+}

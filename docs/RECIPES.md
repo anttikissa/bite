@@ -12,10 +12,12 @@ client/
   styles.css              # base tokens & shell rules
   components/
     Avatar.blood
-    Avatar.css            # scoped under .Avatar { ... }
-    MessageRow.blood
-    MessageRow.css        # scoped under .MessageRow { ... }
+    Avatar.css            # scoped under .Avatar { > .img { ... } > .dot { ... } }
+    Message.blood
+    Message.css           # scoped under .Message { > .head { ... } > .body { ... } }
 ```
+
+Use PascalCase **only** for components (`.Avatar`, `.Message`, `.Composer`) and lowercase for inner parts and modifiers (`.head`, `.body`, `.active`, `.grouped`). Never add app prefixes (`sl-msg`), BEM prefixes (`Message-head`), or Tailwind-style utility prefixes. Scope every rule with native CSS nesting inside `.Component { ... }`.
 
 When `bite.server` builds or serves `/styles.css`, it traces the reachable module graph starting from `client/main.blood` (across `client/`, `routes/`, and `common/`) and concatenates only the `.css` files colocated next to reachable `.blood` modules. Unused components add zero bytes to `/styles.css`. In dev mode, editing any component `.css` hot-reloads styles immediately without reloading WASM state.
 
@@ -63,3 +65,26 @@ Every full-stack Bite app should expose:
 - `GET /llms.txt` (and `GET /` when `Accept: text/markdown`, with `Vary: Accept` and `Link: </llms.txt>; rel="service-doc"`): one-sentence app summary plus a copyable end-to-end HTTP walkthrough (authenticate, read, act, confirm).
 - `GET /api.md`: complete contract for every shipped HTTP/SSE endpoint, error codes, pagination cursors, and rate limits.
 - 4-character Crockford base32 single-use pairing codes generated in Settings so users can grant an external agent a scoped, revocable bearer token without sharing their password.
+
+## 7. Coordinated Suspense & Error Boundaries (`bite.Boundary`, `bite.await_view`)
+
+Allocate `boundary: cs.boundary()` on your `App` and wrap any subtree without adding wrapper DOM elements (safe inside `<table>` / `<tbody>` / flex / grid):
+
+```blood
+a.boundary.show(mut cx, body, loading_view, { err, mut cx =>
+    bite.html"<div class='error'>${err} <button on:click=${cx.on(Msg.Retry)}>Retry</button></div>"
+})
+```
+
+- Descendants render `bite.await_view(query.state(mut cx), { data => ... })` or `bite.failed(msg)`.
+- While any descendant is `Pending`, `body` stays live in a parked `DocumentFragment` (`OP_PARK`) and `loading_view` displays until **all** descendants settle, then reveals atomically in one frame.
+- `Async.Refreshing(old)` keeps existing DOM visible without triggering Suspense.
+- Any `Failed { old: .None }` latches the nearest boundary to error state, disposes failed child owners, and renders `failed(err, mut cx)` until `a.boundary.reset(mut cx)` is called.
+
+## 8. Zero-Bundler JS / Web API Interop & DOM Ref Lifecycle
+
+Bite keeps `host/bite.js` lean with a single binary `OP_JS` opcode and zero WASM imports:
+
+- **Bring a piece of JS:** drop `client/bridge.js` into your project (`bite.server` auto-serves `/bridge.js`, wires `{ bridge }` into `mountModule`, and serves safe `/client/*.js` siblings for `AudioWorklet`s or helper modules).
+- **Declarative DOM ref lifecycle:** `<canvas ${a.canvas.attach("my.canvas", cfg, cx.on(Msg.CanvasEv))}>` binds the `DomRef`, calls `bridge["my.canvas"]({ el, data, signal, emit, fail, wasm })` after mount, and automatically runs its returned cleanup function on config change, unmount, bulk clear, or HMR.
+- **Zero-JS optional Web APIs (`pkg/bite/web.blood` + lazy `host/bite-web.js`):** `bite.storage_get`/`storage_set`, `bite.idb_get`/`idb_set`, `bite.geo_current`/`geo_watch`, `r.observe_resize`, `r.observe_intersect`, `cx.dom_call`, binary `bite.CanvasCmds` (`cx.canvas_draw`), and low-latency `bite.audio_start` / `bite.audio_param` (`AudioWorklet` + optional freestanding Blood DSP `.wasm`). Minimal apps never download `bite-web.js`.

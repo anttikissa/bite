@@ -15,6 +15,10 @@ pub const ROUTE_APP_WASM: u32 = 6u32
 pub const ROUTE_STATIC_CSS: u32 = 8u32
 pub const ROUTE_SPA_FALLBACK: u32 = 9u32
 pub const ROUTE_LOGO: u32 = 10u32
+pub const ROUTE_BITE_WEB_JS: u32 = 11u32
+pub const ROUTE_BITE_WORKLET_JS: u32 = 12u32
+pub const ROUTE_BRIDGE_JS: u32 = 13u32
+pub const ROUTE_CLIENT_JS: u32 = 14u32
 pub const ROUTE_PROXY_BASE: u32 = 20u32
 pub const ROUTE_PROXY_STRIDE: u32 = 10u32
 /// Route IDs >= `ROUTE_APP_BASE` are reserved for the host app's `AppRoutes` service.
@@ -72,9 +76,36 @@ pub fn default_bite_js_fallback() -> str needs { std.sys.Env } {
     if home.is_empty() { "host/bite.js" } else { "${home}/.blood/share/bite/bite.js" }
 }
 
-priv fn default_app_html(title: str, has_styles_css: bool) -> str {
+priv fn default_app_html(title: str, has_styles_css: bool, has_bridge_js: bool) -> str {
     let css_tag = if has_styles_css { "\n  <link rel=\"stylesheet\" href=\"/styles.css\">" } else { "" }
-    "<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\">\n  <title>${title}</title>${css_tag}\n</head>\n<body>\n  <main id=\"root\"></main>\n  <div id=\"err-overlay\" hidden style=\"position:fixed;inset:16px;z-index:9999;padding:16px;border-radius:10px;background:#261217;color:#fda4af;border:1px solid #692e3f;font:13px/1.5 ui-monospace,monospace;white-space:pre-wrap;overflow:auto;\"></div>\n  <script type=\"module\">\n    import { mountModule, connectHmr } from \"/bite.js\";\n    const root = document.getElementById(\"root\");\n    const err = document.getElementById(\"err-overlay\");\n    const showErr = (m) => { err.hidden = !m; err.textContent = m || \"\"; };\n    let handle = await mountModule(\"/app.wasm?v=\" + Date.now(), root);\n    window.__bite = handle;\n    connectHmr(async (msg) => {\n      if (msg.type === \"error\") { showErr(msg.message); return; }\n      if (msg.type === \"css\") {\n        showErr(\"\");\n        for (const href of msg.files) {\n          const link = document.querySelector('link[rel=\"stylesheet\"][href^=\"' + href + '\"]');\n          if (link) link.href = href + \"?t=\" + msg.ts;\n        }\n        return;\n      }\n      if (msg.type === \"wasm\" && handle) {\n        showErr(\"\");\n        await handle.hotReload(\"/app.wasm?v=\" + msg.version);\n      }\n    });\n  </script>\n</body>\n</html>\n"
+    let bridge_imp = if has_bridge_js { "\n    import * as bridge from \"/bridge.js\";" } else { "" }
+    let mount_call = if has_bridge_js {
+        "await mountModule(\"/app.wasm?v=\" + Date.now(), root, { bridge });"
+    } else {
+        "await mountModule(\"/app.wasm?v=\" + Date.now(), root);"
+    }
+    "<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\">\n  <title>${title}</title>${css_tag}\n</head>\n<body>\n  <main id=\"root\"></main>\n  <div id=\"err-overlay\" hidden style=\"position:fixed;inset:16px;z-index:9999;padding:16px;border-radius:10px;background:#261217;color:#fda4af;border:1px solid #692e3f;font:13px/1.5 ui-monospace,monospace;white-space:pre-wrap;overflow:auto;\"></div>\n  <script type=\"module\">\n    import { mountModule, connectHmr } from \"/bite.js\";${bridge_imp}\n    const root = document.getElementById(\"root\");\n    const err = document.getElementById(\"err-overlay\");\n    const showErr = (m) => { err.hidden = !m; err.textContent = m || \"\"; };\n    let handle = ${mount_call}\n    window.__bite = handle;\n    connectHmr(async (msg) => {\n      if (msg.type === \"error\") { showErr(msg.message); return; }\n      if (msg.type === \"css\") {\n        showErr(\"\");\n        for (const href of msg.files) {\n          const link = document.querySelector('link[rel=\"stylesheet\"][href^=\"' + href + '\"]');\n          if (link) link.href = href + \"?t=\" + msg.ts;\n        }\n        return;\n      }\n      if (msg.type === \"wasm\" && handle) {\n        showErr(\"\");\n        await handle.hotReload(\"/app.wasm?v=\" + msg.version);\n      }\n    });\n  </script>\n</body>\n</html>\n"
+}
+
+priv fn resolve_bridge_js(cfg: Config) -> str needs { std.sys.Fs } {
+    let p_client = join_path(cfg.root, "client/bridge.js")
+    if file_exists(p_client) { return p_client }
+    let p_root = join_path(cfg.root, "bridge.js")
+    if file_exists(p_root) { return p_root }
+    ""
+}
+
+priv fn resolve_host_asset(cfg: Config, name: str) -> str needs { std.sys.Fs } {
+    let p_host = join_path(cfg.root, "host/${name}")
+    if file_exists(p_host) { return p_host }
+    let p_local = join_path(cfg.root, name)
+    if file_exists(p_local) { return p_local }
+    if cfg.bite_js_fallback.ends_with("/bite.js") {
+        let prefix = cfg.bite_js_fallback[0u64..(cfg.bite_js_fallback.len() - 8u64)]
+        let p_fb = "${prefix}/${name}"
+        if file_exists(p_fb) { return p_fb }
+    }
+    ""
 }
 
 priv fn resolve_styles_css(cfg: Config) -> str needs { std.sys.Fs } {
@@ -399,6 +430,8 @@ pub layer BiteExchange(cfg: Config): http.Exchange needs {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/", ROUTE_INDEX)?
         b.add(.Get, "/bite.js", ROUTE_BITE_JS)?
+        b.add(.Get, "/bite-web.js", ROUTE_BITE_WEB_JS)?
+        b.add(.Get, "/bite-audio-worklet.js", ROUTE_BITE_WORKLET_JS)?
         b.add(.Get, "/logo.png", ROUTE_LOGO)?
         b.add(.Get, "/__hmr", ROUTE_HMR, http.RoutePolicy { route_kind: .Sse })?
         if cfg.showcase {
@@ -407,6 +440,8 @@ pub layer BiteExchange(cfg: Config): http.Exchange needs {
         } else {
             b.add(.Get, "/app.wasm", ROUTE_APP_WASM)?
             b.add(.Get, "/styles.css", ROUTE_STATIC_CSS)?
+            b.add(.Get, "/bridge.js", ROUTE_BRIDGE_JS)?
+            b.add(.Get, "/client/{file}", ROUTE_CLIENT_JS)?
         }
         AppRoutes.routes(mut b)?
         for i in 0..cfg.proxies.len() {
@@ -454,6 +489,37 @@ pub layer BiteExchange(cfg: Config): http.Exchange needs {
             return http.Outcome.Reply(serve_file_response(req, js_path, "text/javascript; charset=utf-8", cc, cfg.prod))
         }
 
+        if rid == ROUTE_BITE_WEB_JS {
+            let js_path = resolve_host_asset(cfg, "bite-web.js")
+            if js_path.is_empty() { return http.Outcome.Reply(http.Response.text(404u16, "Not found")) }
+            let cc = if cfg.prod { "public, max-age=300" } else { "no-store" }
+            return http.Outcome.Reply(serve_file_response(req, js_path, "text/javascript; charset=utf-8", cc, cfg.prod))
+        }
+
+        if rid == ROUTE_BITE_WORKLET_JS {
+            let js_path = resolve_host_asset(cfg, "bite-audio-worklet.js")
+            if js_path.is_empty() { return http.Outcome.Reply(http.Response.text(404u16, "Not found")) }
+            let cc = if cfg.prod { "public, max-age=300" } else { "no-store" }
+            return http.Outcome.Reply(serve_file_response(req, js_path, "text/javascript; charset=utf-8", cc, cfg.prod))
+        }
+
+        if rid == ROUTE_BRIDGE_JS && !cfg.showcase {
+            let p = resolve_bridge_js(cfg)
+            if p.is_empty() { return http.Outcome.Reply(http.Response.text(404u16, "Not found")) }
+            let cc = if cfg.prod { "public, max-age=300" } else { "no-store" }
+            return http.Outcome.Reply(serve_file_response(req, p, "text/javascript; charset=utf-8", cc, cfg.prod))
+        }
+
+        if rid == ROUTE_CLIENT_JS && !cfg.showcase {
+            let file = req.param(0u64) ?? ""
+            if !is_safe_leaf(file, ".js") {
+                return http.Outcome.Reply(http.Response.text(404u16, "Not found"))
+            }
+            let p = join_path(cfg.root, "client/${file}")
+            let cc = if cfg.prod { "public, max-age=300" } else { "no-store" }
+            return http.Outcome.Reply(serve_file_response(req, p, "text/javascript; charset=utf-8", cc, cfg.prod))
+        }
+
         if rid == ROUTE_LOGO {
             let p_host = join_path(cfg.root, "host/logo.png")
             let p_local = join_path(cfg.root, "logo.png")
@@ -487,12 +553,13 @@ pub layer BiteExchange(cfg: Config): http.Exchange needs {
             }
             let (css_bundle, _) = bundle_component_css(cfg.root, "client/main.blood")
             let has_css = !css_bundle.is_empty() || !resolve_styles_css(cfg).is_empty()
+            let has_bridge = !resolve_bridge_js(cfg).is_empty()
             let title = if cfg.app_name.is_empty() { "Bite App" } else { cfg.app_name }
             return http.Outcome.Reply(http.Response {
                 status: 200u16,
                 content_type: "text/html; charset=utf-8",
                 headers: "Cache-Control: no-store\r\nVary: Accept\r\nLink: </llms.txt>; rel=\"service-doc\"\r\n",
-                body: http.Body.Text(default_app_html(title, has_css)),
+                body: http.Body.Text(default_app_html(title, has_css, has_bridge)),
             })
         }
 
@@ -585,20 +652,22 @@ pub layer BiteExchange(cfg: Config): http.Exchange needs {
 
         if rid == ROUTE_SPA_FALLBACK {
             let path_s = std.text.from_utf8_lossy(req.path())
-            if path_s.starts_with("/api/") || path_s.starts_with("/wasm/") || path_s.starts_with("/styles/") {
+            if path_s.starts_with("/api/") || path_s.starts_with("/wasm/") || path_s.starts_with("/styles/") || path_s.starts_with("/client/") {
                 return http.Outcome.Reply(http.Response.text(404u16, "Not found"))
             }
             let html_path = resolve_index_html(cfg)
             if !html_path.is_empty() {
                 return http.Outcome.Reply(serve_file_response(req, html_path, "text/html; charset=utf-8", "no-store", false))
             }
-            let has_css = !resolve_styles_css(cfg).is_empty()
+            let (css_bundle, _) = bundle_component_css(cfg.root, "client/main.blood")
+            let has_css = !css_bundle.is_empty() || !resolve_styles_css(cfg).is_empty()
+            let has_bridge = !resolve_bridge_js(cfg).is_empty()
             let title = if cfg.app_name.is_empty() { "Bite App" } else { cfg.app_name }
             return http.Outcome.Reply(http.Response {
                 status: 200u16,
                 content_type: "text/html; charset=utf-8",
                 headers: "Cache-Control: no-store\r\n",
-                body: http.Body.Text(default_app_html(title, has_css)),
+                body: http.Body.Text(default_app_html(title, has_css, has_bridge)),
             })
         }
 
