@@ -64,7 +64,7 @@ This builds `~/.blood/bin/bite` and copies `host/bite.js` to `~/.blood/share/bit
 
 ## Create a new app
 
-Create a Blood package and add Bite (no scaffolding generator needed):
+Every Bite app is **one Blood package** (no scaffolding generator needed):
 
 ```sh
 blood new myapp
@@ -72,21 +72,42 @@ cd myapp
 blood pkg add github:anttikissa/bite@v0.0.26.2 --path pkg/bite
 ```
 
-Add `ffi: Ffi { symbols: ["bite_*"] }` to `package.blood`, implement `bite.Ui<Node>` with `@export("bite_*")` entrypoints, and start the dev server:
+Add `ffi: Ffi { symbols: ["bite_*"] }` to `package.blood`, implement `bite.Ui<Node>` in `client/main.blood`, and run:
 
 ```sh
 bite dev
 ```
 
-Open `http://127.0.0.1:4177`. `bite dev` compiles WASM automatically, serves a default HTML shell (or your own `index.html` and `styles.css`), and hot-reloads on save.
+Open `http://127.0.0.1:4177`. `bite dev` compiles WASM automatically, serves a default HTML shell (or your own `index.html` and `client/styles.css`), and hot-reloads on save.
 
-To proxy API calls to a backend during development:
+### Full-stack app (UI + API + workers in one project)
+
+Add `pkg/bite.server` to the same project:
 
 ```sh
-bite dev --proxy /api=http://127.0.0.1:8080
+blood pkg add github:anttikissa/bite@v0.0.26.2 --path pkg/bite.server
 ```
 
-For full-stack Blood API routes, use Blood's own `pkg/http` (`@derive(http.Api)`, `@derive(http.Query)`, `http.SseHub`) — see `examples/slack_api/routes/api/` for a working example with channels, validated query params, mutations, and live SSE.
+Organize your project cleanly inside one folder:
+
+```text
+myapp/
+  package.blood          # entry: "myapp.server.main"
+  client/main.blood      # browser WASM UI (`myapp.client.main`)
+  routes/                # page views + `routes/api/` HTTP/SSE endpoints
+  server/main.blood      # mounts API routes + workers via `bite.server.serve(...)`
+  common/                # types and helpers shared by client and server
+```
+
+Run the exact same commands:
+
+```sh
+bite dev    # builds WASM + server, hot-reloads UI, restarts server on edits, runs workers
+bite build  # builds dist/app.wasm (zero imports) + dist/server
+bite serve  # runs the exact same server and workers in prod
+```
+
+See `examples/slack/` for a complete single-project full-stack app with SQLite, `@derive(http.Api)`, `@derive(http.Query)`, `http.SseHub`, and a periodic bot worker.
 
 ## Run this repo
 
@@ -99,7 +120,7 @@ Open `http://127.0.0.1:4177`.
 Tests and release build (`wasm-opt` and `brotli` are optional):
 
 ```sh
-blood test pkg/bite/ server/ examples/slack_api/
+blood test pkg/bite/ pkg/bite.server/ server/ examples/slack/
 ./build.sh
 ```
 
@@ -108,4 +129,4 @@ blood test pkg/bite/ server/ examples/slack_api/
 - `examples/todo` — TodoMVC with `bite.html`, `Store`, keyed lists, and HMR.
 - `examples/kanban` — 4-column board moving cards across columns while preserving inline edit state and menus.
 - `examples/editor` — Markdown editor with undo/redo, IME handling, a caret-anchored slash menu portal, and live preview.
-- `examples/slack` + `examples/slack_api` — Multi-channel chat with History API URL routing, Blood `pkg/http` API routes (`@derive(http.Api)`, `@derive(http.Query)`, `http.SseHub`), streaming line decoding, optimistic sends, and threads.
+- `examples/slack` — Single-project full-stack Slack app (`client/`, `server/`, `routes/`, `common/`) with History API routing, Blood SQLite storage, `@derive(http.Api)` + `http.SseHub`, streaming line decoding, threads, and a periodic bot worker.

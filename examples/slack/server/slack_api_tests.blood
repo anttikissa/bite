@@ -1,6 +1,6 @@
 /// Loopback tests for SQLite-backed `ex_slack_api` proving 500 channels, 50 joined channels/user,
 /// persisted messages, edits, thread replies, multi-emoji reactions, save, and `http.SseHub`.
-namespace slack_api
+namespace ex_slack.server
 
 test "SlackApi persists channels, messages, edits, replies, reactions, and SSE frames in SQLite" {
     provide {
@@ -8,11 +8,11 @@ test "SlackApi persists channels, messages, edits, replies, reactions, and SSE f
         sql.sqlite.Memory,
         http.SseHub.Memory(http.SseHubConfig { max_pending_per_conn: 1024u64, max_topics: 1024u64, max_topics_per_conn: 64u64 }),
         SlackStore.Sqlite(2u64),
-        slack_api.channels.Channels.Live,
-        slack_api.messages.Messages.Live,
-        slack_api.threads.Thread.Live,
-        SlackApi.Live,
-        SlackApi.Http.App,
+        ex_slack.routes.api.channels.Channels.Live,
+        ex_slack.routes.api.messages.Messages.Live,
+        ex_slack.routes.api.threads.Thread.Live,
+        ex_slack.routes.api.SlackApi.Live,
+        ex_slack.routes.api.SlackApi.Http.App,
         http.Exchange.FromApp,
     } {
         let srv = http.TestServer.new()?
@@ -84,5 +84,15 @@ test "SlackApi persists channels, messages, edits, replies, reactions, and SSE f
         assert r_sim.status == 200u16
         assert r_sim.body_text()?.contains("react\t1\t")
         assert http.SseHub.drain_pending().len() == 1u64
+
+        // Periodic BiteBot worker posts to SQLite and publishes an SSE frame
+        let bot = ex_slack.server.workers.bot_state_new()
+        ex_slack.server.workers.tick_bot(bot, 1000u64, 500u64) // initializes last_post_ms
+        assert http.SseHub.drain_pending().is_empty()
+        ex_slack.server.workers.tick_bot(bot, 1600u64, 500u64) // triggers bot post
+        let _ = bot.into_inner()
+        assert http.SseHub.drain_pending().len() == 1u64
+        let r_bot = srv.get("/api/slack/messages?channel=1&limit=3")
+        assert r_bot.body_text()?.contains("BiteBot")
     }
 }

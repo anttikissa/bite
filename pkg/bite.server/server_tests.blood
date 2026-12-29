@@ -1,0 +1,95 @@
+namespace bite.server
+
+test "check_wasm_bytes accepts zero-import module and rejects imports" {
+    let ok_mod: Vec<u8> = [0x00u8, 0x61u8, 0x73u8, 0x6du8, 0x01u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x02u8, 0x01u8, 0x61u8]
+    assert check_wasm_bytes(ok_mod.view_of()) is .None
+
+    let zero_imp: Vec<u8> = [0x00u8, 0x61u8, 0x73u8, 0x6du8, 0x01u8, 0x00u8, 0x00u8, 0x00u8, 0x02u8, 0x01u8, 0x00u8]
+    assert check_wasm_bytes(zero_imp.view_of()) is .None
+
+    let bad_imp: Vec<u8> = [0x00u8, 0x61u8, 0x73u8, 0x6du8, 0x01u8, 0x00u8, 0x00u8, 0x00u8, 0x02u8, 0x05u8, 0x01u8, 0x01u8, 0x61u8, 0x01u8, 0x62u8]
+    assert check_wasm_bytes(bad_imp.view_of()) is .Some(_)
+
+    let garbage: Vec<u8> = [0x41u8, 0x42u8, 0x43u8]
+    assert check_wasm_bytes(garbage.view_of()) is .Some(_)
+}
+
+test "manifest, proxy, and HMR JSON helpers" {
+    let m = parse_package_manifest("Package {\n  name: \"demo\"\n  entry: \"demo.app\"\n}\n")
+    assert m.0 == "demo" && m.1 == "demo.app"
+
+    let m2 = parse_package_manifest("Package { name: \"plain\" }")
+    assert m2.0 == "plain" && m2.1 == "plain.root"
+
+    let .Some(r) = parse_proxy_rule("/api/=http://127.0.0.1:8080/") else { assert false; return }
+    assert r.prefix == "/api" && r.upstream == "http://127.0.0.1:8080"
+    assert parse_proxy_rule("bad") is .None
+
+    assert is_safe_leaf("Kanban.css", ".css")
+    assert !is_safe_leaf("../secret.css", ".css")
+    assert sse_error_json("a\n\"b\"") == "{\"type\":\"error\",\"message\":\"a\\n\\\"b\\\"\"}"
+}
+
+test "supervisor starts, restarts exited worker, and stops cleanly" {
+    provide { std.sys.Host } {
+        let sup = supervisor_new([
+            ProcessSpec {
+                name: "quick",
+                program: "/bin/sh",
+                args: ["-c", "exit 0"],
+                restart_backoff_ms: 20u64,
+                max_backoff_ms: 40u64,
+                stop_timeout_ms: 500u64,
+            },
+            ProcessSpec {
+                name: "sleeper",
+                program: "/bin/sh",
+                args: ["-c", "sleep 30"],
+                restart_backoff_ms: 50u64,
+                max_backoff_ms: 100u64,
+                stop_timeout_ms: 500u64,
+            },
+        ])
+        let t0 = std.sys.Clock.now() / 1000000u64
+        supervisor_start_all(sup, t0)
+        assert supervisor_running_pid(sup, 1u64) > 0u32
+
+        // Wait briefly for `quick` to exit and observe restart scheduling + respawn
+        for _ in 0..30 {
+            let now = std.sys.Clock.now() / 1000000u64
+            supervisor_tick(sup, now)
+            if supervisor_restart_count(sup, 0u64) >= 1u64 { break }
+            std.sys.Clock.sleep(std.time.millis(10))
+        }
+        assert supervisor_restart_count(sup, 0u64) >= 1u64
+
+        supervisor_stop_all(sup)
+        assert supervisor_running_pid(sup, 0u64) == 0u32
+        assert supervisor_running_pid(sup, 1u64) == 0u32
+        supervisor_close(move sup)
+    }
+}
+
+test "BiteExchange registers proxy rules alongside SPA fallback without route conflict" {
+    let cfg = Config {
+        prod: false,
+        showcase: true,
+        port: 4177u16,
+        max_conns: DEFAULT_MAX_CONNS,
+        root: ".",
+        app_name: "Bite",
+        bite_js_fallback: "host/bite.js",
+        proxies: [ProxyRule { prefix: "/api/slack", upstream: "http://127.0.0.1:4178" }],
+    }
+    provide {
+        std.sys.Host,
+        http.SseHub.Memory(http.SseHubConfig { max_pending_per_conn: 1024u64, max_topics: 1024u64, max_topics_per_conn: 64u64 }),
+        AppRoutes.Empty,
+        DevWatch.Live(cfg.clone()),
+        BiteExchange(cfg),
+    } {
+        let srv = http.TestServer.new()?
+        let r = srv.get("/api/missing")
+        assert r.status == 404u16
+    }
+}

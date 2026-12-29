@@ -1,0 +1,55 @@
+/// Periodic Slack bot worker running identically in dev and prod via `bite.server` tick lifecycle.
+namespace ex_slack.server.workers
+
+pub struct BotState {
+    pub last_post_ms: u64
+    pub seq: u64
+}
+
+pub fn bot_state_new() -> std.sync.Mutex<BotState> {
+    std.sync.Mutex.new(BotState { last_post_ms: 0u64, seq: 0u64 })
+}
+
+priv fn bot_line(seq: u64) -> str {
+    let lines: Vec<str> = [
+        "Build green on Blood 0.0.26 — zero WASM imports verified.",
+        "Daily digest: check #engineering for SQLite perf benchmarks.",
+        "Reminder: deep links like /channel/c4p8n3q work directly on reload.",
+        "BiteBot heartbeat: dev and prod workers share the exact same runtime.",
+    ]
+    lines[seq % lines.len()].clone()
+}
+
+/// Posts a periodic bot update into `#general` (channel 1) and broadcasts it over `http.SseHub`.
+/// Set `interval_ms == 0` to keep the bot idle.
+pub fn tick_bot(
+    st: std.sync.Mutex<BotState>,
+    now_ms: u64,
+    interval_ms: u64,
+) needs { ex_slack.server.SlackStore, http.SseHub, std.sys.Stdio } {
+    if interval_ms == 0u64 { return }
+    let due_seq: Option<u64> = st.with({ mut b =>
+        if b.last_post_ms == 0u64 {
+            b.last_post_ms = now_ms
+            return .None
+        }
+        if now_ms >= b.last_post_ms && (now_ms - b.last_post_ms) >= interval_ms {
+            b.last_post_ms = now_ms
+            let s = b.seq
+            b.seq += 1u64
+            return .Some(s)
+        }
+        .None
+    })
+    if due_seq is .Some(seq) {
+        let text = bot_line(seq)
+        match try ex_slack.server.SlackStore.add_message(1u64, "", "BiteBot", text) {
+            .Ok { value } => {
+                let _ = http.SseHub.publish(ex_slack.common.sse_topic(1u64), http.SseFrame.data(value))
+            }
+            .Err { error } => {
+                std.sys.Stdio.eprintln("[worker:bot] failed to post: ${std.text.show(error)}")
+            }
+        }
+    }
+}

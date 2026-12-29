@@ -1,0 +1,229 @@
+/// Auxiliary process supervisor shared identically by Bite dev and prod runtimes.
+/// Spawns each managed process in its own process group, monitors exits on tick,
+/// restarts crashes with capped exponential backoff, and terminates/reaps cleanly on shutdown.
+namespace bite.server
+
+pub const SIGTERM_NUM: i32 = 15i32
+pub const HEALTHY_RUN_MS: u64 = 10000u64
+
+pub struct ProcessSpec {
+    pub name: str
+    pub program: str
+    pub args: Vec<str>
+    pub cwd: str = ""
+    pub restart_backoff_ms: u64 = 500u64
+    pub max_backoff_ms: u64 = 10000u64
+    pub stop_timeout_ms: u64 = 2000u64
+}
+
+priv struct ManagedProcess {
+    spec: ProcessSpec
+    child: Option<std.sys.IoChild>
+    started_ms: u64
+    next_start_ms: u64
+    backoff_ms: u64
+    restarts: u64
+    stopped: bool
+}
+
+pub struct Supervisor {
+    inner: std.sync.Shared<std.sync.Mutex<Vec<ManagedProcess>>>
+}
+
+priv fn spawn_spec(spec: ProcessSpec) -> Result<std.sys.IoChild, str> needs { std.sys.Process } {
+    let cmd = std.sys.Command {
+        program: spec.program.clone(),
+        args: spec.args.clone(),
+        cwd: spec.cwd.clone(),
+        stdout: .Inherit,
+        stderr: .Inherit,
+        timeout_ns: 0u64,
+    }
+    let opts = std.sys.SpawnOptions {
+        stdin: .Null,
+        stdout: .Inherit,
+        stderr: .Inherit,
+        own_group: true,
+        reset_sigpipe: true,
+        detached: false,
+    }
+    try {
+        .Ok { value: std.sys.spawn_io(cmd, opts)? }
+    } catch {
+        err => .Err { error: std.text.show(err) },
+    }
+}
+
+priv fn stop_child_gracefully(move child: std.sys.IoChild, timeout_ms: u64) needs { std.sys.Process } {
+    let pid = child.pid()
+    if pid > 0u32 {
+        let _ = try std.sys.Process.kill(pid.to_u64(), SIGTERM_NUM)
+        let wait_ns = if timeout_ms == 0u64 { 500000000u64 } else { timeout_ms * 1000000u64 }
+        let exited = try { child.wait_within(wait_ns)? } catch { _ => .None }
+        if exited is .Some(_) {
+            let _ = try child.wait()
+            return
+        }
+    }
+    child.abort()
+}
+
+pub fn supervisor_new(specs: Vec<ProcessSpec>) -> Supervisor {
+    let items: Vec<ManagedProcess> = []
+    for i in 0u64..specs.len() {
+        let s = specs[i]
+        let base_bo = if s.restart_backoff_ms == 0u64 { 500u64 } else { s.restart_backoff_ms }
+        items.push(ManagedProcess {
+            spec: ProcessSpec {
+                name: s.name.clone(),
+                program: s.program.clone(),
+                args: s.args.clone(),
+                cwd: s.cwd.clone(),
+                restart_backoff_ms: base_bo,
+                max_backoff_ms: if s.max_backoff_ms < base_bo { base_bo } else { s.max_backoff_ms },
+                stop_timeout_ms: if s.stop_timeout_ms == 0u64 { 2000u64 } else { s.stop_timeout_ms },
+            },
+            child: .None,
+            started_ms: 0u64,
+            next_start_ms: 0u64,
+            backoff_ms: base_bo,
+            restarts: 0u64,
+            stopped: false,
+        })
+    }
+    Supervisor {
+        inner: std.sync.Shared.new_mutex<Vec<ManagedProcess>>(move items),
+    }
+}
+
+priv fn set_child(mut slot: Option<std.sys.IoChild>, move next: Option<std.sys.IoChild>) needs { std.sys.Process } {
+    let prev = std.mem.replace(mut slot, move next)
+    match move prev {
+        .Some(c) => c.abort()
+        .None => {}
+    }
+}
+
+pub fn supervisor_start_all(sup: Supervisor, now_ms: u64) needs { std.sys.Process, std.sys.Stdio } {
+    std.sync.Shared.with_mutex(sup.inner, { mut list =>
+        for i in 0u64..list.len() {
+            list[i].stopped = false
+            if list[i].child is .Some(_) { continue }
+            match spawn_spec(list[i].spec) {
+                .Ok { value } => {
+                    let pid = value.pid()
+                    std.sys.Stdio.eprintln("[worker:${list[i].spec.name}] started (pid ${pid})")
+                    set_child(mut list[i].child, .Some(move value))
+                    list[i].started_ms = now_ms
+                    list[i].next_start_ms = 0u64
+                }
+                .Err { error } => {
+                    std.sys.Stdio.eprintln("[worker:${list[i].spec.name}] failed to start: ${error}")
+                    list[i].next_start_ms = now_ms + list[i].backoff_ms
+                }
+            }
+        }
+    })
+}
+
+pub fn supervisor_tick(sup: Supervisor, now_ms: u64) needs { std.sys.Process, std.sys.Stdio } {
+    std.sync.Shared.with_mutex(sup.inner, { mut list =>
+        for i in 0u64..list.len() {
+            if list[i].stopped { continue }
+            let taken = std.mem.replace(mut list[i].child, .None)
+            match move taken {
+                .Some(mut_c) => {
+                    let c = move mut_c
+                    let st = try { c.try_wait()? } catch { _ => .None }
+                    match st {
+                        .Some(code) => {
+                            let _ = try c.wait()
+                            let ran_ms = if now_ms >= list[i].started_ms { now_ms - list[i].started_ms } else { 0u64 }
+                            if ran_ms >= HEALTHY_RUN_MS {
+                                list[i].backoff_ms = list[i].spec.restart_backoff_ms
+                            }
+                            let delay = list[i].backoff_ms
+                            let doubled = delay * 2u64
+                            list[i].backoff_ms = if doubled > list[i].spec.max_backoff_ms { list[i].spec.max_backoff_ms } else { doubled }
+                            list[i].restarts += 1u64
+                            list[i].next_start_ms = now_ms + delay
+                            std.sys.Stdio.eprintln("[worker:${list[i].spec.name}] exited (${std.text.show(code)}); restarting in ${delay} ms")
+                        }
+                        .None => {
+                            set_child(mut list[i].child, .Some(move c))
+                        }
+                    }
+                }
+                .None => {
+                    if list[i].next_start_ms > 0u64 && now_ms >= list[i].next_start_ms {
+                        match spawn_spec(list[i].spec) {
+                            .Ok { value } => {
+                                let pid = value.pid()
+                                std.sys.Stdio.eprintln("[worker:${list[i].spec.name}] restarted (pid ${pid}, restart #${list[i].restarts})")
+                                set_child(mut list[i].child, .Some(move value))
+                                list[i].started_ms = now_ms
+                                list[i].next_start_ms = 0u64
+                            }
+                            .Err { error } => {
+                                let delay = list[i].backoff_ms
+                                let doubled = delay * 2u64
+                                list[i].backoff_ms = if doubled > list[i].spec.max_backoff_ms { list[i].spec.max_backoff_ms } else { doubled }
+                                list[i].next_start_ms = now_ms + delay
+                                std.sys.Stdio.eprintln("[worker:${list[i].spec.name}] restart failed: ${error}; retrying in ${delay} ms")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    })
+}
+
+pub fn supervisor_stop_all(sup: Supervisor) needs { std.sys.Process, std.sys.Stdio } {
+    std.sync.Shared.with_mutex(sup.inner, { mut list =>
+        for i in 0u64..list.len() {
+            list[i].stopped = true
+            let taken = std.mem.replace(mut list[i].child, .None)
+            match move taken {
+                .Some(c) => {
+                    let name = list[i].spec.name.clone()
+                    let timeout_ms = list[i].spec.stop_timeout_ms
+                    stop_child_gracefully(move c, timeout_ms)
+                    std.sys.Stdio.eprintln("[worker:${name}] stopped")
+                }
+                .None => {}
+            }
+        }
+    })
+}
+
+pub fn supervisor_close(move sup: Supervisor) needs { std.sys.Process, std.sys.Stdio } {
+    supervisor_stop_all(sup)
+    std.sync.Shared.release_mutex_with<Vec<ManagedProcess>>(move sup.inner, { move list =>
+        for item in move list {
+            match move item.child {
+                .Some(c) => c.abort()
+                .None => {}
+            }
+        }
+    })
+}
+
+pub fn supervisor_restart_count(sup: Supervisor, idx: u64) -> u64 {
+    std.sync.Shared.with_mutex(sup.inner, { list =>
+        if idx < list.len() { list[idx].restarts } else { 0u64 }
+    })
+}
+
+pub fn supervisor_running_pid(sup: Supervisor, idx: u64) -> u32 {
+    std.sync.Shared.with_mutex(sup.inner, { list =>
+        if idx < list.len() {
+            match list[idx].child {
+                .Some(c) => c.pid(),
+                .None => 0u32,
+            }
+        } else {
+            0u32
+        }
+    })
+}

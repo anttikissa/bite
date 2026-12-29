@@ -1,6 +1,6 @@
 /// SQLite-backed Slack store service (`SlackStore`) shared across `routes/api/*` handlers.
 /// Every operation executes directly against Blood's `sql.Db` (`bsqlite`) with cached prepared statements.
-namespace slack_api
+namespace ex_slack.server
 
 /// Domain errors mapped to HTTP status codes via `http.Status`.
 @derive(Eq, Show)
@@ -20,33 +20,9 @@ impl http.Status for SlackErr {
     }
 }
 
-pub fn clean_wire_field(s: str) -> str {
-    let out = std.bytes.Bytes.with_capacity(s.len())
-    for i in 0u64..s.len() {
-        let b = s.byte(i)
-        if b == 9u8 || b == 10u8 || b == 13u8 {
-            out.push_byte(32u8)
-        } else {
-            out.push_byte(b)
-        }
-    }
-    std.text.from_utf8_lossy(out.view_of())
-}
+pub fn clean_wire_field(s: str) -> str { ex_slack.common.clean_wire_field(s) }
 
-/// Sanitizes message text for SQLite storage: preserves `\n` for multi-paragraph posts
-/// while stripping tabs and CRs.
-pub fn clean_stored_text(s: str) -> str {
-    let out = std.bytes.Bytes.with_capacity(s.len())
-    for i in 0u64..s.len() {
-        let b = s.byte(i)
-        if b == 9u8 {
-            out.push_byte(32u8)
-        } else if b != 13u8 {
-            out.push_byte(b)
-        }
-    }
-    std.text.from_utf8_lossy(out.view_of())
-}
+pub fn clean_stored_text(s: str) -> str { ex_slack.common.clean_stored_text(s) }
 
 pub fn clean_emoji(s: str) -> str {
     let raw = clean_wire_field(s).trim().clone()
@@ -60,9 +36,7 @@ pub fn clean_emoji(s: str) -> str {
     std.text.from_utf8_lossy(out.view_of())
 }
 
-pub fn parse_u64_default(s: str, def: u64) -> u64 {
-    try { std.num.parse_u64(s.trim())? } catch { std.Malformed { .. } => def, std.Overflow {} => def }
-}
+pub fn parse_u64_default(s: str, def: u64) -> u64 { ex_slack.common.parse_u64_default(s, def) }
 
 priv fn val_i64(row: sql.Record, col: u64) -> i64 {
     if col >= row.vals.len() { return 0i64 }
@@ -107,9 +81,7 @@ priv fn format_msg_line(
     "msg\t${id}\t${ch_id}\t${author}\t${time_label}\t${rx_wire}\t${replies}\t${saved_s}\t${nonce}\t${wire_text}"
 }
 
-pub fn sse_topic(ch_id: u64) -> str {
-    "slack:ch:${ch_id}"
-}
+pub fn sse_topic(ch_id: u64) -> str { ex_slack.common.sse_topic(ch_id) }
 
 pub service SlackStore {
     fn list_channels(user_id: u64) -> str

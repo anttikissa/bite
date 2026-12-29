@@ -1,0 +1,384 @@
+/// WASM zero-import verifier, Blood build runners, package manifest detection, and HMR JSON helpers.
+namespace bite.server
+
+pub struct ProxyRule {
+    pub prefix: str
+    pub upstream: str
+}
+
+pub struct AppLayout {
+    pub name: str
+    pub client_entry: str
+    pub server_entry: str
+    pub has_server: bool
+    pub client_dir: str
+    pub server_dir: str
+    pub routes_dir: str
+    pub common_dir: str
+}
+
+// ---------------------------------------------------------------------------
+// Freestanding WASM zero-import verifier (section ID 2 scanner)
+// ---------------------------------------------------------------------------
+
+priv fn read_leb_u32(b: [u8], mut pos: u64) -> Option<u32> {
+    let res: u32 = 0u32
+    let shift: u32 = 0u32
+    loop {
+        if pos >= b.len() || shift >= 35u32 { return .None }
+        let byte = b[pos]
+        pos += 1u64
+        res = res | ((byte & 0x7fu8).to_u32() << shift)
+        if (byte & 0x80u8) == 0u8 { return .Some(res) }
+        shift += 7u32
+    }
+}
+
+/// Validates a WASM binary header and verifies it declares zero imports.
+pub fn check_wasm_bytes(b: [u8]) -> Option<str> {
+    if b.len() < 8u64 { return .Some("file too small to be a WASM module") }
+    if b[0u64] != 0x00u8 || b[1u64] != 0x61u8 || b[2u64] != 0x73u8 || b[3u64] != 0x6du8 {
+        return .Some("bad WASM magic header")
+    }
+    if b[4u64] != 0x01u8 || b[5u64] != 0x00u8 || b[6u64] != 0x00u8 || b[7u64] != 0x00u8 {
+        return .Some("unsupported WASM version")
+    }
+    let pos: u64 = 8u64
+    while pos < b.len() {
+        let sec_id = b[pos]
+        pos += 1u64
+        let .Some(sec_len_u32) = read_leb_u32(b, mut pos) else {
+            return .Some("truncated WASM section length")
+        }
+        let sec_len = sec_len_u32.to_u64()
+        let sec_end = pos + sec_len
+        if sec_end > b.len() { return .Some("WASM section extends past EOF") }
+        if sec_id == 2u8 {
+            let imp_pos = pos
+            let .Some(count) = read_leb_u32(b, mut imp_pos) else {
+                return .Some("truncated WASM import count")
+            }
+            if count > 0u32 {
+                return .Some("WASM module declares ${count} import(s); freestanding zero-import required")
+            }
+        }
+        pos = sec_end
+    }
+    .None
+}
+
+pub fn check_wasm_files(paths: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if paths.is_empty() {
+        std.sys.Stdio.eprintln("bite --check-wasm: expected at least one .wasm path")
+        return 2u8
+    }
+    for i in 0..paths.len() {
+        let p = paths[i]
+        let bytes = try {
+            std.sys.Fs.read(p)?
+        } catch {
+            err => {
+                std.sys.Stdio.eprintln("check-wasm: failed to read ${p}: ${std.text.show(err)}")
+                return 1u8
+            },
+        }
+        match check_wasm_bytes(bytes.view_of()) {
+            .None => {}
+            .Some(reason) => {
+                std.sys.Stdio.eprintln("FAIL ${p}: ${reason}")
+                return 1u8
+            },
+        }
+    }
+    0u8
+}
+
+// ---------------------------------------------------------------------------
+// Path, string, manifest, proxy, and HMR JSON helpers
+// ---------------------------------------------------------------------------
+
+pub fn parse_u64_default(s: str, def: u64) -> u64 {
+    let t = s.trim()
+    if t.is_empty() { return def }
+    let acc: u64 = 0u64
+    let seen = false
+    for i in 0u64..t.len() {
+        let b = t.byte(i)
+        if b < 48u8 || b > 57u8 { return def }
+        seen = true
+        acc = acc * 10u64 + (b - 48u8).to_u64()
+    }
+    if seen { acc } else { def }
+}
+
+pub fn join_path(a: str, b: str) -> str {
+    if a.is_empty() || a == "." { return b.clone() }
+    if a.ends_with("/") { return "${a}${b}" }
+    "${a}/${b}"
+}
+
+pub fn is_safe_leaf(name: str, suffix: str) -> bool {
+    if name.is_empty() || !name.ends_with(suffix) { return false }
+    if name.contains("/") || name.contains("\\") || name.contains("..") { return false }
+    true
+}
+
+pub fn file_exists(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        let st = std.sys.Fs.stat(path)?
+        st.kind != std.sys.FileKind.Dir
+    } catch {
+        _ => false,
+    }
+}
+
+pub fn dir_exists(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        let st = std.sys.Fs.stat(path)?
+        st.kind == std.sys.FileKind.Dir
+    } catch {
+        _ => false,
+    }
+}
+
+pub fn ensure_parent_dir(path: str) needs { std.sys.Fs } {
+    let last_slash: Option<u64> = .None
+    for i in 0u64..path.len() {
+        if path.byte(i) == 47u8 { last_slash = .Some(i) }
+    }
+    if last_slash is .Some(pos) && pos > 0u64 {
+        let out = std.bytes.Bytes.with_capacity(pos)
+        for i in 0u64..pos {
+            out.push_byte(path.byte(i))
+        }
+        let dir = std.text.from_utf8_lossy(out.view_of())
+        let _ = try { std.sys.Fs.make_dir_all(dir)? } catch { _ => () }
+    }
+}
+
+pub fn parse_proxy_rule(spec: str) -> Option<ProxyRule> {
+    let kv = try { spec.split_once("=")? } catch { std.NotFound {} => return .None }
+    let prefix = kv.before.trim()
+    let upstream = kv.after.trim()
+    if prefix.is_empty() || !prefix.starts_with("/") || upstream.is_empty() { return .None }
+    let clean_prefix = if prefix.len() > 1u64 && prefix.ends_with("/") {
+        prefix[0..(prefix.len() - 1u64)].clone()
+    } else {
+        prefix.clone()
+    }
+    let clean_up = if upstream.ends_with("/") {
+        upstream[0..(upstream.len() - 1u64)].clone()
+    } else {
+        upstream.clone()
+    }
+    .Some(ProxyRule { prefix: clean_prefix, upstream: clean_up })
+}
+
+priv fn extract_quoted(s: str) -> str {
+    let first: i64 = -1i64
+    for i in 0..s.len() {
+        if s.byte(i) == 34u8 {
+            if first < 0i64 {
+                first = i.to_i64()
+            } else {
+                return s[(first.to_u64() + 1u64)..i].clone()
+            }
+        }
+    }
+    ""
+}
+
+/// Extracts quoted `name` and `entry` fields from a Blood `package.blood` file.
+pub fn parse_package_manifest(text: str) -> (str, str) {
+    let name: str = ""
+    let entry: str = ""
+    if (try text.split_once("name:")).ok() is .Some(kv) {
+        name = extract_quoted(kv.after)
+    }
+    if (try text.split_once("entry:")).ok() is .Some(kv) {
+        entry = extract_quoted(kv.after)
+    }
+    if entry.is_empty() && !name.is_empty() {
+        entry = "${name}.root"
+    }
+    (name, entry)
+}
+
+/// Detects whether a Bite project at `root` is a full-stack app (`client/` + `server/`)
+/// or a client-only app, resolving both Blood build entry points by convention.
+pub fn detect_app_layout(root: str) -> AppLayout needs { std.sys.Fs } {
+    let pkg_path = join_path(root, "package.blood")
+    let pkg_bytes: Vec<u8> = try { std.sys.Fs.read(pkg_path)? } catch { _ => [] }
+    let name: str = ""
+    let raw_entry: str = ""
+    if !pkg_bytes.is_empty() {
+        let parsed = parse_package_manifest(std.text.from_utf8_lossy(pkg_bytes.view_of()))
+        name = parsed.0
+        raw_entry = parsed.1
+    }
+    let has_client_main = file_exists(join_path(root, "client/main.blood"))
+    let has_server_main = file_exists(join_path(root, "server/main.blood"))
+    let client_entry = if has_client_main && !name.is_empty() {
+        "${name}.client.main"
+    } else if has_server_main && !name.is_empty() {
+        "${name}.client.main"
+    } else {
+        raw_entry.clone()
+    }
+    let server_entry = if has_server_main && !name.is_empty() {
+        if raw_entry.ends_with(".server.main") { raw_entry.clone() } else { "${name}.server.main" }
+    } else {
+        ""
+    }
+    AppLayout {
+        name,
+        client_entry,
+        server_entry,
+        has_server: has_server_main,
+        client_dir: join_path(root, "client"),
+        server_dir: join_path(root, "server"),
+        routes_dir: join_path(root, "routes"),
+        common_dir: join_path(root, "common"),
+    }
+}
+
+pub fn json_escape(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 16u64)
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 34u8 { out.push_str("\\\"") }
+        else if b == 92u8 { out.push_str("\\\\") }
+        else if b == 10u8 { out.push_str("\\n") }
+        else if b == 13u8 { out.push_str("\\r") }
+        else if b == 9u8 { out.push_str("\\t") }
+        else { out.push_byte(b) }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn sse_hello_json(ver: u64) -> str {
+    "{\"type\":\"hello\",\"version\":${ver}}"
+}
+
+pub fn sse_css_json(files: Vec<str>, ts_ms: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(128u64)
+    out.push_str("{\"type\":\"css\",\"files\":[")
+    for i in 0..files.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        out.push_byte(34u8)
+        out.push_str(json_escape(files[i]))
+        out.push_byte(34u8)
+    }
+    out.push_str("],\"ts\":${ts_ms}}")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn sse_wasm_json(ver: u64, targets: Vec<str>, ms: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(128u64)
+    out.push_str("{\"type\":\"wasm\",\"version\":${ver},\"targets\":[")
+    for i in 0..targets.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        out.push_byte(34u8)
+        out.push_str(json_escape(targets[i]))
+        out.push_byte(34u8)
+    }
+    out.push_str("],\"ms\":${ms}}")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn sse_error_json(msg: str) -> str {
+    "{\"type\":\"error\",\"message\":\"${json_escape(msg)}\"}"
+}
+
+pub fn find_mtime(list: Vec<(str, i64)>, key: str) -> Option<i64> {
+    for i in 0..list.len() {
+        if list[i].0 == key { return .Some(list[i].1) }
+    }
+    .None
+}
+
+pub fn scan_dir_mtimes(dir: str, suffix: str) -> Vec<(str, i64)> needs { std.sys.Fs } {
+    let out: Vec<(str, i64)> = []
+    let entries = try { std.sys.Fs.list(dir)? } catch { _ => return out }
+    for i in 0..entries.len() {
+        let name = entries[i].name
+        if name.starts_with(".") || name == "dist" || name == "target" { continue }
+        let full = join_path(dir, name)
+        if entries[i].kind == std.sys.FileKind.Dir {
+            let sub = scan_dir_mtimes(full, suffix)
+            for j in 0..sub.len() { out.push((sub[j].0.clone(), sub[j].1)) }
+        } else if name.ends_with(suffix) {
+            let st = try { std.sys.Fs.stat(full)? } catch { _ => continue }
+            out.push((full, st.modified.ns))
+        }
+    }
+    out
+}
+
+pub fn run_wasm_build(root: str, entry: str, out_wasm: str, prod: bool) -> Result<(), str> needs { std.sys.Fs, std.sys.Process } {
+    ensure_parent_dir(out_wasm)
+    let args: Vec<str> = if prod {
+        ["build", entry.clone(), "-o", out_wasm.clone(), "--emit", "cdylib", "--target", "wasm32-unknown-unknown", "--opt", "z", "--lto", "full"]
+    } else {
+        ["build", entry.clone(), "-o", out_wasm.clone(), "--emit", "cdylib", "--target", "wasm32-unknown-unknown", "--dev"]
+    }
+    let _out = try {
+        std.sys.Process.run(std.sys.Command {
+            program: "blood",
+            args,
+            cwd: root.clone(),
+            stdout: .Capture,
+            stderr: .Capture,
+            timeout_ns: 0u64,
+        })?
+    } catch {
+        std.sys.Nonzero { output } => {
+            let detail = if !output.stderr.trim().is_empty() {
+                output.stderr.clone()
+            } else {
+                output.stdout.clone()
+            }
+            return .Err { error: detail }
+        },
+        std.sys.IoError { kind, .. } => return .Err { error: "failed to launch blood: ${std.text.show(kind)}" },
+    }
+    let bytes = try {
+        std.sys.Fs.read(out_wasm)?
+    } catch {
+        err => return .Err { error: "built wasm unreadable: ${std.text.show(err)}" },
+    }
+    if check_wasm_bytes(bytes.view_of()) is .Some(reason) {
+        return .Err { error: reason }
+    }
+    .Ok { value: () }
+}
+
+pub fn run_native_build(root: str, entry: str, out_bin: str, prod: bool) -> Result<(), str> needs { std.sys.Fs, std.sys.Process } {
+    ensure_parent_dir(out_bin)
+    let args: Vec<str> = if prod {
+        ["build", entry.clone(), "-o", out_bin.clone()]
+    } else {
+        ["build", entry.clone(), "-o", out_bin.clone(), "--dev"]
+    }
+    let _out = try {
+        std.sys.Process.run(std.sys.Command {
+            program: "blood",
+            args,
+            cwd: root.clone(),
+            stdout: .Capture,
+            stderr: .Capture,
+            timeout_ns: 0u64,
+        })?
+    } catch {
+        std.sys.Nonzero { output } => {
+            let detail = if !output.stderr.trim().is_empty() {
+                output.stderr.clone()
+            } else {
+                output.stdout.clone()
+            }
+            return .Err { error: detail }
+        },
+        std.sys.IoError { kind, .. } => return .Err { error: "failed to launch blood: ${std.text.show(kind)}" },
+    }
+    .Ok { value: () }
+}

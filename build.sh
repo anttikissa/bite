@@ -30,16 +30,17 @@ if [ "${1:-}" = "--minify" ]; then
   MINIFY=1
 fi
 
-blood check pkg/bite/ server/ examples/todo/ examples/kanban/ examples/editor/ examples/slack/ examples/slack_api/
+blood check pkg/bite/ pkg/bite.server/ server/ examples/todo/ examples/kanban/ examples/editor/ examples/slack/
 
-# Pure native Blood server + freestanding WASM verifier (zero JS runtime required).
+# Pure native Blood CLI/showcase server + standalone Slack full-stack server (zero JS runtime required).
 blood build bite_server.main -o dist/bite-server
+blood build ex_slack.server.main -o dist/examples/slack-server
 
 TARGETS="
 ex_todo.root:dist/examples/todo
 ex_kanban.root:dist/examples/kanban
 ex_editor.root:dist/examples/editor
-ex_slack.root:dist/examples/slack
+ex_slack.client.main:dist/examples/slack
 "
 
 ALL_FILES="dist/bite.js"

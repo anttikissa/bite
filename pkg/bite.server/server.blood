@@ -1,0 +1,612 @@
+/// Reusable Bite HTTP/SSE/HMR/static/proxy/worker host built on Blood's `http` package.
+/// Both standalone full-stack Bite apps and the multi-example showcase compose `bite.server.serve`.
+namespace bite.server
+
+pub const HMR_TOPIC: str = "bite:__hmr"
+pub const WATCH_INTERVAL_MS: u64 = 150u64
+pub const DEFAULT_MAX_CONNS: u64 = 32768u64
+
+pub const ROUTE_INDEX: u32 = 1u32
+pub const ROUTE_BITE_JS: u32 = 2u32
+pub const ROUTE_HMR: u32 = 3u32
+pub const ROUTE_STYLES_FILE: u32 = 4u32
+pub const ROUTE_WASM_EXAMPLE: u32 = 5u32
+pub const ROUTE_APP_WASM: u32 = 6u32
+pub const ROUTE_STATIC_CSS: u32 = 8u32
+pub const ROUTE_SPA_FALLBACK: u32 = 9u32
+pub const ROUTE_LOGO: u32 = 10u32
+pub const ROUTE_PROXY_BASE: u32 = 20u32
+pub const ROUTE_PROXY_STRIDE: u32 = 10u32
+/// Route IDs >= `ROUTE_APP_BASE` are reserved for the host app's `AppRoutes` service.
+pub const ROUTE_APP_BASE: u32 = 1000u32
+
+pub struct WasmTarget {
+    pub route: str
+    pub file: str
+    pub entry: str
+    pub dir: str
+    pub build_out: str
+}
+
+pub struct Config {
+    pub prod: bool = false
+    pub showcase: bool = false
+    pub port: u16 = 4177u16
+    pub max_conns: u64 = DEFAULT_MAX_CONNS
+    pub root: str = "."
+    pub app_name: str = ""
+    pub client_entry: str = ""
+    pub bite_js_fallback: str = "host/bite.js"
+    pub index_html: str = ""
+    pub styles_css: str = ""
+    pub wasm_targets: Vec<WasmTarget> = []
+    pub proxies: Vec<ProxyRule> = []
+    pub processes: Vec<ProcessSpec> = []
+    pub enable_tick: bool = false
+    pub watch_wasm: bool = true
+}
+
+/// Extension point implemented by each Bite app to mount its HTTP/SSE routes and periodic workers.
+pub service AppRoutes {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict }
+    fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome
+    fn pull(meta: http.RequestMeta, flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep
+    fn on_tick(now_ms: u64)
+    fn on_close(meta: http.RequestMeta, reason: http.StreamCloseReason)
+}
+
+pub layer AppRoutes.Empty: AppRoutes {
+    fn routes(mut _b: http.RouterBuilder) fails { http.RouteConflict } {}
+    fn handle(_meta: http.RequestMeta, mut _req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        http.Outcome.Reply(http.Response.text(404u16, "Not found"))
+    }
+    fn pull(_meta: http.RequestMeta, _flight: http.FlightId, mut _out: std.bytes.Bytes) -> http.PullStep {
+        http.PullStep.Done
+    }
+    fn on_tick(_now_ms: u64) {}
+    fn on_close(_meta: http.RequestMeta, _reason: http.StreamCloseReason) {}
+}
+
+pub fn default_bite_js_fallback() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    if home.is_empty() { "host/bite.js" } else { "${home}/.blood/share/bite/bite.js" }
+}
+
+priv fn default_app_html(title: str, has_styles_css: bool) -> str {
+    let css_tag = if has_styles_css { "\n  <link rel=\"stylesheet\" href=\"/styles.css\">" } else { "" }
+    "<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\">\n  <title>${title}</title>${css_tag}\n</head>\n<body>\n  <main id=\"root\"></main>\n  <div id=\"err-overlay\" hidden style=\"position:fixed;inset:16px;z-index:9999;padding:16px;border-radius:10px;background:#261217;color:#fda4af;border:1px solid #692e3f;font:13px/1.5 ui-monospace,monospace;white-space:pre-wrap;overflow:auto;\"></div>\n  <script type=\"module\">\n    import { mountModule, connectHmr } from \"/bite.js\";\n    const root = document.getElementById(\"root\");\n    const err = document.getElementById(\"err-overlay\");\n    const showErr = (m) => { err.hidden = !m; err.textContent = m || \"\"; };\n    let handle = await mountModule(\"/app.wasm?v=\" + Date.now(), root);\n    window.__bite = handle;\n    connectHmr(async (msg) => {\n      if (msg.type === \"error\") { showErr(msg.message); return; }\n      if (msg.type === \"css\") {\n        showErr(\"\");\n        for (const href of msg.files) {\n          const link = document.querySelector('link[rel=\"stylesheet\"][href^=\"' + href + '\"]');\n          if (link) link.href = href + \"?t=\" + msg.ts;\n        }\n        return;\n      }\n      if (msg.type === \"wasm\" && handle) {\n        showErr(\"\");\n        await handle.hotReload(\"/app.wasm?v=\" + msg.version);\n      }\n    });\n  </script>\n</body>\n</html>\n"
+}
+
+priv fn resolve_styles_css(cfg: Config) -> str needs { std.sys.Fs } {
+    if !cfg.styles_css.is_empty() && file_exists(cfg.styles_css) {
+        return cfg.styles_css.clone()
+    }
+    let p_client = join_path(cfg.root, "client/styles.css")
+    if file_exists(p_client) { return p_client }
+    let p_root = join_path(cfg.root, "styles.css")
+    if file_exists(p_root) { return p_root }
+    ""
+}
+
+priv fn resolve_index_html(cfg: Config) -> str needs { std.sys.Fs } {
+    if !cfg.index_html.is_empty() && file_exists(cfg.index_html) {
+        return cfg.index_html.clone()
+    }
+    if cfg.showcase {
+        let p = join_path(cfg.root, "host/index.html")
+        if file_exists(p) { return p }
+    }
+    let p_local = join_path(cfg.root, "index.html")
+    if file_exists(p_local) { return p_local }
+    ""
+}
+
+priv fn resolve_bite_js_path(cfg: Config) -> str needs { std.sys.Fs } {
+    let p_dist = join_path(cfg.root, "dist/bite.js")
+    if cfg.prod && file_exists(p_dist) { return p_dist }
+    let p_host = join_path(cfg.root, "host/bite.js")
+    if file_exists(p_host) { return p_host }
+    let p_local = join_path(cfg.root, "bite.js")
+    if file_exists(p_local) { return p_local }
+    cfg.bite_js_fallback.clone()
+}
+
+priv fn accepts_brotli(req: http.Request) -> bool {
+    match req.header("accept-encoding") {
+        .Some(v) => v.lower().contains("br"),
+        .None => false,
+    }
+}
+
+pub fn serve_file_response(
+    req: http.Request,
+    path: str,
+    content_type: str,
+    cache_control: str,
+    prod: bool,
+) -> http.Response needs { std.sys.Fs } {
+    let use_br = prod && accepts_brotli(req) && file_exists("${path}.br")
+    let actual_path = if use_br { "${path}.br" } else { path }
+    let raw = try {
+        std.sys.Fs.read(actual_path)?
+    } catch {
+        _ => return http.Response.text(404u16, "Not found"),
+    }
+    let hdrs = if use_br {
+        "Cache-Control: ${cache_control}\r\nContent-Encoding: br\r\nVary: Accept-Encoding\r\n"
+    } else {
+        "Cache-Control: ${cache_control}\r\n"
+    }
+    http.Response {
+        status: 200u16,
+        content_type: content_type.clone(),
+        headers: move hdrs,
+        body: http.Body.Bytes(move raw),
+    }
+}
+
+priv fn effective_targets(cfg: Config) -> Vec<WasmTarget> {
+    if !cfg.wasm_targets.is_empty() {
+        return cfg.wasm_targets.clone()
+    }
+    let out = if cfg.prod {
+        join_path(cfg.root, "dist/app.wasm")
+    } else {
+        join_path(cfg.root, ".bite/app.wasm")
+    }
+    [
+        WasmTarget {
+            route: "/app.wasm",
+            file: out.clone(),
+            entry: cfg.client_entry.clone(),
+            dir: cfg.root.clone(),
+            build_out: out,
+        },
+    ]
+}
+
+// ---------------------------------------------------------------------------
+// Dev watcher (driven by `http.Ticker`, publishes HMR events over `http.SseHub`)
+// ---------------------------------------------------------------------------
+
+pub struct WatchState {
+    pub hmr_version: u64
+    pub last_scan_ms: u64
+    pub css_mtimes: Vec<(str, i64)>
+    pub blood_mtimes: Vec<(str, i64)>
+}
+
+pub shareable service DevWatch {
+    fn current_version() -> u64
+    fn tick(now_ms: u64)
+}
+
+priv fn scan_client_blood(cfg: Config) -> Vec<(str, i64)> needs { std.sys.Fs } {
+    if cfg.showcase {
+        let all = scan_dir_mtimes(join_path(cfg.root, "pkg/bite"), ".blood")
+        let exs = scan_dir_mtimes(join_path(cfg.root, "examples"), ".blood")
+        for i in 0..exs.len() { all.push((exs[i].0.clone(), exs[i].1)) }
+        return all
+    }
+    let client_dir = join_path(cfg.root, "client")
+    if dir_exists(client_dir) {
+        let out = scan_dir_mtimes(client_dir, ".blood")
+        let common_dir = join_path(cfg.root, "common")
+        if dir_exists(common_dir) {
+            let sub = scan_dir_mtimes(common_dir, ".blood")
+            for i in 0..sub.len() { out.push((sub[i].0.clone(), sub[i].1)) }
+        }
+        let routes_dir = join_path(cfg.root, "routes")
+        if dir_exists(routes_dir) {
+            let sub = scan_dir_mtimes(routes_dir, ".blood")
+            let api_pfx = join_path(routes_dir, "api")
+            for i in 0..sub.len() {
+                if !sub[i].0.starts_with(api_pfx) {
+                    out.push((sub[i].0.clone(), sub[i].1))
+                }
+            }
+        }
+        return out
+    }
+    scan_dir_mtimes(cfg.root, ".blood")
+}
+
+priv fn watch_state_init(cfg: Config) -> std.sync.Shared<std.sync.Mutex<WatchState>> needs { std.sys.Fs } {
+    let init_css: Vec<(str, i64)> = if cfg.prod {
+        []
+    } else if cfg.showcase {
+        scan_dir_mtimes(join_path(cfg.root, "host/styles"), ".css")
+    } else {
+        scan_dir_mtimes(cfg.root, ".css")
+    }
+    let init_blood: Vec<(str, i64)> = if cfg.prod || !cfg.watch_wasm {
+        []
+    } else {
+        scan_client_blood(cfg)
+    }
+    std.sync.Shared.new_mutex<WatchState>(WatchState {
+        hmr_version: 1u64,
+        last_scan_ms: 0u64,
+        css_mtimes: init_css,
+        blood_mtimes: init_blood,
+    })
+}
+
+pub layer DevWatch.Live(cfg: Config): DevWatch needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, http.SseHub } {
+    let st: std.sync.Shared<std.sync.Mutex<WatchState>> = watch_state_init(cfg)
+
+    fn current_version() -> u64 {
+        std.sync.Shared.with_mutex(st, { w => w.hmr_version })
+    }
+
+    fn tick(now_ms: u64) {
+        if cfg.prod { return }
+        let should_scan = std.sync.Shared.with_mutex(st, { mut w =>
+            if now_ms >= w.last_scan_ms && (now_ms - w.last_scan_ms) < WATCH_INTERVAL_MS {
+                false
+            } else {
+                w.last_scan_ms = now_ms
+                true
+            }
+        })
+        if !should_scan { return }
+
+        // 1. Check CSS changes
+        let next_css = if cfg.showcase {
+            scan_dir_mtimes(join_path(cfg.root, "host/styles"), ".css")
+        } else {
+            scan_dir_mtimes(cfg.root, ".css")
+        }
+        let changed_css: Vec<str> = std.sync.Shared.with_mutex(st, { mut w =>
+            let out: Vec<str> = []
+            for i in 0..next_css.len() {
+                let path = next_css[i].0
+                let mt = next_css[i].1
+                let dirty = match find_mtime(w.css_mtimes, path) {
+                    .Some(prev) => prev != mt,
+                    .None => true,
+                }
+                if dirty {
+                    let href = if cfg.showcase {
+                        let base = join_path(cfg.root, "host")
+                        if path.starts_with(base) { path[base.len()..path.len()].clone() } else { "/styles.css" }
+                    } else {
+                        "/styles.css"
+                    }
+                    out.push(href)
+                }
+            }
+            w.css_mtimes = next_css.clone()
+            out
+        })
+        if !changed_css.is_empty() {
+            let _ = http.SseHub.publish(HMR_TOPIC, http.SseFrame.data(sse_css_json(changed_css, now_ms)))
+        }
+
+        if !cfg.watch_wasm { return }
+
+        // 2. Check Blood client source changes
+        let next_blood = scan_client_blood(cfg)
+        let changed_blood: Vec<str> = std.sync.Shared.with_mutex(st, { mut w =>
+            let out: Vec<str> = []
+            for i in 0..next_blood.len() {
+                let path = next_blood[i].0
+                let mt = next_blood[i].1
+                let dirty = match find_mtime(w.blood_mtimes, path) {
+                    .Some(prev) => prev != mt,
+                    .None => true,
+                }
+                if dirty { out.push(path.clone()) }
+            }
+            w.blood_mtimes = next_blood.clone()
+            out
+        })
+        if changed_blood.is_empty() { return }
+
+        let targets = effective_targets(cfg)
+        let to_build: Vec<WasmTarget> = []
+        if !cfg.showcase {
+            to_build = targets
+        } else {
+            let pkg_dir = join_path(cfg.root, "pkg/bite")
+            let rebuild_all = false
+            for i in 0..changed_blood.len() {
+                if changed_blood[i].starts_with(pkg_dir) { rebuild_all = true; break }
+            }
+            if rebuild_all {
+                to_build = targets
+            } else {
+                for t in targets {
+                    for c in changed_blood {
+                        if c.starts_with(t.dir) {
+                            to_build.push(t.clone())
+                            break
+                        }
+                    }
+                }
+            }
+        }
+        if to_build.is_empty() { return }
+
+        let t0 = std.sys.Clock.now()
+        let rebuilt: Vec<str> = []
+        for t in to_build {
+            if t.entry.is_empty() { continue }
+            match run_wasm_build(cfg.root, t.entry, t.build_out, false) {
+                .Ok { .. } => rebuilt.push(t.route.clone()),
+                .Err { error } => {
+                    std.sys.Stdio.eprintln("[hmr] build failed (${t.entry}): ${error}")
+                    let _ = http.SseHub.publish(HMR_TOPIC, http.SseFrame.data(sse_error_json(error)))
+                    return
+                },
+            }
+        }
+        if rebuilt.is_empty() { return }
+        let elapsed_ms = (std.sys.Clock.now() - t0) / 1000000u64
+        let next_ver = std.sync.Shared.with_mutex(st, { mut w =>
+            w.hmr_version += 1u64
+            w.hmr_version
+        })
+        std.sys.Stdio.eprintln("[hmr] v${next_ver} rebuilt ${rebuilt.len()} target(s) in ${elapsed_ms} ms")
+        let _ = http.SseHub.publish(HMR_TOPIC, http.SseFrame.data(sse_wasm_json(next_ver, rebuilt, elapsed_ms)))
+    }
+}
+
+pub layer BiteTicker(sup: Supervisor): http.Ticker needs { DevWatch, AppRoutes, std.sys.Process, std.sys.Stdio } {
+    fn on_tick(now_ms: u64) -> http.TickAction {
+        DevWatch.tick(now_ms)
+        AppRoutes.on_tick(now_ms)
+        supervisor_tick(sup, now_ms)
+        http.TickAction.Continue
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Unified `http.Exchange` composing static assets, HMR, proxies, and `AppRoutes`
+// ---------------------------------------------------------------------------
+
+priv fn new_flight_counter() -> std.sync.Atomic<u64> {
+    std.sync.Atomic.new<u64>(1u64)
+}
+
+pub layer BiteExchange(cfg: Config): http.Exchange needs {
+    std.sys.Fs,
+    http.SseHub,
+    DevWatch,
+    AppRoutes,
+} {
+    let next_flight: std.sync.Atomic<u64> = new_flight_counter()
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/", ROUTE_INDEX)?
+        b.add(.Get, "/bite.js", ROUTE_BITE_JS)?
+        b.add(.Get, "/logo.png", ROUTE_LOGO)?
+        b.add(.Get, "/__hmr", ROUTE_HMR, http.RoutePolicy { route_kind: .Sse })?
+        if cfg.showcase {
+            b.add(.Get, "/styles/{file}", ROUTE_STYLES_FILE)?
+            b.add(.Get, "/wasm/examples/{file}", ROUTE_WASM_EXAMPLE)?
+        } else {
+            b.add(.Get, "/app.wasm", ROUTE_APP_WASM)?
+            b.add(.Get, "/styles.css", ROUTE_STATIC_CSS)?
+        }
+        AppRoutes.routes(mut b)?
+        for i in 0..cfg.proxies.len() {
+            let base = ROUTE_PROXY_BASE + i.to_u32() * ROUTE_PROXY_STRIDE
+            let pfx = cfg.proxies[i].prefix
+            let pat = "${pfx}/*rest"
+            b.add(.Get, pfx, base + 0u32)?
+            b.add(.Post, pfx, base + 1u32)?
+            b.add(.Put, pfx, base + 2u32)?
+            b.add(.Patch, pfx, base + 3u32)?
+            b.add(.Delete, pfx, base + 4u32)?
+            b.add(.Get, pat, base + 5u32)?
+            b.add(.Post, pat, base + 6u32)?
+            b.add(.Put, pat, base + 7u32)?
+            b.add(.Patch, pat, base + 8u32)?
+            b.add(.Delete, pat, base + 9u32)?
+        }
+        // SPA fallback so deep links like `/channel/c7k9m2x` work on reload.
+        b.add(.Get, "/*path", ROUTE_SPA_FALLBACK)?
+    }
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome {
+        let rid = meta.route_id
+        if rid == http.NO_ROUTE {
+            let ans = http.unmatched_response(req) ?? http.Response.text(404u16, "Not found")
+            return http.Outcome.Reply(move ans)
+        }
+
+        if rid >= ROUTE_APP_BASE {
+            return AppRoutes.handle(meta, mut req, body)
+        }
+
+        if rid == ROUTE_HMR {
+            if cfg.prod {
+                return http.Outcome.Reply(http.Response.empty(204u16))
+            }
+            let _ = http.SseHub.subscribe(meta.conn_id, HMR_TOPIC)
+            let _ = http.SseHub.push_to(meta.conn_id, http.SseFrame.data(sse_hello_json(DevWatch.current_version())))
+            return http.Outcome.Sse { head: http.ResponseHead {} }
+        }
+
+        if rid == ROUTE_BITE_JS {
+            let js_path = resolve_bite_js_path(cfg)
+            let cc = if cfg.prod { "public, max-age=300" } else { "no-store" }
+            return http.Outcome.Reply(serve_file_response(req, js_path, "text/javascript; charset=utf-8", cc, cfg.prod))
+        }
+
+        if rid == ROUTE_LOGO {
+            let p_host = join_path(cfg.root, "host/logo.png")
+            let p_local = join_path(cfg.root, "logo.png")
+            let logo_path = if file_exists(p_host) { p_host } else { p_local }
+            let cc = if cfg.prod { "public, max-age=3600" } else { "no-store" }
+            return http.Outcome.Reply(serve_file_response(req, logo_path, "image/png", cc, false))
+        }
+
+        if rid == ROUTE_INDEX {
+            let html_path = resolve_index_html(cfg)
+            if !html_path.is_empty() {
+                return http.Outcome.Reply(serve_file_response(req, html_path, "text/html; charset=utf-8", "no-store", false))
+            }
+            let has_css = !resolve_styles_css(cfg).is_empty()
+            let title = if cfg.app_name.is_empty() { "Bite App" } else { cfg.app_name }
+            return http.Outcome.Reply(http.Response {
+                status: 200u16,
+                content_type: "text/html; charset=utf-8",
+                headers: "Cache-Control: no-store\r\n",
+                body: http.Body.Text(default_app_html(title, has_css)),
+            })
+        }
+
+        if rid == ROUTE_STYLES_FILE && cfg.showcase {
+            let file = req.param(0u64) ?? ""
+            if !is_safe_leaf(file, ".css") {
+                return http.Outcome.Reply(http.Response.text(404u16, "Not found"))
+            }
+            let p = join_path(cfg.root, "host/styles/${file}")
+            return http.Outcome.Reply(serve_file_response(req, p, "text/css; charset=utf-8", "no-store", false))
+        }
+
+        if rid == ROUTE_WASM_EXAMPLE && cfg.showcase {
+            let file = req.param(0u64) ?? ""
+            if !is_safe_leaf(file, ".wasm") {
+                return http.Outcome.Reply(http.Response.text(404u16, "Not found"))
+            }
+            let p = join_path(cfg.root, "dist/examples/${file}")
+            let cc = if cfg.prod { "public, max-age=300" } else { "no-store" }
+            return http.Outcome.Reply(serve_file_response(req, p, "application/wasm", cc, cfg.prod))
+        }
+
+        if rid == ROUTE_APP_WASM && !cfg.showcase {
+            let p = if cfg.prod { join_path(cfg.root, "dist/app.wasm") } else { join_path(cfg.root, ".bite/app.wasm") }
+            let cc = if cfg.prod { "public, max-age=300" } else { "no-store" }
+            return http.Outcome.Reply(serve_file_response(req, p, "application/wasm", cc, cfg.prod))
+        }
+
+        if rid == ROUTE_STATIC_CSS && !cfg.showcase {
+            let p = resolve_styles_css(cfg)
+            if p.is_empty() {
+                return http.Outcome.Reply(http.Response.text(404u16, "Not found"))
+            }
+            return http.Outcome.Reply(serve_file_response(req, p, "text/css; charset=utf-8", "no-store", false))
+        }
+
+        if rid >= ROUTE_PROXY_BASE && rid < ROUTE_APP_BASE {
+            let idx = ((rid - ROUTE_PROXY_BASE) / ROUTE_PROXY_STRIDE).to_u64()
+            if idx < cfg.proxies.len() {
+                let rule = cfg.proxies[idx]
+                let path_s = std.text.from_utf8_lossy(req.path())
+                let q_s = std.text.from_utf8_lossy(req.query())
+                let target_url = if q_s.is_empty() {
+                    "${rule.upstream}${path_s}"
+                } else {
+                    "${rule.upstream}${path_s}?${q_s}"
+                }
+                let creq = http.ClientRequest.new(req.method(), target_url)
+                let body_b = req.body_bytes()
+                if !body_b.is_empty() {
+                    let bv: Vec<u8> = Vec.with_capacity(body_b.len())
+                    for bi in 0..body_b.len() { bv.push(body_b[bi]) }
+                    creq = creq.with_bytes_body(move bv)
+                }
+                let fid = http.FlightId.new(next_flight.fetch_add(1u64, std.sync.Ordering.AcqRel))
+                return http.Outcome.Pipe { upstream: move creq, flight: fid }
+            }
+        }
+
+        if rid == ROUTE_SPA_FALLBACK {
+            let path_s = std.text.from_utf8_lossy(req.path())
+            if path_s.starts_with("/api/") || path_s.starts_with("/wasm/") || path_s.starts_with("/styles/") {
+                return http.Outcome.Reply(http.Response.text(404u16, "Not found"))
+            }
+            let html_path = resolve_index_html(cfg)
+            if !html_path.is_empty() {
+                return http.Outcome.Reply(serve_file_response(req, html_path, "text/html; charset=utf-8", "no-store", false))
+            }
+            let has_css = !resolve_styles_css(cfg).is_empty()
+            let title = if cfg.app_name.is_empty() { "Bite App" } else { cfg.app_name }
+            return http.Outcome.Reply(http.Response {
+                status: 200u16,
+                content_type: "text/html; charset=utf-8",
+                headers: "Cache-Control: no-store\r\n",
+                body: http.Body.Text(default_app_html(title, has_css)),
+            })
+        }
+
+        http.Outcome.Reply(http.Response.text(404u16, "Not found"))
+    }
+
+    fn pull(meta: http.RequestMeta, flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep {
+        AppRoutes.pull(meta, flight, mut out)
+    }
+
+    fn on_close(meta: http.RequestMeta, reason: http.StreamCloseReason) {
+        http.SseHub.unsubscribe_all(meta.conn_id)
+        AppRoutes.on_close(meta, reason)
+    }
+}
+
+/// Runs a Bite server with `AppRoutes`, `http.SseHub`, optional HMR watcher, and supervised auxiliary processes.
+/// Callers `provide { http.SseHub, AppRoutes, ... }` around `serve` (or use `serve_with_hub` for the default hub).
+pub fn serve(move cfg: Config) needs {
+    std.sys.Host,
+    http.SseHub,
+    AppRoutes,
+} fails { std.sys.IoError, http.RouteConflict } {
+    let mode_label = if cfg.prod { "prod" } else { "dev" }
+    let kind_label = if cfg.showcase { "showcase" } else if cfg.app_name.is_empty() { "app" } else { "app:${cfg.app_name}" }
+    std.sys.Stdio.eprintln("bite (${mode_label}, ${kind_label}) listening on http://127.0.0.1:${cfg.port}")
+
+    let pipe_cfg = http.PipeConfig {
+        client: http.ClientReactorConfig {
+            allow_http: true,
+            allow_private_ips: true,
+        },
+    }
+    let need_tick = !cfg.prod || cfg.enable_tick || !cfg.processes.is_empty()
+    let tick_ms: Option<u64> = if need_tick { .Some(50u64) } else { .None }
+    let srv_cfg = http.ServerConfig {
+        addr: http.LOOPBACK,
+        port: cfg.port,
+        max_conns: cfg.max_conns,
+        tick_ms,
+    }
+
+    let sup = supervisor_new(cfg.processes.clone())
+    defer supervisor_close(move sup)
+    let watch_cfg = cfg.clone()
+    provide {
+        http.DnsLookup,
+        http.WorkerLane.None,
+        http.PipeLane.Live(pipe_cfg),
+        DevWatch.Live(watch_cfg),
+        BiteTicker(sup),
+        BiteExchange(cfg),
+    } {
+        let signals = std.sys.Signals.open([.Int, .Term])?
+        defer signals.close() ?? ()
+        let (srv, handle) = http.BoundServer.bind(move srv_cfg)?
+        defer handle.release()
+        let now_ms = std.sys.Clock.now() / 1000000u64
+        supervisor_start_all(sup, now_ms)
+        srv.run_on_signals(signals)?
+    }
+}
+
+/// Convenience wrapper providing the default in-memory `http.SseHub` and `AppRoutes.Empty`
+/// for frontend-only apps or CLI commands without custom API routes.
+pub fn serve_static(move cfg: Config) needs {
+    std.sys.Host,
+} fails { std.sys.IoError, http.RouteConflict } {
+    let sse_cfg = http.SseHubConfig {
+        max_pending_per_conn: 1024u64,
+        max_topics: 1024u64,
+        max_topics_per_conn: 64u64,
+    }
+    provide {
+        http.SseHub.Memory(sse_cfg),
+        AppRoutes.Empty,
+    } {
+        serve(move cfg)?
+    }
+}
