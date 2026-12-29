@@ -1,4 +1,7 @@
-// Browser host for Bite WASM modules.
+// Browser side of Bite's WASM protocol. Templates compile into cloneable DOM
+// and small slot walks. mountModule owns the module heap and listeners, applies
+// each binary update batch, then reports events, async results and layout back
+// to the module. connectHmr listens for development server updates.
 const MAGIC = 0x504f5442; // "BTOP"
 const FLAG_PREVENT_DEFAULT = 1;
 const FLAG_STOP_PROPAGATION = 2;
@@ -18,7 +21,7 @@ const ASYNC_DONE = 2;
 const ASYNC_ERROR = 3;
 const ASYNC_TIMER = 4;
 
-// Numeric slot kinds for zero-overhead dispatch in applyOps.
+// Each slot kind selects how to write its value in applyOps.
 const SK_TEXT = 1;
 const SK_ATTR = 2;
 const SK_PROP = 3;
@@ -35,7 +38,7 @@ const F_DETACHED = 1;
 const F_PORTAL = 2;
 const F_LAZY = 4;
 
-// Relative tree-walk bytecode (zero childNodes NodeList allocs, zero parentNode C++ getters).
+// Walk codes above these four store the current node at index (code - 4).
 const WALK_FIRST = 0;
 const WALK_NEXT = 1;
 const WALK_PUSH = 2;
@@ -48,228 +51,148 @@ const TD = new TextDecoder("utf-8", { ignoreBOM: true });
 const TE = new TextEncoder();
 const WALK_STACK = new Array(32);
 
-// Pre-HTML-parser directive extractor: preserves attribute case, injects static `data-bt-e`
-// delegation markers, upgrades text anchors to live Text("") nodes, detects sole-child containers,
-// and compiles a minimal stack-based firstChild/nextSibling walk program once per TemplateId.
+// Read directives before HTML parsing can lowercase property names or discard
+// repeated attributes. Give each element with a binding a temporary marker;
+// event tokens stay on the element for delegation and need no per-clone slot.
+// The browser still parses the markup and decides the final tree structure.
 function compileTemplate(rawHtml) {
   const parts = rawHtml.split("\x01");
   const holeCount = parts.length - 1;
   const slotKinds = new Uint8Array(holeCount);
-  const slotNames = new Array(holeCount);
-  const slotElems = new Int32Array(holeCount).fill(-1);
+  const slotNames = new Array(holeCount).fill("");
   const slotSole = new Uint8Array(holeCount);
   const slotDefFlag = new Uint8Array(holeCount);
-  let out = "";
-  let inTag = false;
-  let tagQuote = "";
-  let rawTextTag = "";
-  let elemCount = 0;
-  let curElemIdx = -1;
-  let curElemEvs = null;
-  let tagStartOut = -1;
-  let curTagName = "";
-  let tagIsClose = false;
+  const elemSlots = [];
+  const directives = { "on:": SK_EV, "prop:": SK_PROP, "class:": SK_CLS, "style:": SK_STYLE };
+  let out = "", tag = "", quote = "", rawClose = "";
+  let nameEnd, bindings, events;
 
-  const ensureElemMarker = () => {
-    if (curElemIdx >= 0) return curElemIdx;
-    curElemIdx = elemCount++;
-    return curElemIdx;
+  // Keep the opening tag position even in raw text. A textarea or title
+  // cannot contain an anchor comment: its hole targets the element itself.
+  const mark = (slot) => {
+    if (!bindings) {
+      const marker = ` data-bt-m="${elemSlots.length}"`;
+      out = out.slice(0, nameEnd) + marker + out.slice(nameEnd);
+      bindings = [];
+      elemSlots.push(bindings);
+    }
+    bindings.push(slot);
   };
 
   for (let p = 0; p < parts.length; p++) {
     const chunk = parts[p];
     for (let i = 0; i < chunk.length; i++) {
       const ch = chunk[i];
-      if (rawTextTag) {
+      if (rawClose) {
         out += ch;
-        if (ch === ">") {
-          const tail = out.slice(-rawTextTag.length - 3).toLowerCase();
-          if (tail === `</${rawTextTag}>`) rawTextTag = "";
-        }
+        if (ch === ">" && out.slice(-rawClose.length).toLowerCase() === rawClose) rawClose = "";
         continue;
       }
-      if (!inTag) {
-        if (ch === "<" && i + 1 < chunk.length) {
-          const next = chunk[i + 1];
-          if ((next >= "a" && next <= "z") || (next >= "A" && next <= "Z") || next === "/") {
-            inTag = true;
-            tagQuote = "";
-            curElemIdx = -1;
-            curElemEvs = null;
-            tagStartOut = out.length;
-            tagIsClose = next === "/";
-            let j = i + (tagIsClose ? 2 : 1);
-            while (j < chunk.length && /[A-Za-z0-9:-]/.test(chunk[j])) j++;
-            curTagName = chunk.slice(i + (tagIsClose ? 2 : 1), j);
+      if (!tag) {
+        if (ch === "<") {
+          const m = /^<([a-zA-Z][a-zA-Z0-9:-]*|\/)/.exec(chunk.slice(i));
+          if (m) {
+            tag = m[1].toLowerCase();
+            nameEnd = out.length + m[0].length;
+            bindings = events = null;
           }
         }
-        out += ch;
-      } else {
-        if (tagQuote) {
-          if (ch === tagQuote) tagQuote = "";
-          out += ch;
-        } else if (ch === '"' || ch === "'") {
-          tagQuote = ch;
-          out += ch;
-        } else if (ch === ">") {
-          inTag = false;
-          const selfClose = out.endsWith("/");
-          if (!tagIsClose && (curElemIdx >= 0 || curElemEvs)) {
-            let inject = "";
-            if (curElemIdx >= 0) inject += ` data-bt-m="${curElemIdx}"`;
-            if (curElemEvs) inject += ` data-bt-e="${curElemEvs.join(" ")}"`;
-            const insertAt = tagStartOut + 1 + curTagName.length;
-            out = out.slice(0, insertAt) + inject + out.slice(insertAt);
-          }
-          out += ">";
-          const lower = curTagName.toLowerCase();
-          if (!tagIsClose && !selfClose && RAW_TAGS.has(lower)) {
-            rawTextTag = lower;
-          }
-          curElemIdx = -1;
-          curElemEvs = null;
-        } else {
-          out += ch;
+      } else if (quote) {
+        if (ch === quote) quote = "";
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+      } else if (ch === ">") {
+        if (events) {
+          const marker = ` data-bt-e="${events.join(" ")}"`;
+          out = out.slice(0, nameEnd) + marker + out.slice(nameEnd);
         }
+        if (!out.endsWith("/") && RAW_TAGS.has(tag)) rawClose = `</${tag}>`;
+        tag = "";
       }
+      out += ch;
     }
-
-    if (p >= holeCount) break;
-
-    if (rawTextTag) {
-      const idx = out.lastIndexOf("<" + rawTextTag);
-      let eIdx = -1;
-      if (idx >= 0) {
-        const closeTag = out.indexOf(">", idx);
-        const tagSlice = closeTag >= 0 ? out.slice(idx, closeTag) : out.slice(idx);
-        const existing = /data-bt-m="(\d+)"/.exec(tagSlice);
-        if (existing) {
-          eIdx = existing[1] | 0;
-        } else {
-          eIdx = elemCount++;
-          const nameEnd = idx + 1 + rawTextTag.length;
-          out = out.slice(0, nameEnd) + ` data-bt-m="${eIdx}"` + out.slice(nameEnd);
-        }
-      }
+    if (p === holeCount) break;
+    if (rawClose) {
       slotKinds[p] = SK_RAWTEXT;
-      slotElems[p] = eIdx;
-      slotNames[p] = "";
-      continue;
-    }
-
-    if (!inTag) {
+      mark(p);
+    } else if (!tag) {
       slotKinds[p] = SK_NODE;
-      slotNames[p] = "";
       out += `<!--bt:${p}-->`;
-      continue;
-    }
-
-    const m = /([A-Za-z_:][A-Za-z0-9_.:-]*)\s*=\s*(["']?)$/.exec(out);
-    if (m) {
-      const fullName = m[1];
-      const q = m[2];
-      out = out.slice(0, out.length - m[0].length);
-      if (q && parts[p + 1].startsWith(q)) {
-        parts[p + 1] = parts[p + 1].slice(1);
-        tagQuote = "";
-      }
-      if (fullName.startsWith("on:")) {
-        const evName = fullName.slice(3).toLowerCase();
-        slotKinds[p] = SK_EV;
-        slotNames[p] = evName;
-        if (!curElemEvs) curElemEvs = [];
-        curElemEvs.push(`${evName}:${p}`);
-      } else {
-        const eIdx = ensureElemMarker();
-        slotElems[p] = eIdx;
-        if (fullName.startsWith("prop:")) {
-          slotKinds[p] = SK_PROP;
-          slotNames[p] = fullName.slice(5);
-        } else if (fullName.startsWith("class:")) {
-          slotKinds[p] = SK_CLS;
-          slotNames[p] = fullName.slice(6);
-        } else if (fullName.startsWith("style:")) {
-          slotKinds[p] = SK_STYLE;
-          slotNames[p] = fullName.slice(6);
-        } else {
-          slotKinds[p] = SK_ATTR;
-          slotNames[p] = fullName;
-        }
-      }
     } else {
-      if (tagQuote) {
-        throw new Error(`bite: partial interpolation inside quoted attribute — write attr=\${"..."} instead`);
+      const m = /([A-Za-z_:][A-Za-z0-9_.:-]*)\s*=\s*(["']?)$/.exec(out);
+      if (!m) {
+        if (quote) throw new Error('bite: partial interpolation inside quoted attribute — write attr=${"..."} instead');
+        slotKinds[p] = SK_EL;
+        mark(p);
+        continue;
       }
-      slotKinds[p] = SK_EL;
-      slotElems[p] = ensureElemMarker();
-      slotNames[p] = "";
+      out = out.slice(0, -m[0].length);
+      if (m[2] && parts[p + 1].startsWith(m[2])) {
+        parts[p + 1] = parts[p + 1].slice(1);
+        quote = "";
+      }
+      const prefix = m[1].slice(0, m[1].indexOf(":") + 1);
+      const kind = directives[prefix] || SK_ATTR;
+      const name = kind === SK_ATTR ? m[1] : m[1].slice(prefix.length);
+      slotKinds[p] = kind;
+      slotNames[p] = kind === SK_EV ? name.toLowerCase() : name;
+      if (kind === SK_EV) {
+        (events ??= []).push(`${slotNames[p]}:${p}`);
+      } else mark(p);
     }
   }
 
   const tpl = document.createElement("template");
   tpl.innerHTML = out;
-
-  const elemToSlots = new Array(elemCount);
-  for (let i = 0; i < holeCount; i++) {
-    const e = slotElems[i];
-    if (e >= 0) {
-      if (!elemToSlots[e]) elemToSlots[e] = [];
-      elemToSlots[e].push(i);
-    }
-  }
-
   const nodeSlots = new Map();
-  const addNodeSlot = (n, idx) => {
-    let arr = nodeSlots.get(n);
-    if (!arr) { arr = []; nodeSlots.set(n, arr); }
-    arr.push(idx);
-  };
+  const lastNeeded = new Map();
 
-  const prep = (parent) => {
-    let c = parent.firstChild;
-    while (c) {
-      const next = c.nextSibling;
-      if (c.nodeType === 1) {
-        const m = c.getAttribute("data-bt-m");
-        if (m !== null) {
-          c.removeAttribute("data-bt-m");
-          const list = elemToSlots[m | 0];
-          if (list) {
-            for (let j = 0; j < list.length; j++) {
-              const sIdx = list[j];
-              addNodeSlot(c, sIdx);
-              if (slotKinds[sIdx] === SK_CLS && c.classList.contains(slotNames[sIdx])) {
-                slotDefFlag[sIdx] = 1;
-              } else if (slotKinds[sIdx] === SK_ATTR && c.hasAttribute(slotNames[sIdx])) {
-                slotDefFlag[sIdx] = 1;
-              }
+  // Preserve parser-sensitive table and select structure. A sole content
+  // hole can use the container directly; a mixed one keeps its comment as
+  // an insertion point. Elsewhere a live Text node handles scalar updates.
+  // Record the last useful child while unwinding to skip static subtrees.
+  const prepare = (parent) => {
+    let next;
+    for (let node = parent.firstChild; node; node = next) {
+      next = node.nextSibling;
+      if (node.nodeType === 1) {
+        const marker = node.getAttribute("data-bt-m");
+        if (marker !== null) {
+          node.removeAttribute("data-bt-m");
+          const slots = elemSlots[marker];
+          if (slots) {
+            nodeSlots.set(node, slots);
+            for (const i of slots) {
+              if (slotKinds[i] === SK_CLS) slotDefFlag[i] = node.classList.contains(slotNames[i]);
+              if (slotKinds[i] === SK_ATTR) slotDefFlag[i] = node.hasAttribute(slotNames[i]);
             }
           }
         }
-        if (c.firstChild) prep(c);
-      } else if (c.nodeType === 8 && c.data.startsWith("bt:")) {
-        const pIdx = c.data.slice(3) | 0;
-        const parEl = parent.nodeType === 1 ? parent : null;
-        const isSole = !!(parEl && parent.firstChild === c && c.nextSibling === null);
-        const inStruct = !!(parEl && STRUCT_TAGS.has(parEl.tagName));
-        slotSole[pIdx] = isSole ? 1 : 0;
-        if (isSole && inStruct) {
-          parent.removeChild(c);
-          slotKinds[pIdx] = SK_CONTAINER;
-          addNodeSlot(parEl, pIdx);
-        } else if (!inStruct) {
-          const tn = document.createTextNode("");
-          parent.replaceChild(tn, c);
-          slotKinds[pIdx] = SK_TEXT;
-          addNodeSlot(tn, pIdx);
-        } else {
-          addNodeSlot(c, pIdx);
+        if (node.firstChild) prepare(node);
+      } else if (node.nodeType === 8 && node.data.startsWith("bt:")) {
+        const i = node.data.slice(3) | 0;
+        const structural = STRUCT_TAGS.has(parent.tagName);
+        slotSole[i] = parent.nodeType === 1 && parent.firstChild === node && !next;
+        if (structural && slotSole[i]) {
+          node.remove();
+          slotKinds[i] = SK_CONTAINER;
+          const slots = nodeSlots.get(parent) || [];
+          slots.push(i);
+          nodeSlots.set(parent, slots);
+          continue;
         }
+        if (!structural) {
+          const text = document.createTextNode("");
+          node.replaceWith(text);
+          node = text;
+          slotKinds[i] = SK_TEXT;
+        }
+        nodeSlots.set(node, [i]);
       }
-      c = next;
+      if (nodeSlots.has(node) || lastNeeded.has(node)) lastNeeded.set(parent, node);
     }
   };
-  prep(tpl.content);
+  prepare(tpl.content);
 
   const singleRoot =
     tpl.content.firstChild !== null &&
@@ -285,51 +208,25 @@ function compileTemplate(rawHtml) {
     if (slotKinds[i] !== SK_EV) slotMap[i] = activeCount++;
   }
 
-  const hasSlot = new Set();
-  const markNeeded = (n) => {
-    let needed = nodeSlots.has(n);
-    for (let c = n.firstChild; c; c = c.nextSibling) {
-      if (markNeeded(c)) needed = true;
-    }
-    if (needed) hasSlot.add(n);
-    return needed;
-  };
-  markNeeded(walkRoot);
-
-  // Compile minimal stack-based firstChild / nextSibling walk (zero parentNode C++ getters!).
+  // Descend only as far as the last needed sibling. Push a branch point
+  // only when the walk must return for another sibling. This keeps cloning
+  // off childNodes and avoids parent lookups for the final branch.
   const ops = [];
-  const emitWalk = (n, hasMoreSibs) => {
-    const list = nodeSlots.get(n);
-    if (list) {
-      for (let i = 0; i < list.length; i++) {
-        const dense = slotMap[list[i]];
-        if (dense >= 0) ops.push(4 + dense);
-      }
-    }
-    let lastNeeded = null;
-    for (let c = n.firstChild; c; c = c.nextSibling) {
-      if (hasSlot.has(c)) lastNeeded = c;
-    }
-    if (!lastNeeded) return false;
-    if (hasMoreSibs) ops.push(WALK_PUSH);
+  const emitWalk = (node, moreSiblings) => {
+    const slots = nodeSlots.get(node);
+    if (slots) for (const i of slots) ops.push(4 + slotMap[i]);
+    const last = lastNeeded.get(node);
+    if (!last) return false;
+    if (moreSiblings) ops.push(WALK_PUSH);
     ops.push(WALK_FIRST);
-    let c = n.firstChild;
-    while (true) {
-      const moreHere = c !== lastNeeded;
-      if (hasSlot.has(c)) {
-        const pushed = emitWalk(c, moreHere);
-        if (moreHere) {
-          ops.push(pushed ? WALK_POP_NEXT : WALK_NEXT);
-        }
-      } else if (moreHere) {
-        ops.push(WALK_NEXT);
-      }
-      if (!moreHere) break;
-      c = c.nextSibling;
+    for (let c = node.firstChild; c; c = c.nextSibling) {
+      const pushed = emitWalk(c, c !== last);
+      if (c === last) break;
+      ops.push(pushed ? WALK_POP_NEXT : WALK_NEXT);
     }
-    return hasMoreSibs;
+    return moreSiblings;
   };
-  if (hasSlot.has(walkRoot)) emitWalk(walkRoot, false);
+  emitWalk(walkRoot, false);
 
   return {
     tpl,
@@ -346,7 +243,12 @@ function compileTemplate(rawHtml) {
   };
 }
 
-function runWalk(root, walkOps, slots) {
+// Replay the compiled walk against a clone. Its result has one entry for
+// each non-event slot. Clear popped stack entries so a previous walk cannot
+// keep a detached subtree alive after the corresponding instance is gone.
+function runWalk(root, { walkOps, activeCount }) {
+  if (!activeCount) return null;
+  const slots = new Array(activeCount);
   let cur = root;
   let sp = 0;
   const len = walkOps.length;
@@ -355,11 +257,18 @@ function runWalk(root, walkOps, slots) {
     if (op === WALK_FIRST) cur = cur.firstChild;
     else if (op === WALK_NEXT) cur = cur.nextSibling;
     else if (op === WALK_PUSH) WALK_STACK[sp++] = cur;
-    else if (op === WALK_POP_NEXT) cur = WALK_STACK[--sp].nextSibling;
-    else slots[op - 4] = cur;
+    else if (op === WALK_POP_NEXT) {
+      cur = WALK_STACK[--sp].nextSibling;
+      WALK_STACK[sp] = null;
+    } else slots[op - 4] = cur;
   }
+  return slots;
 }
 
+// Native text controls expose a selection offset but no caret rectangle.
+// Lay out the prefix in an invisible mirror with matching font and wrapping,
+// marking the next character (or a zero-width space at the end). Translate
+// back to the control's viewport and subtract its internal scroll offsets.
 function measureCaretRect(el) {
   const rect = el.getBoundingClientRect();
   if (el.tagName !== "TEXTAREA" && el.tagName !== "INPUT") {
@@ -397,57 +306,51 @@ function measureCaretRect(el) {
   return [x, y, w, h];
 }
 
+// Native moveBefore preserves browser state but can reject moves between
+// disconnected trees. Fall back per node for fragments and older browsers.
+// insertBefore can blur an editor, so save its selection before removing it
+// and restore focus without scrolling only if the browser actually lost it.
 function moveInstPreservingState(inst, par, ref) {
-  const active = document.activeElement;
-  let saveFocus = null;
-  const root = inst.root;
-  if (root) {
-    if (active && (active === root || (root.contains && root.contains(active)))) {
-      saveFocus = {
-        el: active,
-        s: typeof active.selectionStart === "number" ? active.selectionStart : null,
-        e: typeof active.selectionEnd === "number" ? active.selectionEnd : null,
-        d: active.selectionDirection || "none",
-      };
+  const nodes = inst.root ? [inst.root] : inst.extra?.topNodes;
+  if (!nodes) return;
+  let focused, start, end, direction;
+  for (const n of nodes) {
+    if (par.moveBefore) {
+      try { par.moveBefore(n, ref); continue; } catch {}
     }
-    if (typeof par.moveBefore === "function") {
-      try { par.moveBefore(root, ref); return; } catch {}
+    const active = document.activeElement;
+    if (active && n.contains(active)) {
+      focused = active;
+      start = active.selectionStart;
+      end = active.selectionEnd;
+      direction = active.selectionDirection || "none";
     }
-    par.insertBefore(root, ref);
-  } else {
-    const nodes = inst.extra && inst.extra.topNodes;
-    if (!nodes) return;
-    for (let i = 0; i < nodes.length; i++) {
-      const n = nodes[i];
-      if (active && (active === n || (n.contains && n.contains(active)))) {
-        saveFocus = {
-          el: active,
-          s: typeof active.selectionStart === "number" ? active.selectionStart : null,
-          e: typeof active.selectionEnd === "number" ? active.selectionEnd : null,
-          d: active.selectionDirection || "none",
-        };
-        break;
-      }
-    }
-    const useMoveBefore = typeof par.moveBefore === "function";
-    for (let i = 0; i < nodes.length; i++) {
-      const n = nodes[i];
-      if (useMoveBefore) {
-        try { par.moveBefore(n, ref); continue; } catch {}
-      }
-      par.insertBefore(n, ref);
-    }
+    par.insertBefore(n, ref);
   }
-  if (saveFocus && document.activeElement !== saveFocus.el && typeof saveFocus.el.focus === "function") {
-    saveFocus.el.focus({ preventScroll: true });
-    if (saveFocus.s !== null && typeof saveFocus.el.setSelectionRange === "function") {
-      try { saveFocus.el.setSelectionRange(saveFocus.s, saveFocus.e, saveFocus.d); } catch {}
+  if (focused && document.activeElement !== focused) {
+    focused.focus?.({ preventScroll: true });
+    if (typeof start === "number") {
+      try { focused.setSelectionRange(start, end, direction); } catch {}
     }
   }
 }
 
+function pathOf(url) {
+  return url.pathname + url.search + url.hash;
+}
+
+function setFlag(node, kind, name, on) {
+  if (kind === SK_CLS) node.classList.toggle(name, on);
+  else if (on) node.setAttribute(name, "");
+  else node.removeAttribute(name);
+}
+
+// A mount owns one WASM handle at a time. Its document listeners survive a
+// hot reload, while templates, DOM instances, outstanding requests and output
+// memory belong to the current module. destroy() ends both lifetimes.
 export async function mountModule(url, rootEl, opts = {}) {
-  let lastUrl = location.pathname + location.search + location.hash;
+  const listeners = new AbortController();
+  let lastUrl = pathOf(location);
   let batchSeq = 0;
 
   const state = {
@@ -502,6 +405,9 @@ export async function mountModule(url, rootEl, opts = {}) {
     state.noticeEl.__t = setTimeout(() => { if (state.noticeEl) state.noticeEl.hidden = true; }, 4500);
   }
 
+  // A trap leaves the module unsafe to call, including its state exporter.
+  // Offer only a previously copied snapshot or a fresh boot. Render the
+  // exception as text so even a malformed module cannot inject error markup.
   function showCrashBanner(err) {
     state.crashed = true;
     const msg = String(err && (err.stack || err.message) || err);
@@ -522,23 +428,22 @@ export async function mountModule(url, rootEl, opts = {}) {
     pre.style.cssText = "margin:0 0 12px;padding:10px;border-radius:8px;background:#1a0d12;color:#ffd4dc;overflow:auto;font:12.5px/1.45 ui-monospace,monospace;";
     const row = document.createElement("div");
     row.style.cssText = "display:flex;gap:10px;flex-wrap:wrap;";
-    if (state.lastGoodSnap && state.lastGoodSnap.length) {
-      const b1 = document.createElement("button");
-      b1.type = "button";
-      b1.textContent = "Restore last snapshot";
-      b1.className = "Button";
-      b1.onclick = () => { state.crashed = false; boot(state.url, state.lastGoodSnap); };
-      row.appendChild(b1);
-    }
-    const b2 = document.createElement("button");
-    b2.type = "button";
-    b2.textContent = "Clean reset";
-    b2.className = "Button ghost";
-    b2.onclick = () => { state.crashed = false; state.lastGoodSnap = null; boot(state.url, null); };
-    row.appendChild(b2);
+    const button = (label, restore) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = label;
+      b.className = restore ? "Button" : "Button ghost";
+      b.onclick = () => {
+        state.crashed = false;
+        if (!restore) state.lastGoodSnap = null;
+        boot(state.url, state.lastGoodSnap);
+      };
+      row.appendChild(b);
+    };
+    if (state.lastGoodSnap?.length) button("Restore last snapshot", true);
+    button("Clean reset", false);
     wrap.append(h, pre, row);
-    rootEl.textContent = "";
-    rootEl.appendChild(wrap);
+    rootEl.replaceChildren(wrap);
   }
 
   function ensureOut(need) {
@@ -548,6 +453,9 @@ export async function mountModule(url, rootEl, opts = {}) {
     state.outPtr = state.ex.blood_alloc(state.outCap, 16) >>> 0;
   }
 
+  // The WASM caller borrows its input only for the synchronous export call.
+  // Allocate first, then construct the view: growing linear memory during
+  // allocation can detach an earlier buffer. Empty input needs no allocation.
   function withIn(bytes, fn) {
     const n = bytes.length;
     const p = n ? (state.ex.blood_alloc(n, 16) >>> 0) : 0;
@@ -555,18 +463,34 @@ export async function mountModule(url, rootEl, opts = {}) {
     try { return fn(p, n); } finally { if (p) state.ex.blood_free(p, n); }
   }
 
+  function ready() {
+    return !state.destroyed && !state.crashed && !state.reloading && state.ex && state.handle;
+  }
+
+  // An oversized result is a capacity request, not permission to replay
+  // the event. Read the pending batch with bite_flush after growing. Only a
+  // snapshot can retry its original export. Copy before DOM callbacks can
+  // reenter the host, reuse this buffer or grow the module's memory.
+  function readOutput(call, retry) {
+    ensureOut(16384);
+    let n = call(state.outPtr, state.outCap) >>> 0;
+    if (n > state.outCap) {
+      ensureOut(n);
+      n = retry(state.outPtr, state.outCap) >>> 0;
+    }
+    return n ? new Uint8Array(state.ex.memory.buffer, state.outPtr, n).slice() : EMPTY_BYTES;
+  }
+
+  const flush = (op, oc) => state.ex.bite_flush(state.handle, op, oc);
+
+  // Apply all writes before measuring layout. The resume export can request
+  // another measurement, but a bounded number of synchronous rounds keeps a
+  // layout feedback loop from trapping an event inside this handler forever.
   function runBatch(call, domEv = null, queryRound = 0) {
-    if (state.destroyed || state.crashed || !state.ex || !state.handle) return;
+    if (!ready()) return;
     try {
-      ensureOut(16384);
-      let n = call(state.outPtr, state.outCap) >>> 0;
-      if (!n) return;
-      if (n > state.outCap) {
-        ensureOut(n);
-        n = state.ex.bite_flush(state.handle, state.outPtr, state.outCap) >>> 0;
-      }
-      if (!n) return;
-      const copy = new Uint8Array(state.ex.memory.buffer, state.outPtr, n).slice();
+      const copy = readOutput(call, flush);
+      if (!copy.length) return;
       const queries = applyOps(copy, domEv);
       if (queries.length && queryRound < MAX_QUERY_ROUNDS && typeof state.ex.bite_resume === "function") {
         const resBuf = runMeasureQueries(queries);
@@ -579,19 +503,20 @@ export async function mountModule(url, rootEl, opts = {}) {
     }
   }
 
-  function deliverAsync(reqId, kind, status, bytes) {
-    if (state.destroyed || state.reloading || state.crashed || !state.ex || !state.handle) return;
-    if (typeof state.ex.bite_async !== "function") return;
-    const payload = bytes || EMPTY_BYTES;
-    runBatch((op, oc) => withIn(payload, (ip, il) =>
-      state.ex.bite_async(state.handle, reqId >>> 0, kind >>> 0, status >>> 0, ip, il, op, oc)
-    ), null, 0);
+  function deliverAsync(reqId, kind, status, bytes = EMPTY_BYTES) {
+    if (!ready() || typeof state.ex.bite_async !== "function") return;
+    runBatch((op, oc) => withIn(bytes, (ip, il) =>
+      state.ex.bite_async(state.handle, reqId, kind, status, ip, il, op, oc)
+    ));
   }
 
+  // IDs can be reused after cancellation, so compare the actual source or
+  // controller on every asynchronous continuation. EventSource reconnects
+  // itself: report a temporary outage as data and close only on terminal error.
+  // Fetch streams deliver chunks as they arrive, then one final completion.
   function startFetch(rid, methodCode, url, body) {
     if (methodCode === 5) {
-      const prevEs = state.sources.get(rid);
-      if (prevEs) prevEs.close();
+      state.sources.get(rid)?.close();
       const es = new EventSource(url);
       state.sources.set(rid, es);
       es.onopen = () => {
@@ -614,14 +539,12 @@ export async function mountModule(url, rootEl, opts = {}) {
       return;
     }
 
-    const prevAc = state.aborts.get(rid);
-    if (prevAc) prevAc.abort();
+    state.aborts.get(rid)?.abort();
     const ac = new AbortController();
     state.aborts.set(rid, ac);
-    const methods = ["GET", "POST", "PUT", "DELETE", "GET"];
-    const httpMethod = methods[methodCode] || "GET";
-    const init = { method: httpMethod, signal: ac.signal, credentials: "same-origin" };
-    if (methodCode >= 1 && methodCode <= 3 && body) {
+    const method = ["GET", "POST", "PUT", "DELETE"][methodCode] || "GET";
+    const init = { method, signal: ac.signal, credentials: "same-origin" };
+    if (method !== "GET" && body) {
       if (body.startsWith("@upload:")) {
         const tok = body.slice(8);
         const file = state.pendingUploads.get(tok);
@@ -644,16 +567,14 @@ export async function mountModule(url, rootEl, opts = {}) {
       }
     }
 
+    const finish = (kind, status, data) => {
+      if (state.aborts.get(rid) !== ac) return;
+      state.aborts.delete(rid);
+      if (!ac.signal.aborted) deliverAsync(rid, kind, status, data);
+    };
     fetch(url, init).then(async (res) => {
       if (state.aborts.get(rid) !== ac) return;
-      if (!res.ok) {
-        const errBuf = new Uint8Array(await res.arrayBuffer());
-        if (state.aborts.get(rid) !== ac) return;
-        state.aborts.delete(rid);
-        deliverAsync(rid, ASYNC_ERROR, res.status, errBuf);
-        return;
-      }
-      if (methodCode === 4 && res.body && typeof res.body.getReader === "function") {
+      if (res.ok && methodCode === 4 && res.body?.getReader) {
         const reader = res.body.getReader();
         while (true) {
           const { value, done } = await reader.read();
@@ -666,308 +587,231 @@ export async function mountModule(url, rootEl, opts = {}) {
           }
           if (done) break;
         }
-        if (state.aborts.get(rid) !== ac) return;
-        state.aborts.delete(rid);
-        deliverAsync(rid, ASYNC_DONE, res.status, EMPTY_BYTES);
-        return;
+        finish(ASYNC_DONE, res.status);
+      } else {
+        finish(res.ok ? ASYNC_DONE : ASYNC_ERROR, res.status, new Uint8Array(await res.arrayBuffer()));
       }
-      const buf = new Uint8Array(await res.arrayBuffer());
-      if (state.aborts.get(rid) !== ac) return;
-      state.aborts.delete(rid);
-      deliverAsync(rid, ASYNC_DONE, res.status, buf);
     }).catch((err) => {
-      if (state.aborts.get(rid) !== ac) return;
-      state.aborts.delete(rid);
-      if (ac.signal.aborted) return;
-      deliverAsync(rid, ASYNC_ERROR, 0, TE.encode(String(err && err.message || err)));
+      finish(ASYNC_ERROR, 0, TE.encode(String(err?.message || err)));
     });
   }
 
   function runAnimation(el, kind, ms) {
     if (!el || typeof el.animate !== "function") return;
     if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    const duration = Math.max(60, Math.min(1200, ms || 240));
-    const easing = "cubic-bezier(0.2, 0.8, 0.2, 1)";
-    if (kind === 1) {
-      el.animate([{ opacity: 0, transform: "translateY(4px)" }, { opacity: 1, transform: "translateY(0)" }], { duration, easing });
-    } else if (kind === 2) {
-      el.animate([{ transform: "scale(0.985)" }, { transform: "scale(1)" }], { duration, easing });
-    } else if (kind === 3) {
-      el.animate([{ backgroundColor: "rgba(90, 136, 234, 0.28)" }, { backgroundColor: "transparent" }], { duration, easing });
-    } else if (kind === 4) {
-      el.animate([{ opacity: 0.72, transform: "translateX(36px)" }, { opacity: 1, transform: "translateX(0)" }], { duration, easing });
-    } else if (kind === 5) {
-      el.animate([{ opacity: 0.72, transform: "translateX(-36px)" }, { opacity: 1, transform: "translateX(0)" }], { duration, easing });
-    }
+    let frames;
+    if (kind === 1) frames = [{ opacity: 0, transform: "translateY(4px)" }, { opacity: 1, transform: "translateY(0)" }];
+    else if (kind === 2) frames = [{ transform: "scale(0.985)" }, { transform: "scale(1)" }];
+    else if (kind === 3) frames = [{ backgroundColor: "rgba(90, 136, 234, 0.28)" }, { backgroundColor: "transparent" }];
+    else if (kind === 4 || kind === 5) {
+      const from = kind === 4 ? "translateX(36px)" : "translateX(-36px)";
+      frames = [{ opacity: 0.72, transform: from }, { opacity: 1, transform: "translateX(0)" }];
+    } else return;
+    el.animate(frames, {
+      duration: Math.max(60, Math.min(1200, ms || 240)),
+      easing: "cubic-bezier(0.2, 0.8, 0.2, 1)",
+    });
   }
 
+  // Each response has the request ID and six signed tenths-of-a-pixel
+  // values. Missing elements still get a zero rectangle. Viewport queries
+  // report both the visible area and the layout size for keyboard handling.
   function runMeasureQueries(queries) {
     const buf = new ArrayBuffer(4 + queries.length * 28);
     const dv = new DataView(buf);
     dv.setUint32(0, queries.length, true);
     let off = 4;
-    const put = (qId, x, y, w, h, e0 = 0, e1 = 0) => {
-      dv.setUint32(off, qId >>> 0, true);
-      dv.setInt32(off + 4, Math.round(x * 10), true);
-      dv.setInt32(off + 8, Math.round(y * 10), true);
-      dv.setInt32(off + 12, Math.round(w * 10), true);
-      dv.setInt32(off + 16, Math.round(h * 10), true);
-      dv.setInt32(off + 20, Math.round(e0 * 10), true);
-      dv.setInt32(off + 24, Math.round(e1 * 10), true);
-      off += 28;
-    };
-    for (const q of queries) {
-      if (q.kind === 1) {
-        const el = state.refs.get(q.refId);
-        if (el) {
-          const r = el.getBoundingClientRect();
-          put(q.id, r.left, r.top, r.width, r.height, el.scrollTop || 0, el.scrollHeight || 0);
-        } else {
-          put(q.id, 0, 0, 0, 0, 0, 0);
-        }
-      } else if (q.kind === 2) {
-        const el = state.refs.get(q.refId);
-        if (el) {
-          const [x, y, w, h] = measureCaretRect(el);
-          put(q.id, x, y, w, h, 0, 0);
-        } else {
-          put(q.id, 0, 0, 0, 0, 0, 0);
-        }
-      } else if (q.kind === 3) {
+    for (const { id, kind, refId } of queries) {
+      const el = kind === 4 ? state.lastEventEl : state.refs.get(refId);
+      let values = [];
+      if (kind === 3) {
         const vv = window.visualViewport;
-        put(
-          q.id,
-          vv ? vv.offsetLeft : 0,
-          vv ? vv.offsetTop : 0,
-          vv ? vv.width : window.innerWidth,
-          vv ? vv.height : window.innerHeight,
-          window.innerWidth,
-          window.innerHeight
-        );
-      } else if (q.kind === 4) {
-        const el = state.lastEventEl;
-        if (el && typeof el.getBoundingClientRect === "function") {
-          const r = el.getBoundingClientRect();
-          put(q.id, r.left, r.top, r.width, r.height, 0, 0);
-        } else {
-          put(q.id, 0, 0, 0, 0, 0, 0);
-        }
+        const { innerWidth, innerHeight } = window;
+        values = [vv?.offsetLeft, vv?.offsetTop, vv?.width ?? innerWidth, vv?.height ?? innerHeight, innerWidth, innerHeight];
+      } else if (kind === 2 && el) {
+        values = measureCaretRect(el);
+      } else if (el?.getBoundingClientRect) {
+        const r = el.getBoundingClientRect();
+        values = [r.left, r.top, r.width, r.height];
+        if (kind === 1) values.push(el.scrollTop, el.scrollHeight);
       }
+      dv.setUint32(off, id, true);
+      for (let i = 0; i < values.length; i++) {
+        dv.setInt32(off + 4 + i * 4, Math.round((values[i] || 0) * 10), true);
+      }
+      off += 28;
     }
     return new Uint8Array(buf);
   }
 
+  // Ordinary single-root rows need none of these tables. Allocate them only
+  // for fragments, raw markup, nested child lists or explicit DOM references.
   function ensureExtra(inst) {
-    if (!inst.extra) inst.extra = { topNodes: null, slotRaw: null, slotBoxes: null, refIds: null };
-    return inst.extra;
+    return inst.extra ??= { topNodes: null, slotRaw: null, slotBoxes: null, refIds: null };
   }
 
+  // A box associates an owner's list hole with its children. Before any move
+  // or removal their positions also identify DOM rows, so a bulk clone can
+  // defer creating JS node wrappers and per-row slot arrays until first use.
   function getSlotBox(parInst, parSlot, parEl) {
-    const ex = ensureExtra(parInst);
-    if (!ex.slotBoxes) ex.slotBoxes = new Array(parInst.tpl.slotCount);
-    let box = ex.slotBoxes[parSlot];
-    if (!box) {
-      box = { parInst, parSlot, parEl, kids: [], materialized: false };
-      ex.slotBoxes[parSlot] = box;
-      if (parEl) parEl.__btBox = box;
-    } else if (parEl && !box.parEl) {
-      box.parEl = parEl;
+    const boxes = ensureExtra(parInst).slotBoxes ??= new Array(parInst.tpl.slotCount);
+    if (!boxes[parSlot]) {
+      const box = { parInst, parSlot, parEl, kids: [], materialized: false };
+      boxes[parSlot] = box;
       parEl.__btBox = box;
     }
-    return box;
+    return boxes[parSlot];
   }
 
+  function attachKid(box, inst) {
+    inst.box = box;
+    inst.idx = box.kids.length;
+    box.kids.push(inst);
+  }
+
+  function bindRoot(inst, el) {
+    inst.root = el;
+    inst.flags &= ~F_LAZY;
+    el.__btInst = inst.id;
+  }
+
+  // A structural edit invalidates positional lookup for the whole list.
+  // Walk siblings once, before the edit, and bind each lazy instance to its
+  // actual node. A scalar update instead resolves just its row in ensureDom.
   function materializeBox(box) {
     if (!box || box.materialized) return;
     box.materialized = true;
-    const parEl = box.parEl;
-    if (!parEl) return;
-    let c = parEl.firstChild;
-    const kids = box.kids;
-    for (let i = 0; i < kids.length && c; i++, c = c.nextSibling) {
-      const k = kids[i];
-      if (!k.root && k.tpl.singleRoot) {
-        k.root = c;
-        k.flags &= ~F_LAZY;
-        c.__btInst = k.id;
-      }
+    let node = box.parEl.firstChild;
+    for (const kid of box.kids) {
+      if (!node) break;
+      if (!kid.root && kid.tpl.singleRoot) bindRoot(kid, node);
+      node = node.nextSibling;
     }
   }
 
   function ensureDom(inst) {
-    if (inst.root || !inst.tpl.singleRoot) return inst.root;
-    const box = inst.box;
-    if (!box || !box.parEl) return null;
-    if (box.materialized) return inst.root;
-    const el = box.parEl.childNodes[inst.idx];
-    if (el) {
-      inst.root = el;
-      inst.flags &= ~F_LAZY;
-      el.__btInst = inst.id;
+    if (!inst.root && inst.tpl.singleRoot && inst.box && !inst.box.materialized) {
+      const el = inst.box.parEl.childNodes[inst.idx];
+      if (el) bindRoot(inst, el);
     }
-    return el;
-  }
-
-  function ensureSlots(inst) {
-    if (inst.slots) return inst.slots;
-    const root = ensureDom(inst);
-    if (!root) return null;
-    const c = inst.tpl;
-    if (!c.activeCount) return null;
-    const slots = new Array(c.activeCount);
-    if (c.walkOps.length) runWalk(root, c.walkOps, slots);
-    inst.slots = slots;
-    return slots;
+    return inst.root;
   }
 
   function makeInst(id, tpl, root, slots, owner, gen, flags, box, idx, extra) {
     return { id, tpl, root, slots, owner, gen, flags, box, idx, extra };
   }
 
-  function initSingleInst(instId, c, root, owner, gen, batch) {
-    const slots = c.activeCount ? new Array(c.activeCount) : null;
-    if (c.walkOps.length) runWalk(root, c.walkOps, slots);
-    root.__btInst = instId;
-    return makeInst(instId, c, root, slots, owner, gen, batch << 3, null, -1, null);
+  // Inserting a DocumentFragment empties it. Capture the top-level nodes and
+  // bind slots before insertion, so moves, event lookup and disposal still
+  // have a stable identity. Single-root templates use the element directly.
+  function cloneInst(id, tpl, owner, gen, batch) {
+    const dom = (tpl.rootEl || tpl.tpl.content).cloneNode(true);
+    const root = tpl.singleRoot ? dom : null;
+    const inst = makeInst(id, tpl, root, runWalk(dom, tpl), owner, gen, batch << 3, null, -1, null);
+    if (root) root.__btInst = id;
+    else {
+      const nodes = ensureExtra(inst).topNodes = Array.from(dom.childNodes);
+      for (const node of nodes) if (node.nodeType === 1) node.__btInst = id;
+    }
+    state.insts[id] = inst;
+    return { dom, inst };
   }
 
-  function cloneInst(instId, tid, owner, gen, batch) {
-    const c = state.tpls[tid];
-    if (!c) throw new Error(`bite: unknown TemplateId ${tid}`);
-    if (c.singleRoot) {
-      const root = c.rootEl.cloneNode(true);
-      return { dom: root, inst: initSingleInst(instId, c, root, owner, gen, batch) };
-    }
-    const frag = c.tpl.content.cloneNode(true);
-    const slots = c.activeCount ? new Array(c.activeCount) : null;
-    if (c.walkOps.length) runWalk(frag, c.walkOps, slots);
-    const topNodes = Array.from(frag.childNodes);
-    for (let i = 0; i < topNodes.length; i++) {
-      if (topNodes[i].nodeType === 1) topNodes[i].__btInst = instId;
-    }
-    return {
-      dom: frag,
-      inst: makeInst(
-        instId, c, null, slots, owner, gen, batch << 3, null, -1,
-        { topNodes, slotRaw: null, slotBoxes: null, refIds: null }
-      ),
-    };
-  }
-
-  function getSlotNode(inst, slotIdx) {
-    const dense = inst.tpl.slotMap[slotIdx];
+  function getSlotNode(inst, slot) {
+    const dense = inst.tpl.slotMap[slot];
     if (dense < 0) return null;
-    const slots = inst.slots || ensureSlots(inst);
-    return slots ? slots[dense] : null;
+    if (!inst.slots) {
+      const root = ensureDom(inst);
+      if (root) inst.slots = runWalk(root, inst.tpl);
+    }
+    return inst.slots?.[dense];
   }
 
-  function findEventElement(inst, evName, slotIdx) {
-    const tok = `${evName}:${slotIdx}`;
-    const sel = `[data-bt-e~="${tok}"]`;
-    const root = inst.root || ensureDom(inst);
-    if (root) {
-      if (root.matches && root.matches(sel)) return root;
-      return root.querySelector(sel);
-    }
-    const nodes = inst.extra && inst.extra.topNodes;
-    if (nodes) {
-      for (let i = 0; i < nodes.length; i++) {
-        const n = nodes[i];
-        if (n.nodeType !== 1) continue;
-        if (n.matches && n.matches(sel)) return n;
-        const found = n.querySelector(sel);
-        if (found) return found;
-      }
+  // Events are not stored in the dense DOM slot array. Only an unbind or
+  // cross-owner override needs to resolve the element ahead of dispatch.
+  function findEventElement(inst, evName, slot) {
+    const sel = '[data-bt-e~="' + evName + ':' + slot + '"]';
+    const root = ensureDom(inst);
+    const nodes = root ? [root] : inst.extra?.topNodes;
+    if (!nodes) return null;
+    for (const n of nodes) {
+      if (n.nodeType !== 1) continue;
+      if (n.matches(sel)) return n;
+      const found = n.querySelector(sel);
+      if (found) return found;
     }
     return null;
   }
 
-  function firstDomNode(instId) {
-    const inst = state.insts[instId];
-    if (!inst) return null;
-    const root = inst.root || ensureDom(inst);
-    if (root) return root;
-    const tn = inst.extra && inst.extra.topNodes;
-    return tn && tn.length ? tn[0] : null;
+  function clearRaw(inst, slot) {
+    const raw = inst.extra?.slotRaw;
+    if (!raw?.[slot]) return;
+    for (const n of raw[slot]) n.remove();
+    raw[slot] = null;
   }
 
+  // Clearing an entire container already removes all its DOM in one step.
+  // Drop only JS bookkeeping here. Compare identities before recursing, as
+  // a recycled ID may already refer to a new instance in the same batch.
   function releaseInstTree(inst) {
     if (!inst || state.insts[inst.id] !== inst) return;
     state.insts[inst.id] = null;
     inst.box = null;
     const ex = inst.extra;
-    if (ex) {
-      if (ex.refIds) {
-        for (let i = 0; i < ex.refIds.length; i++) state.refs.delete(ex.refIds[i]);
-        ex.refIds = null;
+    if (!ex) return;
+    if (ex.refIds) for (const id of ex.refIds) state.refs.delete(id);
+    if (ex.slotBoxes) {
+      for (const box of ex.slotBoxes) {
+        if (!box) continue;
+        for (const kid of box.kids) releaseInstTree(kid);
+        box.kids = [];
+        if (box.parEl.__btBox === box) box.parEl.__btBox = null;
       }
-      if (ex.slotBoxes) {
-        for (let i = 0; i < ex.slotBoxes.length; i++) {
-          const box = ex.slotBoxes[i];
-          if (!box) continue;
-          const kids = box.kids;
-          for (let j = 0; j < kids.length; j++) {
-            const kid = kids[j];
-            if (kid && state.insts[kid.id] === kid) releaseInstTree(kid);
-          }
-          box.kids = [];
-          if (box.parEl && box.parEl.__btBox === box) box.parEl.__btBox = null;
-        }
-        ex.slotBoxes = null;
-      }
-      ex.slotRaw = null;
     }
+    ex.refIds = ex.slotBoxes = ex.slotRaw = null;
   }
 
   function removeInstObj(inst) {
     if (!inst || state.insts[inst.id] !== inst) return;
-    if (inst.box && !inst.box.materialized) materializeBox(inst.box);
+    materializeBox(inst.box);
     const ex = inst.extra;
-    if (ex && ex.slotRaw) {
-      for (let i = 0; i < ex.slotRaw.length; i++) {
-        const arr = ex.slotRaw[i];
-        if (arr) for (let j = 0; j < arr.length; j++) arr[j].remove();
-      }
+    if (ex?.slotRaw) {
+      for (let i = 0; i < ex.slotRaw.length; i++) clearRaw(inst, i);
     }
-    if (inst.root) {
-      const pn = inst.root.parentNode;
-      if (pn) pn.removeChild(inst.root);
-    } else if (ex && ex.topNodes) {
-      for (let i = 0; i < ex.topNodes.length; i++) {
-        const n = ex.topNodes[i];
-        if (n.parentNode) n.parentNode.removeChild(n);
-      }
-    }
+    if (inst.root) inst.root.remove();
+    else if (ex?.topNodes) for (const node of ex.topNodes) node.remove();
     releaseInstTree(inst);
   }
 
-  function removeInst(instId) {
-    const inst = state.insts[instId];
-    if (inst) removeInstObj(inst);
-  }
-
+  // A container owns all its children; a mixed-content hole inserts before
+  // its anchor instead. A requested sibling takes precedence only if it still
+  // belongs to this parent, since a prior operation may have moved it away.
   function resolveMountTarget(parInstId, parSlot, beforeInstId) {
-    if (parInstId === 0) {
-      const ref = beforeInstId ? firstDomNode(beforeInstId) : null;
-      return { par: rootEl, ref: ref && ref.parentNode === rootEl ? ref : null, parInst: null, isSole: false };
-    }
     const parInst = state.insts[parInstId];
-    if (!parInst) return null;
-    const tpl = parInst.tpl;
-    const kind = tpl.slotKinds[parSlot];
-    const slotNode = getSlotNode(parInst, parSlot);
-    if (!kind || !slotNode) return null;
-    if (kind === SK_CONTAINER) {
-      const ref = beforeInstId ? firstDomNode(beforeInstId) : null;
-      return { par: slotNode, ref: ref && ref.parentNode === slotNode ? ref : null, parInst, isSole: true };
+    let par = rootEl, anchor = null, isSole = false;
+    if (parInstId) {
+      if (!parInst) return null;
+      const kind = parInst.tpl.slotKinds[parSlot];
+      const node = getSlotNode(parInst, parSlot);
+      if (!kind || !node) return null;
+      isSole = !!parInst.tpl.slotSole[parSlot];
+      if (kind === SK_CONTAINER) par = node;
+      else {
+        par = node.parentNode;
+        if (!par) return null;
+        anchor = node;
+        if (kind === SK_TEXT && node.nodeValue) node.nodeValue = "";
+      }
     }
-    const par = slotNode.parentNode;
-    if (!par) return null;
-    if (kind === SK_TEXT && slotNode.nodeValue) slotNode.nodeValue = "";
-    const ref = beforeInstId ? firstDomNode(beforeInstId) : slotNode;
-    return { par, ref: ref && ref.parentNode === par ? ref : slotNode, parInst, isSole: !!tpl.slotSole[parSlot] };
+    const before = state.insts[beforeInstId];
+    const ref = before && (ensureDom(before) || before.extra?.topNodes?.[0]);
+    return { par, ref: ref?.parentNode === par ? ref : anchor, parInst, isSole };
   }
 
+  // A BTOP batch has a fixed header, a varint command stream and one UTF-8
+  // pool. The pool offsets count UTF-16 code units, so decode once and slice
+  // the JS string directly. Consume every operand even when an instance has
+  // disappeared: the next opcode starts immediately after this command.
   function applyOps(bytes, domEv) {
     if (bytes.byteLength < 16) return [];
     const curBatch = ++batchSeq;
@@ -976,12 +820,8 @@ export async function mountModule(url, rootEl, opts = {}) {
     const flags = dv.getUint32(4, true);
     const opsLen = dv.getUint32(8, true);
     const strLen = dv.getUint32(12, true);
-    if ((flags & FLAG_PREVENT_DEFAULT) && domEv && typeof domEv.preventDefault === "function") {
-      domEv.preventDefault();
-    }
-    if ((flags & FLAG_STOP_PROPAGATION) && domEv && typeof domEv.stopPropagation === "function") {
-      domEv.stopPropagation();
-    }
+    if (flags & FLAG_PREVENT_DEFAULT) domEv?.preventDefault?.();
+    if (flags & FLAG_STOP_PROPAGATION) domEv?.stopPropagation?.();
     const opsEnd = 16 + opsLen;
     const allStr = strLen ? TD.decode(bytes.subarray(opsEnd, opsEnd + strLen)) : "";
     let p = 16;
@@ -997,321 +837,161 @@ export async function mountModule(url, rootEl, opts = {}) {
     const deferredProps = [];
     const queries = [];
 
-    // Pending DocumentFragment + zero-wrapper template-stamping pool for contiguous single-root mounts.
-    let mFrag = null;
-    let mPar = null;
-    let mRef = null;
-    let mParInst = null;
-    let mBox = null;
-    let mParInstId = -1;
-    let mParSlot = -1;
-    let mBeforeInstId = -1;
-    let mKids = null;
-    let mDetachedParent = null;
-    let mDetachedNext = null;
-    let mDirectTarget = null;
-
-    // Template-stamping state (stamps scalar patches into a reusable K-row template fragment,
-    // clones K populated DOM rows in ONE C++ call, creating ZERO V8 DOM wrappers per row!).
-    let sActive = false;
-    let sTid = -1;
-    let sTpl = null;
-    let sCap = 0;
-    let sTotal = 0;
-    let sCount = 0;
-    let sFrag = null;
-    let sRowSlots = null;
-    let sPrevMask = null;
-    let sCurMask = null;
-    let sDirty = null; // array of [node, kind, name, defVal] to restore after clone
-    let sCurInstId = -1;
-    let sCurSlots = null;
-    let sCurRowIdx = -1;
-
-    const buildStampChunk = (c, cap) => {
-      const frag = document.createDocumentFragment();
-      const rowSlots = new Array(cap);
-      const walkOps = c.walkOps;
-      const ac = c.activeCount;
-      for (let i = 0; i < cap; i++) {
-        const el = c.rootEl.cloneNode(true);
-        const sl = ac ? new Array(ac) : null;
-        if (walkOps.length) runWalk(el, walkOps, sl);
-        rowSlots[i] = sl;
-        frag.appendChild(el);
-      }
-      return { frag, rowSlots };
-    };
-
-    const emitStampChunk = (isFinal) => {
-      if (!sActive || sCount === 0) return;
-      // Clear any text slots written in a previous chunk that were omitted (Empty) in this chunk.
-      const kinds = sTpl.slotKinds;
-      const map = sTpl.slotMap;
-      const sc = sTpl.slotCount;
-      for (let j = 0; j < sCount; j++) {
-        const clearBits = sPrevMask[j] & ~sCurMask[j];
-        if (clearBits) {
-          const sl = sRowSlots[j];
-          for (let s = 0; s < sc && s < 31; s++) {
-            if (clearBits & (1 << s)) {
-              const d = map[s];
-              if (d >= 0 && kinds[s] === SK_TEXT) sl[d].nodeValue = "";
-            }
-          }
-        }
-        sPrevMask[j] = sCurMask[j];
-        sCurMask[j] = 0;
-      }
-
-      if (isFinal) {
-        // Consume sFrag directly (trimming any unused tail rows) with zero extra clone!
-        if (sCount < sCap) {
-          let keep = sFrag.firstChild;
-          for (let i = 0; i < sCount && keep; i++) keep = keep.nextSibling;
-          while (keep) {
-            const nx = keep.nextSibling;
-            sFrag.removeChild(keep);
-            keep = nx;
-          }
-        }
-        mDirectTarget.appendChild(sFrag);
-        sFrag = null;
-        sRowSlots = null;
-        sActive = false;
-        sCount = 0;
-        sCurInstId = -1;
-        sCurSlots = null;
-        sCurRowIdx = -1;
-        if (sDirty) sDirty.length = 0;
-        return;
-      }
-
-      // Full chunk: ONE C++ cloneNode(true) copies all `sCap` populated rows with ZERO V8 wrappers!
-      mDirectTarget.appendChild(sFrag.cloneNode(true));
-      if (sDirty && sDirty.length) {
-        for (let i = 0; i < sDirty.length; i++) {
-          const item = sDirty[i];
-          const el = item[0], k = item[1], nm = item[2], def = item[3];
-          if (k === SK_CLS) el.classList.toggle(nm, !!def);
-          else if (k === SK_ATTR) { if (def) el.setAttribute(nm, ""); else el.removeAttribute(nm); }
-          else if (k === SK_STYLE) el.style.removeProperty(nm);
-        }
-        sDirty.length = 0;
-      }
-      sCount = 0;
-      sCurInstId = -1;
-      sCurSlots = null;
-      sCurRowIdx = -1;
-    };
-
-    const stopStamping = () => {
-      if (!sActive) return;
-      emitStampChunk(true);
-    };
-
-    const flushMount = () => {
-      if (!mFrag && !mDetachedParent) return;
-      stopStamping();
-      const frag = mFrag;
-      const par = mPar;
-      const ref = mRef;
-      const box = mBox;
-      const kids = mKids;
-      const detPar = mDetachedParent;
-      const detNext = mDetachedNext;
-      mFrag = null;
-      mPar = null;
-      mRef = null;
-      mParInst = null;
-      mBox = null;
-      mParInstId = -1;
-      mParSlot = -1;
-      mBeforeInstId = -1;
-      mKids = null;
-      mDetachedParent = null;
-      mDetachedNext = null;
-      mDirectTarget = null;
-      if (detPar) {
-        detPar.insertBefore(par, detNext);
-      } else if (frag) {
-        if (ref && ref.parentNode === par) par.insertBefore(frag, ref);
-        else par.appendChild(frag);
-      }
-      if (box) {
-        const list = box.kids;
-        const base = list.length;
-        for (let i = 0; i < kids.length; i++) {
-          const kid = kids[i];
-          kid.flags &= ~F_DETACHED;
-          kid.box = box;
-          kid.idx = base + i;
-          list.push(kid);
-        }
-      } else {
-        for (let i = 0; i < kids.length; i++) kids[i].flags &= ~F_DETACHED;
-      }
-    };
-
     const insts = state.insts;
     const tpls = state.tpls;
+    let mount = null;
+    let stamp = null;
+
+    // Consecutive siblings share an insertion point. Usually they accumulate
+    // in a fragment, but an empty sole-child container can itself be detached
+    // and filled. That saves reparenting every row through a second fragment.
+    const beginMount = (parId, slot, before, tpl) => {
+      const target = resolveMountTarget(parId, slot, before);
+      if (!target) return;
+      const { par, ref, parInst, isSole } = target;
+      const box = parInst && getSlotBox(parInst, slot, par);
+      if (before) materializeBox(box);
+      if (box && (!tpl.singleRoot || !isSole || tpl.slotCount > 31)) box.materialized = true;
+      const detach = box && !box.materialized && !ref && par !== rootEl && !par.firstChild && par.parentNode;
+      const next = detach && par.nextSibling;
+      if (detach) detach.removeChild(par);
+      mount = {
+        parId, slot, before, par, ref, box, detach, next, kids: [],
+        target: detach ? par : document.createDocumentFragment(),
+      };
+    };
+
+    // Clone a whole populated chunk at once. The browser need not expose
+    // every cloned element as a JS object until a later update touches it.
+    // Reused rows must forget omitted holes: a bit per text slot detects the
+    // ones to clear, and a short undo list restores changed attributes/styles.
+    const emitStamp = (last) => {
+      const s = stamp;
+      if (!s) return;
+      for (let i = 0; i < s.count; i++) {
+        const clear = s.previous[i] & ~s.written[i];
+        if (clear) {
+          for (let slot = 0; slot < s.tpl.slotCount; slot++) {
+            if (clear & (1 << slot)) s.rows[i][s.tpl.slotMap[slot]].nodeValue = "";
+          }
+        }
+        s.previous[i] = s.written[i];
+        s.written[i] = 0;
+      }
+      if (last) {
+        for (let i = s.count; i < s.rows.length; i++) s.frag.lastChild.remove();
+        mount.target.appendChild(s.frag);
+        stamp = null;
+        return;
+      }
+      mount.target.appendChild(s.frag.cloneNode(true));
+      for (const [el, kind, name, def] of s.dirty) {
+        if (kind === SK_STYLE) el.style.removeProperty(name);
+        else setFlag(el, kind, name, def);
+      }
+      s.dirty.length = 0;
+      s.count = 0;
+    };
+
+    // Start small so a short list pays for few spare nodes. Double only after
+    // two chunks' worth of rows and bound the working set at 128. The current
+    // row gets patches directly in the reusable fragment; its instance stores
+    // only the box and position until a real DOM reference is needed.
+    const stampRow = (id, tpl) => {
+      const s = stamp ??= {
+        tpl, frag: document.createDocumentFragment(), rows: [], previous: [], written: [],
+        dirty: [], total: 0, count: 0, id: 0, slots: null,
+      };
+      const cap = s.rows.length;
+      if (s.count === cap) {
+        if (cap) emitStamp(false);
+        if (cap < 128 && s.total >= cap * 2) {
+          const size = cap ? cap * 2 : 4;
+          while (s.rows.length < size) {
+            const el = tpl.rootEl.cloneNode(true);
+            s.rows.push(runWalk(el, tpl));
+            s.frag.appendChild(el);
+          }
+        }
+      }
+      s.total++;
+      s.id = id;
+      s.slots = s.rows[s.count++];
+    };
+
+    // Finish a run before a move, a layout-dependent command or a change of
+    // destination. Register children only after insertion: a preceding clear
+    // of this same slot must remove old rows without touching pending ones.
+    const flushMount = () => {
+      if (!mount) return;
+      emitStamp(true);
+      const { par, ref, box, detach, next, target, kids } = mount;
+      mount = null;
+      if (detach) detach.insertBefore(par, next);
+      else par.insertBefore(target, ref?.parentNode === par ? ref : null);
+      for (const kid of kids) {
+        kid.flags &= ~F_DETACHED;
+        if (box) attachKid(box, kid);
+      }
+    };
 
     while (p < opsEnd) {
-      switch (bytes[p++]) {
+      const op = bytes[p++];
+      switch (op) {
         case 1: { // OP_DEF_TPL
           const tid = u(), rawHtml = str();
           tpls[tid] = compileTemplate(rawHtml);
           break;
         }
         case 2: { // OP_MOUNT_INST
-          const instId = u(), tid = u(), parInstId = u(), parSlot = u(), beforeInstId = u(), owner = u(), gen = u();
-          const c = tpls[tid];
-          if (!c) throw new Error(`bite: unknown TemplateId ${tid}`);
-
-          // Fast path 1: template-stamping into a sole-child container with beforeInstId === 0!
-          if (sActive && tid === sTid && mParInstId === parInstId && mParSlot === parSlot && beforeInstId === 0) {
-            if (sCount === sCap) {
-              emitStampChunk(false);
-              // Double chunk size up to 128 as the batch grows (4 -> 8 -> 16 -> 32 -> 64 -> 128).
-              if (sCap < 128 && sTotal >= sCap * 2) {
-                const add = buildStampChunk(c, sCap);
-                sFrag.appendChild(add.frag);
-                sRowSlots = sRowSlots.concat(add.rowSlots);
-                const nextPrev = new Int32Array(sCap * 2);
-                const nextCur = new Int32Array(sCap * 2);
-                nextPrev.set(sPrevMask);
-                sPrevMask = nextPrev;
-                sCurMask = nextCur;
-                sCap *= 2;
-              }
+          const id = u(), tid = u(), parId = u(), slot = u(), before = u(), owner = u(), gen = u();
+          const tpl = tpls[tid];
+          if (!tpl) throw new Error(`bite: unknown TemplateId ${tid}`);
+          const parent = insts[parId];
+          if (parent && (parent.flags & F_DETACHED)) {
+            // Nested children can go straight into an off-document clone.
+            // A stamped parent first needs its final, non-reusable DOM node.
+            if (stamp) flushMount();
+            const { dom, inst } = cloneInst(id, tpl, owner, gen, curBatch);
+            inst.flags |= F_DETACHED;
+            const target = resolveMountTarget(parId, slot, before);
+            if (target) {
+              target.par.insertBefore(dom, target.ref);
+              const box = getSlotBox(parent, slot, target.par);
+              box.materialized = true;
+              attachKid(box, inst);
             }
-            const rowIdx = sCount++;
-            sTotal++;
-            sCurInstId = instId;
-            sCurRowIdx = rowIdx;
-            sCurSlots = sRowSlots[rowIdx];
-            const inst = makeInst(instId, c, null, null, owner, gen, (curBatch << 3) | F_DETACHED | F_LAZY, mBox, -1, null);
-            insts[instId] = inst;
-            mKids.push(inst);
             break;
           }
-
-          // Nested child inside a currently detached parent: mount directly into detached parent!
-          if (parInstId > 0) {
-            const existingPar = insts[parInstId];
-            if (existingPar && (existingPar.flags & F_DETACHED)) {
-              if (sActive) flushMount(); // materialize lazy parent before mounting nested child
-              const { dom, inst } = cloneInst(instId, tid, owner, gen, curBatch);
-              inst.flags |= F_DETACHED;
-              insts[instId] = inst;
-              const target = resolveMountTarget(parInstId, parSlot, beforeInstId);
-              if (target) {
-                if (target.ref && target.ref.parentNode === target.par) target.par.insertBefore(dom, target.ref);
-                else target.par.appendChild(dom);
-                const box = getSlotBox(existingPar, parSlot, target.par);
-                box.materialized = true;
-                inst.box = box;
-                inst.idx = box.kids.length;
-                box.kids.push(inst);
-              }
+          if (!mount || mount.parId !== parId || mount.slot !== slot || mount.before !== before) {
+            flushMount();
+            beginMount(parId, slot, before, tpl);
+            if (!mount) {
+              cloneInst(id, tpl, owner, gen, curBatch);
               break;
             }
           }
-
-          // Continuing same contiguous batch (not yet in stamp mode): upgrade to stamp mode on 2nd row!
-          if (mDirectTarget && mParInstId === parInstId && mParSlot === parSlot && mBeforeInstId === beforeInstId) {
-            if (!sActive && c.singleRoot && beforeInstId === 0 && mBox && !mBox.materialized && c.slotCount <= 31) {
-              sActive = true;
-              sTid = tid;
-              sTpl = c;
-              sCap = 4;
-              sTotal = 1;
-              sCount = 1;
-              const built = buildStampChunk(c, 4);
-              sFrag = built.frag;
-              sRowSlots = built.rowSlots;
-              sPrevMask = new Int32Array(4);
-              sCurMask = new Int32Array(4);
-              sDirty = [];
-              sCurInstId = instId;
-              sCurRowIdx = 0;
-              sCurSlots = sRowSlots[0];
-              const inst = makeInst(instId, c, null, null, owner, gen, (curBatch << 3) | F_DETACHED | F_LAZY, mBox, -1, null);
-              insts[instId] = inst;
-              mKids.push(inst);
-              break;
-            }
-            stopStamping();
-            const { dom, inst } = cloneInst(instId, tid, owner, gen, curBatch);
-            inst.flags |= F_DETACHED;
-            insts[instId] = inst;
-            mDirectTarget.appendChild(dom);
-            mKids.push(inst);
-            break;
-          }
-
-          flushMount();
-          const target = resolveMountTarget(parInstId, parSlot, beforeInstId);
-          if (!target) {
-            const { inst } = cloneInst(instId, tid, owner, gen, curBatch);
-            insts[instId] = inst;
-            break;
-          }
-          const box = target.parInst ? getSlotBox(target.parInst, parSlot, target.par) : null;
-          if (box && beforeInstId !== 0) materializeBox(box);
-          const canStamp = !!(c.singleRoot && beforeInstId === 0 && box && target.isSole && !box.materialized && c.slotCount <= 31);
-          mPar = target.par;
-          mRef = target.ref;
-          mParInst = target.parInst;
-          mBox = box;
-          mParInstId = parInstId;
-          mParSlot = parSlot;
-          mBeforeInstId = beforeInstId;
-          // If mounting into an already-empty container (e.g. <tbody>), detach it once to avoid double-reparenting through DocumentFragment!
-          if (canStamp && !target.ref && target.par !== rootEl && !target.par.firstChild && target.par.parentNode) {
-            mDetachedParent = target.par.parentNode;
-            mDetachedNext = target.par.nextSibling;
-            mDetachedParent.removeChild(target.par);
-            mFrag = null;
-            mDirectTarget = target.par;
+          const box = mount.box;
+          if (stamp ? stamp.tpl === tpl : box && !box.materialized && tpl.singleRoot && tpl.slotCount <= 31) {
+            stampRow(id, tpl);
+            const flags = (curBatch << 3) | F_DETACHED | F_LAZY;
+            const inst = makeInst(id, tpl, null, null, owner, gen, flags, box, -1, null);
+            insts[id] = inst;
+            mount.kids.push(inst);
           } else {
-            mFrag = document.createDocumentFragment();
-            mDirectTarget = mFrag;
-          }
-          if (canStamp) {
-            sActive = true;
-            sTid = tid;
-            sTpl = c;
-            sCap = 4;
-            sTotal = 1;
-            sCount = 1;
-            const built = buildStampChunk(c, 4);
-            sFrag = built.frag;
-            sRowSlots = built.rowSlots;
-            sPrevMask = new Int32Array(4);
-            sCurMask = new Int32Array(4);
-            sDirty = [];
-            sCurInstId = instId;
-            sCurRowIdx = 0;
-            sCurSlots = sRowSlots[0];
-            const inst = makeInst(instId, c, null, null, owner, gen, (curBatch << 3) | F_DETACHED | F_LAZY, box, -1, null);
-            insts[instId] = inst;
-            mKids = [inst];
-          } else {
-            const { dom, inst } = cloneInst(instId, tid, owner, gen, curBatch);
+            emitStamp(true);
+            const { dom, inst } = cloneInst(id, tpl, owner, gen, curBatch);
             inst.flags |= F_DETACHED;
-            if (box) box.materialized = true;
-            insts[instId] = inst;
-            mDirectTarget.appendChild(dom);
-            mKids = [inst];
+            mount.target.appendChild(dom);
+            mount.kids.push(inst);
           }
           break;
         }
         case 3: { // OP_MOUNT_PORTAL
           const instId = u(), tid = u(), targetSel = str(), owner = u(), gen = u();
-          const { dom, inst } = cloneInst(instId, tid, owner, gen, curBatch);
+          if (!tpls[tid]) throw new Error(`bite: unknown TemplateId ${tid}`);
+          const { dom, inst } = cloneInst(instId, tpls[tid], owner, gen, curBatch);
           inst.flags |= F_PORTAL;
-          insts[instId] = inst;
           const target = targetSel === "body" ? document.body : document.querySelector(targetSel);
           if (target) target.appendChild(dom);
           break;
@@ -1321,195 +1001,95 @@ export async function mountModule(url, rootEl, opts = {}) {
           const instId = u(), parInstId = u(), parSlot = u(), beforeInstId = u();
           const inst = insts[instId];
           if (!inst) break;
-          if (inst.box && !inst.box.materialized) materializeBox(inst.box);
+          materializeBox(inst.box);
           const target = resolveMountTarget(parInstId, parSlot, beforeInstId);
           if (target) {
             const dstBox = target.parInst ? getSlotBox(target.parInst, parSlot, target.par) : null;
-            if (dstBox && !dstBox.materialized) materializeBox(dstBox);
+            materializeBox(dstBox);
             moveInstPreservingState(inst, target.par, target.ref);
-            if (dstBox && inst.box !== dstBox) {
-              inst.box = dstBox;
-              inst.idx = dstBox.kids.length;
-              dstBox.kids.push(inst);
-            }
+            if (dstBox && inst.box !== dstBox) attachKid(dstBox, inst);
           }
           break;
         }
         case 5: { // OP_REMOVE_INST
           flushMount();
-          removeInst(u());
+          removeInstObj(insts[u()]);
           break;
         }
-        case 6: { // OP_HOLE_TEXT
-          const instId = u(), slotIdx = u(), off = u(), len = u();
-          // Ultra-fast stamp path: write directly into pre-walked template slot!
-          if (sActive && instId === sCurInstId) {
-            const kind = sTpl.slotKinds[slotIdx];
-            const dense = sTpl.slotMap[slotIdx];
-            if (dense < 0) break;
-            const node = sCurSlots[dense];
-            const text = len ? allStr.slice(off, off + len) : "";
-            if (kind === SK_TEXT) {
-              node.nodeValue = text;
-              sCurMask[sCurRowIdx] |= (1 << slotIdx);
-              break;
-            } else if (kind === SK_ATTR) {
-              const nm = sTpl.slotNames[slotIdx];
-              node.setAttribute(nm, text);
-              sDirty.push([node, SK_ATTR, nm, sTpl.slotDefFlag[slotIdx]]);
-              break;
-            } else if (kind === SK_STYLE) {
-              const nm = sTpl.slotNames[slotIdx];
-              node.style.setProperty(nm, text);
-              sDirty.push([node, SK_STYLE, nm, 0]);
-              break;
-            }
-            // Non-stampable text kind (prop/rawtext/node): flush and fall through to materialized path.
-            flushMount();
-          }
-          const inst = insts[instId];
-          if (!inst) break;
-          if (inst.flags & F_DETACHED) {
-            if (sActive) flushMount();
-          }
-          const tpl = inst.tpl;
-          const kind = tpl.slotKinds[slotIdx];
-          const dense = tpl.slotMap[slotIdx];
-          if (!kind || dense < 0) break;
-          const slots = inst.slots || ensureSlots(inst);
-          const node = slots && slots[dense];
-          if (!node) break;
-          const text = len ? allStr.slice(off, off + len) : "";
-          if (kind === SK_TEXT) {
-            node.nodeValue = text;
-          } else if (kind === SK_ATTR) {
-            node.setAttribute(tpl.slotNames[slotIdx], text);
-          } else if (kind === SK_PROP) {
-            deferredProps.push([node, tpl.slotNames[slotIdx], text]);
-          } else if (kind === SK_STYLE) {
-            node.style.setProperty(tpl.slotNames[slotIdx], text);
-          } else if (kind === SK_RAWTEXT) {
-            if (typeof node.value === "string") node.value = text;
-            else node.textContent = text;
-          } else if (kind === SK_CONTAINER) {
-            node.textContent = text;
-          } else if (kind === SK_NODE) {
-            let tn = node.previousSibling;
-            if (!tn || tn.nodeType !== 3 || tn.__btSlot !== slotIdx) {
-              tn = document.createTextNode(text);
-              tn.__btSlot = slotIdx;
-              if (node.parentNode) node.parentNode.insertBefore(tn, node);
-            } else {
-              tn.nodeValue = text;
-            }
-          } else {
-            throw new Error(`bite: text hole cannot bind to slot "${tpl.slotNames[slotIdx]}"`);
-          }
-          break;
-        }
+        case 6: // OP_HOLE_TEXT
         case 7: { // OP_HOLE_FLAG
-          const instId = u(), slotIdx = u(), on = !!bytes[p++];
-          if (sActive && instId === sCurInstId) {
-            const kind = sTpl.slotKinds[slotIdx];
-            const dense = sTpl.slotMap[slotIdx];
-            if (dense < 0) break;
-            const def = !!sTpl.slotDefFlag[slotIdx];
-            if (kind === SK_CLS) {
-              if (on !== def) {
-                const node = sCurSlots[dense];
-                const nm = sTpl.slotNames[slotIdx];
-                node.classList.toggle(nm, on);
-                sDirty.push([node, SK_CLS, nm, def ? 1 : 0]);
-              }
-              break;
-            } else if (kind === SK_ATTR) {
-              if (on !== def) {
-                const node = sCurSlots[dense];
-                const nm = sTpl.slotNames[slotIdx];
-                if (on) node.setAttribute(nm, "");
-                else node.removeAttribute(nm);
-                sDirty.push([node, SK_ATTR, nm, def ? 1 : 0]);
-              }
-              break;
-            } else if (kind === SK_TEXT) {
-              sCurSlots[dense].nodeValue = on ? "true" : "false";
-              sCurMask[sCurRowIdx] |= (1 << slotIdx);
-              break;
-            }
-            flushMount();
-          }
+          const instId = u(), slot = u();
+          const flag = op === 7;
+          const value = flag ? !!bytes[p++] : str();
           const inst = insts[instId];
           if (!inst) break;
           const tpl = inst.tpl;
-          const kind = tpl.slotKinds[slotIdx];
-          const dense = tpl.slotMap[slotIdx];
+          const kind = tpl.slotKinds[slot];
+          const dense = tpl.slotMap[slot];
           if (!kind || dense < 0) break;
-          const slots = inst.slots || ensureSlots(inst);
-          const node = slots && slots[dense];
-          if (!node) break;
-          if (kind === SK_CLS) {
-            if (on) node.classList.add(tpl.slotNames[slotIdx]);
-            else if (node.className) node.classList.remove(tpl.slotNames[slotIdx]);
-          } else if (kind === SK_ATTR) {
-            if (on) node.setAttribute(tpl.slotNames[slotIdx], "");
-            else node.removeAttribute(tpl.slotNames[slotIdx]);
-          } else if (kind === SK_PROP) {
-            deferredProps.push([node, tpl.slotNames[slotIdx], on]);
-          } else if (kind === SK_TEXT) {
-            node.nodeValue = on ? "true" : "false";
-          } else if (kind === SK_NODE) {
-            const s = on ? "true" : "false";
-            let tn = node.previousSibling;
-            if (!tn || tn.nodeType !== 3 || tn.__btSlot !== slotIdx) {
-              tn = document.createTextNode(s);
-              tn.__btSlot = slotIdx;
-              if (node.parentNode) node.parentNode.insertBefore(tn, node);
-            } else {
-              tn.nodeValue = s;
-            }
-          } else {
-            throw new Error(`bite: boolean flag cannot bind to slot "${tpl.slotNames[slotIdx]}"`);
+          const stamping = stamp && stamp.id === instId;
+          if (stamping && kind === SK_TEXT) {
+            stamp.slots[dense].nodeValue = value;
+            stamp.written[stamp.count - 1] |= 1 << slot;
+            break;
           }
+          const name = tpl.slotNames[slot];
+          const bindFlag = flag && (kind === SK_CLS || kind === SK_ATTR);
+          const cloneable = bindFlag || (!flag && (kind === SK_ATTR || kind === SK_STYLE));
+          let node;
+          if (stamping && cloneable) {
+            const def = !!tpl.slotDefFlag[slot];
+            if (flag && value === def) break;
+            node = stamp.slots[dense];
+            stamp.dirty.push([node, kind, name, def]);
+          } else {
+            // Properties and raw content must target the final node, since
+            // cloneNode copies attributes and descendants, not live JS state.
+            if (stamp && (inst.flags & F_DETACHED)) flushMount();
+            node = getSlotNode(inst, slot);
+            if (!node) break;
+          }
+          if (bindFlag) setFlag(node, kind, name, value);
+          else if (kind === SK_TEXT) node.nodeValue = value;
+          else if (kind === SK_PROP) deferredProps.push([node, name, value]);
+          else if (kind === SK_NODE) {
+            let tn = node.previousSibling;
+            if (tn?.nodeType === 3 && tn.__btSlot === slot) tn.nodeValue = value;
+            else {
+              tn = document.createTextNode(value);
+              tn.__btSlot = slot;
+              node.parentNode?.insertBefore(tn, node);
+            }
+          } else if (flag) throw new Error(`bite: boolean flag cannot bind to slot "${name}"`);
+          else if (kind === SK_ATTR) node.setAttribute(name, value);
+          else if (kind === SK_STYLE) node.style.setProperty(name, value);
+          else if (kind === SK_RAWTEXT && typeof node.value === "string") node.value = value;
+          else if (kind === SK_RAWTEXT || kind === SK_CONTAINER) node.textContent = value;
+          else throw new Error(`bite: text hole cannot bind to slot "${name}"`);
           break;
         }
         case 8: { // OP_HOLE_CLEAR
-          const instId = u(), slotIdx = u();
-          if (sActive && instId === sCurInstId) break;
+          const instId = u(), slot = u();
+          if (stamp && stamp.id === instId) break;
           const inst = insts[instId];
           if (!inst) break;
-          const tpl = inst.tpl;
-          const kind = tpl.slotKinds[slotIdx];
-          const dense = tpl.slotMap[slotIdx];
-          if (!kind || dense < 0) break;
-          const slots = inst.slots || ensureSlots(inst);
-          const node = slots && slots[dense];
+          const node = getSlotNode(inst, slot);
           if (!node) break;
-          if (kind === SK_TEXT) {
-            if (node.nodeValue) node.nodeValue = "";
-            const raw = inst.extra && inst.extra.slotRaw;
-            if (raw && raw[slotIdx]) {
-              for (const n of raw[slotIdx]) n.remove();
-              raw[slotIdx] = null;
+          const kind = inst.tpl.slotKinds[slot];
+          if (kind === SK_TEXT || kind === SK_NODE) {
+            if (kind === SK_TEXT) node.nodeValue = "";
+            else {
+              const tn = node.previousSibling;
+              if (tn?.nodeType === 3 && tn.__btSlot === slot) tn.remove();
             }
-          } else if (kind === SK_CONTAINER) {
-            node.textContent = "";
-          } else if (kind === SK_NODE) {
-            const tn = node.previousSibling;
-            if (tn && tn.nodeType === 3 && tn.__btSlot === slotIdx) tn.remove();
-            const raw = inst.extra && inst.extra.slotRaw;
-            if (raw && raw[slotIdx]) {
-              for (const n of raw[slotIdx]) n.remove();
-              raw[slotIdx] = null;
-            }
-          } else if (kind === SK_ATTR) {
-            node.removeAttribute(tpl.slotNames[slotIdx]);
-          } else if (kind === SK_STYLE) {
-            node.style.removeProperty(tpl.slotNames[slotIdx]);
-          }
+            clearRaw(inst, slot);
+          } else if (kind === SK_CONTAINER) node.textContent = "";
+          else if (kind === SK_ATTR) node.removeAttribute(inst.tpl.slotNames[slot]);
+          else if (kind === SK_STYLE) node.style.removeProperty(inst.tpl.slotNames[slot]);
           break;
         }
         case 9: { // OP_HOLE_RAW_HTML
-          if (sActive) flushMount();
+          if (stamp) flushMount();
           const instId = u(), slotIdx = u(), html = str();
           const inst = insts[instId];
           if (!inst) break;
@@ -1519,10 +1099,7 @@ export async function mountModule(url, rootEl, opts = {}) {
           if (kind !== SK_TEXT && kind !== SK_NODE && kind !== SK_CONTAINER) {
             throw new Error(`bite: raw_html requires a content node slot`);
           }
-          if (inst.extra && inst.extra.slotRaw && inst.extra.slotRaw[slotIdx]) {
-            for (const n of inst.extra.slotRaw[slotIdx]) n.remove();
-            inst.extra.slotRaw[slotIdx] = null;
-          }
+          clearRaw(inst, slotIdx);
           if (kind === SK_TEXT && anchor && anchor.nodeValue) anchor.nodeValue = "";
           if (html && anchor) {
             if (kind === SK_CONTAINER) {
@@ -1540,7 +1117,7 @@ export async function mountModule(url, rootEl, opts = {}) {
           break;
         }
         case 10: { // OP_HOLE_EVENT (cross-owner overrides and explicit unbinds)
-          if (sActive) flushMount();
+          if (stamp) flushMount();
           const instId = u(), slotIdx = u(), owner = u(), gen = u(), active = !!bytes[p++];
           const inst = insts[instId];
           if (!inst) break;
@@ -1552,47 +1129,34 @@ export async function mountModule(url, rootEl, opts = {}) {
           const el = findEventElement(inst, evName, slotIdx);
           if (el) {
             let m = state.evMap.get(el);
-            if (active) {
-              if (owner === inst.owner && gen === inst.gen) {
-                if (m) m.delete(evName);
-              } else {
-                if (!m) { m = new Map(); state.evMap.set(el, m); }
-                m.set(evName, { instId, slot: slotIdx, owner, gen });
-              }
+            if (active && owner === inst.owner && gen === inst.gen) {
+              m?.delete(evName);
             } else {
-              if (!m) { m = new Map(); state.evMap.set(el, m); }
-              m.set(evName, null);
+              if (!m) state.evMap.set(el, m = new Map());
+              m.set(evName, active ? { instId, slot: slotIdx, owner, gen } : null);
             }
           }
           break;
         }
-        case 11: { // OP_HOLE_REF
-          if (sActive) flushMount();
-          const instId = u(), slotIdx = u(), refId = u();
-          const inst = insts[instId];
-          if (!inst) break;
-          if (inst.tpl.slotKinds[slotIdx] !== SK_EL) {
-            throw new Error(`bite: DomRef requires an element hole inside an opening tag`);
-          }
-          const el = getSlotNode(inst, slotIdx);
-          if (el) {
-            state.refs.set(refId, el);
-            const ex = ensureExtra(inst);
-            if (!ex.refIds) ex.refIds = [];
-            ex.refIds.push(refId);
-          }
-          break;
-        }
+        case 11: // OP_HOLE_REF
         case 12: { // OP_HOLE_BEH
-          if (sActive) flushMount();
-          const instId = u(), slotIdx = u(), kind = u(), argLo = u(), argHi = u();
+          if (stamp) flushMount();
+          const instId = u(), slot = u(), id = u();
+          const behavior = op === 12 ? `${id}:${u()}:${u()}` : null;
           const inst = insts[instId];
           if (!inst) break;
-          if (inst.tpl.slotKinds[slotIdx] !== SK_EL) {
-            throw new Error(`bite: Behavior requires an element hole inside an opening tag`);
+          if (inst.tpl.slotKinds[slot] !== SK_EL) {
+            const type = behavior ? "Behavior" : "DomRef";
+            throw new Error(`bite: ${type} requires an element hole inside an opening tag`);
           }
-          const el = getSlotNode(inst, slotIdx);
-          if (el) el.dataset.biteBeh = `${kind}:${argLo}:${argHi}`;
+          const el = getSlotNode(inst, slot);
+          if (!el) break;
+          if (behavior) el.dataset.biteBeh = behavior;
+          else {
+            state.refs.set(id, el);
+            const ex = ensureExtra(inst);
+            (ex.refIds ??= []).push(id);
+          }
           break;
         }
         case 13: { // OP_FOCUS
@@ -1603,6 +1167,9 @@ export async function mountModule(url, rootEl, opts = {}) {
           break;
         }
         case 14: { // OP_SPLICE_VALUE
+          // Assigning value loses the browser selection and may scroll the
+          // control. Move each endpoint by the net edit length after the cut,
+          // clamp endpoints inside the replacement, then restore scrollTop.
           flushMount();
           const refId = u(), at = u(), del = u(), ins = str();
           const el = state.refs.get(refId);
@@ -1694,43 +1261,31 @@ export async function mountModule(url, rootEl, opts = {}) {
           const replace = !!bytes[p++], nextUrl = str();
           if (nextUrl) {
             lastUrl = nextUrl;
-            const cur = location.pathname + location.search + location.hash;
-            if (cur !== nextUrl) {
+            if (pathOf(location) !== nextUrl) {
               if (replace) history.replaceState(null, "", nextUrl);
               else history.pushState(null, "", nextUrl);
             }
           }
           break;
         }
-        case 25: { // OP_CLEAR_SLOT (O(1) textContent = "" clear for sole-child list slots)
+        case 25: { // OP_CLEAR_SLOT
+          // One DOM clear is safe only when this hole owns the whole parent
+          // and no new children have already been attached in this batch.
+          // Otherwise remove old instances individually, keeping new rows.
           const parInstId = u(), parSlot = u();
-          if (mDirectTarget && (mParInstId !== parInstId || mParSlot !== parSlot)) {
-            flushMount();
-          }
+          if (mount && (mount.parId !== parInstId || mount.slot !== parSlot)) flushMount();
           const parInst = insts[parInstId];
           if (!parInst) break;
           const tpl = parInst.tpl;
           const kind = tpl.slotKinds[parSlot];
           const slotNode = getSlotNode(parInst, parSlot);
           if (!kind || !slotNode) break;
-          const box = parInst.extra && parInst.extra.slotBoxes && parInst.extra.slotBoxes[parSlot];
-          const list = box && box.kids;
-          let hasNewAttached = false;
-          if (list) {
-            for (let i = 0; i < list.length; i++) {
-              const kid = list[i];
-              if (kid && insts[kid.id] === kid && (kid.flags >>> 3) === curBatch) {
-                hasNewAttached = true;
-                break;
-              }
-            }
-          }
+          const box = parInst.extra?.slotBoxes?.[parSlot];
+          const list = box?.kids;
+          const hasNewAttached = list?.some(kid => insts[kid.id] === kid && (kid.flags >>> 3) === curBatch);
           if (!hasNewAttached && (kind === SK_CONTAINER || tpl.slotSole[parSlot])) {
             if (list) {
-              for (let i = 0; i < list.length; i++) {
-                const kid = list[i];
-                if (kid && insts[kid.id] === kid) releaseInstTree(kid);
-              }
+              for (const kid of list) releaseInstTree(kid);
               box.kids = [];
               box.materialized = false;
             }
@@ -1744,7 +1299,7 @@ export async function mountModule(url, rootEl, opts = {}) {
               }
             }
           } else if (list) {
-            if (box && !box.materialized) materializeBox(box);
+            materializeBox(box);
             const kept = [];
             for (let i = 0; i < list.length; i++) {
               const kid = list[i];
@@ -1761,80 +1316,72 @@ export async function mountModule(url, rootEl, opts = {}) {
 
     flushMount();
 
-    for (let i = 0; i < deferredProps.length; i++) {
-      const [node, propName, val] = deferredProps[i];
+    // Options and other descendants must exist before assigning a live
+    // property such as select.value. Skip equal writes to preserve the caret.
+    for (const [node, propName, val] of deferredProps) {
       if (node[propName] !== val) node[propName] = val;
     }
 
     return (flags & FLAG_NEED_QUERY) ? queries : [];
   }
 
+  // Most handlers live entirely in the template's event attribute. Only a
+  // cross-owner binding or an explicit unbind needs a weak-map entry. A row
+  // cloned in bulk has no JS wrapper yet: count its preceding siblings once,
+  // then cache the instance on that row for subsequent events.
   function findEventBinding(el, evName) {
     const m = state.evMap.get(el);
-    if (m && m.has(evName)) return m.get(evName);
-    const attr = el.getAttribute && el.getAttribute("data-bt-e");
+    if (m?.has(evName)) return m.get(evName);
+    const attr = el.getAttribute?.("data-bt-e");
     if (!attr) return null;
-    const prefix = evName + ":";
-    let slotIdx = -1;
-    if (attr.startsWith(prefix)) {
-      const sp = attr.indexOf(" ", prefix.length);
-      slotIdx = (sp < 0 ? attr.slice(prefix.length) : attr.slice(prefix.length, sp)) | 0;
-    } else {
-      const idx = attr.indexOf(" " + prefix);
-      if (idx < 0) return null;
-      const start = idx + 1 + prefix.length;
-      const sp = attr.indexOf(" ", start);
-      slotIdx = (sp < 0 ? attr.slice(start) : attr.slice(start, sp)) | 0;
-    }
+    const prefix = " " + evName + ":";
+    const tokens = " " + attr;
+    const start = tokens.indexOf(prefix);
+    if (start < 0) return null;
+    const slotIdx = parseInt(tokens.slice(start + prefix.length), 10);
     let r = el;
     while (r && r !== document) {
-      const id = r.__btInst;
-      if (id) {
-        const inst = state.insts[id];
-        if (inst) return { instId: id, slot: slotIdx, owner: inst.owner, gen: inst.gen };
-      }
-      const pn = r.parentNode;
-      const box = pn && pn.__btBox;
-      if (box && !box.materialized) {
+      let inst = state.insts[r.__btInst];
+      const parent = r.parentNode;
+      const box = parent?.__btBox;
+      if (!inst && box && !box.materialized) {
         let idx = 0;
         for (let s = r.previousSibling; s; s = s.previousSibling) idx++;
-        const inst = box.kids[idx];
-        if (inst && state.insts[inst.id] === inst) {
-          inst.root = r;
-          inst.flags &= ~F_LAZY;
-          r.__btInst = inst.id;
-          return { instId: inst.id, slot: slotIdx, owner: inst.owner, gen: inst.gen };
+        const kid = box.kids[idx];
+        if (kid && state.insts[kid.id] === kid) {
+          bindRoot(kid, r);
+          inst = kid;
         }
       }
-      r = pn;
+      if (inst) return { instId: inst.id, slot: slotIdx, owner: inst.owner, gen: inst.gen };
+      r = parent;
     }
     return null;
   }
 
+  // Selections use the browser's UTF-16 offsets even though the value and
+  // input type travel as UTF-8 bytes. Composition-end omits the input metadata
+  // entirely; an input event with an empty type still needs its length field.
   function encodeInputPayload(el, composing, inputType) {
-    const itBytes = TE.encode(inputType || "");
-    const txtBytes = TE.encode(el.value ?? "");
-    const out = new Uint8Array(11 + itBytes.length + txtBytes.length);
+    const type = inputType === undefined ? null : TE.encode(inputType);
+    const text = TE.encode(el.value ?? "");
+    const offset = type ? 11 + type.length : 8;
+    const out = new Uint8Array(offset + text.length);
     const dv = new DataView(out.buffer);
-    dv.setUint32(0, (el.selectionStart ?? 0) >>> 0, true);
-    dv.setUint32(4, (el.selectionEnd ?? 0) >>> 0, true);
-    out[8] = composing ? 1 : 0;
-    dv.setUint16(9, itBytes.length, true);
-    out.set(itBytes, 11);
-    out.set(txtBytes, 11 + itBytes.length);
+    dv.setUint32(0, el.selectionStart ?? 0, true);
+    dv.setUint32(4, el.selectionEnd ?? 0, true);
+    if (type) {
+      out[8] = composing ? 1 : 0;
+      dv.setUint16(9, type.length, true);
+      out.set(type, 11);
+    }
+    out.set(text, offset);
     return out;
   }
 
-  function encodeCompEndPayload(el) {
-    const txtBytes = TE.encode(el.value ?? "");
-    const out = new Uint8Array(8 + txtBytes.length);
-    const dv = new DataView(out.buffer);
-    dv.setUint32(0, (el.selectionStart ?? 0) >>> 0, true);
-    dv.setUint32(4, (el.selectionEnd ?? 0) >>> 0, true);
-    out.set(txtBytes, 8);
-    return out;
-  }
-
+  // File inputs, drops and pastes all send the same change payload. Keep
+  // the File in the browser so WASM only needs to return its token to upload
+  // it. Escape the two record delimiters in metadata, never in the file.
   function stageFileList(files) {
     if (!files || !files.length) return "";
     const lines = [];
@@ -1863,6 +1410,9 @@ export async function mountModule(url, rootEl, opts = {}) {
     return out;
   }
 
+  // A global shortcut needs to know whether the key came from an editor,
+  // not just which element handles it. Some IMEs report the legacy process
+  // key (229) without isComposing, so either signal suppresses shortcuts.
   function encodeKeyPayload(ev) {
     const keyBytes = TE.encode(ev.key || "");
     const out = new Uint8Array(2 + keyBytes.length);
@@ -1889,155 +1439,127 @@ export async function mountModule(url, rootEl, opts = {}) {
     "pointerdown", "pointermove", "pointerup", "pointercancel", "pointerover", "pointerout",
     "paste", "drop", "dragover",
   ];
-  const listeners = new Map();
-
-  function dispatchGlobalKey(ev) {
-    const el = rootEl.querySelector("[data-bt-e*='globalkey:']") || document.body.querySelector("[data-bt-e*='globalkey:']");
-    if (!el) return;
-    const entry = findEventBinding(el, "globalkey");
-    if (!entry) return;
-    state.lastEventEl = el;
-    dispatchDom(entry.owner, entry.gen, entry.instId, entry.slot, EV_KEY, encodeKeyPayload(ev), ev, "globalkey");
-  }
-
-  function dispatchDom(owner, gen, instId, slot, evKind, payload, ev, evName) {
-    const t0 = opts.onTiming ? performance.now() : 0;
+  // One ABI handles native events and the synthetic selection/scroll updates.
+  // Timing belongs only to native dispatch; capture sync time before yielding
+  // to the next frame, which includes the browser's scheduling delay.
+  function dispatchDom({ owner, gen, instId, slot }, evKind, payload, ev, evName) {
+    const timed = evName && opts.onTiming;
+    const t0 = timed ? performance.now() : 0;
     runBatch((op, oc) => withIn(payload, (ip, il) =>
-      state.ex.bite_event(
-        state.handle,
-        owner >>> 0,
-        gen >>> 0,
-        instId >>> 0,
-        slot >>> 0,
-        evKind >>> 0,
-        ip, il, op, oc
-      )
-    ), ev, 0);
-    if (opts.onTiming) {
+      state.ex.bite_event(state.handle, owner, gen, instId, slot, evKind, ip, il, op, oc)
+    ), ev);
+    if (timed) {
       const syncMs = performance.now() - t0;
       requestAnimationFrame(() => opts.onTiming({ event: evName, syncMs, paintMs: performance.now() - t0 }));
     }
   }
 
-  function handleDomEvent(evName, ev) {
-    if (state.destroyed || state.reloading || state.crashed || !state.ex || !state.handle) return;
-    let cur = ev.target;
-    while (cur && cur !== document) {
+  // Delegate at document level so the same listener also covers portals.
+  // The nearest binding wins. A key can continue to the global shortcut
+  // handler only if its local handler left the browser default intact.
+  function handleDomEvent(ev) {
+    if (!ready()) return;
+    const evName = ev.type;
+    for (let cur = ev.target; cur && cur !== document; cur = cur.parentNode) {
       const entry = findEventBinding(cur, evName);
-      if (entry) {
-        let evKind = EV_NONE;
-        let payload = EMPTY_BYTES;
-        if (evName === "input" || evName === "beforeinput") {
-          evKind = EV_INPUT;
-          payload = encodeInputPayload(cur, !!ev.isComposing, ev.inputType || "");
-        } else if (evName === "compositionend") {
-          evKind = EV_COMPOSITION_END;
-          payload = encodeCompEndPayload(cur);
-        } else if (evName === "change") {
-          evKind = EV_CHANGE;
-          payload = encodeChangePayload(cur);
-        } else if (evName === "paste") {
-          const files = ev.clipboardData && ev.clipboardData.files;
-          if (!files || !files.length) { cur = cur.parentNode; continue; }
-          ev.preventDefault();
-          evKind = EV_CHANGE;
-          payload = encodeChangePayload(cur, stageFileList(files));
-        } else if (evName === "drop") {
-          const files = ev.dataTransfer && ev.dataTransfer.files;
-          if (!files || !files.length) { cur = cur.parentNode; continue; }
-          ev.preventDefault();
-          evKind = EV_CHANGE;
-          payload = encodeChangePayload(cur, stageFileList(files));
-        } else if (evName === "dragover") {
-          ev.preventDefault();
-          return;
-        } else if (evName === "keydown") {
-          evKind = EV_KEY;
-          payload = encodeKeyPayload(ev);
-        } else if (evName.startsWith("pointer")) {
-          evKind = EV_POINTER;
-          payload = encodePointerPayload(ev);
-        } else if (evName === "submit") {
-          ev.preventDefault();
-        }
-        state.lastEventEl = cur;
-        dispatchDom(entry.owner, entry.gen, entry.instId, entry.slot, evKind, payload, ev, evName);
-        if (evName === "keydown" && !ev.defaultPrevented) {
-          dispatchGlobalKey(ev);
-        }
+      if (!entry) continue;
+      let evKind = EV_NONE;
+      let payload = EMPTY_BYTES;
+      if (evName === "input" || evName === "beforeinput") {
+        evKind = EV_INPUT;
+        payload = encodeInputPayload(cur, ev.isComposing, ev.inputType || "");
+      } else if (evName === "compositionend") {
+        evKind = EV_COMPOSITION_END;
+        payload = encodeInputPayload(cur);
+      } else if (evName === "change") {
+        evKind = EV_CHANGE;
+        payload = encodeChangePayload(cur);
+      } else if (evName === "paste" || evName === "drop") {
+        const files = (evName === "paste" ? ev.clipboardData : ev.dataTransfer)?.files;
+        if (!files?.length) continue;
+        ev.preventDefault();
+        evKind = EV_CHANGE;
+        payload = encodeChangePayload(cur, stageFileList(files));
+      } else if (evName === "dragover") {
+        ev.preventDefault();
         return;
+      } else if (evName === "keydown") {
+        evKind = EV_KEY;
+        payload = encodeKeyPayload(ev);
+      } else if (evName.startsWith("pointer")) {
+        evKind = EV_POINTER;
+        payload = encodePointerPayload(ev);
+      } else if (evName === "submit") {
+        ev.preventDefault();
       }
-      cur = cur.parentNode;
+      state.lastEventEl = cur;
+      dispatchDom(entry, evKind, payload, ev, evName);
+      if (evName !== "keydown") return;
+      break;
     }
-    if (evName === "keydown" && !ev.defaultPrevented) {
-      dispatchGlobalKey(ev);
-      return;
-    }
-    if (
-      evName === "click" &&
-      opts.router !== false &&
-      typeof state.ex.bite_navigate === "function" &&
-      !ev.defaultPrevented &&
-      ev.button === 0 &&
-      !ev.metaKey && !ev.ctrlKey && !ev.shiftKey && !ev.altKey
-    ) {
-      const a = ev.target && typeof ev.target.closest === "function" ? ev.target.closest("a[href]") : null;
-      if (
-        a &&
-        rootEl.contains(a) &&
-        !a.target &&
-        !a.hasAttribute("download") &&
-        !a.hasAttribute("data-native")
-      ) {
-        let dest = null;
-        try { dest = new URL(a.getAttribute("href"), location.href); } catch {}
-        if (dest && dest.origin === location.origin) {
-          const nextUrl = dest.pathname + dest.search + dest.hash;
-          if (typeof opts.shouldHandleLink === "function" && !opts.shouldHandleLink(dest, a)) {
-            return;
-          }
-          ev.preventDefault();
-          const curUrl = location.pathname + location.search + location.hash;
-          if (nextUrl !== curUrl) history.pushState(null, "", nextUrl);
-          deliverNavigate(nextUrl);
-        }
+    if (ev.defaultPrevented) return;
+    if (evName === "keydown") {
+      const sel = "[data-bt-e*='globalkey:']";
+      const el = rootEl.querySelector(sel) || document.body.querySelector(sel);
+      const entry = el && findEventBinding(el, "globalkey");
+      if (entry) {
+        state.lastEventEl = el;
+        dispatchDom(entry, EV_KEY, encodeKeyPayload(ev), ev, "globalkey");
       }
+    } else if (evName === "click" && opts.router !== false && state.ex.bite_navigate) {
+      followLink(ev);
     }
   }
 
+  // Leave native actions (downloads, new tabs and external navigation) to
+  // the browser. History changes must precede delivery because the module's
+  // transition callback can inspect the address or defer the actual render.
+  function followLink(ev) {
+    if (ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+    const a = ev.target?.closest?.("a[href]");
+    if (!a || !rootEl.contains(a) || a.target || a.hasAttribute("download") || a.hasAttribute("data-native")) return;
+    let dest;
+    try { dest = new URL(a.getAttribute("href"), location.href); } catch { return; }
+    if (dest.origin !== location.origin) return;
+    if (typeof opts.shouldHandleLink === "function" && !opts.shouldHandleLink(dest, a)) return;
+    ev.preventDefault();
+    const nextUrl = pathOf(dest);
+    if (nextUrl !== pathOf(location)) history.pushState(null, "", nextUrl);
+    deliverNavigate(nextUrl);
+  }
+
+  // Popstate can arrive with a visual transition already in progress. Skip
+  // the application transition in that case and on boot. Recheck readiness
+  // in the callback because a hot reload may have closed the module meanwhile.
   function deliverNavigate(nextUrl, nativeTransition = false) {
-    if (state.destroyed || state.reloading || state.crashed || !state.ex || !state.handle) return;
-    if (typeof state.ex.bite_navigate !== "function") return;
+    if (!ready() || typeof state.ex.bite_navigate !== "function") return;
     const targetUrl = nextUrl || "/";
     const prevUrl = lastUrl;
     lastUrl = targetUrl;
     const run = () => {
-      if (state.destroyed || state.reloading || state.crashed || !state.ex || !state.handle) return;
-      const bytes = TE.encode(targetUrl);
-      runBatch((op, oc) => withIn(bytes, (ip, il) =>
+      if (!ready()) return;
+      runBatch((op, oc) => withIn(TE.encode(targetUrl), (ip, il) =>
         state.ex.bite_navigate(state.handle, ip, il, op, oc)
-      ), null, 0);
+      ));
     };
     if (!nativeTransition && typeof opts.onNavigateTransition === "function") {
       opts.onNavigateTransition(prevUrl, targetUrl, run);
-      return;
-    }
-    run();
+    } else run();
   }
 
   function onPopState(ev) {
-    if (opts.router === false) return;
-    const native = !!(ev && "hasUAVisualTransition" in ev && ev.hasUAVisualTransition);
-    deliverNavigate(location.pathname + location.search + location.hash, native);
+    if (opts.router !== false) deliverNavigate(pathOf(location), ev.hasUAVisualTransition);
   }
+
   function onPageHide() {
     for (const ac of state.aborts.values()) ac.abort();
     state.aborts.clear();
     for (const es of state.sources.values()) es.close();
     state.sources.clear();
   }
-  window.addEventListener("popstate", onPopState);
-  window.addEventListener("pagehide", onPageHide);
+  const { signal } = listeners;
+  window.addEventListener("popstate", onPopState, { signal });
+  window.addEventListener("pagehide", onPageHide, { signal });
 
   function encodeScrollPayload(el) {
     const out = new Uint8Array(16);
@@ -2049,11 +1571,12 @@ export async function mountModule(url, rootEl, opts = {}) {
     return out;
   }
 
+  // Capture non-bubbling scroll events, but sample each element only once
+  // per frame. An earlier update can replace a later target, so resolve its
+  // handler again just before dispatch instead of caching a stale generation.
   function onScrollCapture(ev) {
-    if (state.destroyed || state.reloading || state.crashed || !state.ex || !state.handle) return;
     const el = ev.target;
-    if (!el || el === document) return;
-    if (!findEventBinding(el, "scroll")) return;
+    if (!ready() || !el || el === document || !findEventBinding(el, "scroll")) return;
     state.scrollPending.add(el);
     if (!state.scrollRaf) {
       state.scrollRaf = requestAnimationFrame(() => {
@@ -2061,27 +1584,19 @@ export async function mountModule(url, rootEl, opts = {}) {
         const els = Array.from(state.scrollPending);
         state.scrollPending.clear();
         for (const target of els) {
-          if (state.destroyed || state.reloading || state.crashed) break;
+          if (!ready()) break;
           const entry = findEventBinding(target, "scroll");
-          if (!entry) continue;
-          const payload = encodeScrollPayload(target);
-          runBatch((op, oc) => withIn(payload, (ip, il) =>
-            state.ex.bite_event(
-              state.handle,
-              entry.owner >>> 0,
-              entry.gen >>> 0,
-              entry.instId >>> 0,
-              entry.slot >>> 0,
-              EV_SCROLL,
-              ip, il, op, oc
-            )
-          ), null, 0);
+          if (entry) dispatchDom(entry, EV_SCROLL, encodeScrollPayload(target));
         }
       });
     }
   }
+
+  // Browser selection notifications vary by input method. Listen to the
+  // gestures as well and suppress duplicates per control, until WASM edits
+  // the value or selection and invalidates the remembered range.
   function onSelectionChange() {
-    if (state.destroyed || state.reloading || state.crashed || !state.ex || !state.handle) return;
+    if (!ready()) return;
     const el = document.activeElement;
     if (!el || (el.tagName !== "TEXTAREA" && el.tagName !== "INPUT")) return;
     const entry = findEventBinding(el, "select");
@@ -2089,35 +1604,42 @@ export async function mountModule(url, rootEl, opts = {}) {
     const key = `${el.selectionStart ?? 0}:${el.selectionEnd ?? 0}`;
     if (state.lastSel.get(el) === key) return;
     state.lastSel.set(el, key);
-    const payload = encodeInputPayload(el, false, "selectionchange");
-    runBatch((op, oc) => withIn(payload, (ip, il) =>
-      state.ex.bite_event(
-        state.handle,
-        entry.owner >>> 0,
-        entry.gen >>> 0,
-        entry.instId >>> 0,
-        entry.slot >>> 0,
-        EV_INPUT,
-        ip, il, op, oc
-      )
-    ), null, 0);
+    dispatchDom(entry, EV_INPUT, encodeInputPayload(el, false, "selectionchange"));
   }
-  const SEL_EVENTS = ["selectionchange", "focusin", "keyup", "mouseup", "touchend", "pointerdown"];
-  for (const se of SEL_EVENTS) document.addEventListener(se, onSelectionChange, { capture: true, passive: true });
-  document.addEventListener("scroll", onScrollCapture, { capture: true, passive: true });
-
-  for (const name of EVENT_NAMES) {
-    const fn = (e) => handleDomEvent(name, e);
-    listeners.set(name, fn);
-    document.addEventListener(name, fn);
+  const capture = { capture: true, passive: true, signal };
+  for (const name of ["selectionchange", "focusin", "keyup", "mouseup", "touchend", "pointerdown"]) {
+    document.addEventListener(name, onSelectionChange, capture);
   }
+  document.addEventListener("scroll", onScrollCapture, capture);
+  for (const name of EVENT_NAMES) document.addEventListener(name, handleDomEvent, { signal });
 
   function clearPortals() {
     for (let i = 1; i < state.insts.length; i++) {
-      if (state.insts[i] && (state.insts[i].flags & F_PORTAL)) removeInst(i);
+      const inst = state.insts[i];
+      if (inst && (inst.flags & F_PORTAL)) removeInstObj(inst);
     }
   }
 
+  // Hot reload keeps the document listeners and mount handle object alive,
+  // but no network callbacks, timers or buffers may outlive their WASM heap.
+  // Portals live outside rootEl, so clearing the root alone would leak them.
+  function closeModule() {
+    onPageHide();
+    for (const tid of state.timers.values()) clearTimeout(tid);
+    state.timers.clear();
+    if (state.scrollRaf) cancelAnimationFrame(state.scrollRaf);
+    state.scrollRaf = 0;
+    state.scrollPending.clear();
+    clearPortals();
+    if (state.handle) state.ex.bite_close(state.handle);
+    state.handle = 0n;
+    if (state.outPtr) state.ex.blood_free(state.outPtr, state.outCap);
+    state.outPtr = state.outCap = 0;
+  }
+
+  // A snapshot restores application state, never DOM identities or pointers.
+  // Rebuild those from the new instance's first batch and send the current
+  // address after import, so the browser remains the source of routing state.
   async function boot(wasmUrl, savedState = null) {
     const t0 = performance.now();
     const { instance } = await WebAssembly.instantiateStreaming(fetch(wasmUrl));
@@ -2139,9 +1661,7 @@ export async function mountModule(url, rootEl, opts = {}) {
     } else {
       runBatch((op, oc) => ex.bite_init(state.handle, op, oc));
     }
-    if (opts.router !== false && typeof ex.bite_navigate === "function") {
-      deliverNavigate(location.pathname + location.search + location.hash, true);
-    }
+    if (opts.router !== false) deliverNavigate(pathOf(location), true);
     state.bootMs = performance.now() - t0;
     state.version++;
   }
@@ -2151,21 +1671,17 @@ export async function mountModule(url, rootEl, opts = {}) {
   return {
     state,
     exportState() {
-      if (!state.ex || !state.handle || state.crashed) return new Uint8Array(0);
+      if (!state.handle || state.crashed) return EMPTY_BYTES;
       try {
-        ensureOut(16384);
-        let n = state.ex.bite_export_state(state.handle, state.outPtr, state.outCap) >>> 0;
-        if (n > state.outCap) {
-          ensureOut(n);
-          n = state.ex.bite_export_state(state.handle, state.outPtr, state.outCap) >>> 0;
-        }
-        const snap = new Uint8Array(state.ex.memory.buffer, state.outPtr, n).slice();
-        state.lastGoodSnap = snap;
-        return snap;
+        const save = (op, oc) => state.ex.bite_export_state(state.handle, op, oc);
+        state.lastGoodSnap = readOutput(save, save);
+        return state.lastGoodSnap;
       } catch {
-        return new Uint8Array(0);
+        return EMPTY_BYTES;
       }
     },
+    // Scroll offsets are browser state, independent of the serialized model.
+    // Pair them by DomRef ID rather than node identity across the reboot.
     async hotReload(nextUrl) {
       const saved = this.exportState();
       const savedScrolls = [];
@@ -2173,22 +1689,7 @@ export async function mountModule(url, rootEl, opts = {}) {
         if (el && (el.scrollTop || el.scrollLeft)) savedScrolls.push([refId, el.scrollTop, el.scrollLeft]);
       }
       state.reloading = true;
-      for (const ac of state.aborts.values()) ac.abort();
-      state.aborts.clear();
-      for (const es of state.sources.values()) es.close();
-      state.sources.clear();
-      for (const tid of state.timers.values()) clearTimeout(tid);
-      state.timers.clear();
-      if (state.scrollRaf) { cancelAnimationFrame(state.scrollRaf); state.scrollRaf = 0; }
-      state.scrollPending.clear();
-      clearPortals();
-      if (state.ex && state.handle) state.ex.bite_close(state.handle);
-      state.handle = 0n;
-      if (state.outPtr) {
-        state.ex.blood_free(state.outPtr, state.outCap);
-        state.outPtr = 0;
-        state.outCap = 0;
-      }
+      closeModule();
       await boot(nextUrl, saved);
       for (const [refId, st, sl] of savedScrolls) {
         const el = state.refs.get(refId);
@@ -2199,34 +1700,16 @@ export async function mountModule(url, rootEl, opts = {}) {
       if (state.destroyed) return;
       state.destroyed = true;
       state.reloading = false;
-      for (const [name, fn] of listeners.entries()) document.removeEventListener(name, fn);
-      listeners.clear();
-      window.removeEventListener("popstate", onPopState);
-      window.removeEventListener("pagehide", onPageHide);
-      for (const se of SEL_EVENTS) document.removeEventListener(se, onSelectionChange, { capture: true });
-      document.removeEventListener("scroll", onScrollCapture, { capture: true });
-      if (state.scrollRaf) { cancelAnimationFrame(state.scrollRaf); state.scrollRaf = 0; }
-      state.scrollPending.clear();
-      for (const ac of state.aborts.values()) ac.abort();
-      state.aborts.clear();
-      for (const es of state.sources.values()) es.close();
-      state.sources.clear();
-      for (const tid of state.timers.values()) clearTimeout(tid);
-      state.timers.clear();
-      clearPortals();
+      listeners.abort();
+      closeModule();
       if (state.noticeEl) { state.noticeEl.remove(); state.noticeEl = null; }
-      if (state.ex && state.handle) state.ex.bite_close(state.handle);
-      state.handle = 0n;
-      if (state.outPtr) {
-        state.ex.blood_free(state.outPtr, state.outCap);
-        state.outPtr = 0;
-        state.outCap = 0;
-      }
       rootEl.textContent = "";
     },
   };
 }
 
+// The development server streams JSON notices independently of module
+// lifetimes. One connection survives swaps and closes when the page leaves.
 export function connectHmr(onMessage) {
   const es = new EventSource("/__hmr");
   es.onmessage = (ev) => {
