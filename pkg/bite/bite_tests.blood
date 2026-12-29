@@ -650,3 +650,74 @@ test "selector O(1) wake, store swap/modify/clear, and OP_CLEAR_SLOT" {
     }
     assert saw_clear && !saw_remove
 }
+
+test "markdown inline style toggling merges adjacent spans and never crosses tags" {
+    // 1. Overlapping bold + italic: bold "foo bar", then italic "bar baz" -> never **foo *bar** baz*
+    let r1 = toggle_inline_style("foo bar baz", 0u32, 7u32, STYLE_BOLD)
+    assert r1.text == "**foo bar** baz"
+    // Select "bar baz" inside "**foo bar** baz" (offsets 6..15 cover "bar** baz")
+    let r2 = toggle_inline_style(r1.text, 6u32, 15u32, STYLE_ITALIC)
+    // Canonical nesting: **foo *bar*** *baz* (properly nested, zero crossed markers!)
+    let html2 = render_markdown_inline_html(r2.text)
+    assert html2 == "<strong>foo <em>bar</em></strong><em> baz</em>" || html2 == "<strong>foo <em>bar</em></strong> <em>baz</em>"
+    assert !html2.contains("<strong>foo <em>bar</strong>")
+
+    // 2. Adjacent bold spans merge into one clean **foobar**
+    let r3 = toggle_inline_style("**foo**bar", 7u32, 10u32, STYLE_BOLD)
+    assert r3.text == "**foobar**"
+    assert render_markdown_inline_html(r3.text) == "<strong>foobar</strong>"
+
+    // 3. Toggling bold off on the middle of a bold phrase splits cleanly
+    let r4 = toggle_inline_style("**one two three**", 6u32, 9u32, STYLE_BOLD)
+    assert r4.text == "**one **two** three**" || r4.text == "**one** two **three**"
+    let html4 = render_markdown_inline_html(r4.text)
+    assert html4.contains("<strong>one") && html4.contains("three</strong>")
+}
+
+test "ot text transform satisfies TP1 convergence with emoji and wire roundtrip" {
+    let base = "Hello 😀 world"
+    // Client A inserts "!" after "Hello", Client B replaces "world" with "Bite"
+    let a = ot_diff(base, "Hello! 😀 world")
+    let b = ot_diff(base, "Hello 😀 Bite")
+    let (a_prime, b_prime) = ot_transform(a, b)
+    let ab = ot_apply(ot_apply(base, a), b_prime)
+    let ba = ot_apply(ot_apply(base, b), a_prime)
+    assert ab == "Hello! 😀 Bite"
+    assert ba == ab
+
+    // Concurrent insert at exact same index converges deterministically
+    let c1 = ot_diff("abc", "aXbc")
+    let c2 = ot_diff("abc", "aYbc")
+    let (c1p, c2p) = ot_transform(c1, c2)
+    assert ot_apply(ot_apply("abc", c1), c2p) == ot_apply(ot_apply("abc", c2), c1p)
+
+    // Wire encode/decode round-trip
+    let wire = ot_encode(a)
+    let .Some(dec) = ot_decode(wire) else { assert false; return }
+    assert ot_apply(base, dec) == "Hello! 😀 world"
+
+    // Cursor shifts forward when remote inserts before cursor
+    let cur = ot_transform_cursor(10u32, a)
+    assert cur == 11u32
+}
+
+test "sse sync state deduplicates replay and popover flips inside viewport" {
+    let st = SseSyncState.new()
+    assert st.on_event(10u64)
+    assert !st.on_event(10u64)
+    assert !st.on_event(5u64)
+    assert st.on_event(11u64)
+    assert st.resume_url("/api/slack/events") == "/api/slack/events?since=11"
+    assert st.on_disconnect() == 1000u32
+    assert st.on_disconnect() == 2000u32
+    st.on_open()
+    assert st.connected && st.retry_attempt == 0u32
+
+    // Anchor near top of screen: prefers above -> must flip below!
+    let p_top = compute_popover_pos(40.0f32, 16.0f32, 120.0f32, 32.0f32, 260.0f32, 220.0f32, 1280.0f32, 800.0f32, true)
+    assert !p_top.placed_above && p_top.y >= 48i64
+
+    // Anchor near bottom-right: prefers below -> must flip above and clamp x inside viewport!
+    let p_bot = compute_popover_pos(1200.0f32, 740.0f32, 60.0f32, 32.0f32, 260.0f32, 220.0f32, 1280.0f32, 800.0f32, false)
+    assert p_bot.placed_above && p_bot.x <= 1008i64 && p_bot.y <= 520i64
+}

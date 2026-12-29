@@ -1,0 +1,295 @@
+/// Pure-Blood text Operational Transform (OT) over UTF-16 code units.
+/// Shared between client WASM and native Blood servers for real-time multi-device draft sync.
+namespace bite
+
+@derive(Eq, bind.Pack, bite.Schema)
+pub enum OtSeg {
+    Retain { n: u32 }
+    Insert { text: str }
+    Delete { n: u32 }
+}
+
+@derive(Eq, bind.Pack, bite.Schema)
+pub struct OtOp {
+    pub segs: Vec<OtSeg>
+}
+
+pub fn OtOp.empty() -> OtOp {
+    OtOp { segs: [] }
+}
+
+pub fn OtOp.is_noop(op: OtOp) -> bool {
+    for s in op.segs {
+        match s {
+            .Retain { .. } => {}
+            .Insert { text } => { if !text.is_empty() { return false } }
+            .Delete { n } => { if n > 0u32 { return false } }
+        }
+    }
+    true
+}
+
+priv fn push_retain(mut segs: Vec<OtSeg>, n: u32) {
+    if n == 0u32 { return }
+    let len = segs.len()
+    if len > 0u64 {
+        if segs[len - 1u64] is .Retain { n: prev } {
+            segs[len - 1u64] = OtSeg.Retain { n: prev + n }
+            return
+        }
+    }
+    segs.push(OtSeg.Retain { n })
+}
+
+priv fn push_delete(mut segs: Vec<OtSeg>, n: u32) {
+    if n == 0u32 { return }
+    let len = segs.len()
+    if len > 0u64 {
+        if segs[len - 1u64] is .Delete { n: prev } {
+            segs[len - 1u64] = OtSeg.Delete { n: prev + n }
+            return
+        }
+    }
+    segs.push(OtSeg.Delete { n })
+}
+
+priv fn push_insert(mut segs: Vec<OtSeg>, text: str) {
+    if text.is_empty() { return }
+    let len = segs.len()
+    if len > 0u64 {
+        if segs[len - 1u64] is .Insert { text: prev } {
+            segs[len - 1u64] = OtSeg.Insert { text: "${prev}${text}" }
+            return
+        }
+    }
+    segs.push(OtSeg.Insert { text: text.clone() })
+}
+
+/// Computes a minimal OT operation transforming `old_doc` into `new_doc` (UTF-16 offsets).
+pub fn ot_diff(old_doc: str, new_doc: str) -> OtOp {
+    let old_u16 = utf16_len(old_doc)
+    let new_u16 = utf16_len(new_doc)
+    let edit = diff_utf16_edit(old_doc, new_doc, 0u32, 0u32)
+    let segs: Vec<OtSeg> = []
+    push_retain(mut segs, edit.at_u16)
+    push_delete(mut segs, edit.del_u16)
+    push_insert(mut segs, edit.ins)
+    let tail = if old_u16 >= edit.at_u16 + edit.del_u16 { old_u16 - edit.at_u16 - edit.del_u16 } else { 0u32 }
+    push_retain(mut segs, tail)
+    let _ = new_u16
+    OtOp { segs: move segs }
+}
+
+/// Applies `op` to `doc` in UTF-16 code-unit coordinates.
+pub fn ot_apply(doc: str, op: OtOp) -> str {
+    let out = std.bytes.Bytes.with_capacity(doc.len() + 32u64)
+    let pos_u16: u32 = 0u32
+    let doc_u16 = utf16_len(doc)
+    for seg in op.segs {
+        match seg {
+            .Retain { n } => {
+                let end_u16 = if pos_u16 + n > doc_u16 { doc_u16 } else { pos_u16 + n }
+                let sb = utf16_to_utf8(doc, pos_u16)
+                let eb = utf16_to_utf8(doc, end_u16)
+                for k in sb..eb { out.push_byte(doc.byte(k)) }
+                pos_u16 = end_u16
+            }
+            .Insert { text } => {
+                out.push_str(text)
+            }
+            .Delete { n } => {
+                let end_u16 = if pos_u16 + n > doc_u16 { doc_u16 } else { pos_u16 + n }
+                pos_u16 = end_u16
+            }
+        }
+    }
+    // Preserve any trailing remainder if op ended early
+    if pos_u16 < doc_u16 {
+        let sb = utf16_to_utf8(doc, pos_u16)
+        for k in sb..doc.len() { out.push_byte(doc.byte(k)) }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Classic TP1 Operational Transform: given concurrent `a` (left/priority) and `b` (right)
+/// against the same document revision, returns `(a_prime, b_prime)` such that:
+/// `ot_apply(ot_apply(doc, a), b_prime) == ot_apply(ot_apply(doc, b), a_prime)`.
+pub fn ot_transform(a: OtOp, b: OtOp) -> (OtOp, OtOp) {
+    let a_out: Vec<OtSeg> = []
+    let b_out: Vec<OtSeg> = []
+
+    let ia: u64 = 0u64
+    let ib: u64 = 0u64
+    let rem_a: u32 = 0u32
+    let rem_b: u32 = 0u32
+    let kind_a: u8 = 0u8 // 0=none, 1=retain, 2=insert, 3=delete
+    let kind_b: u8 = 0u8
+    let txt_a: str = ""
+    let txt_b: str = ""
+
+    loop {
+        if kind_a == 0u8 && ia < a.segs.len() {
+            match a.segs[ia] {
+                .Retain { n } => { if n > 0u32 { kind_a = 1u8; rem_a = n } }
+                .Insert { text } => { if !text.is_empty() { kind_a = 2u8; txt_a = text.clone(); rem_a = utf16_len(text) } }
+                .Delete { n } => { if n > 0u32 { kind_a = 3u8; rem_a = n } }
+            }
+            ia += 1u64
+            continue
+        }
+        if kind_b == 0u8 && ib < b.segs.len() {
+            match b.segs[ib] {
+                .Retain { n } => { if n > 0u32 { kind_b = 1u8; rem_b = n } }
+                .Insert { text } => { if !text.is_empty() { kind_b = 2u8; txt_b = text.clone(); rem_b = utf16_len(text) } }
+                .Delete { n } => { if n > 0u32 { kind_b = 3u8; rem_b = n } }
+            }
+            ib += 1u64
+            continue
+        }
+        if kind_a == 0u8 && kind_b == 0u8 { break }
+
+        // Priority: `a` inserts come before `b` inserts at the same position.
+        if kind_a == 2u8 {
+            push_insert(mut a_out, txt_a)
+            push_retain(mut b_out, rem_a)
+            kind_a = 0u8
+            rem_a = 0u32
+            txt_a = ""
+            continue
+        }
+        if kind_b == 2u8 {
+            push_retain(mut a_out, rem_b)
+            push_insert(mut b_out, txt_b)
+            kind_b = 0u8
+            rem_b = 0u32
+            txt_b = ""
+            continue
+        }
+
+        // One side exhausted while the other still has retain/delete
+        if kind_a == 0u8 {
+            if kind_b == 1u8 { push_retain(mut b_out, rem_b) }
+            else if kind_b == 3u8 { push_delete(mut b_out, rem_b) }
+            kind_b = 0u8; rem_b = 0u32
+            continue
+        }
+        if kind_b == 0u8 {
+            if kind_a == 1u8 { push_retain(mut a_out, rem_a) }
+            else if kind_a == 3u8 { push_delete(mut a_out, rem_a) }
+            kind_a = 0u8; rem_a = 0u32
+            continue
+        }
+
+        let m = if rem_a < rem_b { rem_a } else { rem_b }
+        if kind_a == 1u8 && kind_b == 1u8 {
+            push_retain(mut a_out, m)
+            push_retain(mut b_out, m)
+        } else if kind_a == 3u8 && kind_b == 3u8 {
+            // Both deleted the same span — nothing left for either transformed op.
+        } else if kind_a == 3u8 && kind_b == 1u8 {
+            push_delete(mut a_out, m)
+        } else if kind_a == 1u8 && kind_b == 3u8 {
+            push_delete(mut b_out, m)
+        }
+
+        rem_a -= m
+        rem_b -= m
+        if rem_a == 0u32 { kind_a = 0u8 }
+        if rem_b == 0u32 { kind_b = 0u8 }
+    }
+
+    (OtOp { segs: move a_out }, OtOp { segs: move b_out })
+}
+
+/// Transforms a local UTF-16 caret offset through a remote OT operation so typing stays stable.
+pub fn ot_transform_cursor(cursor_u16: u32, remote: OtOp) -> u32 {
+    let old_pos: u32 = 0u32
+    let new_pos: u32 = 0u32
+    for seg in remote.segs {
+        match seg {
+            .Retain { n } => {
+                if cursor_u16 <= old_pos + n {
+                    return new_pos + (cursor_u16 - old_pos)
+                }
+                old_pos += n
+                new_pos += n
+            }
+            .Insert { text } => {
+                let ilen = utf16_len(text)
+                if cursor_u16 < old_pos {
+                    return new_pos
+                }
+                new_pos += ilen
+            }
+            .Delete { n } => {
+                if cursor_u16 <= old_pos {
+                    return new_pos
+                }
+                if cursor_u16 <= old_pos + n {
+                    return new_pos
+                }
+                old_pos += n
+            }
+        }
+    }
+    new_pos + (if cursor_u16 > old_pos { cursor_u16 - old_pos } else { 0u32 })
+}
+
+/// Encodes an `OtOp` into a compact wire string (`r<n>;d<n>;i<bytes>:<utf8>;...`).
+pub fn ot_encode(op: OtOp) -> str {
+    let out = std.bytes.Bytes.with_capacity(64u64)
+    for seg in op.segs {
+        match seg {
+            .Retain { n } => { out.push_str("r${n};") }
+            .Delete { n } => { out.push_str("d${n};") }
+            .Insert { text } => {
+                out.push_str("i${text.len()}:")
+                out.push_str(text)
+                out.push_byte(59u8)
+            }
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Decodes a wire string produced by `ot_encode`.
+pub fn ot_decode(wire: str) -> Option<OtOp> {
+    let segs: Vec<OtSeg> = []
+    let n = wire.len()
+    let i: u64 = 0u64
+    while i < n {
+        let tag = wire.byte(i)
+        i += 1u64
+        let num: u64 = 0u64
+        let digits = 0u64
+        while i < n && wire.byte(i) >= 48u8 && wire.byte(i) <= 57u8 {
+            num = num * 10u64 + (wire.byte(i) - 48u8).to_u64()
+            digits += 1u64
+            i += 1u64
+        }
+        if digits == 0u64 { return .None }
+        if tag == 114u8 { // 'r'
+            if i >= n || wire.byte(i) != 59u8 { return .None }
+            i += 1u64
+            push_retain(mut segs, num.to_u32())
+        } else if tag == 100u8 { // 'd'
+            if i >= n || wire.byte(i) != 59u8 { return .None }
+            i += 1u64
+            push_delete(mut segs, num.to_u32())
+        } else if tag == 105u8 { // 'i'
+            if i >= n || wire.byte(i) != 58u8 { return .None } // ':'
+            i += 1u64
+            if i + num > n { return .None }
+            let b = std.bytes.Bytes.with_capacity(num)
+            for k in i..(i + num) { b.push_byte(wire.byte(k)) }
+            let text = std.text.from_utf8_lossy(b.view_of())
+            i += num
+            if i >= n || wire.byte(i) != 59u8 { return .None }
+            i += 1u64
+            push_insert(mut segs, text)
+        } else {
+            return .None
+        }
+    }
+    .Some(OtOp { segs: move segs })
+}

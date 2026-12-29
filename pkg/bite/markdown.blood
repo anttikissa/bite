@@ -1,0 +1,543 @@
+/// Canonical span-run inline Markdown formatter and HTML renderer.
+/// Prevents crossed/broken markup (like `<b>foo <i>bar</b> zot</i>`) and merges adjacent runs with identical styles.
+namespace bite
+
+pub const STYLE_BOLD: u8 = 1u8
+pub const STYLE_ITALIC: u8 = 2u8
+pub const STYLE_STRIKE: u8 = 4u8
+pub const STYLE_CODE: u8 = 8u8
+
+@derive(Eq)
+pub struct InlineEditResult {
+    pub text: str
+    pub sel_start_u16: u32
+    pub sel_end_u16: u32
+}
+
+struct StyledChar {
+    ch: str
+    mask: u8
+    src_start_u16: u32
+    src_end_u16: u32
+}
+
+struct StyleRun {
+    text: str
+    mask: u8
+    out_start_u16: u32
+    out_end_u16: u32
+}
+
+priv fn utf8_char_len(b: u8) -> u64 {
+    if b < 0x80u8 { 1u64 }
+    else if b < 0xe0u8 { 2u64 }
+    else if b < 0xf0u8 { 3u64 }
+    else { 4u64 }
+}
+
+priv fn utf8_char_u16_len(b: u8) -> u32 {
+    if b >= 0xf0u8 { 2u32 } else { 1u32 }
+}
+
+priv fn slice_bytes(s: str, start: u64, end: u64) -> str {
+    if start >= end || start >= s.len() { return "" }
+    let e = if end > s.len() { s.len() } else { end }
+    let b = std.bytes.Bytes.with_capacity(e - start)
+    for i in start..e { b.push_byte(s.byte(i)) }
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+priv fn has_closing_marker(s: str, from: u64, marker: str) -> bool {
+    let n = s.len()
+    let m = marker.len()
+    if m == 0u64 || from + m > n { return false }
+    let i = from
+    while i + m <= n {
+        if s.byte(i) == 10u8 { return false } // stay within line/paragraph
+        let ok = true
+        for k in 0..m {
+            if s.byte(i + k) != marker.byte(k) { ok = false; break }
+        }
+        if ok {
+            // Avoid matching `***` as `**` when looking for `*` alone if needed,
+            // but for `**` or `~~` or `` ` `` any match closes cleanly.
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Parses inline Markdown in `line` into per-character style masks while preserving source UTF-16 positions.
+priv fn parse_inline_chars(line: str) -> Vec<StyledChar> {
+    let out: Vec<StyledChar> = []
+    let n = line.len()
+    let i: u64 = 0u64
+    let u16_pos: u32 = 0u32
+    let mask: u8 = 0u8
+    while i < n {
+        let b = line.byte(i)
+        // Backtick code span: literal content until matching backtick
+        if b == 96u8 {
+            if (mask & STYLE_CODE) != 0u8 {
+                mask = mask & (255u8 - STYLE_CODE)
+                i += 1u64
+                u16_pos += 1u32
+                continue
+            } else if has_closing_marker(line, i + 1u64, "`") {
+                mask = mask | STYLE_CODE
+                i += 1u64
+                u16_pos += 1u32
+                continue
+            }
+        }
+        if (mask & STYLE_CODE) == 0u8 {
+            // Triple star `***` toggles both bold and italic
+            if b == 42u8 && i + 2u64 < n && line.byte(i + 1u64) == 42u8 && line.byte(i + 2u64) == 42u8 {
+                let both = STYLE_BOLD | STYLE_ITALIC
+                if (mask & both) == both {
+                    mask = mask & (255u8 - both)
+                    i += 3u64
+                    u16_pos += 3u32
+                    continue
+                } else if (mask & both) == 0u8 && (has_closing_marker(line, i + 3u64, "***") || (has_closing_marker(line, i + 3u64, "**") && has_closing_marker(line, i + 3u64, "*"))) {
+                    mask = mask | both
+                    i += 3u64
+                    u16_pos += 3u32
+                    continue
+                }
+            }
+            // Double star `**` toggles bold
+            if b == 42u8 && i + 1u64 < n && line.byte(i + 1u64) == 42u8 {
+                if (mask & STYLE_BOLD) != 0u8 {
+                    mask = mask & (255u8 - STYLE_BOLD)
+                    i += 2u64
+                    u16_pos += 2u32
+                    continue
+                } else if has_closing_marker(line, i + 2u64, "**") {
+                    mask = mask | STYLE_BOLD
+                    i += 2u64
+                    u16_pos += 2u32
+                    continue
+                }
+            }
+            // Double tilde `~~` toggles strikethrough
+            if b == 126u8 && i + 1u64 < n && line.byte(i + 1u64) == 126u8 {
+                if (mask & STYLE_STRIKE) != 0u8 {
+                    mask = mask & (255u8 - STYLE_STRIKE)
+                    i += 2u64
+                    u16_pos += 2u32
+                    continue
+                } else if has_closing_marker(line, i + 2u64, "~~") {
+                    mask = mask | STYLE_STRIKE
+                    i += 2u64
+                    u16_pos += 2u32
+                    continue
+                }
+            }
+            // Single star `*` toggles italic
+            if b == 42u8 {
+                if (mask & STYLE_ITALIC) != 0u8 {
+                    mask = mask & (255u8 - STYLE_ITALIC)
+                    i += 1u64
+                    u16_pos += 1u32
+                    continue
+                } else if has_closing_marker(line, i + 1u64, "*") {
+                    mask = mask | STYLE_ITALIC
+                    i += 1u64
+                    u16_pos += 1u32
+                    continue
+                }
+            }
+        }
+        let clen = utf8_char_len(b)
+        let ulen = utf8_char_u16_len(b)
+        let end = if i + clen > n { n } else { i + clen }
+        let ch = slice_bytes(line, i, end)
+        out.push(StyledChar {
+            ch: move ch
+            mask
+            src_start_u16: u16_pos
+            src_end_u16: u16_pos + ulen
+        })
+        i = end
+        u16_pos += ulen
+    }
+    out
+}
+
+priv fn coalesce_runs(chars: Vec<StyledChar>) -> Vec<StyleRun> {
+    let runs: Vec<StyleRun> = []
+    for c in chars {
+        let n = runs.len()
+        if n > 0u64 && runs[n - 1u64].mask == c.mask {
+            runs[n - 1u64].text.push(c.ch)
+        } else {
+            runs.push(StyleRun {
+                text: c.ch.clone()
+                mask: c.mask
+                out_start_u16: 0u32
+                out_end_u16: 0u32
+            })
+        }
+    }
+    runs
+}
+
+/// Emits canonical, properly nested Markdown from coalesced runs and returns the text plus per-char UTF-16 output positions.
+/// Nesting hierarchy: STRIKE (outer) > BOLD > ITALIC > CODE (innermost).
+priv fn emit_canonical_markdown(chars: Vec<StyledChar>) -> (str, Vec<u32>, Vec<u32>) {
+    let out = std.bytes.Bytes.with_capacity(chars.len() * 2u64 + 16u64)
+    let char_starts: Vec<u32> = []
+    let char_ends: Vec<u32> = []
+    let u16_cur: u32 = 0u32
+
+    // Canonical nesting order from outer to inner:
+    // 0: STRIKE (`~~`), 1: BOLD (`**`), 2: ITALIC (`*`), 3: CODE (`` ` ``)
+    let open_s = false
+    let open_b = false
+    let open_i = false
+    let open_c = false
+
+    let n = chars.len()
+    for idx in 0..n {
+        let target = chars[idx].mask
+        let want_s = (target & STYLE_STRIKE) != 0u8
+        let want_b = (target & STYLE_BOLD) != 0u8
+        let want_i = (target & STYLE_ITALIC) != 0u8
+        let want_c = (target & STYLE_CODE) != 0u8
+
+        // Determine highest outer level that must close so inner tags close cleanly before outer ones.
+        let close_from: u8 = 4u8
+        if open_s && !want_s { close_from = 0u8 }
+        else if open_b && !want_b { close_from = 1u8 }
+        else if open_i && !want_i { close_from = 2u8 }
+        else if open_c && !want_c { close_from = 3u8 }
+
+        // Close from innermost out down to close_from
+        if close_from <= 3u8 && open_c {
+            out.push_str("`"); u16_cur += 1u32; open_c = false
+        }
+        if close_from <= 2u8 && open_i {
+            out.push_str("*"); u16_cur += 1u32; open_i = false
+        }
+        if close_from <= 1u8 && open_b {
+            out.push_str("**"); u16_cur += 2u32; open_b = false
+        }
+        if close_from <= 0u8 && open_s {
+            out.push_str("~~"); u16_cur += 2u32; open_s = false
+        }
+
+        // Open needed levels from outermost in
+        if want_s && !open_s {
+            out.push_str("~~"); u16_cur += 2u32; open_s = true
+        }
+        if want_b && !open_b {
+            out.push_str("**"); u16_cur += 2u32; open_b = true
+        }
+        if want_i && !open_i {
+            out.push_str("*"); u16_cur += 1u32; open_i = true
+        }
+        if want_c && !open_c {
+            out.push_str("`"); u16_cur += 1u32; open_c = true
+        }
+
+        let cs = u16_cur
+        let ch = chars[idx].ch
+        out.push_str(ch)
+        let ulen = utf16_len(ch)
+        u16_cur += ulen
+        char_starts.push(cs)
+        char_ends.push(u16_cur)
+    }
+
+    // Close any remaining open styles cleanly from innermost out
+    if open_c { out.push_str("`"); u16_cur += 1u32 }
+    if open_i { out.push_str("*"); u16_cur += 1u32 }
+    if open_b { out.push_str("**"); u16_cur += 2u32 }
+    if open_s { out.push_str("~~"); u16_cur += 2u32 }
+
+    (std.text.from_utf8_lossy(out.view_of()), move char_starts, move char_ends)
+}
+
+priv fn is_word_byte(b: u8) -> bool {
+    (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 95u8 || b >= 128u8
+}
+
+/// Toggles an inline style bit (`STYLE_BOLD`, `STYLE_ITALIC`, `STYLE_STRIKE`, `STYLE_CODE`)
+/// across `[sel_start_u16, sel_end_u16)` in `doc`, merging adjacent styled runs and emitting
+/// canonical, properly nested Markdown with updated UTF-16 selection offsets.
+pub fn toggle_inline_style(doc: str, raw_start_u16: u32, raw_end_u16: u32, bit: u8) -> InlineEditResult {
+    let s0 = if raw_start_u16 <= raw_end_u16 { raw_start_u16 } else { raw_end_u16 }
+    let e0 = if raw_start_u16 <= raw_end_u16 { raw_end_u16 } else { raw_start_u16 }
+
+    // Locate the line containing s0..e0 (if selection spans multiple lines, format line by line).
+    let doc_u16 = utf16_len(doc)
+    let ss = if s0 > doc_u16 { doc_u16 } else { s0 }
+    let ee = if e0 > doc_u16 { doc_u16 } else { e0 }
+
+    // Empty selection at whitespace/EOL: insert clean placeholder markers with caret inside
+    let chars_all = parse_inline_chars(doc)
+
+    // Find line boundaries around ss and ee in byte space
+    let start_b = utf16_to_utf8(doc, ss)
+    let end_b = utf16_to_utf8(doc, ee)
+    let line_start_b = start_b
+    while line_start_b > 0u64 && doc.byte(line_start_b - 1u64) != 10u8 {
+        line_start_b -= 1u64
+    }
+    let line_end_b = end_b
+    while line_end_b < doc.len() && doc.byte(line_end_b) != 10u8 {
+        line_end_b += 1u64
+    }
+
+    let prefix = slice_bytes(doc, 0u64, line_start_b)
+    let segment = slice_bytes(doc, line_start_b, line_end_b)
+    let suffix = slice_bytes(doc, line_end_b, doc.len())
+    let pfx_u16 = utf16_len(prefix)
+    let rel_s = ss - pfx_u16
+    let rel_e = ee - pfx_u16
+
+    // If selection crosses newlines, apply per-line cleanly
+    let has_nl = false
+    for k in 0..segment.len() {
+        if segment.byte(k) == 10u8 { has_nl = true; break }
+    }
+    if has_nl {
+        let _ = chars_all
+        let out_seg = std.bytes.Bytes.with_capacity(segment.len() + 32u64)
+        let li: u64 = 0u64
+        let seg_u16_cur: u32 = 0u32
+        let new_sel_s: u32 = ss
+        let new_sel_e: u32 = ss
+        let first_hit = false
+        while li <= segment.len() {
+            let ls = li
+            while li < segment.len() && segment.byte(li) != 10u8 { li += 1u64 }
+            let one_line = slice_bytes(segment, ls, li)
+            let lu = utf16_len(one_line)
+            let line_end_u16 = seg_u16_cur + lu
+            if line_end_u16 > rel_s && seg_u16_cur < rel_e && !one_line.is_empty() {
+                let sub_s = if rel_s > seg_u16_cur { rel_s - seg_u16_cur } else { 0u32 }
+                let sub_e = if rel_e < line_end_u16 { rel_e - seg_u16_cur } else { lu }
+                let res = toggle_inline_style(one_line, sub_s, sub_e, bit)
+                let cur_out_u16 = pfx_u16 + utf16_len(std.text.from_utf8_lossy(out_seg.view_of()))
+                if !first_hit {
+                    new_sel_s = cur_out_u16 + res.sel_start_u16
+                    first_hit = true
+                }
+                new_sel_e = cur_out_u16 + res.sel_end_u16
+                out_seg.push_str(res.text)
+            } else {
+                out_seg.push_str(one_line)
+            }
+            if li < segment.len() {
+                out_seg.push_byte(10u8)
+                seg_u16_cur = line_end_u16 + 1u32
+                li += 1u64
+            } else {
+                break
+            }
+        }
+        let combined = "${prefix}${std.text.from_utf8_lossy(out_seg.view_of())}${suffix}"
+        return InlineEditResult { text: move combined, sel_start_u16: new_sel_s, sel_end_u16: new_sel_e }
+    }
+
+    let chars = parse_inline_chars(segment)
+
+    // Determine which visible character indices are targeted
+    let target_start: u64 = chars.len()
+    let target_end: u64 = 0u64
+
+    if rel_s == rel_e {
+        // Collapsed caret: find word under caret if inside a word
+        let caret_idx: Option<u64> = .None
+        for i in 0..chars.len() {
+            if chars[i].src_start_u16 <= rel_s && rel_s <= chars[i].src_end_u16 {
+                if !chars[i].ch.is_empty() && is_word_byte(chars[i].ch.byte(0u64)) {
+                    caret_idx = .Some(i)
+                    break
+                }
+            }
+        }
+        if caret_idx is .Some(ci) {
+            let ws = ci
+            while ws > 0u64 && !chars[ws - 1u64].ch.is_empty() && is_word_byte(chars[ws - 1u64].ch.byte(0u64)) {
+                ws -= 1u64
+            }
+            let we = ci + 1u64
+            while we < chars.len() && !chars[we].ch.is_empty() && is_word_byte(chars[we].ch.byte(0u64)) {
+                we += 1u64
+            }
+            target_start = ws
+            target_end = we
+        } else {
+            // Insert empty formatted pair at caret
+            let tok = match bit {
+                1u8 => "**"
+                2u8 => "*"
+                4u8 => "~~"
+                _ => "`"
+            }
+            let ins = "${tok}text${tok}"
+            let next_doc = apply_utf16_splice(doc, ss, 0u32, ins)
+            let tok_u16 = utf16_len(tok)
+            return InlineEditResult {
+                text: move next_doc
+                sel_start_u16: ss + tok_u16
+                sel_end_u16: ss + tok_u16 + 4u32
+            }
+        }
+    } else {
+        for i in 0..chars.len() {
+            if chars[i].src_end_u16 > rel_s && chars[i].src_start_u16 < rel_e {
+                if i < target_start { target_start = i }
+                if i + 1u64 > target_end { target_end = i + 1u64 }
+            }
+        }
+    }
+
+    if target_start >= target_end {
+        return InlineEditResult { text: doc.clone(), sel_start_u16: ss, sel_end_u16: ee }
+    }
+
+    // Check if ALL non-whitespace targeted characters already have `bit` set
+    let all_have = true
+    let any_non_ws = false
+    for i in target_start..target_end {
+        let is_ws = chars[i].ch == " " || chars[i].ch == "\t"
+        if !is_ws {
+            any_non_ws = true
+            if (chars[i].mask & bit) == 0u8 {
+                all_have = false
+                break
+            }
+        }
+    }
+    if !any_non_ws {
+        all_have = (chars[target_start].mask & bit) != 0u8
+    }
+
+    for i in target_start..target_end {
+        if all_have {
+            chars[i].mask = chars[i].mask & (255u8 - bit)
+        } else {
+            chars[i].mask = chars[i].mask | bit
+        }
+    }
+
+    let (rebuilt_line, c_starts, c_ends) = emit_canonical_markdown(chars)
+    let new_doc = "${prefix}${rebuilt_line}${suffix}"
+    let new_s = pfx_u16 + c_starts[target_start]
+    let new_e = pfx_u16 + c_ends[target_end - 1u64]
+    InlineEditResult {
+        text: move new_doc
+        sel_start_u16: new_s
+        sel_end_u16: new_e
+    }
+}
+
+priv fn push_html_escaped(mut out: std.bytes.Bytes, s: str) {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 38u8 { out.push_str("&amp;") }
+        else if b == 60u8 { out.push_str("&lt;") }
+        else if b == 62u8 { out.push_str("&gt;") }
+        else if b == 34u8 { out.push_str("&quot;") }
+        else { out.push_byte(b) }
+    }
+}
+
+priv fn is_safe_url(u: str) -> bool {
+    u.starts_with("https://") || u.starts_with("http://") || u.starts_with("/")
+}
+
+/// Renders one line of inline Markdown into guaranteed properly-nested, HTML-escaped markup.
+/// Uses the same canonical run model (`del` > `strong` > `em` > `code`) so crossed tags are impossible.
+pub fn render_markdown_inline_html(line: str) -> str {
+    let chars = parse_inline_chars(line)
+    let runs = coalesce_runs(chars)
+    let out = std.bytes.Bytes.with_capacity(line.len() * 2u64 + 32u64)
+
+    let open_s = false
+    let open_b = false
+    let open_i = false
+    let open_c = false
+
+    for r in runs {
+        let target = r.mask
+        let want_s = (target & STYLE_STRIKE) != 0u8
+        let want_b = (target & STYLE_BOLD) != 0u8
+        let want_i = (target & STYLE_ITALIC) != 0u8
+        let want_c = (target & STYLE_CODE) != 0u8
+
+        let close_from: u8 = 4u8
+        if open_s && !want_s { close_from = 0u8 }
+        else if open_b && !want_b { close_from = 1u8 }
+        else if open_i && !want_i { close_from = 2u8 }
+        else if open_c && !want_c { close_from = 3u8 }
+
+        if close_from <= 3u8 && open_c { out.push_str("</code>"); open_c = false }
+        if close_from <= 2u8 && open_i { out.push_str("</em>"); open_i = false }
+        if close_from <= 1u8 && open_b { out.push_str("</strong>"); open_b = false }
+        if close_from <= 0u8 && open_s { out.push_str("</del>"); open_s = false }
+
+        if want_s && !open_s { out.push_str("<del>"); open_s = true }
+        if want_b && !open_b { out.push_str("<strong>"); open_b = true }
+        if want_i && !open_i { out.push_str("<em>"); open_i = true }
+        if want_c && !open_c { out.push_str("<code>"); open_c = true }
+
+        if want_c {
+            push_html_escaped(mut out, r.text)
+        } else {
+            render_links_and_text(mut out, r.text)
+        }
+    }
+
+    if open_c { out.push_str("</code>") }
+    if open_i { out.push_str("</em>") }
+    if open_b { out.push_str("</strong>") }
+    if open_s { out.push_str("</del>") }
+
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn render_links_and_text(mut out: std.bytes.Bytes, s: str) {
+    let n = s.len()
+    let i: u64 = 0u64
+    while i < n {
+        // Markdown link `[label](url)`
+        if s.byte(i) == 91u8 {
+            let cb = i + 1u64
+            while cb < n && s.byte(cb) != 93u8 { cb += 1u64 }
+            if cb + 1u64 < n && s.byte(cb + 1u64) == 40u8 {
+                let cp = cb + 2u64
+                while cp < n && s.byte(cp) != 41u8 { cp += 1u64 }
+                if cp < n {
+                    let label = slice_bytes(s, i + 1u64, cb)
+                    let url = slice_bytes(s, cb + 2u64, cp)
+                    if is_safe_url(url) {
+                        out.push_str("<a href=\"")
+                        push_html_escaped(mut out, url)
+                        if url.starts_with("http") {
+                            out.push_str("\" target=\"_blank\" rel=\"noopener noreferrer\">")
+                        } else {
+                            out.push_str("\">")
+                        }
+                        push_html_escaped(mut out, label)
+                        out.push_str("</a>")
+                        i = cp + 1u64
+                        continue
+                    }
+                }
+            }
+        }
+        let b = s.byte(i)
+        if b == 38u8 { out.push_str("&amp;") }
+        else if b == 60u8 { out.push_str("&lt;") }
+        else if b == 62u8 { out.push_str("&gt;") }
+        else if b == 34u8 { out.push_str("&quot;") }
+        else { out.push_byte(b) }
+        i += 1u64
+    }
+}

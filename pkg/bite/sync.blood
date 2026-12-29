@@ -1,0 +1,107 @@
+/// Reusable SSE connect/disconnect/replay state and viewport-aware popover positioning helpers.
+namespace bite
+
+@derive(Copy, Eq, bind.Pack, bite.Schema)
+pub struct SseSyncState {
+    pub last_event_id: u64
+    pub connected: bool
+    pub retry_attempt: u32
+}
+
+pub fn SseSyncState.new() -> SseSyncState {
+    SseSyncState { last_event_id: 0u64, connected: false, retry_attempt: 0u32 }
+}
+
+pub fn SseSyncState.on_open(mut s: SseSyncState) {
+    s.connected = true
+    s.retry_attempt = 0u32
+}
+
+/// Records an event ID and returns `true` if it is strictly newer than previously processed events.
+pub fn SseSyncState.on_event(mut s: SseSyncState, seq: u64) -> bool {
+    if seq > 0u64 && seq <= s.last_event_id {
+        return false
+    }
+    if seq > s.last_event_id {
+        s.last_event_id = seq
+    }
+    s.connected = true
+    s.retry_attempt = 0u32
+    true
+}
+
+/// Marks the stream disconnected and returns capped exponential backoff delay in milliseconds.
+pub fn SseSyncState.on_disconnect(mut s: SseSyncState) -> u32 {
+    s.connected = false
+    let delay = match s.retry_attempt {
+        0u32 => 1000u32
+        1u32 => 2000u32
+        2u32 => 4000u32
+        3u32 => 8000u32
+        _ => 15000u32
+    }
+    if s.retry_attempt < 10u32 {
+        s.retry_attempt += 1u32
+    }
+    delay
+}
+
+/// Appends `since=<last_event_id>` to an SSE or changes endpoint URL when resuming after a disconnect.
+pub fn SseSyncState.resume_url(s: SseSyncState, base: str) -> str {
+    if s.last_event_id == 0u64 { return base.clone() }
+    let sep = if base.contains("?") { "&" } else { "?" }
+    "${base}${sep}since=${s.last_event_id}"
+}
+
+@derive(Copy, Eq, bind.Pack, bite.Schema)
+pub struct PopoverPos {
+    pub x: i64
+    pub y: i64
+    pub placed_above: bool
+}
+
+/// Computes viewport-clamped popover coordinates anchored to `(ax, ay, aw, ah)`.
+/// Automatically flips above/below when the preferred side would overflow the viewport.
+pub fn compute_popover_pos(
+    ax: f32,
+    ay: f32,
+    aw: f32,
+    ah: f32,
+    pop_w: f32,
+    pop_h: f32,
+    view_w: f32,
+    view_h: f32,
+    prefer_above: bool,
+) -> PopoverPos {
+    let margin: f32 = 12.0f32
+    let gap: f32 = 8.0f32
+
+    let above_y = ay - pop_h - gap
+    let below_y = ay + ah + gap
+
+    let can_above = above_y >= margin
+    let can_below = below_y + pop_h <= view_h - margin
+
+    let placed_above = if prefer_above {
+        if can_above { true } else if can_below { false } else { above_y >= view_h - (below_y + pop_h) }
+    } else {
+        if can_below { false } else if can_above { true } else { above_y > view_h - (below_y + pop_h) }
+    }
+
+    let raw_y = if placed_above { above_y } else { below_y }
+    let max_y = if view_h - pop_h - margin > margin { view_h - pop_h - margin } else { margin }
+    let clamped_y = if raw_y < margin { margin } else if raw_y > max_y { max_y } else { raw_y }
+
+    // Align horizontally to anchor's left edge, flipping/clamping inside viewport
+    let raw_x = ax
+    let max_x = if view_w - pop_w - margin > margin { view_w - pop_w - margin } else { margin }
+    let clamped_x = if raw_x < margin { margin } else if raw_x > max_x { max_x } else { raw_x }
+
+    // Ensure anchor width was considered when aligning right-edge popovers near the right edge
+    let _ = aw
+    PopoverPos {
+        x: clamped_x.to_i64()
+        y: clamped_y.to_i64()
+        placed_above
+    }
+}

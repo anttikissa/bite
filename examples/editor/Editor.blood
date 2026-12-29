@@ -207,6 +207,25 @@ priv fn apply_programmatic_splice(mut a: EditorApp, mut cx: bite.Cx, at_u16: u32
     cx.focus(a.input_ref)
 }
 
+priv fn apply_style_toggle(mut a: EditorApp, mut cx: bite.Cx, bit: u8) {
+    let old_doc = a.doc.peek()
+    let res = bite.toggle_inline_style(old_doc, a.sel_start_u16, a.sel_end_u16, bit)
+    if res.text == old_doc { return }
+    let op = bite.diff_utf16_edit(old_doc, res.text, a.sel_start_u16, res.sel_end_u16)
+    let splice_at = op.at_u16
+    let splice_del = op.del_u16
+    let splice_ins = op.ins.clone()
+    a.undo.push(move op)
+    a.redo.clear()
+    a.doc.set(mut cx, res.text.clone())
+    a.sel_start_u16 = res.sel_start_u16
+    a.sel_end_u16 = res.sel_end_u16
+    sync_blocks(mut a.blocks, mut cx, res.text)
+    cx.splice_value(a.input_ref, splice_at, splice_del, splice_ins)
+    cx.set_selection(a.input_ref, res.sel_start_u16, res.sel_end_u16)
+    cx.focus(a.input_ref)
+}
+
 priv fn do_undo(mut a: EditorApp, mut cx: bite.Cx) {
     let .Some(op) = (try a.undo.pop()).ok() else { return }
     let cur = a.doc.peek()
@@ -312,6 +331,7 @@ impl bite.Ui<Node> for EditorApp {
                   <div class="tools">
                     ${ui_button("B", cx.on(Msg.Wrap { kind: 0u8 }), false)}
                     ${ui_button("I", cx.on(Msg.Wrap { kind: 1u8 }), false)}
+                    ${ui_button("S", cx.on(Msg.Wrap { kind: 3u8 }), false)}
                     ${ui_button("Code", cx.on(Msg.Wrap { kind: 2u8 }), false)}
                     ${ui_button("Undo", cx.on(Msg.Undo), !can_undo)}
                     ${ui_button("Redo", cx.on(Msg.Redo), !can_redo)}
@@ -326,13 +346,16 @@ impl bite.Ui<Node> for EditorApp {
             .PreviewBlock { id } => {
                 let .Some(b) = a.blocks.get(mut cx, id) else { return bite.none() }
                 let text = b.text.clone()
+                if b.kind == 4u8 {
+                    return bite.html"<pre class='md-code'><code>${text}</code></pre>"
+                }
+                let rendered = bite.raw_html(bite.render_markdown_inline_html(text))
                 match b.kind {
-                    1u8 => bite.html"<h1 class='md-h1'>${text}</h1>"
-                    2u8 => bite.html"<h2 class='md-h2'>${text}</h2>"
-                    3u8 => bite.html"<blockquote class='md-quote'>${text}</blockquote>"
-                    4u8 => bite.html"<pre class='md-code'><code>${text}</code></pre>"
-                    5u8 => bite.html"<div class='md-li'>• ${text}</div>"
-                    _ => bite.html"<p class='md-p'>${text}</p>"
+                    1u8 => bite.html"<h1 class='md-h1'>${rendered}</h1>"
+                    2u8 => bite.html"<h2 class='md-h2'>${rendered}</h2>"
+                    3u8 => bite.html"<blockquote class='md-quote'>${rendered}</blockquote>"
+                    5u8 => bite.html"<div class='md-li'>• ${rendered}</div>"
+                    _ => bite.html"<p class='md-p'>${rendered}</p>"
                 }
             }
 
@@ -425,6 +448,26 @@ impl bite.Ui<Node> for EditorApp {
                         if mod_shift { do_redo(mut a, mut cx) } else { do_undo(mut a, mut cx) }
                         return
                     }
+                    if mod_cmd && (key == "b" || key == "B") {
+                        cx.prevent_default()
+                        apply_style_toggle(mut a, mut cx, bite.STYLE_BOLD)
+                        return
+                    }
+                    if mod_cmd && (key == "i" || key == "I") {
+                        cx.prevent_default()
+                        apply_style_toggle(mut a, mut cx, bite.STYLE_ITALIC)
+                        return
+                    }
+                    if mod_cmd && (key == "e" || key == "E") {
+                        cx.prevent_default()
+                        apply_style_toggle(mut a, mut cx, bite.STYLE_CODE)
+                        return
+                    }
+                    if mod_cmd && mod_shift && (key == "x" || key == "X") {
+                        cx.prevent_default()
+                        apply_style_toggle(mut a, mut cx, bite.STYLE_STRIKE)
+                        return
+                    }
                     if a.slash_open.peek() {
                         if key == "Escape" {
                             cx.prevent_default()
@@ -450,21 +493,13 @@ impl bite.Ui<Node> for EditorApp {
                 }
             }
             .Wrap { kind } => {
-                let marker = if kind == 0u8 { "**" } else if kind == 1u8 { "*" } else { "`" }
-                let doc = a.doc.peek()
-                let s = a.sel_start_u16
-                let e = a.sel_end_u16
-                let at = if s <= e { s } else { e }
-                let end = if s <= e { e } else { s }
-                let b_start = bite.utf16_to_utf8(doc, at)
-                let b_end = bite.utf16_to_utf8(doc, end)
-                let mid_b = std.bytes.Bytes.with_capacity(b_end - b_start)
-                for i in b_start..b_end { mid_b.push_byte(doc.byte(i)) }
-                let mid = std.text.from_utf8_lossy(mid_b.view_of())
-                let inner = if mid.is_empty() { "text".clone() } else { move mid }
-                let wrapped = "${marker}${inner}${marker}"
-                let mlen = bite.utf16_len(marker)
-                apply_programmatic_splice(mut a, mut cx, at, end - at, wrapped, at + mlen + bite.utf16_len(inner))
+                let bit = match kind {
+                    0u8 => bite.STYLE_BOLD
+                    1u8 => bite.STYLE_ITALIC
+                    2u8 => bite.STYLE_CODE
+                    _ => bite.STYLE_STRIKE
+                }
+                apply_style_toggle(mut a, mut cx, bit)
             }
             .Undo => do_undo(mut a, mut cx)
             .Redo => do_redo(mut a, mut cx)

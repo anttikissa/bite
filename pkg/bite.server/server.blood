@@ -222,14 +222,19 @@ priv fn scan_client_blood(cfg: Config) -> Vec<(str, i64)> needs { std.sys.Fs } {
     scan_dir_mtimes(cfg.root, ".blood")
 }
 
-priv fn watch_state_init(cfg: Config) -> std.sync.Shared<std.sync.Mutex<WatchState>> needs { std.sys.Fs } {
-    let init_css: Vec<(str, i64)> = if cfg.prod {
-        []
-    } else if cfg.showcase {
-        scan_dir_mtimes(join_path(cfg.root, "host/styles"), ".css")
-    } else {
-        scan_dir_mtimes(cfg.root, ".css")
+priv fn watch_css_files(cfg: Config) -> Vec<(str, i64)> needs { std.sys.Fs } {
+    if cfg.prod { return [] }
+    if cfg.showcase {
+        let out = scan_dir_mtimes(join_path(cfg.root, "host/styles"), ".css")
+        let sl = scan_dir_mtimes(join_path(cfg.root, "examples/slack/client"), ".css")
+        for i in 0..sl.len() { out.push((sl[i].0.clone(), sl[i].1)) }
+        return out
     }
+    scan_dir_mtimes(cfg.root, ".css")
+}
+
+priv fn watch_state_init(cfg: Config) -> std.sync.Shared<std.sync.Mutex<WatchState>> needs { std.sys.Fs } {
+    let init_css = watch_css_files(cfg)
     let init_blood: Vec<(str, i64)> = if cfg.prod || !cfg.watch_wasm {
         []
     } else {
@@ -263,11 +268,7 @@ pub layer DevWatch.Live(cfg: Config): DevWatch needs { std.sys.Fs, std.sys.Proce
         if !should_scan { return }
 
         // 1. Check CSS changes
-        let next_css = if cfg.showcase {
-            scan_dir_mtimes(join_path(cfg.root, "host/styles"), ".css")
-        } else {
-            scan_dir_mtimes(cfg.root, ".css")
-        }
+        let next_css = watch_css_files(cfg)
         let changed_css: Vec<str> = std.sync.Shared.with_mutex(st, { mut w =>
             let out: Vec<str> = []
             for i in 0..next_css.len() {
@@ -280,7 +281,14 @@ pub layer DevWatch.Live(cfg: Config): DevWatch needs { std.sys.Fs, std.sys.Proce
                 if dirty {
                     let href = if cfg.showcase {
                         let base = join_path(cfg.root, "host")
-                        if path.starts_with(base) { path[base.len()..path.len()].clone() } else { "/styles.css" }
+                        let sl_base = join_path(cfg.root, "examples/slack")
+                        if path.starts_with(sl_base) {
+                            "/styles/Slack.css"
+                        } else if path.starts_with(base) {
+                            path[base.len()..path.len()].clone()
+                        } else {
+                            "/styles.css"
+                        }
                     } else {
                         "/styles.css"
                     }
@@ -455,16 +463,35 @@ pub layer BiteExchange(cfg: Config): http.Exchange needs {
         }
 
         if rid == ROUTE_INDEX {
+            let accept = req.header("accept") ?? ""
+            if accept.lower().contains("text/markdown") {
+                let md_meta = http.RequestMeta {
+                    request_id: meta.request_id,
+                    start_ns: meta.start_ns,
+                    conn_id: meta.conn_id,
+                    route_id: ROUTE_APP_BASE,
+                }
+                let md_out = AppRoutes.handle(md_meta, mut req, body)
+                match move md_out {
+                    .Reply(resp) => {
+                        if resp.status == 200u16 {
+                            return http.Outcome.Reply(move resp)
+                        }
+                    }
+                    other => return move other
+                }
+            }
             let html_path = resolve_index_html(cfg)
             if !html_path.is_empty() {
                 return http.Outcome.Reply(serve_file_response(req, html_path, "text/html; charset=utf-8", "no-store", false))
             }
-            let has_css = !resolve_styles_css(cfg).is_empty()
+            let (css_bundle, _) = bundle_component_css(cfg.root, "client/main.blood")
+            let has_css = !css_bundle.is_empty() || !resolve_styles_css(cfg).is_empty()
             let title = if cfg.app_name.is_empty() { "Bite App" } else { cfg.app_name }
             return http.Outcome.Reply(http.Response {
                 status: 200u16,
                 content_type: "text/html; charset=utf-8",
-                headers: "Cache-Control: no-store\r\n",
+                headers: "Cache-Control: no-store\r\nVary: Accept\r\nLink: </llms.txt>; rel=\"service-doc\"\r\n",
                 body: http.Body.Text(default_app_html(title, has_css)),
             })
         }
@@ -473,6 +500,18 @@ pub layer BiteExchange(cfg: Config): http.Exchange needs {
             let file = req.param(0u64) ?? ""
             if !is_safe_leaf(file, ".css") {
                 return http.Outcome.Reply(http.Response.text(404u16, "Not found"))
+            }
+            if file == "Slack.css" {
+                let sl_root = join_path(cfg.root, "examples/slack")
+                let (bundled, _) = bundle_component_css(sl_root, "client/main.blood")
+                if !bundled.is_empty() {
+                    return http.Outcome.Reply(http.Response {
+                        status: 200u16,
+                        content_type: "text/css; charset=utf-8",
+                        headers: "Cache-Control: no-store\r\n",
+                        body: http.Body.Text(move bundled),
+                    })
+                }
             }
             let p = join_path(cfg.root, "host/styles/${file}")
             return http.Outcome.Reply(serve_file_response(req, p, "text/css; charset=utf-8", "no-store", false))
@@ -495,6 +534,15 @@ pub layer BiteExchange(cfg: Config): http.Exchange needs {
         }
 
         if rid == ROUTE_STATIC_CSS && !cfg.showcase {
+            let (bundled, _) = bundle_component_css(cfg.root, "client/main.blood")
+            if !bundled.is_empty() {
+                return http.Outcome.Reply(http.Response {
+                    status: 200u16,
+                    content_type: "text/css; charset=utf-8",
+                    headers: "Cache-Control: no-store\r\n",
+                    body: http.Body.Text(move bundled),
+                })
+            }
             let p = resolve_styles_css(cfg)
             if p.is_empty() {
                 return http.Outcome.Reply(http.Response.text(404u16, "Not found"))
@@ -514,6 +562,16 @@ pub layer BiteExchange(cfg: Config): http.Exchange needs {
                     "${rule.upstream}${path_s}?${q_s}"
                 }
                 let creq = http.ClientRequest.new(req.method(), target_url)
+                let fwd_hdrs: [str; 6] = ["cookie", "authorization", "content-type", "x-filename", "last-event-id", "accept"]
+                for hn in fwd_hdrs {
+                    if req.header(hn) is .Some(hv) {
+                        let backup = creq.clone()
+                        creq = match (try creq.with_header(hn, hv)) {
+                            .Ok(r2) => move r2
+                            .Err(_) => move backup
+                        }
+                    }
+                }
                 let body_b = req.body_bytes()
                 if !body_b.is_empty() {
                     let bv: Vec<u8> = Vec.with_capacity(body_b.len())

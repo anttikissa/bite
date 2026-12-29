@@ -1,0 +1,265 @@
+/// Colocated, tree-shaken component CSS bundler.
+/// Traces reachable `.blood` modules from the client entry point and concatenates only
+/// `.css` files colocated next to reachable `.blood` modules (after base `client/styles.css`).
+namespace bite.server
+
+struct BloodMod {
+    path: str
+    rel: str
+    ns: str
+    stem: str
+    src: str
+    exports: Vec<str>
+    css_path: str
+}
+
+priv fn is_ident_char(b: u8) -> bool {
+    (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 95u8
+}
+
+priv fn is_ident_start(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 95u8
+}
+
+priv fn slice_str_b(s: str, start: u64, end: u64) -> str {
+    if start >= end || start >= s.len() { return "" }
+    let e = if end > s.len() { s.len() } else { end }
+    let b = std.bytes.Bytes.with_capacity(e - start)
+    for i in start..e { b.push_byte(s.byte(i)) }
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+priv fn parse_namespace(src: str) -> str {
+    let n = src.len()
+    let i: u64 = 0u64
+    while i < n {
+        let ls = i
+        while i < n && src.byte(i) != 10u8 { i += 1u64 }
+        let line = slice_str_b(src, ls, i).trim()
+        if line.starts_with("namespace ") {
+            return slice_str_b(line, 10u64, line.len()).trim()
+        }
+        if i < n { i += 1u64 }
+    }
+    ""
+}
+
+priv fn parse_pub_exports(src: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let n = src.len()
+    let i: u64 = 0u64
+    while i < n {
+        let ls = i
+        while i < n && src.byte(i) != 10u8 { i += 1u64 }
+        let line = slice_str_b(src, ls, i).trim()
+        let rest = if line.starts_with("pub fn ") {
+            slice_str_b(line, 7u64, line.len())
+        } else if line.starts_with("pub struct ") {
+            slice_str_b(line, 11u64, line.len())
+        } else if line.starts_with("pub enum ") {
+            slice_str_b(line, 9u64, line.len())
+        } else if line.starts_with("pub const ") {
+            slice_str_b(line, 10u64, line.len())
+        } else {
+            ""
+        }
+        if !rest.is_empty() {
+            let k: u64 = 0u64
+            while k < rest.len() && is_ident_char(rest.byte(k)) { k += 1u64 }
+            if k > 0u64 {
+                let name = slice_str_b(rest, 0u64, k)
+                if !out.contains(name) { out.push(move name) }
+            }
+        }
+        if i < n { i += 1u64 }
+    }
+    out
+}
+
+priv fn contains_word(hay: str, word: str) -> bool {
+    let wn = word.len()
+    let hn = hay.len()
+    if wn == 0u64 || wn > hn { return false }
+    let i: u64 = 0u64
+    while i + wn <= hn {
+        let ok = true
+        for k in 0..wn {
+            if hay.byte(i + k) != word.byte(k) { ok = false; break }
+        }
+        if ok {
+            let prev_ok = i == 0u64 || !is_ident_char(hay.byte(i - 1u64))
+            let next_ok = i + wn == hn || !is_ident_char(hay.byte(i + wn))
+            if prev_ok && next_ok { return true }
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn strip_comments(src: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(src.len())
+    let n = src.len()
+    let i: u64 = 0u64
+    while i < n {
+        if i + 1u64 < n && src.byte(i) == 47u8 && src.byte(i + 1u64) == 47u8 {
+            while i < n && src.byte(i) != 10u8 { i += 1u64 }
+        } else {
+            out.push_byte(src.byte(i))
+            i += 1u64
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn collect_blood_files_rec(dir: str, root: str, mut out: Vec<BloodMod>) needs { std.sys.Fs } {
+    let entries = try { std.sys.Fs.list(dir)? } catch { _ => return }
+    let dirs: Vec<str> = []
+    let files: Vec<str> = []
+    for e in entries {
+        let name = e.name
+        if name.starts_with(".") || name == "dist" || name == "server" || name == "api" { continue }
+        if e.kind == std.sys.FileKind.Dir {
+            dirs.push(name.clone())
+        } else if name.ends_with(".blood") && !name.ends_with("_tests.blood") {
+            files.push(name.clone())
+        }
+    }
+    for a in 1..files.len() {
+        let j = a
+        while j > 0u64 && files[j] < files[j - 1u64] {
+            files.swap(j, j - 1u64)
+            j -= 1u64
+        }
+    }
+    for a in 1..dirs.len() {
+        let j = a
+        while j > 0u64 && dirs[j] < dirs[j - 1u64] {
+            dirs.swap(j, j - 1u64)
+            j -= 1u64
+        }
+    }
+    for name in files {
+        let full = join_path(dir, name)
+        let raw = try { std.sys.Fs.read(full)? } catch { _ => continue }
+        let src = strip_comments(std.text.from_utf8_lossy(raw))
+        let ns = parse_namespace(src)
+        let exports = parse_pub_exports(src)
+        let stem = slice_str_b(name, 0u64, name.len() - 6u64)
+        let css_candidate = "${slice_str_b(full, 0u64, full.len() - 6u64)}.css"
+        let css_path = if file_exists(css_candidate) { css_candidate } else { "" }
+        let rel = if full.starts_with(root) {
+            let r0 = slice_str_b(full, root.len(), full.len())
+            if r0.starts_with("/") { slice_str_b(r0, 1u64, r0.len()) } else { r0 }
+        } else {
+            full.clone()
+        }
+        out.push(BloodMod {
+            path: move full
+            rel: move rel
+            ns: move ns
+            stem: move stem
+            src: move src
+            exports: move exports
+            css_path: move css_path
+        })
+    }
+    for d in dirs {
+        collect_blood_files_rec(join_path(dir, d), root, mut out)
+    }
+}
+
+priv fn mod_references(caller: BloodMod, target: BloodMod) -> bool {
+    if caller.path == target.path { return false }
+    // Different namespace: check if caller mentions target's full namespace
+    if !target.ns.is_empty() && caller.ns != target.ns {
+        if caller.src.contains(target.ns) {
+            // If multiple files share target.ns, verify at least one exported symbol is mentioned
+            // (or accept if target has no exports / stem matches).
+            if target.exports.is_empty() { return true }
+            for sym in target.exports {
+                if contains_word(caller.src, sym) { return true }
+            }
+            return false
+        }
+        return false
+    }
+    // Same namespace: check if any of target's exported symbols is referenced in caller
+    for sym in target.exports {
+        if contains_word(caller.src, sym) { return true }
+    }
+    false
+}
+
+/// Builds the tree-shaken CSS bundle for a Bite app rooted at `app_root`.
+/// Starts with base `client/styles.css` (or `styles.css`), then appends colocated `<Component>.css`
+/// only for `.blood` modules reachable from `entry_rel` (e.g. `"client/main.blood"`).
+/// Returns `(bundled_css, included_css_paths)`.
+pub fn bundle_component_css(app_root: str, entry_rel: str) -> (str, Vec<str>) needs { std.sys.Fs } {
+    let out = std.bytes.Bytes.with_capacity(8192u64)
+    let included: Vec<str> = []
+
+    // 1. Base stylesheet (if present)
+    let base_client = join_path(app_root, "client/styles.css")
+    let base_root = join_path(app_root, "styles.css")
+    let base_path = if file_exists(base_client) { base_client } else if file_exists(base_root) { base_root } else { "" }
+    if !base_path.is_empty() {
+        let raw: Vec<u8> = try { std.sys.Fs.read(base_path)? } catch { _ => [] }
+        if !raw.is_empty() {
+            out.push_str(std.text.from_utf8_lossy(raw))
+            out.push_str("\n")
+            included.push(base_path.clone())
+        }
+    }
+
+    // 2. Collect client-side `.blood` modules (skip `server/` and `routes/api/`)
+    let mods: Vec<BloodMod> = []
+    let client_dir = join_path(app_root, "client")
+    let routes_dir = join_path(app_root, "routes")
+    let common_dir = join_path(app_root, "common")
+    if file_exists(client_dir) { collect_blood_files_rec(client_dir, app_root, mut mods) }
+    if file_exists(routes_dir) { collect_blood_files_rec(routes_dir, app_root, mut mods) }
+    if file_exists(common_dir) { collect_blood_files_rec(common_dir, app_root, mut mods) }
+    if mods.is_empty() {
+        collect_blood_files_rec(app_root, app_root, mut mods)
+    }
+
+    // 3. Find entry module and BFS reachable modules
+    let n = mods.len()
+    let visited: Vec<bool> = []
+    for _ in 0..n { visited.push(false) }
+    let queue: Vec<u64> = []
+    for i in 0..n {
+        if mods[i].rel == entry_rel || mods[i].path.ends_with("/${entry_rel}") || mods[i].path == entry_rel {
+            visited[i] = true
+            queue.push(i)
+            break
+        }
+    }
+    let qi: u64 = 0u64
+    while qi < queue.len() {
+        let cur_idx = queue[qi]
+        qi += 1u64
+        for j in 0..n {
+            if !visited[j] && mod_references(mods[cur_idx], mods[j]) {
+                visited[j] = true
+                queue.push(j)
+            }
+        }
+    }
+
+    // 4. Append colocated CSS only for reachable modules in deterministic BFS order
+    for idx in queue {
+        let css_p = mods[idx].css_path
+        if !css_p.is_empty() && !included.contains(css_p) {
+            let raw = try { std.sys.Fs.read(css_p)? } catch { _ => continue }
+            out.push_str("\n/* component: ${mods[idx].rel} */\n")
+            out.push_str(std.text.from_utf8_lossy(raw))
+            out.push_str("\n")
+            included.push(css_p.clone())
+        }
+    }
+
+    (std.text.from_utf8_lossy(out.view_of()), move included)
+}
+
+

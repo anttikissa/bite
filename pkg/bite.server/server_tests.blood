@@ -104,3 +104,22 @@ test "resolve_bite_js_path serves unminified in dev and minified in prod" {
         assert p == "dist/bite.js" || p == "host/bite.min.js"
     }
 }
+
+test "bundle_component_css includes used component CSS and excludes unused component CSS" {
+    provide { std.sys.Host } {
+        let root = "/tmp/hal-89-eur-css-tree-shake"
+        let _ = try std.sys.Fs.make_dir_all("${root}/client/components")
+        std.sys.Fs.write("${root}/client/styles.css", std.bytes.of_str(".Base { color: white; }"))?
+        std.sys.Fs.write("${root}/client/main.blood", std.bytes.of_str("namespace demo.client\npub fn main() { let _ = render_used() }\n"))?
+        std.sys.Fs.write("${root}/client/components/UsedCard.blood", std.bytes.of_str("namespace demo.client\npub fn render_used() -> str { \"ok\" }\n"))?
+        std.sys.Fs.write("${root}/client/components/UsedCard.css", std.bytes.of_str(".UsedCard { border: 1px solid blue; }\n"))?
+        std.sys.Fs.write("${root}/client/components/UnusedGhost.blood", std.bytes.of_str("namespace demo.client\npub fn render_ghost() -> str { \"boo\" }\n"))?
+        std.sys.Fs.write("${root}/client/components/UnusedGhost.css", std.bytes.of_str(".UnusedGhost { color: red; }\n"))?
+
+        let (css, files) = bundle_component_css(root, "client/main.blood")
+        assert css.contains(".Base")
+        assert css.contains(".UsedCard")
+        assert !css.contains(".UnusedGhost")
+        assert files.len() == 2u64
+    }
+}

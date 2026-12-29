@@ -464,6 +464,9 @@ export async function mountModule(url, rootEl, opts = {}) {
     aborts: new Map(),
     sources: new Map(),
     timers: new Map(),
+    pendingUploads: new Map(),
+    uploadSeq: 1,
+    lastEventEl: null,
     scrollPending: new Set(),
     scrollRaf: 0,
     lastSel: new WeakMap(),
@@ -591,6 +594,10 @@ export async function mountModule(url, rootEl, opts = {}) {
       if (prevEs) prevEs.close();
       const es = new EventSource(url);
       state.sources.set(rid, es);
+      es.onopen = () => {
+        if (state.sources.get(rid) !== es) return;
+        deliverAsync(rid, ASYNC_DATA, 204, EMPTY_BYTES);
+      };
       es.onmessage = (ev) => {
         if (state.sources.get(rid) !== es) return;
         deliverAsync(rid, ASYNC_DATA, 200, TE.encode((ev.data || "") + "\n"));
@@ -600,6 +607,8 @@ export async function mountModule(url, rootEl, opts = {}) {
         if (es.readyState === EventSource.CLOSED) {
           state.sources.delete(rid);
           deliverAsync(rid, ASYNC_ERROR, 0, TE.encode("SSE closed"));
+        } else if (es.readyState === EventSource.CONNECTING) {
+          deliverAsync(rid, ASYNC_DATA, 503, EMPTY_BYTES);
         }
       };
       return;
@@ -611,10 +620,28 @@ export async function mountModule(url, rootEl, opts = {}) {
     state.aborts.set(rid, ac);
     const methods = ["GET", "POST", "PUT", "DELETE", "GET"];
     const httpMethod = methods[methodCode] || "GET";
-    const init = { method: httpMethod, signal: ac.signal };
+    const init = { method: httpMethod, signal: ac.signal, credentials: "same-origin" };
     if (methodCode >= 1 && methodCode <= 3 && body) {
-      init.body = body;
-      init.headers = { "Content-Type": "text/plain; charset=utf-8" };
+      if (body.startsWith("@upload:")) {
+        const tok = body.slice(8);
+        const file = state.pendingUploads.get(tok);
+        state.pendingUploads.delete(tok);
+        if (!file) {
+          state.aborts.delete(rid);
+          deliverAsync(rid, ASYNC_ERROR, 400, TE.encode("Missing upload file"));
+          return;
+        }
+        init.body = file;
+        init.headers = {
+          "Content-Type": file.type || "application/octet-stream",
+          "X-Filename": encodeURIComponent(file.name || "image.png"),
+        };
+      } else {
+        init.body = body;
+        const trimmed = body.trimStart();
+        const isJson = trimmed.startsWith("{") || trimmed.startsWith("[");
+        init.headers = { "Content-Type": isJson ? "application/json; charset=utf-8" : "text/plain; charset=utf-8" };
+      }
     }
 
     fetch(url, init).then(async (res) => {
@@ -717,6 +744,14 @@ export async function mountModule(url, rootEl, opts = {}) {
           window.innerWidth,
           window.innerHeight
         );
+      } else if (q.kind === 4) {
+        const el = state.lastEventEl;
+        if (el && typeof el.getBoundingClientRect === "function") {
+          const r = el.getBoundingClientRect();
+          put(q.id, r.left, r.top, r.width, r.height, 0, 0);
+        } else {
+          put(q.id, 0, 0, 0, 0, 0, 0);
+        }
       }
     }
     return new Uint8Array(buf);
@@ -1649,6 +1684,9 @@ export async function mountModule(url, rootEl, opts = {}) {
         }
         case 23: { // OP_POST_PARENT
           const tag = str(), payload = str();
+          if (tag === "copy" && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+            navigator.clipboard.writeText(payload).catch(() => {});
+          }
           if (typeof opts.onParentMessage === "function") opts.onParentMessage(tag, payload);
           break;
         }
@@ -1797,8 +1835,28 @@ export async function mountModule(url, rootEl, opts = {}) {
     return out;
   }
 
-  function encodeChangePayload(el) {
-    const txtBytes = TE.encode(el.value ?? "");
+  function stageFileList(files) {
+    if (!files || !files.length) return "";
+    const lines = [];
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i];
+      if (!f) continue;
+      const tok = String(state.uploadSeq++);
+      state.pendingUploads.set(tok, f);
+      const safeName = String(f.name || "image.png").replace(/[\r\n|]/g, "_");
+      const safeMime = String(f.type || "application/octet-stream").replace(/[\r\n|]/g, "");
+      lines.push(`file:${tok}|${safeName}|${safeMime}|${f.size || 0}`);
+    }
+    return lines.join("\n");
+  }
+
+  function encodeChangePayload(el, overrideText) {
+    let val = overrideText !== undefined ? overrideText : (el.value ?? "");
+    if (overrideText === undefined && el.tagName === "INPUT" && el.type === "file") {
+      val = stageFileList(el.files);
+      try { el.value = ""; } catch {}
+    }
+    const txtBytes = TE.encode(val);
     const out = new Uint8Array(1 + txtBytes.length);
     out[0] = el.checked ? 1 : 0;
     out.set(txtBytes, 1);
@@ -1808,7 +1866,9 @@ export async function mountModule(url, rootEl, opts = {}) {
   function encodeKeyPayload(ev) {
     const keyBytes = TE.encode(ev.key || "");
     const out = new Uint8Array(2 + keyBytes.length);
-    out[0] = (ev.ctrlKey ? 1 : 0) | (ev.metaKey ? 2 : 0) | (ev.shiftKey ? 4 : 0) | (ev.altKey ? 8 : 0);
+    const t = ev.target;
+    const editing = !!(t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable));
+    out[0] = (ev.ctrlKey ? 1 : 0) | (ev.metaKey ? 2 : 0) | (ev.shiftKey ? 4 : 0) | (ev.altKey ? 8 : 0) | (editing ? 16 : 0);
     out[1] = (ev.isComposing || ev.keyCode === 229) ? 1 : 0;
     out.set(keyBytes, 2);
     return out;
@@ -1826,9 +1886,19 @@ export async function mountModule(url, rootEl, opts = {}) {
 
   const EVENT_NAMES = [
     "click", "input", "beforeinput", "compositionend", "change", "submit", "keydown",
-    "pointerdown", "pointermove", "pointerup", "pointercancel",
+    "pointerdown", "pointermove", "pointerup", "pointercancel", "pointerover", "pointerout",
+    "paste", "drop", "dragover",
   ];
   const listeners = new Map();
+
+  function dispatchGlobalKey(ev) {
+    const el = rootEl.querySelector("[data-bt-e*='globalkey:']") || document.body.querySelector("[data-bt-e*='globalkey:']");
+    if (!el) return;
+    const entry = findEventBinding(el, "globalkey");
+    if (!entry) return;
+    state.lastEventEl = el;
+    dispatchDom(entry.owner, entry.gen, entry.instId, entry.slot, EV_KEY, encodeKeyPayload(ev), ev, "globalkey");
+  }
 
   function dispatchDom(owner, gen, instId, slot, evKind, payload, ev, evName) {
     const t0 = opts.onTiming ? performance.now() : 0;
@@ -1866,6 +1936,21 @@ export async function mountModule(url, rootEl, opts = {}) {
         } else if (evName === "change") {
           evKind = EV_CHANGE;
           payload = encodeChangePayload(cur);
+        } else if (evName === "paste") {
+          const files = ev.clipboardData && ev.clipboardData.files;
+          if (!files || !files.length) { cur = cur.parentNode; continue; }
+          ev.preventDefault();
+          evKind = EV_CHANGE;
+          payload = encodeChangePayload(cur, stageFileList(files));
+        } else if (evName === "drop") {
+          const files = ev.dataTransfer && ev.dataTransfer.files;
+          if (!files || !files.length) { cur = cur.parentNode; continue; }
+          ev.preventDefault();
+          evKind = EV_CHANGE;
+          payload = encodeChangePayload(cur, stageFileList(files));
+        } else if (evName === "dragover") {
+          ev.preventDefault();
+          return;
         } else if (evName === "keydown") {
           evKind = EV_KEY;
           payload = encodeKeyPayload(ev);
@@ -1875,10 +1960,18 @@ export async function mountModule(url, rootEl, opts = {}) {
         } else if (evName === "submit") {
           ev.preventDefault();
         }
+        state.lastEventEl = cur;
         dispatchDom(entry.owner, entry.gen, entry.instId, entry.slot, evKind, payload, ev, evName);
+        if (evName === "keydown" && !ev.defaultPrevented) {
+          dispatchGlobalKey(ev);
+        }
         return;
       }
       cur = cur.parentNode;
+    }
+    if (evName === "keydown" && !ev.defaultPrevented) {
+      dispatchGlobalKey(ev);
+      return;
     }
     if (
       evName === "click" &&
