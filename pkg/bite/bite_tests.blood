@@ -422,3 +422,68 @@ test "owner disposal auto-aborts pending async requests" {
     }
     assert(found_abort)
 }
+
+@derive(Copy, Eq, bind.Pack, Schema)
+enum TOrderNode { List, Item { id: u64 } }
+
+@derive(bind.Pack, Schema)
+struct TOrderApp { items: Store<u8> }
+
+impl Ui<TOrderNode> for TOrderApp {
+    fn view(a: Self, node: TOrderNode, mut cx: Cx) -> View {
+        match node {
+            .List => {
+                let ids = a.items.ids(mut cx)
+                html"<div>${each(ids, { id => id }, { id => TOrderNode.Item { id } })}</div>"
+            }
+            .Item { id } => {
+                let kind = a.items.get(mut cx, id) ?? 0u8
+                if kind == 1u8 { html"<h1>h-${id}</h1>" } else { html"<p>p-${id}</p>" }
+            }
+        }
+    }
+    fn on(mut _a: Self, _n: TOrderNode, _m: [u8], _e: Event, mut _cx: Cx) {}
+}
+
+test "owner root template swap mounts before next sibling, preserving list order" {
+    let cs = Cells.new()
+    let items: Store<u8> = cs.store()
+    let cx0 = Cx.new(0u32, 0u32, LocalStore.new())
+    items.put(mut cx0, 1u64, 1u8)
+    items.put(mut cx0, 2u64, 0u8)
+    let app = TOrderApp { items }
+    let rt = Runtime.new()
+    let _ = rt.mount_root<TOrderApp, TOrderNode>(app, TOrderNode.List)
+    let item1: u32 = 0u32
+    let item2: u32 = 0u32
+    let p1 = pack(TOrderNode.Item { id: 1u64 })
+    let p2 = pack(TOrderNode.Item { id: 2u64 })
+    for i in 0..rt.owners.len() {
+        if rt.owners[i].live && bytes_eq(rt.owners[i].props, p1) { item1 = i.to_u32() }
+        if rt.owners[i].live && bytes_eq(rt.owners[i].props, p2) { item2 = i.to_u32() }
+    }
+    let item2_inst = rt.owners[item2.to_u64()].root_inst
+    assert(item2_inst != 0u32)
+
+    // Change item 1 from <h1> to <p>: its new root_inst must mount before item2_inst (not 0).
+    rt.ops.clear()
+    let cx = Cx.new(0u32, 0u32, move rt.locals)
+    app.items.put(mut cx, 1u64, 0u8)
+    rt.locals = move cx.locals
+    rt.wake(cx.writes)
+    rt.flush<TOrderApp, TOrderNode>(app)
+
+    let item1_inst = rt.owners[item1.to_u64()].root_inst
+    // Scan ops stream for OP_MOUNT_INST(item1_inst, _, _, _, before_inst == item2_inst).
+    let ops_v = rt.ops.ops.view_of()
+    let mounted_before_item2 = false
+    for i in 0..ops_v.len() {
+        if ops_v[i] == OP_MOUNT_INST && i + 5u64 < ops_v.len()
+            && ops_v[i + 1u64] == item1_inst.to_u8()
+            && ops_v[i + 5u64] == item2_inst.to_u8()
+        {
+            mounted_before_item2 = true
+        }
+    }
+    assert(mounted_before_item2)
+}

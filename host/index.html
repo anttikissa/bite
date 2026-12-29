@@ -136,21 +136,31 @@
 
     loadExample(currentKey, false);
 
-    // Sync iOS visualViewport keyboard height to --kb without turning html into a vertical scroller.
+    // Keep the app layout pinned inside the exact visible visualViewport when the iOS keyboard opens
+    // so headers and toolbars never slide off-screen or behind the status bar.
     if (window.visualViewport) {
       const doc = document.documentElement;
+      const vv = window.visualViewport;
       const syncKb = () => {
         const ae = document.activeElement;
         const focused = !!ae && ae.matches("input:not([type='checkbox']), textarea");
-        const pan = Math.max(0, Math.round(window.innerHeight - window.visualViewport.height));
-        const kb = focused && pan > 100;
+        const h = Math.round(vv.height);
+        const top = Math.max(0, Math.round(vv.offsetTop));
+        const full = Math.round(doc.clientHeight);
+        const kb = focused && (full - h) > 100;
         doc.classList.toggle("kb", kb);
-        if (kb) doc.style.setProperty("--kb", `${pan}px`);
-        else doc.style.removeProperty("--kb");
+        if (kb) {
+          doc.style.setProperty("--kb-top", `${top}px`);
+          doc.style.setProperty("--kb-h", `${h}px`);
+        } else {
+          doc.style.removeProperty("--kb-top");
+          doc.style.removeProperty("--kb-h");
+        }
       };
-      window.visualViewport.addEventListener("resize", syncKb);
-      document.addEventListener("focusin", syncKb);
-      document.addEventListener("focusout", () => setTimeout(syncKb, 60));
+      vv.addEventListener("resize", syncKb);
+      vv.addEventListener("scroll", syncKb);
+      document.addEventListener("focusin", () => { syncKb(); setTimeout(syncKb, 250); });
+      document.addEventListener("focusout", () => { setTimeout(syncKb, 60); setTimeout(syncKb, 300); });
     }
   </script>
 </body>

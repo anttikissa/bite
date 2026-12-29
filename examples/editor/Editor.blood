@@ -23,11 +23,13 @@ pub enum Node {
 pub enum Msg {
     BeforeInput
     Input
+    Select
     CompEnd
     Key
     Wrap { kind: u8 }
     Undo
     Redo
+    ToggleMobilePane
     PickSlash { idx: u32 }
     CloseSlash
 }
@@ -46,6 +48,7 @@ pub struct EditorApp {
     pub slash_x: bite.Cell<i64>
     pub slash_y: bite.Cell<i64>
     pub status: bite.Cell<str>
+    pub mob_preview: bite.Cell<bool>
     pub input_ref: bite.DomRef
 }
 
@@ -167,6 +170,7 @@ priv fn EditorApp.new() -> EditorApp {
     let slash_x = cs.cell(24i64)
     let slash_y = cs.cell(120i64)
     let status = cs.cell("Ready · Type / for commands")
+    let mob_preview = cs.cell(false)
     let input_ref = cs.dom_ref()
     let cx = bite.Cx.new(0u32, 0u32, bite.LocalStore.new())
     sync_blocks(mut blocks, mut cx, initial)
@@ -183,6 +187,7 @@ priv fn EditorApp.new() -> EditorApp {
         slash_x
         slash_y
         status
+        mob_preview
         input_ref
     }
 }
@@ -271,15 +276,17 @@ impl bite.Ui<Node> for EditorApp {
                 // never a competing reactive `prop:value`! Programmatic edits go through `OP_SPLICE_VALUE`.
                 let initial_text = a.doc.peek()
                 let slash_open = a.slash_open.get(mut cx)
+                let mob_preview = a.mob_preview.get(mut cx)
                 let ids = a.blocks.ids(mut cx)
 
                 bite.html"""
-                <section class="Editor">
+                <section class="Editor" class:mob-write=${!mob_preview} class:mob-preview=${mob_preview}>
                   ${bite.child(Node.Toolbar)}
                   <div class="split">
                     <textarea class="source" spellcheck="false" ${a.input_ref} ${bite.ux_editor_caret()}
                               on:beforeinput=${cx.on(Msg.BeforeInput)}
                               on:input=${cx.on(Msg.Input)}
+                              on:select=${cx.on(Msg.Select)}
                               on:compositionend=${cx.on(Msg.CompEnd)}
                               on:keydown=${cx.on(Msg.Key)}>${initial_text}</textarea>
                     <article class="preview" ${bite.ux_scroll_anchor()}>
@@ -296,16 +303,20 @@ impl bite.Ui<Node> for EditorApp {
             .Toolbar => {
                 let _ = a.doc.get(mut cx)
                 let status = a.status.get(mut cx)
+                let mob_preview = a.mob_preview.get(mut cx)
                 let can_undo = !a.undo.is_empty()
                 let can_redo = !a.redo.is_empty()
+                let pane_label = if mob_preview { "Write" } else { "View" }
                 bite.html"""
                 <header class="toolbar">
                   <div class="tools">
-                    ${ui_button("Bold", cx.on(Msg.Wrap { kind: 0u8 }), false)}
-                    ${ui_button("Italic", cx.on(Msg.Wrap { kind: 1u8 }), false)}
+                    ${ui_button("B", cx.on(Msg.Wrap { kind: 0u8 }), false)}
+                    ${ui_button("I", cx.on(Msg.Wrap { kind: 1u8 }), false)}
                     ${ui_button("Code", cx.on(Msg.Wrap { kind: 2u8 }), false)}
                     ${ui_button("Undo", cx.on(Msg.Undo), !can_undo)}
                     ${ui_button("Redo", cx.on(Msg.Redo), !can_redo)}
+                    <button type="button" class="Button ghost small mob-toggle" class:active=${mob_preview}
+                            on:click=${cx.on(Msg.ToggleMobilePane)}>${pane_label}</button>
                   </div>
                   <span class="status">${status}</span>
                 </header>
@@ -392,6 +403,12 @@ impl bite.Ui<Node> for EditorApp {
                     sync_user_text(mut a, mut cx, text, sel_start_u16, sel_end_u16, false)
                 }
             }
+            .Select => {
+                if ev is .Input { sel_start_u16, sel_end_u16, .. } {
+                    a.sel_start_u16 = sel_start_u16
+                    a.sel_end_u16 = sel_end_u16
+                }
+            }
             .CompEnd => {
                 if ev is .CompositionEnd { text, sel_start_u16, sel_end_u16 } {
                     sync_user_text(mut a, mut cx, text, sel_start_u16, sel_end_u16, true)
@@ -451,6 +468,10 @@ impl bite.Ui<Node> for EditorApp {
             }
             .Undo => do_undo(mut a, mut cx)
             .Redo => do_redo(mut a, mut cx)
+            .ToggleMobilePane => {
+                let next = !a.mob_preview.peek()
+                a.mob_preview.set(mut cx, next)
+            }
             .PickSlash { idx } => {
                 let snip = slash_snippet(idx)
                 let at = a.slash_at_u16

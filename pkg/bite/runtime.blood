@@ -873,6 +873,23 @@ priv fn Runtime.link_want(mut rt: Runtime, w: Want) {
     set_slot_list(mut rt.insts[w.parent_inst.to_u64()].kid_owners, w.slot, move next_kids)
 }
 
+priv fn Runtime.next_sibling_inst(rt: Runtime, id: u32) -> u32 {
+    let i = id.to_u64()
+    let p_inst = rt.owners[i].parent_inst
+    if p_inst == 0u32 || !rt.insts[p_inst.to_u64()].live { return 0u32 }
+    let kids = get_slot_list(rt.insts[p_inst.to_u64()].kid_owners, rt.owners[i].parent_slot)
+    let found = false
+    for k in kids {
+        if found {
+            let r = rt.owners[k.to_u64()].root_inst
+            if r != 0u32 && rt.insts[r.to_u64()].live { return r }
+        } else if k == id {
+            found = true
+        }
+    }
+    0u32
+}
+
 priv fn Runtime.run_owner<S: Ui<N>, N: bind.Pack>(mut rt: Runtime, a: S, id: u32, mut wants: Vec<Want>) {
     let i = id.to_u64()
     let .Some(node) = unpack<N>(rt.owners[i].props) else { return }
@@ -910,6 +927,11 @@ priv fn Runtime.run_owner<S: Ui<N>, N: bind.Pack>(mut rt: Runtime, a: S, id: u32
         rt.patch_chunk(id, prev_inst, v, 0u32, false, mut wants)
     } else {
         if prev_inst != 0u32 { rt.destroy_inst(prev_inst, true) }
+        let before_inst = if rt.owners[i].mount_before_inst != 0u32 {
+            rt.owners[i].mount_before_inst
+        } else {
+            rt.next_sibling_inst(id)
+        }
         let inst_id = rt.alloc_inst(id, dense_tid)
         rt.owners[i].root_inst = inst_id
         if rt.owners[i].portal_target.is_empty() {
@@ -918,7 +940,7 @@ priv fn Runtime.run_owner<S: Ui<N>, N: bind.Pack>(mut rt: Runtime, a: S, id: u32
                 dense_tid,
                 rt.owners[i].parent_inst,
                 rt.owners[i].parent_slot,
-                rt.owners[i].mount_before_inst
+                before_inst
             )
         } else {
             rt.ops.mount_portal(inst_id, dense_tid, rt.owners[i].portal_target)

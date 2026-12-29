@@ -286,6 +286,7 @@ export async function mountModule(url, rootEl, opts = {}) {
     timers: new Map(),
     scrollPending: new Set(),
     scrollRaf: 0,
+    lastSel: new WeakMap(),
     lastGoodSnap: null,
     destroyed: false,
     reloading: false,
@@ -834,6 +835,7 @@ export async function mountModule(url, rootEl, opts = {}) {
               el.setSelectionRange(mv(a), mv(b), dir);
             }
             el.scrollTop = st;
+            state.lastSel.delete(el);
           }
           break;
         }
@@ -842,6 +844,7 @@ export async function mountModule(url, rootEl, opts = {}) {
           const el = state.refs.get(refId);
           if (el && typeof el.setSelectionRange === "function") {
             try { el.setSelectionRange(start, end); } catch {}
+            state.lastSel.delete(el);
           }
           break;
         }
@@ -1061,6 +1064,31 @@ export async function mountModule(url, rootEl, opts = {}) {
       });
     }
   }
+  function onSelectionChange() {
+    if (state.destroyed || state.reloading || state.crashed || !state.ex || !state.handle) return;
+    const el = document.activeElement;
+    if (!el || (el.tagName !== "TEXTAREA" && el.tagName !== "INPUT")) return;
+    const m = state.evMap.get(el);
+    if (!m || !m.has("select")) return;
+    const key = `${el.selectionStart ?? 0}:${el.selectionEnd ?? 0}`;
+    if (state.lastSel.get(el) === key) return;
+    state.lastSel.set(el, key);
+    const entry = m.get("select");
+    const payload = encodeInputPayload(el, false, "selectionchange");
+    runBatch((op, oc) => withIn(payload, (ip, il) =>
+      state.ex.bite_event(
+        state.handle,
+        entry.owner >>> 0,
+        entry.gen >>> 0,
+        entry.instId >>> 0,
+        entry.slot >>> 0,
+        EV_INPUT,
+        ip, il, op, oc
+      )
+    ), null, 0);
+  }
+  const SEL_EVENTS = ["selectionchange", "focusin", "keyup", "mouseup", "touchend", "pointerdown"];
+  for (const se of SEL_EVENTS) document.addEventListener(se, onSelectionChange, { capture: true, passive: true });
   document.addEventListener("scroll", onScrollCapture, { capture: true, passive: true });
 
   for (const name of EVENT_NAMES) {
@@ -1155,6 +1183,7 @@ export async function mountModule(url, rootEl, opts = {}) {
       state.reloading = false;
       for (const [name, fn] of listeners.entries()) document.removeEventListener(name, fn);
       listeners.clear();
+      for (const se of SEL_EVENTS) document.removeEventListener(se, onSelectionChange, { capture: true });
       document.removeEventListener("scroll", onScrollCapture, { capture: true });
       if (state.scrollRaf) { cancelAnimationFrame(state.scrollRaf); state.scrollRaf = 0; }
       state.scrollPending.clear();
