@@ -1,0 +1,952 @@
+/// Pure Blood HTTP/1.1 + Brotli + fast single-target Blood & CSS HMR server
+/// and freestanding WASM import verifier for Bite.
+namespace bite_server
+
+pub const LOOPBACK: u32 = 2130706433
+pub const LISTENER: u64 = 9223372036854775808
+pub const SCAN_INTERVAL_NS: u64 = 120000000
+pub const MAX_REQ_BYTES: u64 = 16384
+
+pub struct Config {
+    prod: bool,
+    port: u16,
+    root: str,
+}
+
+pub struct WasmTarget {
+    route: str,
+    file: str,
+    entry: str,
+    dir: str,
+}
+
+pub struct Conn {
+    inbox: std.bytes.Bytes,
+    outbox: std.bytes.Bytes,
+    is_sse: bool,
+    close_after_flush: bool,
+    handled: bool,
+}
+
+pub fn Conn.new() -> Conn {
+    Conn {
+        inbox: std.bytes.Bytes.with_capacity(2048),
+        outbox: std.bytes.Bytes.with_capacity(4096),
+        is_sse: false,
+        close_after_flush: false,
+        handled: false,
+    }
+}
+
+pub struct HttpReq {
+    method: str,
+    path: str,
+    accept_br: bool,
+}
+
+pub struct Server {
+    cfg: Config,
+    targets: Vec<WasmTarget>,
+    conns: Map<i32, Conn>,
+    hmr_version: u64,
+    snapshots: Map<str, u64>,
+    last_scan_ns: u64,
+}
+
+pub enum Step {
+    Moved { n: u64 }
+    Blocked
+    Ended
+    Failed
+}
+
+pub fn default_targets() -> Vec<WasmTarget> {
+    let out: Vec<WasmTarget> = []
+    out.push(WasmTarget {
+        route: "/wasm/examples/todo.wasm",
+        file: "dist/examples/todo.wasm",
+        entry: "ex_todo.root:dist/examples/todo",
+        dir: "examples/todo",
+    })
+    out.push(WasmTarget {
+        route: "/wasm/examples/kanban.wasm",
+        file: "dist/examples/kanban.wasm",
+        entry: "ex_kanban.root:dist/examples/kanban",
+        dir: "examples/kanban",
+    })
+    out.push(WasmTarget {
+        route: "/wasm/examples/editor.wasm",
+        file: "dist/examples/editor.wasm",
+        entry: "ex_editor.root:dist/examples/editor",
+        dir: "examples/editor",
+    })
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Freestanding WASM zero-import verifier (section ID 2 scanner)
+// ---------------------------------------------------------------------------
+
+pub fn read_uleb128(bytes: [u8], mut pos: u64) -> Option<u64> {
+    let val: u64 = 0
+    let shift: u64 = 0
+    loop {
+        if pos >= bytes.len() || shift >= 64 {
+            return .None
+        }
+        let b = bytes[pos]
+        pos += 1
+        val = val | ((b & 0x7fu8).to_u64() << shift)
+        if (b & 0x80u8) == 0u8 {
+            return .Some(val)
+        }
+        shift += 7
+    }
+}
+
+/// Validates a WASM binary header and verifies it declares zero imports
+/// (freestanding WASM invariant). Returns `Option.None` on success, or an
+/// error message describing the violation.
+pub fn check_wasm_bytes(bytes: [u8]) -> Option<str> {
+    if bytes.len() < 8 {
+        return .Some("not a WASM binary (fewer than 8 bytes)")
+    }
+    if bytes[0] != 0x00u8 || bytes[1] != 0x61u8 || bytes[2] != 0x73u8 || bytes[3] != 0x6du8 {
+        return .Some("invalid WASM magic bytes")
+    }
+    if bytes[4] != 0x01u8 || bytes[5] != 0x00u8 || bytes[6] != 0x00u8 || bytes[7] != 0x00u8 {
+        return .Some("unsupported WASM binary version")
+    }
+    let pos: u64 = 8
+    while pos < bytes.len() {
+        let sec_id = bytes[pos]
+        pos += 1
+        let .Some(sec_len) = read_uleb128(bytes, mut pos) else {
+            return .Some("truncated WASM section length")
+        }
+        if sec_len > bytes.len() - pos {
+            return .Some("WASM section extends past end of file")
+        }
+        if sec_id == 2u8 {
+            let p = pos
+            let .Some(count) = read_uleb128(bytes, mut p) else {
+                return .Some("truncated WASM import section")
+            }
+            if count > 0 {
+                return .Some("freestanding WASM violated: ${count} import(s) found")
+            }
+        }
+        pos += sec_len
+    }
+    .None
+}
+
+pub fn check_wasm_files(paths: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if paths.is_empty() {
+        std.sys.Stdio.eprintln("error: --check-wasm requires at least one .wasm path")
+        return 1u8
+    }
+    let failed = false
+    for i in 0..paths.len() {
+        let p = paths[i]
+        let raw: Option<Vec<u8>> = try {
+            .Some(std.sys.Fs.read(p)?)
+        } catch {
+            std.sys.IoError { .. } => .None,
+        }
+        match raw {
+            .None => {
+                std.sys.Stdio.eprintln("error: cannot read ${p}")
+                failed = true
+            },
+            .Some(buf) => {
+                if check_wasm_bytes(buf.view_of()) is .Some(reason) {
+                    std.sys.Stdio.eprintln("error: ${p}: ${reason}")
+                    failed = true
+                }
+            },
+        }
+    }
+    if failed { 1u8 } else { 0u8 }
+}
+
+// ---------------------------------------------------------------------------
+// HTTP/1.1 parsing & response helpers
+// ---------------------------------------------------------------------------
+
+pub fn ascii_lower_byte(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+}
+
+pub fn ascii_eq_ignore_case(a: str, b: str) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if ascii_lower_byte(a.byte(i)) != ascii_lower_byte(b.byte(i)) {
+            return false
+        }
+    }
+    true
+}
+
+pub fn has_br_encoding(val: str) -> bool {
+    let parts = val.split(",")
+    for i in 0..parts.len() {
+        let raw = parts[i].trim()
+        let tok = try {
+            let pair = raw.split_once(";")?
+            pair.before.trim()
+        } catch {
+            std.NotFound {} => raw.clone(),
+        }
+        if ascii_eq_ignore_case(tok, "br") {
+            return true
+        }
+    }
+    false
+}
+
+pub fn find_header_end(buf: std.bytes.Bytes) -> Option<u64> {
+    let n = buf.len()
+    if n < 4 {
+        return .None
+    }
+    let slice = buf.view_of()
+    for i in 0..(n - 3) {
+        if slice[i] == 13u8 && slice[i + 1] == 10u8 && slice[i + 2] == 13u8 && slice[i + 3] == 10u8 {
+            return .Some(i + 4)
+        }
+    }
+    .None
+}
+
+pub fn parse_http_request(head: str) -> Option<HttpReq> {
+    let lines = head.split("\r\n")
+    if lines.is_empty() {
+        return .None
+    }
+    let first = lines[0]
+    let p1 = try { first.split_once(" ")? } catch { std.NotFound {} => return .None }
+    let p2 = try { p1.after.split_once(" ")? } catch { std.NotFound {} => return .None }
+    let target = p2.before
+    let path = try {
+        let q = target.split_once("?")?
+        q.before.clone()
+    } catch {
+        std.NotFound {} => target.clone(),
+    }
+    let accept_br = false
+    for i in 1..lines.len() {
+        let line = lines[i]
+        if line.is_empty() { continue }
+        let kv = try { line.split_once(":")? } catch { std.NotFound {} => continue }
+        if ascii_eq_ignore_case(kv.before.trim(), "accept-encoding") {
+            if has_br_encoding(kv.after) {
+                accept_br = true
+            }
+        }
+    }
+    .Some(HttpReq { method: p1.before.clone(), path: move path, accept_br })
+}
+
+pub fn is_safe_css_leaf(leaf: str) -> bool {
+    if leaf.len() < 5 || !leaf.ends_with(".css") {
+        return false
+    }
+    if leaf.contains("/") || leaf.contains("\\") || leaf.contains("..") {
+        return false
+    }
+    true
+}
+
+pub fn push_json_str(mut out: std.bytes.Bytes, s: str) {
+    out.push_byte('"')
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 34u8 {
+            out.push_str("\\\"")
+        } else if b == 92u8 {
+            out.push_str("\\\\")
+        } else if b == 10u8 {
+            out.push_str("\\n")
+        } else if b == 13u8 {
+            out.push_str("\\r")
+        } else if b == 9u8 {
+            out.push_str("\\t")
+        } else if b < 32u8 {
+            out.push_str("\\u00")
+            let hex = "0123456789abcdef"
+            out.push_byte(hex.byte((b >> 4u8).to_u64()))
+            out.push_byte(hex.byte((b & 0xfu8).to_u64()))
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.push_byte('"')
+}
+
+pub fn sse_hello_frame(version: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(64)
+    out.push_str("data: {\"type\":\"hello\",\"version\":")
+    out.push_u64(version)
+    out.push_str("}\n\n")
+    try { out.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+pub fn sse_css_frame(files: Vec<str>, ts_ms: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(128)
+    out.push_str("data: {\"type\":\"css\",\"files\":[")
+    for i in 0..files.len() {
+        if i > 0 { out.push_byte(',') }
+        push_json_str(mut out, files[i])
+    }
+    out.push_str("],\"ts\":")
+    out.push_u64(ts_ms)
+    out.push_str("}\n\n")
+    try { out.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+pub fn sse_wasm_frame(version: u64, targets: Vec<str>, ms: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(160)
+    out.push_str("data: {\"type\":\"wasm\",\"version\":")
+    out.push_u64(version)
+    out.push_str(",\"targets\":[")
+    for i in 0..targets.len() {
+        if i > 0 { out.push_byte(',') }
+        push_json_str(mut out, targets[i])
+    }
+    out.push_str("],\"ms\":")
+    out.push_u64(ms)
+    out.push_str("}\n\n")
+    try { out.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+pub fn sse_error_frame(msg: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(msg.len() + 64)
+    out.push_str("data: {\"type\":\"error\",\"message\":")
+    push_json_str(mut out, msg)
+    out.push_str("}\n\n")
+    try { out.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+pub fn write_status_text(mut out: std.bytes.Bytes, status: str, body: str, head_only: bool) {
+    out.push_str("HTTP/1.1 ")
+    out.push_str(status)
+    out.push_str("\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: ")
+    out.push_u64(body.len())
+    out.push_str("\r\nConnection: close\r\n\r\n")
+    if !head_only {
+        out.push_str(body)
+    }
+}
+
+pub fn write_static(
+    mut out: std.bytes.Bytes,
+    file_path: str,
+    content_type: str,
+    prod: bool,
+    accept_br: bool,
+    head_only: bool,
+) needs { std.sys.Fs } {
+    let br_path = "${file_path}.br"
+    let use_br = if prod && accept_br {
+        try { std.sys.Fs.exists(br_path)? } catch { std.sys.IoError { .. } => false }
+    } else {
+        false
+    }
+    let chosen = if use_br { br_path } else { file_path.clone() }
+    let body: Option<Vec<u8>> = try {
+        .Some(std.sys.Fs.read(chosen)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    let .Some(bytes) = body else {
+        write_status_text(mut out, "404 Not Found", "Not found", head_only)
+        return
+    }
+    out.push_str("HTTP/1.1 200 OK\r\nContent-Type: ")
+    out.push_str(content_type)
+    if use_br {
+        out.push_str("\r\nContent-Encoding: br\r\nVary: Accept-Encoding")
+    }
+    out.push_str("\r\nCache-Control: no-store\r\nContent-Length: ")
+    out.push_u64(bytes.len())
+    out.push_str("\r\nConnection: close\r\n\r\n")
+    if !head_only {
+        out.push_bytes(bytes.view_of())
+    }
+}
+
+pub fn resolve_path(root: str, rel: str) -> str {
+    if root == "." || root.is_empty() {
+        rel.clone()
+    } else {
+        std.path.join(root, rel)
+    }
+}
+
+pub fn handle_request(s: Server, mut c: Conn, req: HttpReq) needs { std.sys.Fs } {
+    let head_only = req.method == "HEAD"
+    if req.method != "GET" && !head_only {
+        write_status_text(mut c.outbox, "405 Method Not Allowed", "Method not allowed", head_only)
+        c.close_after_flush = true
+        return
+    }
+
+    if req.path == "/__hmr" {
+        c.outbox.push_str("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: keep-alive\r\n\r\n")
+        if !head_only {
+            c.outbox.push_str(sse_hello_frame(s.hmr_version))
+            c.is_sse = true
+            c.close_after_flush = false
+        } else {
+            c.close_after_flush = true
+        }
+        return
+    }
+
+    c.close_after_flush = true
+    if req.path == "/" {
+        let p = resolve_path(s.cfg.root, "host/index.html")
+        write_static(mut c.outbox, p, "text/html; charset=utf-8", s.cfg.prod, req.accept_br, head_only)
+        return
+    }
+    if req.path == "/bite.js" {
+        let dist_p = resolve_path(s.cfg.root, "dist/bite.js")
+        let use_dist = if s.cfg.prod {
+            try { std.sys.Fs.exists(dist_p)? } catch { std.sys.IoError { .. } => false }
+        } else {
+            false
+        }
+        let p = if use_dist { dist_p } else { resolve_path(s.cfg.root, "host/bite.js") }
+        write_static(mut c.outbox, p, "text/javascript; charset=utf-8", s.cfg.prod, req.accept_br, head_only)
+        return
+    }
+    if req.path.starts_with("/styles/") {
+        let leaf = req.path[8..req.path.len()]
+        if is_safe_css_leaf(leaf) {
+            let p = resolve_path(s.cfg.root, "host/styles/${leaf}")
+            write_static(mut c.outbox, p, "text/css; charset=utf-8", s.cfg.prod, req.accept_br, head_only)
+            return
+        }
+    }
+    for i in 0..s.targets.len() {
+        if req.path == s.targets[i].route {
+            let p = resolve_path(s.cfg.root, s.targets[i].file)
+            write_static(mut c.outbox, p, "application/wasm", s.cfg.prod, req.accept_br, head_only)
+            return
+        }
+    }
+    write_status_text(mut c.outbox, "404 Not Found", "Not found", head_only)
+}
+
+// ---------------------------------------------------------------------------
+// Non-blocking poll + socket engine
+// ---------------------------------------------------------------------------
+
+pub fn step_of(err: std.sys.IoError) -> Step {
+    match err.kind {
+        .WouldBlock => .Blocked,
+        .Other(code) => if code == std.os.EINTR { .Blocked } else { .Failed },
+        _ => .Failed,
+    }
+}
+
+pub fn watch_token(mut poll: std.sys.Poller, fd: i32, raw: u64, interest: std.sys.Interest) -> bool needs { std.sys.Poll } {
+    let token = std.sys.Token { raw }
+    try {
+        std.sys.Poll.modify(mut poll, fd, token, interest)?
+        true
+    } catch {
+        std.sys.IoError { .. } => {
+            try {
+                std.sys.Poll.register(mut poll, fd, token, interest)?
+                true
+            } catch {
+                std.sys.IoError { .. } => false,
+            }
+        },
+    }
+}
+
+pub fn watch(mut poll: std.sys.Poller, fd: i32, interest: std.sys.Interest) -> bool needs { std.sys.Poll } {
+    watch_token(mut poll, fd, fd.to_u64() + 1, interest)
+}
+
+pub fn close_fd(fd: i32) needs { std.sys.Net } {
+    let f = std.os.from_raw(fd)
+    std.sys.Net.close_quiet(move f)
+}
+
+pub fn read_some(fd: i32, mut into: std.bytes.Bytes) -> Step needs { std.sys.Net } {
+    let f = std.os.from_raw(fd)
+    let got: Step = try {
+        let n = std.sys.Net.recv_upto(f, mut into, 4096)?
+        if n == 0 { .Ended } else { .Moved(n) }
+    } catch { err => step_of(err) }
+    let _ = std.os.into_raw(move f)
+    got
+}
+
+pub fn write_some(fd: i32, tx: std.bytes.Bytes, from: u64) -> Step needs { std.sys.Net } {
+    let f = std.os.from_raw(fd)
+    let put: Step = try {
+        .Moved(std.sys.Net.send_from(f, tx, from)?)
+    } catch { err => step_of(err) }
+    let _ = std.os.into_raw(move f)
+    put
+}
+
+pub fn flush(mut poll: std.sys.Poller, fd: i32, mut c: Conn) -> bool needs { std.sys.Poll, std.sys.Net } {
+    let sent: Step = loop (at: u64 = 0) {
+        if at == c.outbox.len() {
+            break .Moved(at)
+        }
+        match write_some(fd, c.outbox, at) {
+            .Moved(n) => continue(at + n),
+            .Blocked => break .Moved(at),
+            _ => break .Failed,
+        }
+    }
+    match sent {
+        .Moved(n) => {
+            c.outbox.consume(n)
+            if c.outbox.len() > 0 {
+                watch(mut poll, fd, std.sys.Interest.of(.Writable))
+            } else if c.close_after_flush {
+                false
+            } else {
+                watch(mut poll, fd, std.sys.Interest.of(.Readable))
+            }
+        },
+        _ => false,
+    }
+}
+
+pub fn hang_up(mut s: Server, mut poll: std.sys.Poller, fd: i32) needs { std.sys.Poll, std.sys.Net } {
+    let _ = s.conns.remove(fd)
+    std.sys.Poll.deregister(mut poll, fd) ?? ()
+    close_fd(fd)
+}
+
+pub fn accept_all(mut s: Server, mut poll: std.sys.Poller, listener: i32) needs { std.sys.Poll, std.sys.Net } {
+    loop {
+        let l = std.os.from_raw(listener)
+        let next: Option<std.os.Fd> = try {
+            .Some(std.sys.Net.accept_nonblocking(l)?)
+        } catch {
+            std.sys.IoError { .. } => .None,
+        }
+        let _ = std.os.into_raw(move l)
+        match next {
+            .None => break,
+            .Some(client) => {
+                let fd = std.os.into_raw(move client)
+                if watch(mut poll, fd, std.sys.Interest.of(.Readable)) {
+                    s.conns.insert(fd, Conn.new())
+                } else {
+                    close_fd(fd)
+                }
+                continue
+            },
+        }
+    }
+}
+
+pub fn broadcast_sse(mut s: Server, mut poll: std.sys.Poller, frame: str) needs { std.sys.Poll, std.sys.Net } {
+    let fds: Vec<i32> = []
+    let keys = s.conns.keys_view()
+    for i in 0..keys.len() {
+        fds.push(keys[i])
+    }
+    for i in 0..fds.len() {
+        let fd = fds[i]
+        let .Some(c) = s.conns.remove(fd) else { continue }
+        if !c.is_sse {
+            s.conns.insert(fd, move c)
+            continue
+        }
+        c.outbox.push_str(frame)
+        if flush(mut poll, fd, mut c) {
+            s.conns.insert(fd, move c)
+        } else {
+            std.sys.Poll.deregister(mut poll, fd) ?? ()
+            close_fd(fd)
+        }
+    }
+}
+
+pub fn on_client(mut s: Server, mut poll: std.sys.Poller, fd: i32, writable: bool, dead: bool) needs { std.sys.Poll, std.sys.Net, std.sys.Fs } {
+    if !s.conns.contains(fd) {
+        return
+    }
+    if dead {
+        hang_up(mut s, mut poll, fd)
+        return
+    }
+    let .Some(c) = s.conns.remove(fd) else { return }
+    let open = if writable {
+        flush(mut poll, fd, mut c)
+    } else {
+        match read_some(fd, mut c.inbox) {
+            .Moved(_) => {
+                if c.is_sse {
+                    c.inbox.clear()
+                    watch(mut poll, fd, std.sys.Interest.of(.Readable))
+                } else if c.handled {
+                    flush(mut poll, fd, mut c)
+                } else if c.inbox.len() > MAX_REQ_BYTES {
+                    write_status_text(mut c.outbox, "431 Request Header Fields Too Large", "Headers too large", false)
+                    c.close_after_flush = true
+                    c.handled = true
+                    flush(mut poll, fd, mut c)
+                } else {
+                    match find_header_end(c.inbox) {
+                        .None => watch(mut poll, fd, std.sys.Interest.of(.Readable)),
+                        .Some(end_pos) => {
+                            let span = std.bytes.Span { off: 0u32, len: end_pos.to_u32() }
+                            let head = try {
+                                std.bytes.to_str(c.inbox.view_span(span))?
+                            } catch {
+                                std.Malformed { .. } => "",
+                            }
+                            c.handled = true
+                            match parse_http_request(head) {
+                                .Some(req) => handle_request(s, mut c, req),
+                                .None => {
+                                    write_status_text(mut c.outbox, "400 Bad Request", "Bad request", false)
+                                    c.close_after_flush = true
+                                },
+                            }
+                            flush(mut poll, fd, mut c)
+                        },
+                    }
+                }
+            },
+            .Blocked => watch(mut poll, fd, std.sys.Interest.of(.Readable)),
+            _ => false,
+        }
+    }
+    if open {
+        s.conns.insert(fd, move c)
+    } else {
+        std.sys.Poll.deregister(mut poll, fd) ?? ()
+        close_fd(fd)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Dev mode file watcher & single-target Blood HMR
+// ---------------------------------------------------------------------------
+
+pub fn stat_fingerprint(path: str) -> Option<u64> needs { std.sys.Fs } {
+    try {
+        let st = std.sys.Fs.stat(path)?
+        let ns = st.modified.ns.to_u64()
+        .Some(ns ^ (st.len << 17))
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+}
+
+pub fn scan_dir(
+    root: str,
+    rel_dir: str,
+    ext: str,
+    mut snapshots: Map<str, u64>,
+    record_changes: bool,
+) -> Vec<str> needs { std.sys.Fs } {
+    let changed: Vec<str> = []
+    let full_dir = resolve_path(root, rel_dir)
+    let entries: Vec<std.sys.DirEntry> = try {
+        std.sys.Fs.list(full_dir)?
+    } catch {
+        std.sys.IoError { .. } => [],
+    }
+    for i in 0..entries.len() {
+        let name = entries[i].name
+        if !name.ends_with(ext) {
+            continue
+        }
+        let key = "${rel_dir}/${name}"
+        let full = resolve_path(root, key)
+        let .Some(fp) = stat_fingerprint(full) else { continue }
+        let prev = snapshots.lookup(key)
+        let is_diff = match prev {
+            .None => true,
+            .Some(old_fp) => old_fp != fp,
+        }
+        if is_diff {
+            snapshots.insert(key, fp)
+            if record_changes {
+                changed.push(name.clone())
+            }
+        }
+    }
+    changed
+}
+
+pub fn init_snapshots(mut s: Server) needs { std.sys.Fs } {
+    let _ = scan_dir(s.cfg.root, "host/styles", ".css", mut s.snapshots, false)
+    let _ = scan_dir(s.cfg.root, "pkg/bite", ".blood", mut s.snapshots, false)
+    for i in 0..s.targets.len() {
+        let _ = scan_dir(s.cfg.root, s.targets[i].dir, ".blood", mut s.snapshots, false)
+    }
+}
+
+pub fn run_dev_rebuilds(mut s: Server, mut poll: std.sys.Poller, idxs: Vec<u64>) needs { std.sys.Poll, std.sys.Net, std.sys.Process, std.sys.Clock } {
+    if idxs.is_empty() {
+        return
+    }
+    let timer = std.time.Timer.start()
+    let rebuilt_routes: Vec<str> = []
+    for i in 0..idxs.len() {
+        let t = s.targets[idxs[i]]
+        let cmd = std.sys.command("./build.sh")
+        std.sys.arg(mut cmd, "--dev")
+        std.sys.arg(mut cmd, t.entry)
+        std.sys.in_dir(mut cmd, s.cfg.root)
+        let err_msg: Option<str> = try {
+            let _ = std.sys.Process.run(cmd)?
+            .None
+        } catch {
+            std.sys.Nonzero { output } => {
+                let combined = "${output.stdout}${output.stderr}".trim()
+                if combined.is_empty() {
+                    .Some("Build failed for ${t.entry}")
+                } else {
+                    .Some(move combined)
+                }
+            },
+            std.sys.IoError { .. } => .Some("Failed to run ./build.sh --dev ${t.entry}"),
+        }
+        if err_msg is .Some(msg) {
+            broadcast_sse(mut s, mut poll, sse_error_frame(msg))
+            return
+        }
+        rebuilt_routes.push(t.route.clone())
+    }
+    s.hmr_version += 1
+    let ms = timer.elapsed_ms()
+    broadcast_sse(mut s, mut poll, sse_wasm_frame(s.hmr_version, rebuilt_routes, ms))
+}
+
+pub fn poll_dev_watch(mut s: Server, mut poll: std.sys.Poller) needs { std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Net, std.sys.Process } {
+    let now = std.sys.Clock.now()
+    if now < s.last_scan_ns + SCAN_INTERVAL_NS {
+        return
+    }
+    s.last_scan_ns = now
+
+    let css_changed = scan_dir(s.cfg.root, "host/styles", ".css", mut s.snapshots, true)
+    if !css_changed.is_empty() {
+        let hrefs: Vec<str> = []
+        for i in 0..css_changed.len() {
+            hrefs.push("/styles/${css_changed[i]}")
+        }
+        let wall_ms = (std.sys.Clock.wall().ns / 1000000).to_u64()
+        broadcast_sse(mut s, mut poll, sse_css_frame(hrefs, wall_ms))
+    }
+
+    let core_changed = scan_dir(s.cfg.root, "pkg/bite", ".blood", mut s.snapshots, true)
+    let dirty: Vec<u64> = []
+    if !core_changed.is_empty() {
+        for i in 0..s.targets.len() {
+            let _ = scan_dir(s.cfg.root, s.targets[i].dir, ".blood", mut s.snapshots, false)
+            dirty.push(i)
+        }
+    } else {
+        for i in 0..s.targets.len() {
+            let ex_changed = scan_dir(s.cfg.root, s.targets[i].dir, ".blood", mut s.snapshots, true)
+            if !ex_changed.is_empty() {
+                dirty.push(i)
+            }
+        }
+    }
+    if !dirty.is_empty() {
+        run_dev_rebuilds(mut s, mut poll, dirty)
+    }
+}
+
+pub fn run(move cfg: Config, listener: i32, mut poll: std.sys.Poller) -> std.sys.IoError needs { std.sys.Poll, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let s = Server {
+        cfg: move cfg,
+        targets: default_targets(),
+        conns: Map.new(),
+        hmr_version: 1,
+        snapshots: Map.new(),
+        last_scan_ns: std.sys.Clock.now(),
+    }
+    if !s.cfg.prod {
+        init_snapshots(mut s)
+    }
+    let watched = watch_token(mut poll, listener, LISTENER, std.sys.Interest.of(.Readable))
+    if !watched {
+        return std.sys.io(std.sys.IoKind.Invalid, "listener")
+    }
+    let timeout: Option<u64> = if s.cfg.prod { .None } else { .Some(SCAN_INTERVAL_NS) }
+    let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(std.sys.POLL_BATCH)
+    loop {
+        let failed: Option<std.sys.IoError> = try {
+            let _ = std.sys.Poll.wait(mut poll, mut ready, timeout)?
+            for i in 0..ready.len() {
+                let ev = ready[i]
+                if ev.token.raw == LISTENER {
+                    accept_all(mut s, mut poll, listener)
+                } else {
+                    on_client(mut s, mut poll, (ev.token.raw - 1).to_i32(), ev.writable, ev.hangup || ev.error)
+                }
+            }
+            if !s.cfg.prod {
+                poll_dev_watch(mut s, mut poll)
+            }
+            .None
+        } catch {
+            err => .Some(err),
+        }
+        match failed {
+            .Some(value) => break value,
+            .None => continue,
+        }
+    }
+}
+
+pub fn serve(move cfg: Config) needs { std.sys.Poll, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let addr = std.sys.SocketAddr.V4 {
+        ip: std.sys.Ipv4Addr { addr: LOOPBACK },
+        port: cfg.port,
+    }
+    let listener = std.sys.Net.listen(addr, std.sys.ListenOptions {})?
+    let blocked: Option<std.sys.IoError> = try {
+        std.sys.Net.set_nonblocking(listener, true)?
+        .None
+    } catch {
+        err => .Some(err),
+    }
+    let raw = std.os.into_raw(move listener)
+    if blocked is .Some(value) {
+        close_fd(raw)
+        fail value
+    }
+    let poll: Option<std.sys.Poller> = try {
+        .Some(std.sys.Poll.open()?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    match poll {
+        .None => {
+            close_fd(raw)
+            fail std.sys.io(std.sys.IoKind.Invalid, "poll")
+        },
+        .Some(queue) => {
+            let mode = if cfg.prod { "prod" } else { "dev" }
+            let msg = "Bite ${mode} server listening on http://127.0.0.1:${cfg.port}\n"
+            let _ = try { std.sys.Stdio.write_out(std.bytes.of_str(msg).view_of())? } catch { std.sys.IoError { .. } => () }
+            let q = queue
+            let stopped = run(move cfg, raw, mut q)
+            std.sys.Poll.close(mut q) ?? ()
+            close_fd(raw)
+            fail stopped
+        },
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } {
+    let args = std.os.args()
+    let prod = false
+    let port: u16 = 4177u16
+    let root = "."
+    let check_wasm = false
+    let wasm_paths: Vec<str> = []
+
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i]
+        if check_wasm {
+            wasm_paths.push(a.clone())
+        } else if a == "--check-wasm" {
+            check_wasm = true
+        } else if a == "--prod" {
+            prod = true
+        } else if a == "--port" && i + 1 < args.len() {
+            i += 1
+            let n = try {
+                std.num.parse_u64(args[i])?
+            } catch {
+                std.Malformed { .. } => 0,
+                std.Overflow {} => 0,
+            }
+            if n == 0 || n > 65535 {
+                std.sys.Stdio.eprintln("bite-server: --port must be 1 to 65535")
+                return 1u8
+            }
+            port = n.to_u16()
+        } else if a == "--root" && i + 1 < args.len() {
+            i += 1
+            root = args[i].clone()
+        } else if a == "--help" || a == "-h" {
+            std.sys.Stdio.eprintln("usage: bite-server [--prod] [--port 4177] [--root DIR]")
+            std.sys.Stdio.eprintln("       bite-server --check-wasm FILE.wasm...")
+            return 0u8
+        }
+        i += 1
+    }
+
+    if check_wasm {
+        return check_wasm_files(wasm_paths)
+    }
+
+    let cfg = Config { prod, port, root }
+    try {
+        serve(move cfg)?
+        0u8
+    } catch {
+        err => {
+            std.sys.Stdio.eprintln("bite-server: stopped (${std.text.show(err)})")
+            1u8
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Unit tests
+// ---------------------------------------------------------------------------
+
+test "check_wasm_bytes accepts zero-import module and rejects imports" {
+    // Minimal valid empty WASM module (\0asm\1\0\0\0 + empty custom section)
+    let ok_mod: Vec<u8> = [0x00u8, 0x61u8, 0x73u8, 0x6du8, 0x01u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x02u8, 0x01u8, 0x61u8]
+    assert check_wasm_bytes(ok_mod.view_of()) is .None
+
+    // Module with import section (id=2, len=1, count=0) is still freestanding
+    let zero_imp: Vec<u8> = [0x00u8, 0x61u8, 0x73u8, 0x6du8, 0x01u8, 0x00u8, 0x00u8, 0x00u8, 0x02u8, 0x01u8, 0x00u8]
+    assert check_wasm_bytes(zero_imp.view_of()) is .None
+
+    // Module with import section declaring 1 import must fail
+    let bad_imp: Vec<u8> = [0x00u8, 0x61u8, 0x73u8, 0x6du8, 0x01u8, 0x00u8, 0x00u8, 0x00u8, 0x02u8, 0x05u8, 0x01u8, 0x01u8, 0x61u8, 0x01u8, 0x62u8]
+    assert check_wasm_bytes(bad_imp.view_of()) is .Some(_)
+
+    // Non-WASM bytes must fail
+    let garbage: Vec<u8> = [0x41u8, 0x42u8, 0x43u8]
+    assert check_wasm_bytes(garbage.view_of()) is .Some(_)
+}
+
+test "parse_http_request strips query strings and detects brotli" {
+    let raw = "GET /wasm/examples/kanban.wasm?v=123 HTTP/1.1\r\nHost: 127.0.0.1:4177\r\nAccept-Encoding: gzip, deflate, br;q=1.0\r\n\r\n"
+    let .Some(req) = parse_http_request(raw) else { assert false; return }
+    assert req.method == "GET"
+    assert req.path == "/wasm/examples/kanban.wasm"
+    assert req.accept_br
+
+    assert is_safe_css_leaf("Kanban.css")
+    assert !is_safe_css_leaf("../secret.css")
+    assert !is_safe_css_leaf("a/b.css")
+    assert !is_safe_css_leaf("note.txt")
+}
+
+test "sse json frames escape quotes and newlines" {
+    let err = sse_error_frame("line 1\n\"bad\" \\ path")
+    assert err == "data: {\"type\":\"error\",\"message\":\"line 1\\n\\\"bad\\\" \\\\ path\"}\n\n"
+    let hello = sse_hello_frame(3)
+    assert hello == "data: {\"type\":\"hello\",\"version\":3}\n\n"
+}

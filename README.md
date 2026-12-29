@@ -26,15 +26,23 @@ A zero-VDOM, zero-dependency reactive DOM framework for [Blood](https://github.c
 
 ## Quick start
 
+Zero Node.js, Bun, or npm required — only the Blood compiler (`0.0.25`).
+
 ```sh
 ./build.sh
-npm run dev
+./dist/bite-server
 ```
 
-Run core runtime tests:
+Run in production mode (serves pre-compressed `.br` assets):
 
 ```sh
-blood test pkg/bite/
+./dist/bite-server --prod --port 4177
+```
+
+Run tests:
+
+```sh
+blood test pkg/bite/ server/
 ```
 
 ## Examples

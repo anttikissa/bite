@@ -5,18 +5,18 @@ export PATH="$HOME/.blood/bin:$PATH"
 mkdir -p dist dist/examples
 
 BLOOD_VER=$(blood --version | awk '{print $2}')
-PKG_VER=$(node -e 'console.log(JSON.parse(require("node:fs").readFileSync("package.json","utf8")).version)')
-case "$PKG_VER" in
+BITE_VER=$(tr -d '[:space:]' < VERSION)
+case "$BITE_VER" in
   "${BLOOD_VER}".*) ;;
   *)
-    echo "error: package.json version ($PKG_VER) must match blood compiler version (${BLOOD_VER}.*)" >&2
+    echo "error: VERSION ($BITE_VER) must match blood compiler version (${BLOOD_VER}.*)" >&2
     exit 1
     ;;
 esac
 
 WFLAGS="--enable-bulk-memory --enable-simd --enable-sign-ext --enable-nontrapping-float-to-int --enable-mutable-globals --enable-multivalue"
 
-# Fast single-target dev build: `./build.sh --dev ex_todo:dist/examples/todo`
+# Fast single-target dev build: `./build.sh --dev ex_todo.root:dist/examples/todo`
 if [ "${1:-}" = "--dev" ] && [ -n "${2:-}" ]; then
   pair="$2"
   entry="${pair%%:*}"
@@ -25,7 +25,15 @@ if [ "${1:-}" = "--dev" ] && [ -n "${2:-}" ]; then
   exit 0
 fi
 
-blood check pkg/bite/ examples/todo/ examples/kanban/ examples/editor/
+MINIFY=0
+if [ "${1:-}" = "--minify" ]; then
+  MINIFY=1
+fi
+
+blood check pkg/bite/ server/ examples/todo/ examples/kanban/ examples/editor/
+
+# Pure native Blood server + freestanding WASM verifier (zero JS runtime required).
+blood build bite_server.main -o dist/bite-server
 
 TARGETS="
 ex_todo.root:dist/examples/todo
@@ -33,7 +41,7 @@ ex_kanban.root:dist/examples/kanban
 ex_editor.root:dist/examples/editor
 "
 
-ALL_FILES="dist/bite.min.js"
+ALL_FILES="dist/bite.js"
 
 for pair in $TARGETS; do
   entry="${pair%%:*}"
@@ -46,23 +54,16 @@ for pair in $TARGETS; do
   else
     cp "$raw" "$out"
   fi
-  # Enforce zero WASM imports (freestanding WASM invariant).
-  node -e '
-    const fs = require("node:fs");
-    const mod = new WebAssembly.Module(fs.readFileSync(process.argv[1]));
-    const imps = WebAssembly.Module.imports(mod);
-    if (imps.length) {
-      console.error("error: freestanding WASM violated in", process.argv[1], imps);
-      process.exit(1);
-    }
-  ' "$out"
+  # Enforce zero WASM imports (freestanding WASM invariant) using pure Blood tool.
+  ./dist/bite-server --check-wasm "$out"
   ALL_FILES="$ALL_FILES $out"
 done
 
-if command -v bun >/dev/null 2>&1; then
-  bun build host/bite.js --minify --outfile=dist/bite.min.js >/dev/null
+# Bundle browser bridge unminified by default; optional --minify uses bun if installed.
+if [ "$MINIFY" -eq 1 ] && command -v bun >/dev/null 2>&1; then
+  bun build host/bite.js --minify --outfile=dist/bite.js >/dev/null
 else
-  cp host/bite.js dist/bite.min.js
+  cp host/bite.js dist/bite.js
 fi
 
 if command -v brotli >/dev/null 2>&1; then
