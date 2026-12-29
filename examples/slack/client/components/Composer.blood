@@ -1,0 +1,129 @@
+/// Rich Markdown composer with toolbar, Write/Preview toggle, real-time OT sync,
+/// paste/drop/file-picker image attachments (reorder + insert-between), autocomplete, and typing indicator.
+namespace ex_slack.client
+
+pub fn view_composer(a: SlackApp, mut cx: bite.Cx) -> bite.View {
+    let active = a.active_ch.get(mut cx)
+    let cur = a.channels.get(mut cx, active)
+    let ch_name = match cur { .Some(c) => c.name.clone(), .None => "general" }
+    let is_dm = match cur { .Some(c) => bite.str_eq(c.kind, "dm"), .None => false }
+    let ph = if is_dm { "Message ${ch_name}" } else { "Message #${ch_name}" }
+    let draft = a.draft.get(mut cx)
+    let atts = a.draft_atts.get(mut cx)
+    let preview = a.composer_preview.get(mut cx)
+    let uploading = a.uploading.get(mut cx)
+    let ot_rev = a.draft_rev.get(mut cx)
+    let typing_who = a.typing_user.get(mut cx)
+    let ac_mode = a.ac_mode.get(mut cx)
+    let ac_query = a.ac_query.get(mut cx)
+    let can_send = !draft.trim().is_empty() || !atts.is_empty()
+    let idxs: Vec<u64> = []
+    for i in 0u64..atts.len() { idxs.push(i) }
+
+    bite.html"""
+    <div class="Composer" on:drop=${cx.on(Msg.ComposerFileDrop)} on:dragover=${cx.on(Msg.Noop)}>
+      ${if ac_mode != 0u8 {
+          let items = autocomplete_candidates(a, mut cx, ac_mode, ac_query)
+          if !items.is_empty() {
+              let cidxs: Vec<u64> = []
+              for ci in 0u64..items.len() { cidxs.push(ci) }
+              bite.html"""
+              <div class="ac" role="listbox" aria-label="Autocomplete">
+                ${bite.each_view(cidxs, |ci| {
+                    let it = items[ci]
+                    bite.html"""
+                    <button type="button" class="item" on:click=${cx.on(Msg.PickAutocomplete { insert: it.clone() })}>${it}</button>
+                    """
+                })}
+              </div>
+              """
+          } else { bite.none() }
+      } else { bite.none() }}
+
+      <div class="box">
+        <div class="toolbar">
+          <button type="button" class="tool" aria-label="Bold (Cmd+B)" on:click=${cx.on(Msg.ComposerFormat { kind: 0u8 })}><strong>B</strong></button>
+          <button type="button" class="tool" aria-label="Italic (Cmd+I)" on:click=${cx.on(Msg.ComposerFormat { kind: 1u8 })}><em>I</em></button>
+          <button type="button" class="tool" aria-label="Strikethrough (Cmd+Shift+X)" on:click=${cx.on(Msg.ComposerFormat { kind: 2u8 })}><s>S</s></button>
+          <button type="button" class="tool" aria-label="Inline code (Cmd+E)" on:click=${cx.on(Msg.ComposerFormat { kind: 3u8 })}>&lt;/&gt;</button>
+          <button type="button" class="tool" class:active=${preview} on:click=${cx.on(Msg.ToggleComposerPreview)}>
+            ${if preview { "Write" } else { "Preview" }}
+          </button>
+          <span class="spacer"></span>
+          ${if ot_rev > 0u64 && !draft.is_empty() {
+              bite.html"<span class='ot'>OT synced r${ot_rev}</span>"
+          } else { bite.none() }}
+        </div>
+
+        ${if preview {
+            bite.html"""
+            <div class="preview rich">
+              ${if draft.trim().is_empty() {
+                  bite.html"<span class='empty'>Nothing to preview yet.</span>"
+              } else {
+                  bite.html"<div>${bite.raw_html(render_slack_markdown(draft))}</div>"
+              }}
+            </div>
+            """
+        } else {
+            bite.html"""
+            <textarea
+              class="field"
+              rows="2"
+              placeholder=${ph}
+              ${a.composer_ref}
+              on:input=${cx.on(Msg.DraftInput)}
+              on:compositionend=${cx.on(Msg.DraftInput)}
+              on:keydown=${cx.on(Msg.ComposerKeyDown)}
+              on:paste=${cx.on(Msg.ComposerFileDrop)}
+            >${draft}</textarea>
+            """
+        }}
+
+        ${if !atts.is_empty() {
+            bite.html"""
+            <div class="atts">
+              ${bite.each_view(idxs, |i| {
+                  let att = atts[i]
+                  let src = "/api/slack/blobs/${att.hash}"
+                  let can_left = i > 0u64
+                  let can_right = i + 1u64 < atts.len()
+                  bite.html"""
+                  <div class="att">
+                    <img class="img" src=${src} alt=${att.filename} />
+                    <div class="ops">
+                      <label class="mini" aria-label="Insert before">
+                        <input type="file" accept="image/*" hidden on:change=${cx.on(Msg.ComposerFilePick { insert_at: i.to_u16() })} />
+                        <span>+</span>
+                      </label>
+                      <button type="button" class="mini" disabled=${!can_left} on:click=${cx.on(Msg.DraftAttMove { idx: i.to_u16(), dir: -1i8 })}>←</button>
+                      <button type="button" class="mini" disabled=${!can_right} on:click=${cx.on(Msg.DraftAttMove { idx: i.to_u16(), dir: 1i8 })}>→</button>
+                      <button type="button" class="mini danger" on:click=${cx.on(Msg.DraftAttRemove { idx: i.to_u16() })}>×</button>
+                    </div>
+                  </div>
+                  """
+              })}
+            </div>
+            """
+        } else { bite.none() }}
+
+        <div class="bottom">
+          <div class="left">
+            <label class="attach">
+              <input type="file" accept="image/*" multiple hidden on:change=${cx.on(Msg.ComposerFilePick { insert_at: 9999u16 })} />
+              <span>${if uploading { "Uploading..." } else { "+ Image" }}</span>
+            </label>
+            <span class="hint">Cmd+B/I/E · Paste or drop images · ↑ edits last</span>
+          </div>
+          <button type="button" class="send" disabled=${!can_send} on:click=${cx.on(Msg.SendMessage)}>Send</button>
+        </div>
+      </div>
+
+      <div class="status">
+        ${if !typing_who.is_empty() {
+            bite.html"<span>${typing_who} is typing...</span>"
+        } else { bite.none() }}
+      </div>
+    </div>
+    """
+}

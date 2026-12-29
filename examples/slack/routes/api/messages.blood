@@ -21,7 +21,7 @@ pub service Messages {
     fn send(raw: [u8]) -> str fails { ex_slack.server.SlackErr }
 }
 
-pub layer Messages.Live: Messages needs { ex_slack.server.SlackStore, http.SseHub } {
+pub layer Messages.Live: Messages needs { ex_slack.server.SlackStore, sql.Db, std.sys.Clock, http.SseHub } {
     fn list(q: FeedQuery) -> str {
         ex_slack.server.SlackStore.list_messages(q.channel, q.slug, q.before, q.limit)
     }
@@ -30,11 +30,11 @@ pub layer Messages.Live: Messages needs { ex_slack.server.SlackStore, http.SseHu
         let body = std.text.from_utf8_lossy(raw)
         let parts = body.split("\t")
         if parts.len() < 4u64 {
-            fail ex_slack.server.SlackErr.BadInput { reason: "Expected channel\\tnonce\\tauthor\\ttext" }
+            fail ex_slack.server.SlackErr.BadInput { reason: "Expected channel\\tnonce\\tauthor\\ttext[\\tattachments]" }
         }
         let ch_id = ex_slack.common.parse_u64_default(parts[0u64], 1u64)
-        let line = ex_slack.server.SlackStore.add_message(ch_id, parts[1u64], parts[2u64], parts[3u64])?
-        let _ = http.SseHub.publish(ex_slack.common.sse_topic(ch_id), http.SseFrame.data(line.clone()))
+        let att_wire = if parts.len() >= 5u64 { parts[4u64] } else { "" }
+        let (_, line) = ex_slack.server.post_message_rich(ch_id, parts[1u64], parts[2u64], parts[3u64], att_wire)?
         "${line}\n"
     }
 }

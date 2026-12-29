@@ -3,8 +3,8 @@
 /// and is also mounted directly by Bite's showcase server.
 namespace ex_slack.server
 
-pub const ROUTE_SLACK_SSE: u32 = 1000u32
-pub const ROUTE_SLACK_API_BASE: u32 = 1010u32
+pub const ROUTE_SLACK_SSE: u32 = 1050u32
+pub const ROUTE_SLACK_API_BASE: u32 = 1100u32
 
 pub struct DelayedReply {
     pub flight: http.FlightId
@@ -36,11 +36,14 @@ priv fn query_u64_param(req: http.Request, key: str) -> u64 {
     0u64
 }
 
-/// Reusable `bite.server.AppRoutes` layer mounting Slack's HTTP API, SSE stream,
-/// optional `?delay=N` slow-fetch simulation, and periodic in-process `BiteBot`.
-pub layer SlackAppRoutes(bot_interval_ms: u64): bite.server.AppRoutes needs {
+/// Reusable `bite.server.AppRoutes` layer mounting Slack's HTTP API, v2 routes (auth, blobs,
+/// OT drafts, search, agent discovery), SSE replay stream, optional `?delay=N`, and alive `BiteBot`.
+pub layer SlackAppRoutes(bot_interval_ms: u64, blobs_dir: str): bite.server.AppRoutes needs {
     std.sys.Clock,
+    std.sys.Fs,
+    std.sys.Random,
     std.sys.Stdio,
+    sql.Db,
     http.SseHub,
     SlackStore,
     ex_slack.routes.api.SlackApi,
@@ -49,19 +52,24 @@ pub layer SlackAppRoutes(bot_interval_ms: u64): bite.server.AppRoutes needs {
     let delayed: std.sync.Mutex<Vec<DelayedReply>> = new_delayed_list()
     let next_flight: std.sync.Atomic<u64> = new_flight_counter()
     let bot_state: std.sync.Mutex<ex_slack.server.workers.BotState> = ex_slack.server.workers.bot_state_new()
+    let limiter: std.sync.Mutex<Vec<RateBucket>> = rate_limiter_new()
 
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/api/slack/events", ROUTE_SLACK_SSE, http.RoutePolicy { route_kind: .Sse })?
-        let (tbl, _) = ex_slack.routes.api.SlackApi.Http.Routes.register(mut b, ROUTE_SLACK_API_BASE)?
+        register_v2_routes(mut b)?
+        let (tbl, _) = ex_slack.routes.api.SlackApi.Http.Routes.register(mut b, ROUTE_SLACK_API_V2_BASE)?
         slack_table.with({ mut slot => slot = .Some(move tbl) })
     }
 
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         let rid = meta.route_id
         if rid == ROUTE_SLACK_SSE {
-            return ex_slack.routes.api.handle_sse_events(meta, req)
+            return handle_sse_events_v2(meta, req)
         }
-        if rid >= ROUTE_SLACK_API_BASE {
+        if rid == bite.server.ROUTE_APP_BASE || (rid >= R_LLMS_TXT && rid <= R_CHANGES) {
+            return handle_v2_route(rid, req, blobs_dir, limiter)
+        }
+        if rid >= ROUTE_SLACK_API_V2_BASE {
             let tbl_opt: Option<ex_slack.routes.api.SlackApi.Http.Routes> = slack_table.with({ slot =>
                 match slot {
                     .Some(t) => Option<ex_slack.routes.api.SlackApi.Http.Routes>.Some(t.clone()),
@@ -71,11 +79,35 @@ pub layer SlackAppRoutes(bot_interval_ms: u64): bite.server.AppRoutes needs {
             let .Some(tbl) = tbl_opt else {
                 return http.Outcome.Reply(http.Response.text(500u16, "Slack API table not registered"))
             }
+            let is_post_msg = req.method() == .Post && std.text.from_utf8_lossy(req.path()) == "/api/slack/messages"
+            let raw_post_body = if is_post_msg { std.text.from_utf8_lossy(req.body_bytes()) } else { "" }
+            let req_auth = if is_post_msg { resolve_request_auth(req) } else { AuthCtx.guest() }
+            if is_post_msg {
+                if req_auth.read_only {
+                    return http.Outcome.Reply(http.Response.text(403u16, "Read-only agent token"))
+                }
+                let now_s: i64 = std.sys.Clock.wall().ns / 1_000_000_000i64
+                if !rate_limit_allow(limiter, "write:u:${req_auth.user_id}", 60u32, 60i64, now_s) {
+                    return http.Outcome.Reply(http.Response.text(429u16, "Write rate limit exceeded"))
+                }
+            }
             let delay_ms = if req.method() == .Get { query_u64_param(req, "delay") } else { 0u64 }
             let clamped_delay = if delay_ms > 2000u64 { 2000u64 } else { delay_ms }
             let at = http.At.new(move req, move tbl)
             let res = ex_slack.routes.api.SlackApi.Http.handle(mut at)
             req = http.At.into_request(move at)
+
+            // Clear sender's OT draft and trigger immediate BiteBot response so the workspace feels alive!
+            if is_post_msg && res.status == 200u16 {
+                let parts = raw_post_body.split("\t")
+                if parts.len() >= 4u64 {
+                    let ch_id = ex_slack.common.parse_u64_default(parts[0u64], 1u64)
+                    clear_draft(req_auth.user_id, "ch:${ch_id}")
+                    let sender = if !parts[2u64].trim().is_empty() { parts[2u64].clone() } else { req_auth.display_name.clone() }
+                    ex_slack.server.workers.reply_to_user_message(bot_state, blobs_dir, ch_id, sender, parts[3u64])
+                }
+            }
+
             if clamped_delay > 0u64 && res.status == 200u16 {
                 let raw = res.body.as_bytes()
                 let bv: Vec<u8> = Vec.with_capacity(raw.len())
@@ -141,7 +173,7 @@ pub layer SlackAppRoutes(bot_interval_ms: u64): bite.server.AppRoutes needs {
     }
 
     fn on_tick(now_ms: u64) {
-        ex_slack.server.workers.tick_bot(bot_state, now_ms, bot_interval_ms)
+        ex_slack.server.workers.tick_bot_with_blobs(bot_state, blobs_dir, now_ms, bot_interval_ms)
     }
 
     fn on_close(_meta: http.RequestMeta, _reason: http.StreamCloseReason) {}
@@ -151,6 +183,7 @@ priv fn serve_slack_with_db(
     move cfg: bite.server.Config,
     seed_users: u64,
     bot_interval_ms: u64,
+    blobs_dir: str,
 ) needs {
     std.sys.Host,
     sql.Db,
@@ -167,7 +200,7 @@ priv fn serve_slack_with_db(
         ex_slack.routes.api.messages.Messages.Live,
         ex_slack.routes.api.threads.Thread.Live,
         ex_slack.routes.api.SlackApi.Live,
-        SlackAppRoutes(bot_interval_ms),
+        SlackAppRoutes(bot_interval_ms, blobs_dir),
     } {
         bite.server.serve(move cfg)?
     }
@@ -181,7 +214,7 @@ pub fn main() -> u8 {
         let max_conns: u64 = bite.server.DEFAULT_MAX_CONNS
         let db_path: str = ""
         let seed_users: u64 = 1u64
-        let bot_ms: u64 = 0u64
+        let bot_ms: u64 = 45000u64
         let root: str = "."
         let watch_wasm = true
 
@@ -218,6 +251,7 @@ pub fn main() -> u8 {
         }
 
         let resolved_db = if db_path.is_empty() { bite.server.join_path(root, ".bite/slack.db") } else { db_path.clone() }
+        let blobs_dir = bite.server.join_path(root, ".bite/blobs")
         let cfg = bite.server.Config {
             prod,
             showcase: false,
@@ -234,12 +268,12 @@ pub fn main() -> u8 {
         try {
             if resolved_db == ":memory:" {
                 provide { sql.sqlite.Memory } {
-                    serve_slack_with_db(move cfg, seed_users, bot_ms)?
+                    serve_slack_with_db(move cfg, seed_users, bot_ms, blobs_dir)?
                 }
             } else {
                 bite.server.ensure_parent_dir(resolved_db.clone())
                 provide { sql.sqlite.Open(resolved_db, sql.sqlite.OpenOptions { trusted: true }) } {
-                    serve_slack_with_db(move cfg, seed_users, bot_ms)?
+                    serve_slack_with_db(move cfg, seed_users, bot_ms, blobs_dir)?
                 }
             }
             0u8

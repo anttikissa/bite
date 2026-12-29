@@ -316,6 +316,124 @@ CREATE TABLE IF NOT EXISTS replies (
     text TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_replies_parent ON replies(channel_id, parent_id, id);
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY,
+    username TEXT NOT NULL UNIQUE,
+    display_name TEXT NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    bio TEXT NOT NULL DEFAULT '',
+    status_emoji TEXT NOT NULL DEFAULT '',
+    status_text TEXT NOT NULL DEFAULT '',
+    presence TEXT NOT NULL DEFAULT 'online',
+    timezone TEXT NOT NULL DEFAULT 'Europe/Helsinki',
+    avatar_hash TEXT NOT NULL DEFAULT '',
+    password_hash TEXT NOT NULL DEFAULT '',
+    theme TEXT NOT NULL DEFAULT 'dark',
+    compact_mode INTEGER NOT NULL DEFAULT 0,
+    enter_sends INTEGER NOT NULL DEFAULT 1,
+    unread_first INTEGER NOT NULL DEFAULT 0,
+    is_anon INTEGER NOT NULL DEFAULT 0,
+    is_bot INTEGER NOT NULL DEFAULT 0,
+    last_seen_at INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    is_agent INTEGER NOT NULL DEFAULT 0,
+    read_only INTEGER NOT NULL DEFAULT 0,
+    label TEXT NOT NULL DEFAULT 'Browser',
+    created_at INTEGER NOT NULL,
+    last_used_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS pairing_codes (
+    code TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    read_only INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    used INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS blobs (
+    hash TEXT PRIMARY KEY,
+    mime TEXT NOT NULL,
+    width INTEGER NOT NULL DEFAULT 0,
+    height INTEGER NOT NULL DEFAULT 0,
+    size_bytes INTEGER NOT NULL DEFAULT 0,
+    filename TEXT NOT NULL DEFAULT '',
+    is_bot INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS message_attachments (
+    message_id INTEGER NOT NULL,
+    pos INTEGER NOT NULL,
+    blob_hash TEXT NOT NULL,
+    alt TEXT NOT NULL DEFAULT '',
+    filename TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (message_id, pos)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS message_meta (
+    message_id INTEGER PRIMARY KEY,
+    deleted INTEGER NOT NULL DEFAULT 0,
+    broadcast_root_id INTEGER NOT NULL DEFAULT 0,
+    broadcast_preview TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS pins (
+    channel_id INTEGER NOT NULL,
+    message_id INTEGER NOT NULL,
+    pinned_by TEXT NOT NULL DEFAULT '',
+    pinned_at INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (channel_id, message_id)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS channel_reads (
+    user_id INTEGER NOT NULL,
+    channel_id INTEGER NOT NULL,
+    last_read_id INTEGER NOT NULL DEFAULT 0,
+    marked_unread INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id, channel_id)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS thread_reads (
+    user_id INTEGER NOT NULL,
+    root_id INTEGER NOT NULL,
+    last_read_id INTEGER NOT NULL DEFAULT 0,
+    marked_unread INTEGER NOT NULL DEFAULT 0,
+    watched INTEGER NOT NULL DEFAULT 1,
+    updated_at INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id, root_id)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS drafts (
+    user_id INTEGER NOT NULL,
+    scope_key TEXT NOT NULL,
+    rev INTEGER NOT NULL DEFAULT 0,
+    text TEXT NOT NULL DEFAULT '',
+    updated_at INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id, scope_key)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS draft_ops (
+    user_id INTEGER NOT NULL,
+    scope_key TEXT NOT NULL,
+    rev INTEGER NOT NULL,
+    client_id TEXT NOT NULL,
+    op_wire TEXT NOT NULL,
+    PRIMARY KEY (user_id, scope_key, rev)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS changes (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,
+    channel_id INTEGER NOT NULL DEFAULT 0,
+    user_id INTEGER NOT NULL DEFAULT 0,
+    payload TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS preferences (
+    user_id INTEGER PRIMARY KEY,
+    theme TEXT NOT NULL DEFAULT 'dark',
+    compact_mode INTEGER NOT NULL DEFAULT 0,
+    enter_sends INTEGER NOT NULL DEFAULT 1,
+    unread_first INTEGER NOT NULL DEFAULT 1
+);
 """)?
 
     let .Rows { rows: cnt_rows } = sql.Db.run(
@@ -336,10 +454,75 @@ CREATE INDEX IF NOT EXISTS idx_replies_parent ON replies(channel_id, parent_id, 
     if existing_ch == 0i64 {
         seed_initial_data(now_s)?
     }
+    seed_workspace_users(now_s)?
 
     if seed_users > 0u64 {
         seed_user_memberships(seed_users)?
     }
+}
+
+priv fn seed_workspace_users(now_s: i64) needs { sql.Db } fails { sql.Error } {
+    let .Rows { rows: ucnt } = sql.Db.run(.Auto, .Query, "SELECT COUNT(*) FROM users", [], 0u64)? else { return }
+    let existing: i64 = if ucnt.items.len() > 0u64 { ucnt.items[0u64].vals[0u64].as_i64() ?? 0i64 } else { 0i64 }
+    if existing > 0i64 { return }
+
+    let titles: Vec<str> = [
+        "Staff Systems Engineer", "Principal Compiler Architect", "Design Systems Lead",
+        "Distributed Storage Engineer", "Product Designer", "Performance Engineer",
+        "Security Lead", "Frontend Runtime Engineer", "Infrastructure Lead",
+        "UX Researcher", "Site Reliability Engineer", "Hardware Prototyping Lead",
+        "Database Internals Engineer", "Developer Experience Lead", "Founder & Architect",
+        "Mobile Experience Lead", "Network Protocol Engineer", "Technical Writer",
+        "Release Engineering Lead", "QA Automation Architect",
+    ]
+    let statuses: Vec<(str, str)> = [
+        ("⚡", "Benchmarking WASM"), ("🔧", "Compiler pass"), ("🎨", "Polishing popovers"),
+        ("📦", "WAL tuning"), ("☕", "Coffee break"), ("📊", "Profiling p99"),
+        ("🔒", "Reviewing Argon2"), ("✨", "Shipping Bite"), ("🚀", "Deploy window"),
+        ("💬", "User interviews"), ("📡", "Watching SSE"), ("🔬", "Lab testing"),
+        ("🗄️", "B-tree checks"), ("🛠️", "Dev tooling"), ("🔥", "Building Bite"),
+        ("📱", "iOS Safari pass"), ("🌐", "HTTP keep-alive"), ("📝", "Writing SPEC.md"),
+        ("🏷️", "Tagging release"), ("✅", "E2E green"),
+    ]
+    let authors = author_roster()
+    let ins_u = "INSERT OR IGNORE INTO users(id, username, display_name, title, bio, status_emoji, status_text, timezone, avatar_hash, password_hash, is_anon, is_bot, last_seen_at, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, 'Europe/Helsinki', '', '', 0, ?, ?, ?)"
+    let _ = sql.tx_write(|mut tx: sql.Tx| -> () {
+        let scope = sql.TxScope.In(tx.id())
+        // User 1: default workspace demo viewer ("you")
+        let _ = sql.Db.run(scope, .Exec, ins_u, [
+            sql.int(1i64), sql.text("you"), sql.text("You"),
+            sql.text("Workspace Guest"), sql.text("Exploring Bite Slack in real time."),
+            sql.text("👋"), sql.text("Trying Bite"),
+            sql.int(0i64), sql.int(now_s), sql.int(now_s),
+        ], 0u64)?
+        // User 2: BiteBot
+        let _ = sql.Db.run(scope, .Exec, ins_u, [
+            sql.int(2i64), sql.text("bitebot"), sql.text("BiteBot"),
+            sql.text("Automated Workspace Assistant"), sql.text("Replies immediately to your posts and generates procedural PNG/JPEG charts in pure Blood."),
+            sql.text("🤖"), sql.text("Always online"),
+            sql.int(1i64), sql.int(now_s), sql.int(now_s),
+        ], 0u64)?
+        // Users 3..22: 20 seeded workspace team members
+        for i in 0u64..authors.len() {
+            let name = authors[i]
+            let uname = name.lower()
+            let title = titles[i % titles.len()]
+            let st = statuses[i % statuses.len()]
+            let bio = "${title} at Kallio Systems. Building reactive Blood + WebAssembly software."
+            let _ = sql.Db.run(scope, .Exec, ins_u, [
+                sql.int((i + 3u64).to_i64()), sql.text(uname), sql.text(name),
+                sql.text(title), sql.text(bio),
+                sql.text(st.0), sql.text(st.1),
+                sql.int(0i64), sql.int(now_s - (i.to_i64() * 90i64)), sql.int(now_s),
+            ], 0u64)?
+        }
+        // Seed initial Hello-style read positions for default user 1 so #engineering & #design show live unreads
+        let _ = sql.Db.run(scope, .Exec, "INSERT OR IGNORE INTO channel_reads(user_id, channel_id, last_read_id, marked_unread, updated_at) SELECT 1, 1, COALESCE(MAX(id), 0), 0, ? FROM messages WHERE channel_id = 1", [sql.int(now_s)], 0u64)?
+        let _ = sql.Db.run(scope, .Exec, "INSERT OR IGNORE INTO channel_reads(user_id, channel_id, last_read_id, marked_unread, updated_at) SELECT 1, 2, COALESCE(MAX(id) - 3, 0), 0, ? FROM messages WHERE channel_id = 2", [sql.int(now_s)], 0u64)?
+        let _ = sql.Db.run(scope, .Exec, "INSERT OR IGNORE INTO channel_reads(user_id, channel_id, last_read_id, marked_unread, updated_at) SELECT 1, 3, COALESCE(MAX(id) - 1, 0), 0, ? FROM messages WHERE channel_id = 3", [sql.int(now_s)], 0u64)?
+        let _ = sql.Db.run(scope, .Exec, "INSERT OR IGNORE INTO channel_reads(user_id, channel_id, last_read_id, marked_unread, updated_at) SELECT 1, 4, COALESCE(MAX(id), 0), 0, ? FROM messages WHERE channel_id = 4", [sql.int(now_s)], 0u64)?
+        ()
+    })?
 }
 
 priv fn seed_initial_data(now_s: i64) needs { sql.Db } fails { sql.Error } {

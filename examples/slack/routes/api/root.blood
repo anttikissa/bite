@@ -39,6 +39,8 @@ pub service SlackApi {
 
 pub layer SlackApi.Live: SlackApi needs {
     ex_slack.server.SlackStore,
+    sql.Db,
+    std.sys.Clock,
     http.SseHub,
     ex_slack.routes.api.channels.Channels,
     ex_slack.routes.api.messages.Messages,
@@ -64,12 +66,13 @@ pub layer SlackApi.Live: SlackApi needs {
         let body = std.text.from_utf8_lossy(raw)
         let parts = body.split("\t")
         if parts.len() < 3u64 {
-            fail ex_slack.server.SlackErr.BadInput { reason: "Expected channel\\tmsg_id\\ttext" }
+            fail ex_slack.server.SlackErr.BadInput { reason: "Expected channel\\tmsg_id\\ttext[\\tattachments]" }
         }
         let ch_id = ex_slack.common.parse_u64_default(parts[0u64], 1u64)
         let msg_id = ex_slack.common.parse_u64_default(parts[1u64], 0u64)
-        let line = ex_slack.server.SlackStore.edit_message(ch_id, msg_id, parts[2u64])?
-        let _ = http.SseHub.publish(ex_slack.common.sse_topic(ch_id), http.SseFrame.data(line.clone()))
+        let has_att = parts.len() >= 4u64
+        let att_wire = if has_att { parts[3u64] } else { "" }
+        let line = ex_slack.server.edit_message_rich(ch_id, msg_id, parts[2u64], att_wire, has_att)?
         "${line}\n"
     }
 
@@ -83,7 +86,7 @@ pub layer SlackApi.Live: SlackApi needs {
         let msg_id = ex_slack.common.parse_u64_default(parts[1u64], 0u64)
         let emoji = if parts.len() >= 3u64 { parts[2u64] } else { "👍" }
         let line = ex_slack.server.SlackStore.toggle_react(ch_id, msg_id, emoji)?
-        let _ = http.SseHub.publish(ex_slack.common.sse_topic(ch_id), http.SseFrame.data(line.clone()))
+        let _ = ex_slack.server.publish_change_sse(ex_slack.common.sse_topic(ch_id), "react", ch_id, 0u64, line.clone())
         "${line}\n"
     }
 
@@ -96,7 +99,7 @@ pub layer SlackApi.Live: SlackApi needs {
         let ch_id = ex_slack.common.parse_u64_default(parts[0u64], 1u64)
         let msg_id = ex_slack.common.parse_u64_default(parts[1u64], 0u64)
         let line = ex_slack.server.SlackStore.toggle_save(ch_id, msg_id)?
-        let _ = http.SseHub.publish(ex_slack.common.sse_topic(ch_id), http.SseFrame.data(line.clone()))
+        let _ = ex_slack.server.publish_change_sse(ex_slack.common.sse_topic(ch_id), "save", ch_id, 0u64, line.clone())
         "${line}\n"
     }
 
@@ -104,13 +107,16 @@ pub layer SlackApi.Live: SlackApi needs {
         let body = std.text.from_utf8_lossy(raw)
         let parts = body.split("\t")
         if parts.len() < 4u64 {
-            fail ex_slack.server.SlackErr.BadInput { reason: "Expected channel\\tparent_id\\tauthor\\ttext" }
+            fail ex_slack.server.SlackErr.BadInput { reason: "Expected channel\\tparent_id\\tauthor\\ttext[\\talso_to_channel]" }
         }
         let ch_id = ex_slack.common.parse_u64_default(parts[0u64], 1u64)
         let parent_id = ex_slack.common.parse_u64_default(parts[1u64], 0u64)
-        let line = ex_slack.server.SlackStore.add_reply(ch_id, parent_id, parts[2u64], parts[3u64])?
-        let _ = http.SseHub.publish(ex_slack.common.sse_topic(ch_id), http.SseFrame.data(line.clone()))
-        "${line}\n"
+        let also = parts.len() >= 5u64 && parts[4u64].trim() == "1"
+        let (rep_line, bcast_opt) = ex_slack.server.add_reply_rich(1u64, ch_id, parent_id, parts[2u64], parts[3u64], also)?
+        match bcast_opt {
+            .Some(bl) => "${rep_line}\n${bl}\n",
+            .None => "${rep_line}\n",
+        }
     }
 
     fn simulate(raw: [u8]) -> str fails { ex_slack.server.SlackErr } {

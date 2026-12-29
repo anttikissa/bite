@@ -1,0 +1,48 @@
+/// Channel header bar with edit, members, pins, search (Cmd+F), and Quick Switcher (Cmd+K).
+namespace ex_slack.client
+
+pub fn view_channel_header(
+    a: SlackApp,
+    shown_ok: u64,
+    ch_name: str,
+    ch_topic: str,
+    ch_slug: str,
+    is_dm: bool,
+    pres: str,
+    pin_count: u32,
+    mut cx: bite.Cx,
+) -> bite.View {
+    let live = a.sse_live.get(mut cx)
+    bite.html"""
+    <header class="ChannelHeader">
+      <div class="left">
+        <a class="back" href="/slack" aria-label="Back to channels">‹</a>
+        ${if is_dm { view_avatar(ch_name, "sm", pres, true, mut cx) } else { bite.none() }}
+        <div class="titles">
+          <div class="row">
+            <h2 class="title" data-shown-channel=${"${shown_ok}"} data-shown-slug=${ch_slug}>
+              ${if is_dm { ch_name.clone() } else { "# ${ch_name}" }}
+            </h2>
+            ${if !is_dm {
+                bite.html"<button type='button' class='edit' aria-label='Edit channel' on:click=${cx.on(Msg.OpenChannelModal { mode: 1u8 })}>✎</button>"
+            } else { bite.none() }}
+          </div>
+          <p class="topic">${ch_topic}</p>
+        </div>
+      </div>
+
+      <div class="right">
+        <button type="button" class="pill" on:click=${cx.on(Msg.OpenChannelModal { mode: 3u8 })}>Members</button>
+        <button type="button" class="pill" on:click=${cx.on(Msg.OpenChannelModal { mode: 4u8 })}>
+          ${if pin_count > 0u32 { "📌 ${pin_count}" } else { "📌 Pins" }}
+        </button>
+        <button type="button" class="pill shortcut" aria-label="Search (Cmd+F)" on:click=${cx.on(Msg.OpenSearch)}>Search</button>
+        <button type="button" class="pill shortcut" aria-label="Quick Switcher (Cmd+K)" on:click=${cx.on(Msg.OpenQuickSwitcher)}>⌘K</button>
+        <button type="button" class="pill shortcut" aria-label="Keyboard shortcuts (?)" on:click=${cx.on(Msg.OpenShortcuts)}>?</button>
+        ${if !live {
+            bite.html"<span class='reconn'>Reconnecting...</span>"
+        } else { bite.none() }}
+      </div>
+    </header>
+    """
+}

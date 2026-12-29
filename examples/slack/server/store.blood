@@ -240,9 +240,9 @@ pub layer SlackStore.Sqlite(seed_users: u64): SlackStore needs { sql.Db, std.sys
             ensure_user_channels(uid)?
             let rows = run_query_rows(
                 .Auto,
-                "SELECT c.id, c.slug, c.kind, c.name, c.topic, c.unread, c.presence FROM user_channels uc JOIN channels c ON c.id = uc.channel_id WHERE uc.user_id = ? ORDER BY c.id",
-                [sql.int(uid.to_i64())],
-                STMT_LIST_USER_CHS,
+                "SELECT c.id, c.slug, c.kind, c.name, c.topic, c.unread, c.presence, COALESCE(cr.last_read_id, 0), COALESCE(cr.marked_unread, 0), (SELECT COUNT(*) FROM pins p WHERE p.channel_id = c.id), (SELECT COUNT(*) FROM messages m WHERE m.channel_id = c.id AND m.id > COALESCE(cr.last_read_id, 0) AND cr.last_read_id IS NOT NULL) FROM user_channels uc JOIN channels c ON c.id = uc.channel_id LEFT JOIN channel_reads cr ON cr.channel_id = c.id AND cr.user_id = ? WHERE uc.user_id = ? ORDER BY c.id",
+                [sql.int(uid.to_i64()), sql.int(uid.to_i64())],
+                0u64,
             )?
             let body = std.bytes.Bytes.with_capacity(4096u64)
             for i in 0u64..rows.items.len() {
@@ -252,9 +252,20 @@ pub layer SlackStore.Sqlite(seed_users: u64): SlackStore needs { sql.Db, std.sys
                 let kind = val_str(r, 2u64)
                 let name = val_str(r, 3u64)
                 let topic = val_str(r, 4u64)
-                let unread = val_i64(r, 5u64)
+                let seed_unread = val_i64(r, 5u64)
                 let presence = val_str(r, 6u64)
-                body.push_str("ch\t${id}\t${slug}\t${kind}\t${name}\t${topic}\t${unread}\t${presence}\n")
+                let last_read = val_i64(r, 7u64)
+                let marked_unread = val_i64(r, 8u64)
+                let pin_cnt = val_i64(r, 9u64)
+                let dyn_unread = val_i64(r, 10u64)
+                let unread = if last_read > 0i64 {
+                    if dyn_unread > 0i64 { dyn_unread } else if marked_unread != 0i64 { 1i64 } else { 0i64 }
+                } else if marked_unread != 0i64 {
+                    if seed_unread > 0i64 { seed_unread } else { 1i64 }
+                } else {
+                    seed_unread
+                }
+                body.push_str("ch\t${id}\t${slug}\t${kind}\t${name}\t${topic}\t${unread}\t${presence}\t${last_read}\t${marked_unread}\t${pin_cnt}\n")
             }
             std.text.from_utf8_lossy(body.view_of())
         }
@@ -310,16 +321,16 @@ pub layer SlackStore.Sqlite(seed_users: u64): SlackStore needs { sql.Db, std.sys
             let msg_rows = if before_id == 0u64 {
                 run_query_rows(
                     .Auto,
-                    "SELECT id, channel_id, author, time_label, replies, saved, nonce, text FROM messages WHERE channel_id = ? ORDER BY id DESC LIMIT ?",
+                    "SELECT m.id, m.channel_id, m.author, m.time_label, m.replies, m.saved, m.nonce, m.text, m.edited, CASE WHEN p.message_id IS NOT NULL THEN 1 ELSE 0 END, COALESCE(mm.deleted, 0), COALESCE(mm.broadcast_root_id, 0), COALESCE(mm.broadcast_preview, '') FROM messages m LEFT JOIN pins p ON p.channel_id = m.channel_id AND p.message_id = m.id LEFT JOIN message_meta mm ON mm.message_id = m.id WHERE m.channel_id = ? ORDER BY m.id DESC LIMIT ?",
                     [sql.int(ch_id.to_i64()), sql.int(fetch_n.to_i64())],
-                    STMT_MSGS_LATEST,
+                    0u64,
                 )?
             } else {
                 run_query_rows(
                     .Auto,
-                    "SELECT id, channel_id, author, time_label, replies, saved, nonce, text FROM messages WHERE channel_id = ? AND id < ? ORDER BY id DESC LIMIT ?",
+                    "SELECT m.id, m.channel_id, m.author, m.time_label, m.replies, m.saved, m.nonce, m.text, m.edited, CASE WHEN p.message_id IS NOT NULL THEN 1 ELSE 0 END, COALESCE(mm.deleted, 0), COALESCE(mm.broadcast_root_id, 0), COALESCE(mm.broadcast_preview, '') FROM messages m LEFT JOIN pins p ON p.channel_id = m.channel_id AND p.message_id = m.id LEFT JOIN message_meta mm ON mm.message_id = m.id WHERE m.channel_id = ? AND m.id < ? ORDER BY m.id DESC LIMIT ?",
                     [sql.int(ch_id.to_i64()), sql.int(before_id.to_i64()), sql.int(fetch_n.to_i64())],
-                    STMT_MSGS_BEFORE,
+                    0u64,
                 )?
             }
 
@@ -329,8 +340,9 @@ pub layer SlackStore.Sqlite(seed_users: u64): SlackStore needs { sql.Db, std.sys
             let oldest_id: i64 = if take_n > 0u64 { val_i64(msg_rows.items[take_n - 1u64], 0u64) } else { 0i64 }
             let newest_id: i64 = if take_n > 0u64 { val_i64(msg_rows.items[0u64], 0u64) } else { 0i64 }
 
-            // Fetch all reactions for the returned ID window in one PK range scan.
+            // Fetch all reactions & attachments for the returned ID window in single PK range scans.
             let rx_map: std.Map<i64, str> = std.Map.new<i64, str>()
+            let att_map: std.Map<i64, str> = std.Map.new<i64, str>()
             if take_n > 0u64 {
                 let rx_rows = run_query_rows(
                     .Auto,
@@ -360,6 +372,32 @@ pub layer SlackStore.Sqlite(seed_users: u64): SlackStore needs { sql.Db, std.sys
                 if cur_mid >= 0i64 {
                     rx_map.insert(cur_mid, std.text.from_utf8_lossy(acc.view_of()))
                 }
+
+                let att_rows = run_query_rows(
+                    .Auto,
+                    "SELECT a.message_id, a.blob_hash, a.filename, a.alt, COALESCE(b.width, 0), COALESCE(b.height, 0) FROM message_attachments a LEFT JOIN blobs b ON b.hash = a.blob_hash WHERE a.message_id >= ? AND a.message_id <= ? ORDER BY a.message_id, a.pos ASC",
+                    [sql.int(oldest_id), sql.int(newest_id)],
+                    0u64,
+                )?
+                let cur_aid: i64 = -1i64
+                let aacc = std.bytes.Bytes.with_capacity(128u64)
+                for i in 0u64..att_rows.items.len() {
+                    let ar = att_rows.items[i]
+                    let mid = val_i64(ar, 0u64)
+                    if mid != cur_aid {
+                        if cur_aid >= 0i64 {
+                            att_map.insert(cur_aid, std.text.from_utf8_lossy(aacc.view_of()))
+                            aacc.clear()
+                        }
+                        cur_aid = mid
+                    } else {
+                        aacc.push_byte(44u8)
+                    }
+                    aacc.push_str("${val_str(ar, 1u64)}|${val_str(ar, 2u64)}|${val_str(ar, 3u64)}|${val_i64(ar, 4u64)}|${val_i64(ar, 5u64)}")
+                }
+                if cur_aid >= 0i64 {
+                    att_map.insert(cur_aid, std.text.from_utf8_lossy(aacc.view_of()))
+                }
             }
 
             let has_more_s = if has_more { "1" } else { "0" }
@@ -372,7 +410,8 @@ pub layer SlackStore.Sqlite(seed_users: u64): SlackStore needs { sql.Db, std.sys
                 let r = msg_rows.items[idx]
                 let mid = val_i64(r, 0u64)
                 let rx_wire = rx_map.get_cloned(mid) ?? ""
-                body.push_str(format_msg_line(
+                let att_wire = att_map.get_cloned(mid) ?? ""
+                let base_line = format_msg_line(
                     mid,
                     val_i64(r, 1u64),
                     val_str(r, 2u64),
@@ -382,8 +421,13 @@ pub layer SlackStore.Sqlite(seed_users: u64): SlackStore needs { sql.Db, std.sys
                     val_i64(r, 5u64),
                     val_str(r, 6u64),
                     val_str(r, 7u64),
-                ))
-                body.push_byte(10u8)
+                )
+                let ed = val_i64(r, 8u64)
+                let pn = val_i64(r, 9u64)
+                let dl = val_i64(r, 10u64)
+                let br = val_i64(r, 11u64)
+                let bp = clean_wire_field(val_str(r, 12u64))
+                body.push_str("${base_line}\t${ed}\t${pn}\t${dl}\t${br}\t${bp}\t${att_wire}\n")
             }
             std.text.from_utf8_lossy(body.view_of())
         }

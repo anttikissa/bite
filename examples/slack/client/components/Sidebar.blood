@@ -1,0 +1,139 @@
+/// Workspace Sidebar with navigation, Channels (+ create, Hello unreads), DMs (+ new DM), and Profile footer.
+namespace ex_slack.client
+
+pub fn view_sidebar(a: SlackApp, mut cx: bite.Cx) -> bite.View {
+    let tab = a.active_tab.get(mut cx)
+    let active_ch = a.active_ch.get(mut cx)
+    let ch_open = a.channels_open.get(mut cx)
+    let dm_open = a.dms_open.get(mut cx)
+    let unread_first = a.pref_unread_first.get(mut cx)
+    let me_name = a.me_display_name.get(mut cx)
+    let me_pres = a.me_presence.get(mut cx)
+    let me_st_em = a.me_status_emoji.get(mut cx)
+    let me_st_tx = a.me_status_text.get(mut cx)
+    let me_anon = a.me_is_anon.get(mut cx)
+    let draft_cnt = a.drafts_list.get(mut cx).len()
+
+    let all_ids = a.channels.ids(mut cx)
+    let ch_ids: Vec<u64> = []
+    let dm_ids: Vec<u64> = []
+    let ch_unread_ids: Vec<u64> = []
+    let ch_read_ids: Vec<u64> = []
+    for cid in all_ids {
+        if a.channels.get(mut cx, cid) is .Some(c) {
+            if bite.str_eq(c.kind, "dm") {
+                dm_ids.push(cid)
+            } else if unread_first && (c.unread > 0u32 || c.marked_unread) {
+                ch_unread_ids.push(cid)
+            } else {
+                ch_read_ids.push(cid)
+            }
+        }
+    }
+    for cid in ch_unread_ids { ch_ids.push(cid) }
+    for cid in ch_read_ids { ch_ids.push(cid) }
+
+    bite.html"""
+    <aside class="Sidebar">
+      <div class="head">
+        <button type="button" class="brand" on:click=${cx.on(Msg.OpenSettings { tab: 0u8 })}>
+          <img class="logo" src="/logo.png" alt="Bite" />
+          <div class="meta">
+            <span class="ws">Bite Workspace</span>
+            <span class="sub">${if me_anon { "Guest mode · Sign in" } else { me_name.clone() }}</span>
+          </div>
+        </button>
+        <button type="button" class="jump" aria-label="Quick Switcher (Cmd+K)" on:click=${cx.on(Msg.OpenQuickSwitcher)}>⌘K</button>
+      </div>
+
+      <div class="scroll">
+        <nav class="nav" aria-label="Workspace sections">
+          <a class="item" class:active=${tab == TAB_THREADS} href="/threads"><span>💬 Threads</span></a>
+          <a class="item" class:active=${tab == TAB_DRAFTS} href="/drafts">
+            <span>✎ Drafts &amp; Sent</span>
+            ${if draft_cnt > 0u64 { bite.html"<span class='badge'>${draft_cnt}</span>" } else { bite.none() }}
+          </a>
+          <a class="item" class:active=${tab == TAB_DMS} href="/dms"><span>✉ Direct messages</span></a>
+          <a class="item" class:active=${tab == TAB_ACTIVITY} href="/activity"><span>🔔 Activity</span></a>
+          <a class="item" class:active=${tab == TAB_LATER} href="/later"><span>🔖 Later</span></a>
+          <button type="button" class="item" on:click=${cx.on(Msg.OpenSearch)}>
+            <span>🔍 Search messages</span>
+            <span class="kbd">⌘F</span>
+          </button>
+        </nav>
+
+        <div class="section">
+          <div class="bar">
+            <button type="button" class="toggle" on:click=${cx.on(Msg.ToggleChannelsOpen)}>
+              <span>${if ch_open { "▾ Channels" } else { "▸ Channels" }}</span>
+            </button>
+            <button type="button" class="add" aria-label="Create channel" on:click=${cx.on(Msg.OpenChannelModal { mode: 0u8 })}>+</button>
+          </div>
+          ${if ch_open {
+              bite.html"""
+              <div class="list">
+                ${bite.each_view(ch_ids, |cid| {
+                    let .Some(c) = a.channels.get(mut cx, cid) else { return bite.none() }
+                    let is_act = tab == TAB_CHANNEL && active_ch == cid
+                    let has_un = c.unread > 0u32 || c.marked_unread
+                    bite.html"""
+                    <a class="row" class:active=${is_act} class:unread=${has_un && !is_act} href=${ex_slack.common.channel_href(c.slug, 0u64)}>
+                      <span class="hash">#</span>
+                      <span class="name">${c.name}</span>
+                      ${if c.unread > 0u32 && !is_act {
+                          bite.html"<span class='badge'>${c.unread}</span>"
+                      } else if c.marked_unread && !is_act {
+                          bite.html"<span class='badge'>New</span>"
+                      } else { bite.none() }}
+                    </a>
+                    """
+                })}
+              </div>
+              """
+          } else { bite.none() }}
+        </div>
+
+        <div class="section">
+          <div class="bar">
+            <button type="button" class="toggle" on:click=${cx.on(Msg.ToggleDmsOpen)}>
+              <span>${if dm_open { "▾ Direct messages" } else { "▸ Direct messages" }}</span>
+            </button>
+            <button type="button" class="add" aria-label="New direct message" on:click=${cx.on(Msg.OpenChannelModal { mode: 2u8 })}>+</button>
+          </div>
+          ${if dm_open {
+              bite.html"""
+              <div class="list">
+                ${bite.each_view(dm_ids, |cid| {
+                    let .Some(c) = a.channels.get(mut cx, cid) else { return bite.none() }
+                    let is_act = tab == TAB_CHANNEL && active_ch == cid
+                    let has_un = c.unread > 0u32 || c.marked_unread
+                    bite.html"""
+                    <a class="row" class:active=${is_act} class:unread=${has_un && !is_act} href=${ex_slack.common.channel_href(c.slug, 0u64)}>
+                      ${view_avatar(c.name, "xs", c.presence, false, mut cx)}
+                      <span class="name">${c.name}</span>
+                      ${if c.unread > 0u32 && !is_act {
+                          bite.html"<span class='badge'>${c.unread}</span>"
+                      } else { bite.none() }}
+                    </a>
+                    """
+                })}
+              </div>
+              """
+          } else { bite.none() }}
+        </div>
+      </div>
+
+      <div class="foot">
+        <button type="button" class="me" on:click=${cx.on(Msg.OpenSettings { tab: 0u8 })}>
+          ${view_avatar(me_name, "sm", me_pres, false, mut cx)}
+          <div class="info">
+            <span class="name">${me_name}</span>
+            <span class="status">
+              ${if !me_st_tx.is_empty() || !me_st_em.is_empty() { "${me_st_em} ${me_st_tx}" } else { "Profile & Settings" }}
+            </span>
+          </div>
+        </button>
+      </div>
+    </aside>
+    """
+}

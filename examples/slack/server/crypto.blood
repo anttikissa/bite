@@ -1,0 +1,177 @@
+/// Password hashing (Argon2id), SHA-256 hex, Crockford base32 codes, and shared rate limits.
+namespace ex_slack.server
+
+const HEX_CHARS: [u8; 16] = [
+    48u8, 49u8, 50u8, 51u8, 52u8, 53u8, 54u8, 55u8,
+    56u8, 57u8, 97u8, 98u8, 99u8, 100u8, 101u8, 102u8,
+]
+
+// Lowercase Crockford base32 alphabet (omits i, l, o, u)
+const CROCKFORD: [u8; 32] = [
+    48u8, 49u8, 50u8, 51u8, 52u8, 53u8, 54u8, 55u8,
+    56u8, 57u8, 97u8, 98u8, 99u8, 100u8, 101u8, 102u8,
+    103u8, 104u8, 106u8, 107u8, 109u8, 110u8, 112u8, 113u8,
+    114u8, 115u8, 116u8, 118u8, 119u8, 120u8, 121u8, 122u8,
+]
+
+pub fn hex_encode(bytes: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(bytes.len() * 2u64)
+    for i in 0u64..bytes.len() {
+        let b = bytes[i]
+        out.push_byte(HEX_CHARS[(b >> 4u8).to_u64()])
+        out.push_byte(HEX_CHARS[(b & 15u8).to_u64()])
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn hex_val(b: u8) -> Option<u8> {
+    if b >= 48u8 && b <= 57u8 { .Some(b - 48u8) }
+    else if b >= 97u8 && b <= 102u8 { .Some(b - 87u8) }
+    else if b >= 65u8 && b <= 70u8 { .Some(b - 55u8) }
+    else { .None }
+}
+
+pub fn hex_decode(s: str) -> Option<Vec<u8>> {
+    if (s.len() % 2u64) != 0u64 { return .None }
+    let out: Vec<u8> = Vec.with_capacity(s.len() / 2u64)
+    let i: u64 = 0u64
+    while i < s.len() {
+        let .Some(hi) = hex_val(s.byte(i)) else { return .None }
+        let .Some(lo) = hex_val(s.byte(i + 1u64)) else { return .None }
+        out.push((hi << 4u8) | lo)
+        i += 2u64
+    }
+    .Some(move out)
+}
+
+pub fn sha256_hex(data: [u8]) -> str {
+    let digest = std.crypto.sha256(data)
+    hex_encode(digest)
+}
+
+pub fn sha256_str_hex(s: str) -> str {
+    let bytes = std.bytes.of_str(s)
+    sha256_hex(bytes)
+}
+
+/// Generates a random lowercase Crockford base32 code of length `len`.
+pub fn random_crockford(len: u64) -> str needs { std.sys.Random } {
+    let raw: Vec<u8> = try { std.sys.Random.bytes(len)? } catch { _ => [] }
+    let out = std.bytes.Bytes.with_capacity(len)
+    for i in 0u64..len {
+        let b = if i < raw.len() { raw[i] } else { (i * 37u64 + 13u64).to_u8() }
+        out.push_byte(CROCKFORD[(b & 31u8).to_u64()])
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Normalizes a user-entered Crockford base32 code leniently (case-insensitive, O->0, I/L->1, strips hyphens/spaces).
+pub fn normalize_crockford(raw: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    for i in 0u64..raw.len() {
+        let b = raw.byte(i)
+        if b == 45u8 || b == 32u8 { continue }
+        let lb = if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+        if lb == 111u8 { out.push_byte(48u8) } // o -> 0
+        else if lb == 105u8 || lb == 108u8 { out.push_byte(49u8) } // i, l -> 1
+        else { out.push_byte(lb) }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+// Argon2id parameters: fast enough for responsive interactive demo logins while using real Argon2id.
+const ARGON_MEM_KIB: u32 = 4096u32
+const ARGON_ITERS: u32 = 2u32
+const ARGON_PAR: u32 = 1u32
+
+/// Hashes a password with a fresh 16-byte random salt using Blood's `std.crypto.argon2id`.
+pub fn hash_password(password: str) -> str needs { std.sys.Random } fails { SlackErr } {
+    if password.len() < 4u64 {
+        fail SlackErr.BadInput { reason: "Password must be at least 4 characters" }
+    }
+    let salt: Vec<u8> = try { std.sys.Random.bytes(16u64)? } catch {
+        _ => fail SlackErr.Storage { reason: "Random generator unavailable" }
+    }
+    let pw_bytes = std.bytes.of_str(password)
+    let hash = try {
+        std.crypto.argon2id(pw_bytes, salt, ARGON_MEM_KIB, ARGON_ITERS, ARGON_PAR, 32u64)?
+    } catch {
+        _ => fail SlackErr.Storage { reason: "Argon2id hashing failed" }
+    }
+    "argon2id$$m=${ARGON_MEM_KIB},t=${ARGON_ITERS},p=${ARGON_PAR}$$${hex_encode(salt)}$$${hex_encode(hash)}"
+}
+
+/// Verifies `password` against a stored `argon2id$...` hash in constant time.
+pub fn verify_password(password: str, stored: str) -> bool {
+    let parts = stored.split("$")
+    if parts.len() != 4u64 || parts[0u64] != "argon2id" { return false }
+    let .Some(salt) = hex_decode(parts[2u64]) else { return false }
+    let .Some(expected) = hex_decode(parts[3u64]) else { return false }
+    let pw_bytes = std.bytes.of_str(password)
+    let actual = try {
+        std.crypto.argon2id(pw_bytes, salt, ARGON_MEM_KIB, ARGON_ITERS, ARGON_PAR, expected.len())?
+    } catch {
+        _ => return false
+    }
+    if actual.len() != expected.len() { return false }
+    std.crypto.ct_eq(actual, expected)
+}
+
+/// Simple per-key sliding-window rate limiter shared equally across humans and agents.
+pub struct RateBucket {
+    pub key: str
+    pub window_start_s: i64
+    pub count: u32
+}
+
+pub fn check_rate_limit(
+    buckets: std.sync.Mutex<Vec<RateBucket>>,
+    key: str,
+    now_s: i64,
+    window_s: i64,
+    max_hits: u32,
+) -> bool {
+    buckets.with({ mut list =>
+        // Periodically prune expired buckets if table grows
+        if list.len() > 2048u64 {
+            let kept: Vec<RateBucket> = []
+            for b in list {
+                if now_s - b.window_start_s < window_s {
+                    kept.push(RateBucket { key: b.key.clone(), window_start_s: b.window_start_s, count: b.count })
+                }
+            }
+            list = move kept
+        }
+        for i in 0u64..list.len() {
+            if list[i].key == key {
+                if now_s - list[i].window_start_s >= window_s {
+                    list[i].window_start_s = now_s
+                    list[i].count = 1u32
+                    return true
+                }
+                if list[i].count >= max_hits {
+                    return false
+                }
+                list[i].count += 1u32
+                return true
+            }
+        }
+        list.push(RateBucket { key: key.clone(), window_start_s: now_s, count: 1u32 })
+        true
+    })
+}
+
+
+pub fn rate_limiter_new() -> std.sync.Mutex<Vec<RateBucket>> {
+    std.sync.Mutex.new([])
+}
+
+pub fn rate_limit_allow(
+    buckets: std.sync.Mutex<Vec<RateBucket>>,
+    key: str,
+    max_hits: u32,
+    window_s: i64,
+    now_s: i64,
+) -> bool {
+    check_rate_limit(buckets, key, now_s, window_s, max_hits)
+}

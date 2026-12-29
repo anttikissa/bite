@@ -95,3 +95,95 @@ test "SlackApi persists channels, messages, edits, replies, reactions, and SSE f
         assert r_bot.body_text()?.contains("BiteBot")
     }
 }
+
+
+test "Slack v2 backend: Argon2id auth, pairing codes, SHA-256 blobs, rich edit, OT drafts, search, and bot art" {
+    provide {
+        std.sys.Host,
+        sql.sqlite.Memory,
+        http.SseHub.Memory(http.SseHubConfig { max_pending_per_conn: 1024u64, max_topics: 1024u64, max_topics_per_conn: 64u64 }),
+        SlackStore.Sqlite(2u64),
+    } {
+        let blobs = "/tmp/hal-89-eur-slack-test-blobs"
+
+        // 1. Argon2id registration & login verification
+        let (uid, uname, dname, _tok) = register_password_account("alice_test", "Alice Test", "hunter2-secret")?
+        assert uid > 1u64 && uname == "alice_test" && dname == "Alice Test"
+        let (luid, _, _, _) = login_password_account("alice_test", "hunter2-secret")?
+        assert luid == uid
+        let bad_login = try { let _ = login_password_account("alice_test", "wrong-pass")?; true } catch { _ => false }
+        assert !bad_login
+
+        // 2. Anonymous guest + 4-char Crockford base32 agent pairing code
+        let (auid, auname, _, atok) = create_anon_account("Field Agent")?
+        assert auid > 0u64 && auname.starts_with("guest_") && atok.len() >= 16u64
+        let (code, exp) = create_pairing_code(uid, false)?
+        assert code.len() == 4u64 && exp > 0i64
+        // Case/confusable-insensitive redeem (lowercase -> valid)
+        let (ruid, _, _, rtok, r_ro) = redeem_pairing_code(code.lower(), "CI Bot")?
+        assert ruid == uid && !rtok.is_empty() && !r_ro
+        // Single-use: second redeem must fail
+        let reuse_ok = try { let _ = redeem_pairing_code(code, "Again")?; true } catch { _ => false }
+        assert !reuse_ok
+
+        // 3. Procedural avatar PNG + content-addressed SHA-256 deduplication
+        let (av_bytes, av_mime) = get_user_avatar_bytes(blobs, "Aino")
+        assert av_mime == "image/png" && av_bytes.len() > 100u64
+        let (art1, mime1, fname1, w1, h1) = generate_bot_art(0u64)
+        assert mime1 == "image/png" && w1 > 0u32 && h1 > 0u32 && art1.len() > 100u64
+        let (hash1, _, _, _, _) = store_media_blob(blobs, art1, mime1, fname1, false)?
+        let (hash1_dup, _, _, _, _) = store_media_blob(blobs, art1, mime1, "copy.png", false)?
+        assert hash1 == hash1_dup
+        let (art2, mime2, fname2, _, _) = generate_bot_art(1u64)
+        assert mime2 == "image/jpeg"
+        let (hash2, _, _, _, _) = store_media_blob(blobs, art2, mime2, fname2, true)?
+        assert hash2 != hash1
+
+        // 4. Full message edit: text-only -> text+2 images -> reorder & insert-between -> image-only -> delete tombstone
+        let (mid, mline) = post_message_rich(1u64, "n-rich", "Alice Test", "Initial **markdown**", "")?
+        assert mline.contains("Initial **markdown**")
+        let e1 = edit_message_rich(1u64, mid, "With two pics", "${hash1}|a.png|first,${hash2}|b.jpg|second", true)?
+        assert e1.contains("${hash1}|a.png|first") && e1.contains("${hash2}|b.jpg|second")
+        // Reorder to [hash2, hash1] and convert to image-only (empty text)
+        let e2 = edit_message_rich(1u64, mid, "", "${hash2}|b.jpg|second,${hash1}|a.png|first", true)?
+        assert e2.contains("${hash2}|b.jpg|second")
+        let pin_line = set_pin(1u64, mid, uid, true)?
+        assert pin_line == "pin\t1\t${mid}\t1"
+        assert list_channel_pins(1u64).contains("pin_item\t${mid}\t")
+
+        // 5. Thread reply with also_to_channel=true broadcasts into main timeline
+        let (rep_line, bcast_opt) = add_reply_rich(uid, 1u64, mid, "Alice Test", "Broadcasted thread answer", true)?
+        assert rep_line.contains("Broadcasted thread answer")
+        assert bcast_opt is .Some(_)
+
+        // 6. Hello-style unread tracking
+        let rd = set_channel_read(uid, 1u64, mid, true)
+        assert rd == "read\t1\t${mid}\t1"
+
+        // 7. Concurrent multi-device OT draft sync converges on server
+        let op_a = bite.ot_encode(bite.OtOp { segs: [bite.OtSeg.Insert { text: "Hello" }] })
+        let (rev1, _, txt1) = apply_draft_ot_op(uid, "ch:1", 0u64, "dev-a", op_a)?
+        assert rev1 == 1u64 && txt1 == "Hello"
+        let op_b1 = bite.ot_encode(bite.OtOp { segs: [bite.OtSeg.Retain { n: 5u32 }, bite.OtSeg.Insert { text: " world" }] })
+        let op_b2 = bite.ot_encode(bite.OtOp { segs: [bite.OtSeg.Insert { text: "Hey " }, bite.OtSeg.Retain { n: 5u32 }] })
+        let (rev2, _, txt2) = apply_draft_ot_op(uid, "ch:1", 1u64, "dev-a", op_b1)?
+        let (rev3, _, txt3) = apply_draft_ot_op(uid, "ch:1", 1u64, "dev-b", op_b2)?
+        assert rev2 == 2u64 && txt2 == "Hello world"
+        assert rev3 == 3u64 && txt3 == "Hey Hello world"
+        assert list_drafts(uid).contains("Hey Hello world")
+
+        // 8. Real full-text search across messages & replies + SSE replay changes + immediate bot reply
+        let hits = search_messages("Broadcasted thread", 0u64, 10u64)
+        assert hits.contains("Broadcasted thread answer")
+        let bot = ex_slack.server.workers.bot_state_new()
+        ex_slack.server.workers.reply_to_user_message(bot, blobs, 1u64, "Alice Test", "Can you draw a chart?")
+        let _ = bot.into_inner()
+        let chg = list_changes_since(0u64, uid, 50u64)
+        assert chg.contains("BiteBot") && chg.contains("chart-0.png")
+
+        // 9. Tombstone delete & retention GC
+        let del_line = delete_message_tombstone(1u64, mid)?
+        assert del_line == "delete\t1\t${mid}"
+        let _ = run_retention_gc(blobs, 30u64)
+    }
+}
