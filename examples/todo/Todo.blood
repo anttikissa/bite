@@ -1,49 +1,39 @@
-/// Practical Example 1: Classic TodoMVC in Bloodstream (zero VDOM, fine-grained DOM).
-/// Demonstrates forms (EV_SUBMIT + EV_INPUT), checkbox change events, surgical per-row
-/// class/visibility updates without re-rendering siblings, and HMR state preservation.
+/// TodoMVC in Bite: native `bite.html`, tracked `Cell`/`Store`, keyed `each`, zero manual DOM IDs or HMR code.
 namespace ex_todo
 
-priv const HMR_SCHEMA: u32 = 0x544f_4402u32
+@derive(Copy, Eq, bind.Pack, bite.Schema)
+pub enum Filter { All, Active, Done }
 
-priv const TPL_SHELL: u32 = 1u32
-priv const TPL_ITEM: u32 = 2u32
-
-priv const H_INPUT: u32 = 1u32
-priv const H_SUBMIT: u32 = 2u32
-priv const H_TOGGLE: u32 = 3u32
-priv const H_DELETE: u32 = 4u32
-priv const H_FILTER: u32 = 5u32
-priv const H_CLEAR_DONE: u32 = 6u32
-priv const H_TOGGLE_ALL: u32 = 7u32
-
-priv const F_ALL: i64 = 0i64
-priv const F_ACTIVE: i64 = 1i64
-priv const F_DONE: i64 = 2i64
-
-priv struct TodoItem {
-    pub id: u32
-    pub root_node: u32
-    pub check_node: u32
-    pub text_node: u32
-    pub done: bool
+@derive(Eq, bind.Pack, bite.Schema)
+pub struct TodoItem {
     pub text: str
+    pub done: bool
 }
 
+@derive(Copy, Eq, bind.Pack, bite.Schema)
+pub enum Node {
+    Root
+    Row { id: u64 }
+}
+
+@derive(Copy, Eq, bind.Pack, bite.Schema)
+pub enum Msg {
+    Draft
+    Submit
+    Toggle { id: u64 }
+    Delete { id: u64 }
+    SetFilter { f: Filter }
+    ToggleAll
+    ClearDone
+}
+
+@derive(bind.Pack, bite.Schema)
 pub struct TodoApp {
-    pub rt: bloodstream.Runtime
-    pub input_node: u32
-    pub list_node: u32
-    pub draft: str
-    pub filter: bloodstream.SigI64
-    pub f_all_on: bloodstream.SigBool
-    pub f_act_on: bloodstream.SigBool
-    pub f_done_on: bloodstream.SigBool
-    pub remaining: bloodstream.SigI64
-    pub remaining_label: bloodstream.SigStr
-    pub has_done: bloodstream.SigBool
-    pub is_empty: bloodstream.SigBool
-    pub items: Vec<TodoItem>
-    pub next_id: u32
+    pub items: bite.Store<TodoItem>
+    pub draft: bite.Cell<str>
+    pub filter: bite.Cell<Filter>
+    pub next_id: u64
+    pub input_ref: bite.DomRef
 }
 
 priv fn trim_ascii(s: str) -> str {
@@ -56,354 +46,215 @@ priv fn trim_ascii(s: str) -> str {
     while end > start && (s.byte(end - 1u64) == 32u8 || s.byte(end - 1u64) == 9u8 || s.byte(end - 1u64) == 10u8 || s.byte(end - 1u64) == 13u8) {
         end -= 1u64
     }
-    if start == 0u64 && end == n {
-        return s.clone()
-    }
+    if start == 0u64 && end == n { return s.clone() }
     let b = std.bytes.Bytes.with_capacity(end - start)
-    for i in start..end {
-        b.push_byte(s.byte(i))
-    }
+    for i in start..end { b.push_byte(s.byte(i)) }
     std.text.from_utf8_lossy(b.view_of())
 }
 
-priv fn shell_html() -> str {
-    let s = "<section class=\"Todo\">"
-    s.push("<header class=\"head\"><h1>todos</h1><span class=\"sub\">Zero-VDOM Blood WASM · Made by Neon</span></header>")
-    s.push("<form class=\"form\" data-bs=\"0\">")
-    s.push("<button type=\"button\" class=\"Button ghost toggle-all\" data-bs=\"1\" title=\"Toggle all\">v</button>")
-    s.push("<input class=\"input\" data-bs=\"2\" type=\"text\" placeholder=\"What needs to be done?\" autocomplete=\"off\">")
-    s.push("<button type=\"submit\" class=\"Button\">Add</button>")
-    s.push("</form>")
-    s.push("<div class=\"empty\" data-bs=\"3\">Nothing here. Add a task above.</div>")
-    s.push("<ul class=\"list\" data-bs=\"4\"></ul>")
-    s.push("<footer class=\"foot\">")
-    s.push("<span class=\"count\" data-bs=\"5\"></span>")
-    s.push("<div class=\"filters\">")
-    s.push("<button type=\"button\" class=\"Button ghost small\" data-bs=\"6\">All</button>")
-    s.push("<button type=\"button\" class=\"Button ghost small\" data-bs=\"7\">Active</button>")
-    s.push("<button type=\"button\" class=\"Button ghost small\" data-bs=\"8\">Completed</button>")
-    s.push("</div>")
-    s.push("<button type=\"button\" class=\"Button ghost small\" data-bs=\"9\">Clear completed</button>")
-    s.push("</footer></section>")
-    s
-}
-
-priv fn item_html() -> str {
-    "<li class=\"item\" data-bs=\"0\"><input class=\"check\" type=\"checkbox\" data-bs=\"1\"><span class=\"text\" data-bs=\"2\"></span><button type=\"button\" class=\"Button danger small\" data-bs=\"3\" aria-label=\"Delete\">x</button></li>"
-}
-
-priv fn matches_filter(done: bool, f: i64) -> bool {
-    if f == F_ACTIVE { !done }
-    else if f == F_DONE { done }
-    else { true }
-}
-
-priv fn sync_counts(mut a: TodoApp) {
-    let rem: i64 = 0i64
-    let done_cnt: i64 = 0i64
-    for i in 0..a.items.len() {
-        if a.items[i].done { done_cnt += 1i64 } else { rem += 1i64 }
-    }
-    a.rt.set_i64(a.remaining, rem)
-    let lbl = if rem == 1i64 { "1 item left".clone() } else { "${rem} items left" }
-    a.rt.set_str(a.remaining_label, move lbl)
-    a.rt.set_bool(a.has_done, done_cnt > 0i64)
-    a.rt.set_bool(a.is_empty, a.items.len() == 0u64)
-}
-
-priv fn add_item_with_id(mut a: TodoApp, id: u32, move text: str, done: bool) {
-    let base = a.rt.mount(a.list_node, TPL_ITEM, 4u32)
-    a.rt.ops.set_text(base + 2u32, text)
-    if done {
-        a.rt.ops.set_prop(base + 1u32, "checked", "1")
-        a.rt.ops.toggle_class(base, "done", true)
-    }
-    let f = a.rt.get_i64(a.filter)
-    if !matches_filter(done, f) {
-        a.rt.ops.set_hidden(base, true)
-    }
-    a.rt.ops.listen(base + 1u32, bloodstream.EV_CHANGE, H_TOGGLE, id)
-    a.rt.ops.listen(base + 2u32, bloodstream.EV_CLICK, H_TOGGLE, id)
-    a.rt.ops.listen(base + 3u32, bloodstream.EV_CLICK, H_DELETE, id)
-    a.items.push(TodoItem {
-        id,
-        root_node: base,
-        check_node: base + 1u32,
-        text_node: base + 2u32,
-        done,
-        text: move text,
-    })
-    sync_counts(mut a)
-}
-
-priv fn add_item(mut a: TodoApp, move text: str, done: bool) {
-    let id = a.next_id
-    a.next_id += 1u32
-    add_item_with_id(mut a, id, move text, done)
-}
-
-priv fn apply_filter(mut a: TodoApp, f: i64) {
-    a.rt.set_i64(a.filter, f)
-    a.rt.set_bool(a.f_all_on, f == F_ALL)
-    a.rt.set_bool(a.f_act_on, f == F_ACTIVE)
-    a.rt.set_bool(a.f_done_on, f == F_DONE)
-    for i in 0..a.items.len() {
-        let hide = !matches_filter(a.items[i].done, f)
-        a.rt.ops.set_hidden(a.items[i].root_node, hide)
+priv fn matches_filter(done: bool, f: Filter) -> bool {
+    match f {
+        .All => true
+        .Active => !done
+        .Done => done
     }
 }
 
-priv fn toggle_item(mut a: TodoApp, id: u32) {
-    let f = a.rt.get_i64(a.filter)
-    for i in 0..a.items.len() {
-        if a.items[i].id == id {
-            let next = !a.items[i].done
-            a.items[i].done = next
-            a.rt.ops.toggle_class(a.items[i].root_node, "done", next)
-            a.rt.ops.set_prop(a.items[i].check_node, "checked", if next { "1" } else { "0" })
-            a.rt.ops.set_hidden(a.items[i].root_node, !matches_filter(next, f))
-            sync_counts(mut a)
-            return
-        }
-    }
+priv fn TodoApp.new() -> TodoApp {
+    let cs = bite.Cells.new()
+    let items: bite.Store<TodoItem> = cs.store()
+    let draft = cs.cell("")
+    let filter = cs.cell(Filter.All)
+    let input_ref = cs.dom_ref()
+    let cx = bite.Cx.new(0u32, 0u32, bite.LocalStore.new())
+    items.put(mut cx, 1u64, TodoItem { text: "Compile Bite app to zero-import WASM", done: true })
+    items.put(mut cx, 2u64, TodoItem { text: "Patch only changed holes with flat contiguous views", done: false })
+    items.put(mut cx, 3u64, TodoItem { text: "Add, filter, and hot-reload tasks cleanly", done: false })
+    TodoApp { items, draft, filter, next_id: 4u64, input_ref }
 }
 
-priv fn toggle_all(mut a: TodoApp) {
-    let all_done = true
-    for i in 0..a.items.len() {
-        if !a.items[i].done { all_done = false }
-    }
-    let next = !all_done
-    let f = a.rt.get_i64(a.filter)
-    for i in 0..a.items.len() {
-        if a.items[i].done != next {
-            a.items[i].done = next
-            a.rt.ops.toggle_class(a.items[i].root_node, "done", next)
-            a.rt.ops.set_prop(a.items[i].check_node, "checked", if next { "1" } else { "0" })
-        }
-        a.rt.ops.set_hidden(a.items[i].root_node, !matches_filter(next, f))
-    }
-    sync_counts(mut a)
-}
+impl bite.Ui<Node> for TodoApp {
+    fn view(a: Self, node: Node, mut cx: bite.Cx) -> bite.View {
+        match node {
+            .Root => {
+                let f = a.filter.get(mut cx)
+                let draft = a.draft.get(mut cx)
+                let all_ids = a.items.ids(mut cx)
+                let visible: Vec<u64> = []
+                let rem: u64 = 0u64
+                let done_cnt: u64 = 0u64
+                for id in all_ids {
+                    if a.items.get(mut cx, id) is .Some(it) {
+                        if it.done { done_cnt += 1u64 } else { rem += 1u64 }
+                        if matches_filter(it.done, f) { visible.push(id) }
+                    }
+                }
+                let rem_lbl = if rem == 1u64 { "1 item left".clone() } else { "${rem} items left" }
+                let empty_msg = if all_ids.is_empty() {
+                    "Nothing here. Add a task above."
+                } else {
+                    "No tasks match this filter."
+                }
 
-priv fn delete_item(mut a: TodoApp, id: u32) {
-    let kept: Vec<TodoItem> = []
-    for i in 0..a.items.len() {
-        let it = a.items[i]
-        if it.id == id {
-            a.rt.ops.remove(it.root_node)
-        } else {
-            kept.push(TodoItem {
-                id: it.id,
-                root_node: it.root_node,
-                check_node: it.check_node,
-                text_node: it.text_node,
-                done: it.done,
-                text: it.text.clone(),
-            })
-        }
-    }
-    a.items = move kept
-    sync_counts(mut a)
-}
-
-priv fn clear_done(mut a: TodoApp) {
-    let kept: Vec<TodoItem> = []
-    for i in 0..a.items.len() {
-        let it = a.items[i]
-        if it.done {
-            a.rt.ops.remove(it.root_node)
-        } else {
-            kept.push(TodoItem {
-                id: it.id,
-                root_node: it.root_node,
-                check_node: it.check_node,
-                text_node: it.text_node,
-                done: it.done,
-                text: it.text.clone(),
-            })
-        }
-    }
-    a.items = move kept
-    sync_counts(mut a)
-}
-
-priv fn build_app() -> TodoApp {
-    let rt = bloodstream.Runtime.new()
-    let filter = rt.sig_i64(F_ALL)
-    let f_all_on = rt.sig_bool(true)
-    let f_act_on = rt.sig_bool(false)
-    let f_done_on = rt.sig_bool(false)
-    let remaining = rt.sig_i64(0i64)
-    let remaining_label = rt.sig_str("0 items left")
-    let has_done = rt.sig_bool(false)
-    let is_empty = rt.sig_bool(false)
-
-    rt.ops.def_tpl(TPL_SHELL, shell_html())
-    rt.ops.def_tpl(TPL_ITEM, item_html())
-    let b = rt.mount(bloodstream.ROOT_NODE, TPL_SHELL, 10u32)
-
-    rt.ops.listen(b + 0u32, bloodstream.EV_SUBMIT, H_SUBMIT, 0u32)
-    rt.ops.listen(b + 1u32, bloodstream.EV_CLICK, H_TOGGLE_ALL, 0u32)
-    rt.ops.listen(b + 2u32, bloodstream.EV_INPUT, H_INPUT, 0u32)
-    rt.bind_show(b + 3u32, is_empty)
-    rt.bind_text_str(b + 5u32, remaining_label)
-    rt.ops.listen(b + 6u32, bloodstream.EV_CLICK, H_FILTER, 0u32)
-    rt.ops.listen(b + 7u32, bloodstream.EV_CLICK, H_FILTER, 1u32)
-    rt.ops.listen(b + 8u32, bloodstream.EV_CLICK, H_FILTER, 2u32)
-    rt.bind_class(b + 6u32, f_all_on, "active")
-    rt.bind_class(b + 7u32, f_act_on, "active")
-    rt.bind_class(b + 8u32, f_done_on, "active")
-    rt.ops.listen(b + 9u32, bloodstream.EV_CLICK, H_CLEAR_DONE, 0u32)
-    rt.bind_show(b + 9u32, has_done)
-
-    let app = TodoApp {
-        rt: move rt,
-        input_node: b + 2u32,
-        list_node: b + 4u32,
-        draft: "",
-        filter,
-        f_all_on,
-        f_act_on,
-        f_done_on,
-        remaining,
-        remaining_label,
-        has_done,
-        is_empty,
-        items: [],
-        next_id: 1u32,
-    }
-
-    add_item(mut app, "Compile reactive app to zero-import WASM", true)
-    add_item(mut app, "Patch only dirty DOM nodes via BSOP stream", false)
-    add_item(mut app, "Try adding, filtering, and hot-reloading tasks", false)
-    app.rt.flush()
-    app
-}
-
-@export("bs_open")
-pub fn bs_open() -> u64 { std.hot.box_new(build_app()) }
-
-@export("bs_init")
-pub fn bs_init(handle: u64, mut out: [u8]) -> u32 {
-    let .Some(a) = std.hot.try_box_take<TodoApp>(handle) else { return 0u32 }
-    let n = a.rt.ops.finish_into(mut out)
-    let _ = std.hot.try_box_put<TodoApp>(handle, move a)
-    n
-}
-
-@export("bs_flush")
-pub fn bs_flush(handle: u64, mut out: [u8]) -> u32 {
-    let .Some(a) = std.hot.try_box_take<TodoApp>(handle) else { return 0u32 }
-    let n = a.rt.ops.write_last(mut out)
-    let _ = std.hot.try_box_put<TodoApp>(handle, move a)
-    n
-}
-
-@export("bs_event")
-pub fn bs_event(handle: u64, handler: u32, arg: u32, payload: [u8], mut out: [u8]) -> u32 {
-    let .Some(a) = std.hot.try_box_take<TodoApp>(handle) else { return 0u32 }
-    a.rt.ops.clear()
-    if handler == H_INPUT {
-        a.draft = std.text.from_utf8_lossy(payload)
-    } else if handler == H_SUBMIT {
-        let cleaned = trim_ascii(a.draft)
-        if !cleaned.is_empty() {
-            add_item(mut a, move cleaned, false)
-            a.draft = ""
-            a.rt.ops.set_prop(a.input_node, "value", "")
-        }
-    } else if handler == H_TOGGLE {
-        toggle_item(mut a, arg)
-    } else if handler == H_DELETE {
-        delete_item(mut a, arg)
-    } else if handler == H_FILTER {
-        apply_filter(mut a, arg.to_i64())
-    } else if handler == H_CLEAR_DONE {
-        clear_done(mut a)
-    } else if handler == H_TOGGLE_ALL {
-        toggle_all(mut a)
-    }
-    a.rt.flush()
-    let n = a.rt.ops.finish_into(mut out)
-    let _ = std.hot.try_box_put<TodoApp>(handle, move a)
-    n
-}
-
-@export("bs_async")
-pub fn bs_async(handle: u64, _req_id: u32, _data: [u8], _done: u32, _is_err: u32, mut _out: [u8]) -> u32 {
-    let _ = handle
-    0u32
-}
-
-@export("bs_export_state")
-pub fn bs_export_state(handle: u64, mut out: [u8]) -> u32 {
-    let .Some(a) = std.hot.try_box_take<TodoApp>(handle) else { return 0u32 }
-    let w = a.rt.hmr_begin(HMR_SCHEMA)
-    w.push_u32(a.next_id)
-    w.push_str(a.draft)
-    w.push_u32(a.items.len().to_u32())
-    for i in 0..a.items.len() {
-        w.push_u32(a.items[i].id)
-        w.push_bool(a.items[i].done)
-        w.push_str(a.items[i].text)
-    }
-    let n = w.finish_into(mut out)
-    let _ = std.hot.try_box_put<TodoApp>(handle, move a)
-    n
-}
-
-@export("bs_import_state")
-pub fn bs_import_state(handle: u64, data: [u8], mut out: [u8]) -> u32 {
-    let .Some(a) = std.hot.try_box_take<TodoApp>(handle) else { return 0u32 }
-    a.rt.ops.clear()
-    let c = a.rt.hmr_open(HMR_SCHEMA, data)
-    if c.ok {
-        let next_id = c.read_u32(data)
-        let draft = c.read_str(data)
-        let count = c.read_u32(data).to_u64()
-        if c.ok {
-            a.rt.ops.clear_children(a.list_node)
-            a.items.clear()
-            a.next_id = next_id
-            a.draft = draft.clone()
-            a.rt.ops.set_prop(a.input_node, "value", draft)
-            for _ in 0..count {
-                let id = c.read_u32(data)
-                let done = c.read_bool(data)
-                let text = c.read_str(data)
-                if !c.ok { break }
-                add_item_with_id(mut a, id, move text, done)
+                bite.html"""
+                <section class="Todo">
+                  <header class="head">
+                    <h1>todos</h1>
+                    <span class="sub">Bite · Zero-VDOM Blood WASM</span>
+                  </header>
+                  <form class="form" on:submit=${cx.on(Msg.Submit)}>
+                    <button type="button" class="Button ghost toggle-all" title="Toggle all"
+                            on:click=${cx.on(Msg.ToggleAll)}>v</button>
+                    <input class="input" type="text" placeholder="What needs to be done?"
+                           autocomplete="off" ${a.input_ref} prop:value=${draft}
+                           on:input=${cx.on(Msg.Draft)}>
+                    <button type="submit" class="Button">Add</button>
+                  </form>
+                  ${if visible.is_empty() {
+                      bite.html"<div class='empty'>${empty_msg}</div>"
+                  } else { bite.none() }}
+                  <ul class="list">
+                    ${bite.each(visible, { id => id }, { id => Node.Row { id } })}
+                  </ul>
+                  <footer class="foot">
+                    <span class="count">${rem_lbl}</span>
+                    <div class="filters">
+                      <button type="button" class="Button ghost small" class:active=${f == Filter.All}
+                              on:click=${cx.on(Msg.SetFilter { f: Filter.All })}>All</button>
+                      <button type="button" class="Button ghost small" class:active=${f == Filter.Active}
+                              on:click=${cx.on(Msg.SetFilter { f: Filter.Active })}>Active</button>
+                      <button type="button" class="Button ghost small" class:active=${f == Filter.Done}
+                              on:click=${cx.on(Msg.SetFilter { f: Filter.Done })}>Completed</button>
+                    </div>
+                    ${if done_cnt > 0u64 {
+                        bite.html"""
+                        <button type="button" class="Button ghost small"
+                                on:click=${cx.on(Msg.ClearDone)}>Clear completed</button>
+                        """
+                    } else { bite.none() }}
+                  </footer>
+                </section>
+                """
             }
-            sync_counts(mut a)
-            let f = a.rt.get_i64(a.filter)
-            apply_filter(mut a, f)
-            a.rt.flush()
+            .Row { id } => {
+                let .Some(it) = a.items.get(mut cx, id) else { return bite.none() }
+                let text = it.text.clone()
+                let done = it.done
+                bite.html"""
+                <li class="item" class:done=${done}>
+                  <input class="check" type="checkbox" prop:checked=${done}
+                         on:change=${cx.on(Msg.Toggle { id })}>
+                  <span class="text" on:click=${cx.on(Msg.Toggle { id })}>${text}</span>
+                  <button type="button" class="Button danger small" aria-label="Delete"
+                          on:click=${cx.on(Msg.Delete { id })}>x</button>
+                </li>
+                """
+            }
         }
     }
-    let n = a.rt.ops.finish_into(mut out)
-    let _ = std.hot.try_box_put<TodoApp>(handle, move a)
-    n
+
+    fn on(mut a: Self, _node: Node, msg: [u8], ev: bite.Event, mut cx: bite.Cx) {
+        let .Some(m) = bite.unpack<Msg>(msg) else { return }
+        match m {
+            .Draft => {
+                if ev is .Input { text, .. } { a.draft.set(mut cx, text.clone()) }
+            }
+            .Submit => {
+                cx.prevent_default()
+                let cleaned = trim_ascii(a.draft.peek())
+                if !cleaned.is_empty() {
+                    let id = a.next_id
+                    a.next_id += 1u64
+                    a.items.put(mut cx, id, TodoItem { text: move cleaned, done: false })
+                    a.draft.set(mut cx, "")
+                    cx.focus(a.input_ref)
+                }
+            }
+            .Toggle { id } => {
+                if a.items.peek(id) is .Some(it) {
+                    a.items.put(mut cx, id, TodoItem { text: it.text.clone(), done: !it.done })
+                }
+            }
+            .Delete { id } => {
+                a.items.remove(mut cx, id)
+            }
+            .SetFilter { f } => {
+                a.filter.set(mut cx, f)
+            }
+            .ToggleAll => {
+                let ids = a.items.peek_ids()
+                let all_done = true
+                for id in ids {
+                    if a.items.peek(id) is .Some(it) && !it.done { all_done = false }
+                }
+                let next = !all_done
+                for id in ids {
+                    if a.items.peek(id) is .Some(it) && it.done != next {
+                        a.items.put(mut cx, id, TodoItem { text: it.text.clone(), done: next })
+                    }
+                }
+            }
+            .ClearDone => {
+                let ids = a.items.peek_ids()
+                for id in ids {
+                    if a.items.peek(id) is .Some(it) && it.done {
+                        a.items.remove(mut cx, id)
+                    }
+                }
+            }
+        }
+    }
 }
 
-@export("bs_close")
-pub fn bs_close(handle: u64) -> u32 {
-    if std.hot.try_box_drop<TodoApp>(handle) { 1u32 } else { 0u32 }
+priv fn schema() -> u64 {
+    bite.combine_schema(TodoApp.schema_hash(), bite.combine_schema(Node.schema_hash(), Msg.schema_hash()))
 }
 
-@export("bs_root")
+@export("bite_open")
+pub fn bite_open() -> u64 { bite.host_open<TodoApp, Node>(TodoApp.new(), Node.Root, schema()) }
+
+@export("bite_init")
+pub fn bite_init(handle: u64, mut out: [u8]) -> u32 { bite.host_init<TodoApp, Node>(handle, mut out) }
+
+@export("bite_flush")
+pub fn bite_flush(handle: u64, mut out: [u8]) -> u32 { bite.host_flush<TodoApp, Node>(handle, mut out) }
+
+@export("bite_event")
+pub fn bite_event(handle: u64, owner: u32, gen: u32, inst: u32, slot: u32, kind: u32, payload: [u8], mut out: [u8]) -> u32 {
+    bite.host_event<TodoApp, Node>(handle, owner, gen, inst, slot, kind, payload, mut out)
+}
+
+@export("bite_resume")
+pub fn bite_resume(handle: u64, payload: [u8], mut out: [u8]) -> u32 {
+    bite.host_resume<TodoApp, Node>(handle, payload, mut out)
+}
+
+@export("bite_export_state")
+pub fn bite_export_state(handle: u64, mut out: [u8]) -> u32 {
+    bite.host_export_state<TodoApp, Node>(handle, mut out)
+}
+
+@export("bite_import_state")
+pub fn bite_import_state(handle: u64, data: [u8], mut out: [u8]) -> u32 {
+    bite.host_import_state<TodoApp, Node>(handle, data, mut out)
+}
+
+@export("bite_close")
+pub fn bite_close(handle: u64) -> u32 { bite.host_close<TodoApp, Node>(handle) }
+
+@export("bite_root")
 pub fn root(flag: u32) -> u32 {
-    if flag == 0x544f_4431u32 {
-        let h = bs_open()
+    if flag == 0x544f_4432u32 {
+        let h = bite_open()
         let inp: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
         let out: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
-        let _ = bs_init(h, mut out)
-        let _ = bs_flush(h, mut out)
-        let _ = bs_event(h, 0u32, 0u32, inp, mut out)
-        let _ = bs_async(h, 0u32, inp, 0u32, 0u32, mut out)
-        let _ = bs_export_state(h, mut out)
-        let _ = bs_import_state(h, inp, mut out)
-        let _ = bs_close(h)
+        let _ = bite_init(h, mut out)
+        let _ = bite_flush(h, mut out)
+        let _ = bite_event(h, 0u32, 0u32, 0u32, 0u32, 0u32, inp, mut out)
+        let _ = bite_resume(h, inp, mut out)
+        let _ = bite_export_state(h, mut out)
+        let _ = bite_import_state(h, inp, mut out)
+        let _ = bite_close(h)
     }
-    0x544f_4431u32
+    0x544f_4432u32
 }

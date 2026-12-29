@@ -1,0 +1,437 @@
+/// Reactive state primitives: monotonic `Cells`, tracked `Cell<T>`, `Store<T>`, runtime-owned `Local<T>`, and `Cx`.
+namespace bite
+
+/// Reactive dependency key (`cell` ID + entity/owner `key`).
+@derive(Copy, Eq, Hash)
+pub struct Dep { pub cell: u32, pub key: u64 }
+
+/// Runtime-owned local storage key: `(owner, gen, cell)`.
+@derive(Copy, Eq, Hash)
+pub struct LocalKey { pub owner: u32, pub gen: u32, pub cell: u32 }
+
+/// Runtime-backed per-owner local storage (freed automatically on owner disposal).
+pub struct LocalStore {
+    pub slots: Vec<(LocalKey, Vec<u8>)>
+}
+
+pub fn LocalStore.new() -> LocalStore {
+    LocalStore { slots: [] }
+}
+
+pub fn LocalStore.get(ls: LocalStore, k: LocalKey) -> Option<Vec<u8>> {
+    for entry in ls.slots {
+        if entry.0 == k { return .Some(entry.1.clone()) }
+    }
+    .None
+}
+
+pub fn LocalStore.set(mut ls: LocalStore, k: LocalKey, move v: Vec<u8>) {
+    for i in 0..ls.slots.len() {
+        if ls.slots[i].0 == k {
+            ls.slots[i] = (k, move v)
+            return
+        }
+    }
+    ls.slots.push((k, move v))
+}
+
+pub fn LocalStore.drop_owner(mut ls: LocalStore, owner: u32, gen: u32) {
+    let kept: Vec<(LocalKey, Vec<u8>)> = []
+    for entry in ls.slots {
+        if !(entry.0.owner == owner && entry.0.gen == gen) {
+            kept.push((entry.0, entry.1.clone()))
+        }
+    }
+    ls.slots = move kept
+}
+
+/// Imperative side-effect command queued during `Ui.on` and flushed with the `BTOP` frame.
+pub enum Cmd {
+    Focus { ref_id: u32, prevent_scroll: bool }
+    SpliceValue { ref_id: u32, at_u16: u32, del_u16: u32, ins: str }
+    SetSelection { ref_id: u32, start_u16: u32, end_u16: u32 }
+    SetScroll { ref_id: u32, top_px: u32, left_px: u32 }
+    Query { query_id: u32, kind: u8, ref_id: u32 }
+    Fetch { req_id: u32, method: u8, url: str, body: str }
+    Abort { req_id: u32 }
+    Timer { req_id: u32, ms: u32 }
+}
+
+/// Execution context passed into `Ui.view` and `Ui.on`.
+pub struct Cx {
+    pub owner: u32
+    pub gen: u32
+    pub reads: Vec<Dep>
+    pub writes: Vec<Dep>
+    pub sends: Vec<Handler>
+    pub cmds: Vec<Cmd>
+    pub prevent_def: bool
+    pub stop_prop: bool
+    pub locals: LocalStore
+}
+
+pub fn Cx.new(owner: u32, gen: u32, move locals: LocalStore) -> Cx {
+    Cx {
+        owner
+        gen
+        reads: []
+        writes: []
+        sends: []
+        cmds: []
+        prevent_def: false
+        stop_prop: false
+        locals
+    }
+}
+
+pub fn Cx.read(mut cx: Cx, d: Dep) {
+    if !cx.reads.contains(d) { cx.reads.push(d) }
+}
+
+pub fn Cx.wrote(mut cx: Cx, d: Dep) {
+    if !cx.writes.contains(d) { cx.writes.push(d) }
+}
+
+pub fn Cx.on<M: bind.Pack>(cx: Cx, m: M) -> Handler {
+    Handler { owner: cx.owner, gen: cx.gen, msg: pack(m) }
+}
+
+pub fn Cx.send(mut cx: Cx, h: Handler) {
+    cx.sends.push(h.clone())
+}
+
+pub fn Cx.prevent_default(mut cx: Cx) { cx.prevent_def = true }
+pub fn Cx.stop_propagation(mut cx: Cx) { cx.stop_prop = true }
+
+pub fn Cx.focus(mut cx: Cx, r: DomRef) {
+    cx.cmds.push(Cmd.Focus { ref_id: r.id, prevent_scroll: false })
+}
+
+pub fn Cx.focus_no_scroll(mut cx: Cx, r: DomRef) {
+    cx.cmds.push(Cmd.Focus { ref_id: r.id, prevent_scroll: true })
+}
+
+pub fn Cx.splice_value(mut cx: Cx, r: DomRef, at_u16: u32, del_u16: u32, ins: str) {
+    cx.cmds.push(Cmd.SpliceValue { ref_id: r.id, at_u16, del_u16, ins: ins.clone() })
+}
+
+pub fn Cx.set_selection(mut cx: Cx, r: DomRef, start_u16: u32, end_u16: u32) {
+    cx.cmds.push(Cmd.SetSelection { ref_id: r.id, start_u16, end_u16 })
+}
+
+pub fn Cx.set_scroll(mut cx: Cx, r: DomRef, top_px: u32, left_px: u32) {
+    cx.cmds.push(Cmd.SetScroll { ref_id: r.id, top_px, left_px })
+}
+
+pub fn Cx.query_rect(mut cx: Cx, query_id: u32, r: DomRef) {
+    cx.cmds.push(Cmd.Query { query_id, kind: Q_RECT, ref_id: r.id })
+}
+
+pub fn Cx.query_caret_rect(mut cx: Cx, query_id: u32, r: DomRef) {
+    cx.cmds.push(Cmd.Query { query_id, kind: Q_CARET_RECT, ref_id: r.id })
+}
+
+pub fn Cx.query_viewport(mut cx: Cx, query_id: u32) {
+    cx.cmds.push(Cmd.Query { query_id, kind: Q_VIEWPORT, ref_id: 0u32 })
+}
+
+/// Single-value tracked reactive cell (packable on `App`).
+@derive(bind.Pack)
+pub struct Cell<T> { cell: u32, val: T }
+
+pub fn Cell.new<T>(cell: u32, move val: T) -> Cell<T> {
+    Cell { cell, val }
+}
+
+pub fn Cell.get<T: std.Clone>(c: Cell<T>, mut cx: Cx) -> T {
+    cx.read(Dep { cell: c.cell, key: 0u64 })
+    c.val.clone()
+}
+
+pub fn Cell.peek<T: std.Clone>(c: Cell<T>) -> T {
+    c.val.clone()
+}
+
+pub fn Cell.set<T>(mut c: Cell<T>, mut cx: Cx, move v: T) {
+    c.val = move v
+    cx.wrote(Dep { cell: c.cell, key: 0u64 })
+}
+
+/// Keyed entity store backed by binary-searched parallel arrays (zero `std.Map` WASM bloat).
+@derive(bind.Pack)
+pub struct Store<T> {
+    cell: u32
+    keys: Vec<u64>
+    values: Vec<T>
+    order: Vec<u64>
+    groups: Vec<(u64, Vec<u64>)>
+    row_group: Vec<(u64, u64)>
+}
+
+const ORDER_KEY: u64 = std.u64.MAX
+const GROUP_BASE: u64 = 0xffff_ff00_0000_0000u64
+
+pub fn Store.new<T>(cell: u32) -> Store<T> {
+    Store {
+        cell
+        keys: []
+        values: []
+        order: []
+        groups: []
+        row_group: []
+    }
+}
+
+priv fn bsearch_u64(xs: [u64], key: u64) -> u64 {
+    let lo: u64 = 0u64
+    let hi: u64 = xs.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2u64
+        if xs[mid] < key { lo = mid + 1u64 } else { hi = mid }
+    }
+    lo
+}
+
+priv fn Store.insert_row<T>(mut s: Store<T>, id: u64, move row: T) -> bool {
+    let pos = bsearch_u64(s.keys, id)
+    if pos < s.keys.len() && s.keys[pos] == id {
+        s.values[pos] = move row
+        return false
+    }
+    s.keys.push(id)
+    s.values.push(move row)
+    let i = s.keys.len() - 1u64
+    while i > pos {
+        s.keys.swap(i, i - 1u64)
+        s.values.swap(i, i - 1u64)
+        i -= 1u64
+    }
+    true
+}
+
+priv fn Store.remove_row<T>(mut s: Store<T>, id: u64) -> bool {
+    let pos = bsearch_u64(s.keys, id)
+    if pos >= s.keys.len() || s.keys[pos] != id { return false }
+    let last = s.keys.len() - 1u64
+    let i = pos
+    while i < last {
+        s.keys.swap(i, i + 1u64)
+        s.values.swap(i, i + 1u64)
+        i += 1u64
+    }
+    let _ = try s.keys.pop()
+    let _ = try s.values.pop()
+    true
+}
+
+priv fn Store.has_row<T>(s: Store<T>, id: u64) -> bool {
+    let pos = bsearch_u64(s.keys, id)
+    pos < s.keys.len() && s.keys[pos] == id
+}
+
+priv fn Store.find_row_group<T>(s: Store<T>, id: u64) -> Option<u64> {
+    for rg in s.row_group { if rg.0 == id { return .Some(rg.1) } }
+    .None
+}
+
+priv fn Store.set_row_group<T>(mut s: Store<T>, id: u64, g: u64) {
+    for i in 0..s.row_group.len() {
+        if s.row_group[i].0 == id { s.row_group[i] = (id, g); return }
+    }
+    s.row_group.push((id, g))
+}
+
+priv fn Store.remove_from_group<T>(mut s: Store<T>, g: u64, id: u64) {
+    for i in 0..s.groups.len() {
+        if s.groups[i].0 == g {
+            let kept = [x for x in s.groups[i].1 if x != id]
+            s.groups[i] = (g, move kept)
+            return
+        }
+    }
+}
+
+priv fn Store.push_to_group<T>(mut s: Store<T>, g: u64, id: u64) {
+    for i in 0..s.groups.len() {
+        if s.groups[i].0 == g {
+            s.groups[i].1.push(id)
+            return
+        }
+    }
+    s.groups.push((g, [id]))
+}
+
+pub fn Store.get<T>(s: Store<T>, mut cx: Cx, id: u64) -> Option<view T> {
+    cx.read(Dep { cell: s.cell, key: id })
+    let pos = bsearch_u64(s.keys, id)
+    if pos < s.keys.len() && s.keys[pos] == id {
+        Option<view T>.Some { value: s.values[pos] }
+    } else {
+        Option<view T>.None
+    }
+}
+
+pub fn Store.peek<T>(s: Store<T>, id: u64) -> Option<view T> {
+    let pos = bsearch_u64(s.keys, id)
+    if pos < s.keys.len() && s.keys[pos] == id {
+        Option<view T>.Some { value: s.values[pos] }
+    } else {
+        Option<view T>.None
+    }
+}
+
+pub fn Store.ids<T>(s: Store<T>, mut cx: Cx) -> Vec<u64> {
+    cx.read(Dep { cell: s.cell, key: ORDER_KEY })
+    s.order.clone()
+}
+
+pub fn Store.peek_ids<T>(s: Store<T>) -> Vec<u64> {
+    s.order.clone()
+}
+
+pub fn Store.len<T>(s: Store<T>, mut cx: Cx) -> u64 {
+    cx.read(Dep { cell: s.cell, key: ORDER_KEY })
+    s.order.len()
+}
+
+pub fn Store.put<T>(mut s: Store<T>, mut cx: Cx, id: u64, move row: T) {
+    let is_new = s.insert_row(id, move row)
+    if is_new {
+        s.order.push(id)
+        cx.wrote(Dep { cell: s.cell, key: ORDER_KEY })
+    }
+    cx.wrote(Dep { cell: s.cell, key: id })
+}
+
+/// Inserts or updates a row with a group bucket (e.g. Kanban column), waking only the affected group(s).
+pub fn Store.put_grouped<T>(mut s: Store<T>, mut cx: Cx, id: u64, group: u64, move row: T) {
+    let is_new = s.insert_row(id, move row)
+    if is_new {
+        s.order.push(id)
+        cx.wrote(Dep { cell: s.cell, key: ORDER_KEY })
+    }
+    let prev_g = s.find_row_group(id)
+    if prev_g is .Some(old_g) {
+        if old_g != group {
+            s.remove_from_group(old_g, id)
+            cx.wrote(Dep { cell: s.cell, key: GROUP_BASE + old_g })
+            s.push_to_group(group, id)
+            s.set_row_group(id, group)
+            cx.wrote(Dep { cell: s.cell, key: GROUP_BASE + group })
+        }
+    } else {
+        s.push_to_group(group, id)
+        s.set_row_group(id, group)
+        cx.wrote(Dep { cell: s.cell, key: GROUP_BASE + group })
+    }
+    cx.wrote(Dep { cell: s.cell, key: id })
+}
+
+/// Reads the ordered IDs belonging to one group bucket (wakes only when that group's membership/order changes).
+pub fn Store.group_ids<T>(s: Store<T>, mut cx: Cx, group: u64) -> Vec<u64> {
+    cx.read(Dep { cell: s.cell, key: GROUP_BASE + group })
+    for g in s.groups {
+        if g.0 == group { return g.1.clone() }
+    }
+    []
+}
+
+/// Moves an existing grouped row to a target group at `before_id` (`0` appends at end).
+pub fn Store.move_grouped<T>(mut s: Store<T>, mut cx: Cx, id: u64, dest_group: u64, before_id: u64) {
+    if !s.has_row(id) { return }
+    if s.find_row_group(id) is .Some(old_g) {
+        s.remove_from_group(old_g, id)
+        cx.wrote(Dep { cell: s.cell, key: GROUP_BASE + old_g })
+    }
+    let found = false
+    for i in 0..s.groups.len() {
+        if s.groups[i].0 == dest_group {
+            let cur = s.groups[i].1.clone()
+            let next: Vec<u64> = Vec.with_capacity(cur.len() + 1u64)
+            let inserted = false
+            for x in cur {
+                if x == id { continue }
+                if !inserted && before_id != 0u64 && x == before_id {
+                    next.push(id)
+                    inserted = true
+                }
+                next.push(x)
+            }
+            if !inserted { next.push(id) }
+            s.groups[i] = (dest_group, move next)
+            found = true
+            break
+        }
+    }
+    if !found { s.groups.push((dest_group, [id])) }
+    s.set_row_group(id, dest_group)
+    cx.wrote(Dep { cell: s.cell, key: GROUP_BASE + dest_group })
+}
+
+pub fn Store.remove<T>(mut s: Store<T>, mut cx: Cx, id: u64) {
+    if !s.remove_row(id) { return }
+    s.order = [x for x in s.order if x != id]
+    if s.find_row_group(id) is .Some(g) {
+        s.row_group = [rg for rg in s.row_group if rg.0 != id]
+        s.remove_from_group(g, id)
+        cx.wrote(Dep { cell: s.cell, key: GROUP_BASE + g })
+    }
+    cx.wrote(Dep { cell: s.cell, key: ORDER_KEY })
+    cx.wrote(Dep { cell: s.cell, key: id })
+}
+
+/// Lightweight handle to runtime-owned per-owner local state (keyed by `(owner, gen, cell)`).
+@derive(Copy, Eq, bind.Pack)
+pub struct Local<T> { pub cell: u32 }
+
+pub fn Local.new<T>(cell: u32) -> Local<T> { Local { cell } }
+
+pub fn Local.of<T: bind.Pack + std.Default>(l: Local<T>, mut cx: Cx) -> T {
+    let k = LocalKey { owner: cx.owner, gen: cx.gen, cell: l.cell }
+    cx.read(Dep { cell: l.cell, key: cx.owner.to_u64() })
+    match cx.locals.get(k) {
+        .Some(bytes) => unpack<T>(bytes) ?? Default.default()
+        .None => Default.default()
+    }
+}
+
+pub fn Local.set<T: bind.Pack>(l: Local<T>, mut cx: Cx, v: T) {
+    let k = LocalKey { owner: cx.owner, gen: cx.gen, cell: l.cell }
+    cx.locals.set(k, pack(v))
+    cx.wrote(Dep { cell: l.cell, key: cx.owner.to_u64() })
+}
+
+/// Monotonic allocator preventing duplicate cell and DomRef IDs.
+pub struct Cells { next_cell: u32, next_ref: u32 }
+
+pub fn Cells.new() -> Cells { Cells { next_cell: 1u32, next_ref: 1u32 } }
+
+pub fn Cells.cell<T>(mut c: Cells, move val: T) -> Cell<T> {
+    let id = c.next_cell
+    c.next_cell += 1u32
+    Cell.new(id, move val)
+}
+
+pub fn Cells.store<T>(mut c: Cells) -> Store<T> {
+    let id = c.next_cell
+    c.next_cell += 1u32
+    Store.new(id)
+}
+
+pub fn Cells.local<T>(mut c: Cells) -> Local<T> {
+    let id = c.next_cell
+    c.next_cell += 1u32
+    Local.new(id)
+}
+
+pub fn Cells.dom_ref(mut c: Cells) -> DomRef {
+    let id = c.next_ref
+    c.next_ref += 1u32
+    DomRef { id }
+}
+
+/// Component rendering and event dispatch interface implemented by every Bite app.
+pub trait Ui<N> {
+    fn view(a: Self, node: N, mut cx: Cx) -> View
+    fn on(mut a: Self, node: N, msg: [u8], ev: Event, mut cx: Cx)
+}

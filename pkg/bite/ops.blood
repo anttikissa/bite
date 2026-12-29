@@ -1,0 +1,275 @@
+/// Compact binary DOM and capability opcode writer ("BTOP") with a single UTF-16 indexed string pool.
+namespace bite
+
+pub const BTOP_MAGIC: u32 = 0x504f_5442u32 // "BTOP" LE
+
+pub const FLAG_PREVENT_DEFAULT: u32 = 1u32
+pub const FLAG_STOP_PROPAGATION: u32 = 2u32
+pub const FLAG_NEED_QUERY: u32 = 4u32
+
+pub const OP_DEF_TPL: u8 = 1u8
+pub const OP_MOUNT_INST: u8 = 2u8
+pub const OP_MOUNT_PORTAL: u8 = 3u8
+pub const OP_MOVE_INST: u8 = 4u8
+pub const OP_REMOVE_INST: u8 = 5u8
+pub const OP_HOLE_TEXT: u8 = 6u8
+pub const OP_HOLE_FLAG: u8 = 7u8
+pub const OP_HOLE_CLEAR: u8 = 8u8
+pub const OP_HOLE_RAW_HTML: u8 = 9u8
+pub const OP_HOLE_EVENT: u8 = 10u8
+pub const OP_HOLE_REF: u8 = 11u8
+pub const OP_HOLE_BEH: u8 = 12u8
+pub const OP_FOCUS: u8 = 13u8
+pub const OP_SPLICE_VALUE: u8 = 14u8
+pub const OP_SET_SELECTION: u8 = 15u8
+pub const OP_SET_SCROLL: u8 = 16u8
+pub const OP_QUERY: u8 = 17u8
+pub const OP_HMR_NOTICE: u8 = 18u8
+pub const OP_FETCH: u8 = 19u8
+pub const OP_ABORT: u8 = 20u8
+pub const OP_TIMER: u8 = 21u8
+
+pub const Q_RECT: u8 = 1u8
+pub const Q_CARET_RECT: u8 = 2u8
+pub const Q_VIEWPORT: u8 = 3u8
+
+pub struct OpWriter {
+    pub flags: u32
+    pub ops: std.bytes.Bytes
+    pub strs: std.bytes.Bytes
+    pub utf16_pos: u32
+    pub encoded: std.bytes.Bytes
+}
+
+pub fn OpWriter.new() -> OpWriter {
+    OpWriter {
+        flags: 0u32
+        ops: std.bytes.Bytes.with_capacity(512u64)
+        strs: std.bytes.Bytes.with_capacity(512u64)
+        utf16_pos: 0u32
+        encoded: std.bytes.Bytes.with_capacity(1024u64)
+    }
+}
+
+pub fn OpWriter.clear(mut w: OpWriter) {
+    w.flags = 0u32
+    w.ops.clear()
+    w.strs.clear()
+    w.utf16_pos = 0u32
+}
+
+pub fn OpWriter.push_u32(mut w: OpWriter, v: u32) {
+    let x = v
+    while x >= 128u32 {
+        w.ops.push_byte(((x & 127u32) | 128u32).to_u8())
+        x = x >> 7u32
+    }
+    w.ops.push_byte(x.to_u8())
+}
+
+/// Counts UTF-16 code units of a UTF-8 string so JS slices `allStr.slice(off, off + len)`.
+pub fn utf16_len(s: str) -> u32 {
+    let n = s.len()
+    let i: u64 = 0u64
+    let units: u32 = 0u32
+    while i < n {
+        let b = s.byte(i)
+        if b < 0x80u8 {
+            i += 1u64
+            units += 1u32
+        } else if b < 0xe0u8 {
+            i += 2u64
+            units += 1u32
+        } else if b < 0xf0u8 {
+            i += 3u64
+            units += 1u32
+        } else {
+            i += 4u64
+            units += 2u32
+        }
+    }
+    units
+}
+
+pub fn OpWriter.push_str(mut w: OpWriter, s: str) {
+    let off = w.utf16_pos
+    let ulen = utf16_len(s)
+    w.strs.push_str(s)
+    w.utf16_pos += ulen
+    w.push_u32(off)
+    w.push_u32(ulen)
+}
+
+pub fn OpWriter.def_tpl(mut w: OpWriter, tid: u32, raw_html: str) {
+    w.ops.push_byte(OP_DEF_TPL)
+    w.push_u32(tid)
+    w.push_str(raw_html)
+}
+
+pub fn OpWriter.mount_inst(mut w: OpWriter, inst_id: u32, tid: u32, parent_inst: u32, parent_slot: u32, before_inst: u32) {
+    w.ops.push_byte(OP_MOUNT_INST)
+    w.push_u32(inst_id)
+    w.push_u32(tid)
+    w.push_u32(parent_inst)
+    w.push_u32(parent_slot)
+    w.push_u32(before_inst)
+}
+
+pub fn OpWriter.mount_portal(mut w: OpWriter, inst_id: u32, tid: u32, target: str) {
+    w.ops.push_byte(OP_MOUNT_PORTAL)
+    w.push_u32(inst_id)
+    w.push_u32(tid)
+    w.push_str(target)
+}
+
+pub fn OpWriter.move_inst(mut w: OpWriter, inst_id: u32, parent_inst: u32, parent_slot: u32, before_inst: u32) {
+    w.ops.push_byte(OP_MOVE_INST)
+    w.push_u32(inst_id)
+    w.push_u32(parent_inst)
+    w.push_u32(parent_slot)
+    w.push_u32(before_inst)
+}
+
+pub fn OpWriter.remove_inst(mut w: OpWriter, inst_id: u32) {
+    w.ops.push_byte(OP_REMOVE_INST)
+    w.push_u32(inst_id)
+}
+
+pub fn OpWriter.hole_text(mut w: OpWriter, inst_id: u32, slot: u32, text: str) {
+    w.ops.push_byte(OP_HOLE_TEXT)
+    w.push_u32(inst_id)
+    w.push_u32(slot)
+    w.push_str(text)
+}
+
+pub fn OpWriter.hole_flag(mut w: OpWriter, inst_id: u32, slot: u32, on: bool) {
+    w.ops.push_byte(OP_HOLE_FLAG)
+    w.push_u32(inst_id)
+    w.push_u32(slot)
+    w.ops.push_byte(if on { 1u8 } else { 0u8 })
+}
+
+pub fn OpWriter.hole_clear(mut w: OpWriter, inst_id: u32, slot: u32) {
+    w.ops.push_byte(OP_HOLE_CLEAR)
+    w.push_u32(inst_id)
+    w.push_u32(slot)
+}
+
+pub fn OpWriter.hole_raw_html(mut w: OpWriter, inst_id: u32, slot: u32, html: str) {
+    w.ops.push_byte(OP_HOLE_RAW_HTML)
+    w.push_u32(inst_id)
+    w.push_u32(slot)
+    w.push_str(html)
+}
+
+pub fn OpWriter.hole_event(mut w: OpWriter, inst_id: u32, slot: u32, owner: u32, gen: u32, active: bool) {
+    w.ops.push_byte(OP_HOLE_EVENT)
+    w.push_u32(inst_id)
+    w.push_u32(slot)
+    w.push_u32(owner)
+    w.push_u32(gen)
+    w.ops.push_byte(if active { 1u8 } else { 0u8 })
+}
+
+pub fn OpWriter.hole_ref(mut w: OpWriter, inst_id: u32, slot: u32, ref_id: u32) {
+    w.ops.push_byte(OP_HOLE_REF)
+    w.push_u32(inst_id)
+    w.push_u32(slot)
+    w.push_u32(ref_id)
+}
+
+pub fn OpWriter.hole_beh(mut w: OpWriter, inst_id: u32, slot: u32, kind: u16, arg: u64) {
+    w.ops.push_byte(OP_HOLE_BEH)
+    w.push_u32(inst_id)
+    w.push_u32(slot)
+    w.push_u32(kind.to_u32())
+    w.push_u32((arg & 0xffff_ffffu64).to_u32())
+    w.push_u32((arg >> 32u64).to_u32())
+}
+
+pub fn OpWriter.focus(mut w: OpWriter, ref_id: u32, prevent_scroll: bool) {
+    w.ops.push_byte(OP_FOCUS)
+    w.push_u32(ref_id)
+    w.ops.push_byte(if prevent_scroll { 1u8 } else { 0u8 })
+}
+
+pub fn OpWriter.splice_value(mut w: OpWriter, ref_id: u32, at_u16: u32, del_u16: u32, ins: str) {
+    w.ops.push_byte(OP_SPLICE_VALUE)
+    w.push_u32(ref_id)
+    w.push_u32(at_u16)
+    w.push_u32(del_u16)
+    w.push_str(ins)
+}
+
+pub fn OpWriter.set_selection(mut w: OpWriter, ref_id: u32, start_u16: u32, end_u16: u32) {
+    w.ops.push_byte(OP_SET_SELECTION)
+    w.push_u32(ref_id)
+    w.push_u32(start_u16)
+    w.push_u32(end_u16)
+}
+
+pub fn OpWriter.set_scroll(mut w: OpWriter, ref_id: u32, top_px: u32, left_px: u32) {
+    w.ops.push_byte(OP_SET_SCROLL)
+    w.push_u32(ref_id)
+    w.push_u32(top_px)
+    w.push_u32(left_px)
+}
+
+pub fn OpWriter.query(mut w: OpWriter, query_id: u32, kind: u8, ref_id: u32) {
+    w.flags = w.flags | FLAG_NEED_QUERY
+    w.ops.push_byte(OP_QUERY)
+    w.push_u32(query_id)
+    w.ops.push_byte(kind)
+    w.push_u32(ref_id)
+}
+
+pub fn OpWriter.hmr_notice(mut w: OpWriter, text: str) {
+    w.ops.push_byte(OP_HMR_NOTICE)
+    w.push_str(text)
+}
+
+pub fn OpWriter.fetch(mut w: OpWriter, req_id: u32, method: u8, url: str, body: str) {
+    w.ops.push_byte(OP_FETCH)
+    w.push_u32(req_id)
+    w.ops.push_byte(method)
+    w.push_str(url)
+    w.push_str(body)
+}
+
+pub fn OpWriter.abort(mut w: OpWriter, req_id: u32) {
+    w.ops.push_byte(OP_ABORT)
+    w.push_u32(req_id)
+}
+
+pub fn OpWriter.timer(mut w: OpWriter, req_id: u32, ms: u32) {
+    w.ops.push_byte(OP_TIMER)
+    w.push_u32(req_id)
+    w.push_u32(ms)
+}
+
+pub fn OpWriter.finish_into(mut w: OpWriter, mut out: [u8]) -> u32 {
+    w.encoded.clear()
+    let olen = w.ops.len().to_u32()
+    let slen = w.strs.len().to_u32()
+    if olen == 0u32 && w.flags == 0u32 {
+        return 0u32
+    }
+    w.encoded.push_u32_le(BTOP_MAGIC)
+    w.encoded.push_u32_le(w.flags)
+    w.encoded.push_u32_le(olen)
+    w.encoded.push_u32_le(slen)
+    w.encoded.push_bytes(w.ops.view_of())
+    w.encoded.push_bytes(w.strs.view_of())
+    w.write_last(mut out)
+}
+
+pub fn OpWriter.write_last(w: OpWriter, mut out: [u8]) -> u32 {
+    let view = w.encoded.view_of()
+    let n = view.len()
+    if n <= out.len() {
+        for i in 0..n {
+            out[i] = view[i]
+        }
+    }
+    n.to_u32()
+}

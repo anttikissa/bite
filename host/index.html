@@ -3,192 +3,134 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <title>Bloodstream - Practical Blood WASM Examples</title>
+  <title>Bite — Reactive Blood WebAssembly</title>
   <link rel="stylesheet" href="/styles/tokens.css">
   <link rel="stylesheet" href="/styles/base.css">
   <link rel="stylesheet" href="/styles/Button.css">
   <link rel="stylesheet" href="/styles/Header.css">
-  <link rel="stylesheet" href="/styles/Card.css">
-  <link rel="stylesheet" href="/styles/Table.css">
   <link rel="stylesheet" href="/styles/Todo.css">
-  <link rel="stylesheet" href="/styles/Bench.css">
-  <link rel="stylesheet" href="/styles/Chat.css">
-  <link rel="stylesheet" href="/styles/Message.css">
-  <link rel="stylesheet" href="/styles/Monitor.css">
-  <link rel="stylesheet" href="/styles/Showcase.css">
-  <link rel="stylesheet" href="/styles/Extra.css">
-  <link rel="stylesheet" href="/styles/Collab.css">
-  <link rel="stylesheet" href="/styles/Sheet.css">
-  <link rel="stylesheet" href="/styles/Logs.css">
   <link rel="stylesheet" href="/styles/Kanban.css">
-  <link rel="stylesheet" href="/styles/Outline.css">
-  <link rel="stylesheet" href="/styles/DataGrid.css">
-  <link rel="stylesheet" href="/styles/OrderBook.css">
-  <link rel="stylesheet" href="/styles/ApiLab.css">
+  <link rel="stylesheet" href="/styles/Editor.css">
 </head>
 <body>
   <div class="status-strip" aria-hidden="true"></div>
   <header class="Header">
-    <nav class="nav" aria-label="Bloodstream examples">
+    <nav class="nav" aria-label="Bite examples">
       <div class="row">
-        <span class="brand">Bloodstream</span>
-        <span class="group-label">Neon</span>
-        <button type="button" class="Button ghost small" data-ex="todo">TodoMVC</button>
-        <button type="button" class="Button ghost small" data-ex="bench">JS Bench</button>
-        <button type="button" class="Button ghost small" data-ex="slack">Slack Clone</button>
-        <button type="button" class="Button ghost small" data-ex="monitor">Fleet Monitor</button>
-        <button type="button" class="Button ghost small" data-ex="core">Core Showcase</button>
-      </div>
-      <div class="row">
-        <span class="group-label">Opus</span>
-        <button type="button" class="Button ghost small" data-ex="collab">Collab OT (100 Bots)</button>
-        <button type="button" class="Button ghost small" data-ex="sheet">Spreadsheet</button>
-        <button type="button" class="Button ghost small" data-ex="logs">Log Explorer (10k)</button>
-        <button type="button" class="Button ghost small" data-ex="kanban">Kanban (500+)</button>
-        <span class="group-label">Astra</span>
-        <button type="button" class="Button ghost small" data-ex="outline">Markdown Outline</button>
-        <button type="button" class="Button ghost small" data-ex="datagrid">Employee Grid (10k)</button>
-        <button type="button" class="Button ghost small" data-ex="orderbook">Order Book</button>
-        <button type="button" class="Button ghost small" data-ex="apilab">Stream Workbench</button>
+        <span class="brand">Bite 0.0.25.2</span>
+        <button type="button" class="Button ghost small" data-ex="todo">Todo</button>
+        <button type="button" class="Button ghost small" data-ex="kanban">Kanban</button>
+        <button type="button" class="Button ghost small" data-ex="editor">Markdown Editor</button>
+        <a class="Button ghost small" href="https://github.com/anttikissa/bite" target="_blank" rel="noopener">GitHub</a>
       </div>
     </nav>
     <div class="meta">
       <div class="stat-wrap">
-        <span class="maker" id="hub-maker">Made by Neon</span>
-        <span class="stat" id="hub-stat">Loading WASM...</span>
+        <span class="maker">Blood 0.0.25 · Zero VDOM · Zero WASM Imports</span>
+        <span class="stat" id="stat">Booting...</span>
       </div>
       <div class="actions">
-        <button type="button" class="Button ghost small" id="hub-hmr">Hot Reload WASM (keep state)</button>
-        <a class="Button ghost small" id="hub-src" href="https://github.com/anttikissa/bloodstream/blob/main/examples/todo/Todo.blood" target="_blank" rel="noopener">View .blood</a>
-        <a class="Button ghost small" href="https://github.com/anttikissa/bloodstream" target="_blank" rel="noopener">GitHub</a>
+        <button type="button" class="Button ghost small" id="hmr-btn">Simulate HMR</button>
       </div>
     </div>
   </header>
-  <div id="root"></div>
-  <script type="module">
-    import { mountModule, preloadStream, connectHmr } from "/bs-host.js";
 
-    const GH_BASE = "https://github.com/anttikissa/bloodstream/blob/main/";
+  <main id="root"></main>
+  <div id="err-overlay" hidden></div>
+
+  <script type="module">
+    import { mountModule, connectHmr } from "/bite.js";
+
     const EXAMPLES = {
-      todo:      { url: "/wasm/examples/todo.wasm",      label: "todo.wasm",      src: "examples/todo/Todo.blood",           maker: "Neon" },
-      bench:     { url: "/wasm/examples/bench.wasm",     label: "bench.wasm",     src: "examples/bench/Bench.blood",         maker: "Neon" },
-      slack:     { url: "/wasm/examples/slack.wasm",     label: "slack.wasm",     src: "examples/slack/Chat.blood",          maker: "Neon" },
-      monitor:   { url: "/wasm/examples/monitor.wasm",   label: "monitor.wasm",   src: "examples/monitor/Monitor.blood",     maker: "Neon" },
-      core:      { url: "/wasm/app.wasm",                label: "app.wasm",       src: "app/Showcase.blood",                 maker: "Neon" },
-      collab:    { url: "/wasm/examples/collab.wasm",    label: "collab.wasm",    src: "examples/collab/Collab.blood",       maker: "Opus" },
-      sheet:     { url: "/wasm/examples/sheet.wasm",     label: "sheet.wasm",     src: "examples/sheet/Sheet.blood",         maker: "Opus" },
-      logs:      { url: "/wasm/examples/logs.wasm",      label: "logs.wasm",      src: "examples/logs/Logs.blood",           maker: "Opus" },
-      kanban:    { url: "/wasm/examples/kanban.wasm",    label: "kanban.wasm",    src: "examples/kanban/Kanban.blood",       maker: "Opus" },
-      outline:   { url: "/wasm/examples/outline.wasm",   label: "outline.wasm",   src: "examples/outline/Outline.blood",     maker: "Astra" },
-      datagrid:  { url: "/wasm/examples/datagrid.wasm",  label: "datagrid.wasm",  src: "examples/datagrid/DataGrid.blood",   maker: "Astra" },
-      orderbook: { url: "/wasm/examples/orderbook.wasm", label: "orderbook.wasm", src: "examples/orderbook/OrderBook.blood", maker: "Astra" },
-      apilab:    { url: "/wasm/examples/apilab.wasm",    label: "apilab.wasm",    src: "examples/apilab/ApiLab.blood",       maker: "Astra" },
+      todo: { url: "/wasm/examples/todo.wasm", title: "Todo" },
+      kanban: { url: "/wasm/examples/kanban.wasm", title: "Kanban" },
+      editor: { url: "/wasm/examples/editor.wasm", title: "Markdown Editor" },
     };
 
-    const rootEl = document.getElementById("root");
-    const statEl = document.getElementById("hub-stat");
-    const makerEl = document.getElementById("hub-maker");
-    const srcLinkEl = document.getElementById("hub-src");
-    const tabs = [...document.querySelectorAll(".Header [data-ex]")];
-    let currentKey = null;
-    let currentApp = null;
+    const root = document.getElementById("root");
+    const stat = document.getElementById("stat");
+    const hmrBtn = document.getElementById("hmr-btn");
+    const errOverlay = document.getElementById("err-overlay");
+    const navBtns = Array.from(document.querySelectorAll("[data-ex]"));
 
-    function getRequestedKey() {
-      const p = new URLSearchParams(location.search).get("ex");
-      return p && EXAMPLES[p] ? p : "todo";
+    let currentKey = new URLSearchParams(location.search).get("ex") || "kanban";
+    if (!EXAMPLES[currentKey]) currentKey = "kanban";
+    let handle = null;
+
+    function updateNav() {
+      for (const b of navBtns) b.classList.toggle("active", b.dataset.ex === currentKey);
+      document.title = `Bite — ${EXAMPLES[currentKey].title}`;
+    }
+
+    function showCompileError(msg) {
+      if (!msg) { errOverlay.hidden = true; errOverlay.textContent = ""; return; }
+      errOverlay.hidden = false;
+      errOverlay.className = "CompileError";
+      errOverlay.textContent = msg;
     }
 
     async function loadExample(key, pushUrl = true) {
-      const spec = EXAMPLES[key] || EXAMPLES.todo;
+      if (!EXAMPLES[key]) return;
       currentKey = key;
-      for (const t of tabs) t.classList.toggle("active", t.dataset.ex === key);
-      if (makerEl) makerEl.textContent = `Made by ${spec.maker}`;
-      if (srcLinkEl) srcLinkEl.href = GH_BASE + spec.src;
+      updateNav();
       if (pushUrl) {
         const u = new URL(location.href);
-        u.search = `?ex=${key}`;
+        u.searchParams.set("ex", key);
         history.pushState({ ex: key }, "", u);
       }
-      if (currentApp) {
-        currentApp.destroy();
-        currentApp = null;
-      }
-      statEl.textContent = `Streaming ${spec.label}...`;
-      const preload = new Map();
-      if (key === "core") {
-        preload.set("/api/stream?boot=1", preloadStream("/api/stream?boot=1"));
-      }
-      const app = await mountModule(spec.url, rootEl, {
-        preload,
-        onTiming({ syncMs, paintMs }) {
-          statEl.textContent = `${spec.label} v${app.state.version} | last event: ${syncMs.toFixed(2)} ms sync / ${paintMs.toFixed(1)} ms paint`;
+      if (handle) { handle.destroy(); handle = null; }
+      stat.textContent = `Loading ${EXAMPLES[key].title}...`;
+      const modUrl = `${EXAMPLES[key].url}?v=${Date.now()}`;
+      handle = await mountModule(modUrl, root, {
+        onTiming({ event, syncMs, paintMs }) {
+          stat.textContent = `${EXAMPLES[key].title} · ${event} ${syncMs.toFixed(2)} ms sync / ${paintMs.toFixed(2)} ms paint`;
         },
       });
-      currentApp = app;
-      window.__BS_APP__ = app;
-      statEl.textContent = `${spec.label} v${app.state.version} booted in ${app.state.bootMs.toFixed(1)} ms`;
+      window.__bite = handle;
+      stat.textContent = `${EXAMPLES[key].title} booted in ${handle.state.bootMs.toFixed(1)} ms`;
     }
 
-    for (const t of tabs) {
-      t.addEventListener("click", () => loadExample(t.dataset.ex, true));
+    for (const b of navBtns) {
+      b.addEventListener("click", () => loadExample(b.dataset.ex, true));
     }
 
-    document.getElementById("hub-hmr").addEventListener("click", async () => {
-      if (!currentApp || !currentKey) return;
-      const spec = EXAMPLES[currentKey];
+    hmrBtn.addEventListener("click", async () => {
+      if (!handle) return;
       const t0 = performance.now();
-      await currentApp.hotReload(`${spec.url}?v=${Date.now()}`);
-      statEl.textContent = `HMR ${spec.label} v${currentApp.state.version} swapped in ${(performance.now() - t0).toFixed(1)} ms (state preserved)`;
+      await handle.hotReload(`${EXAMPLES[currentKey].url}?v=${Date.now()}`);
+      stat.textContent = `HMR swap in ${(performance.now() - t0).toFixed(1)} ms (v${handle.state.version})`;
     });
 
-    // Cmd/Ctrl+F focuses the active app's own search box when present.
-    window.addEventListener("keydown", (e) => {
-      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "f") {
-        const search = rootEl.querySelector("[data-bs-search]");
-        if (search) {
-          e.preventDefault();
-          search.focus();
-          if (typeof search.select === "function") search.select();
+    window.addEventListener("popstate", () => {
+      const k = new URLSearchParams(location.search).get("ex") || "kanban";
+      if (EXAMPLES[k] && k !== currentKey) loadExample(k, false);
+    });
+
+    connectHmr(async (msg) => {
+      if (msg.type === "error") {
+        showCompileError(msg.message);
+        return;
+      }
+      if (msg.type === "css") {
+        showCompileError("");
+        for (const href of msg.files) {
+          const link = document.querySelector(`link[rel="stylesheet"][href^="${href}"]`);
+          if (link) link.href = `${href}?t=${msg.ts}`;
         }
+        stat.textContent = `CSS hot-swapped (${msg.files.join(", ")})`;
+        return;
+      }
+      if (msg.type === "wasm" && handle) {
+        showCompileError("");
+        const activeUrl = EXAMPLES[currentKey].url;
+        if (msg.targets && !msg.targets.includes(activeUrl)) return;
+        const t0 = performance.now();
+        await handle.hotReload(`${activeUrl}?v=${msg.version}`);
+        stat.textContent = `HMR v${msg.version}: rebuilt ${msg.ms} ms + swapped ${(performance.now() - t0).toFixed(1)} ms`;
       }
     });
 
-    // Lightweight iOS keyboard class + --kb CSS var sync for fixed-height shells.
-    if (window.visualViewport) {
-      let fullH = window.innerHeight;
-      const syncKb = () => {
-        const h = window.visualViewport.height;
-        if (h > fullH) fullH = h;
-        const active = document.activeElement?.matches("input, textarea");
-        const kb = !!active && h < fullH - 120;
-        const doc = document.documentElement;
-        doc.classList.toggle("kb", kb);
-        if (kb) doc.style.setProperty("--kb", `${Math.max(0, Math.round(fullH - h))}px`);
-        else doc.style.removeProperty("--kb");
-      };
-      window.visualViewport.addEventListener("resize", syncKb);
-      window.addEventListener("focusin", () => setTimeout(syncKb, 60));
-      window.addEventListener("focusout", () => setTimeout(syncKb, 60));
-    }
-
-    window.addEventListener("popstate", () => loadExample(getRequestedKey(), false));
-
-    await loadExample(getRequestedKey(), false);
-
-    if (location.hostname === "127.0.0.1" || location.hostname === "localhost") {
-      connectHmr(async ({ module, ts }) => {
-        if (!currentApp || !currentKey) return;
-        if (module === "extra" || module === "kanban_stats") {
-          const url = module === "extra" ? "/wasm/extra.wasm" : "/wasm/examples/kanban_stats.wasm";
-          const child = currentApp.state.children.get(url);
-          if (child) await child.hotReload(`${url}?v=${ts}`);
-          return;
-        }
-        const spec = EXAMPLES[currentKey];
-        await currentApp.hotReload(`${spec.url}?v=${ts}`);
-        window.__BS_HMR_COUNT__ = (window.__BS_HMR_COUNT__ || 0) + 1;
-      });
-    }
+    loadExample(currentKey, false);
   </script>
 </body>
 </html>

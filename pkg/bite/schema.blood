@@ -1,0 +1,124 @@
+/// Compile-time schema hashing via `@derive(bite.Schema)` for safe HMR state validation.
+namespace bite
+
+@deriver(bite.derive_schema)
+pub trait Schema {
+    fn schema_hash() -> u64
+}
+
+priv fn fnv_mix(h: u64, b: u8) -> u64 {
+    (h ^ b.to_u64()).wrapping_mul(0x100000001b3u64)
+}
+
+priv fn fnv_str(h: u64, s: str) -> u64 {
+    let acc = h
+    for i in 0..s.len() {
+        acc = fnv_mix(acc, s.byte(i))
+    }
+    fnv_mix(acc, 0xffu8)
+}
+
+priv fn fnv_u64(h: u64, v: u64) -> u64 {
+    let acc = h
+    acc = fnv_mix(acc, (v & 0xffu64).to_u8())
+    acc = fnv_mix(acc, ((v >> 8u64) & 0xffu64).to_u8())
+    acc = fnv_mix(acc, ((v >> 16u64) & 0xffu64).to_u8())
+    acc = fnv_mix(acc, ((v >> 24u64) & 0xffu64).to_u8())
+    acc = fnv_mix(acc, ((v >> 32u64) & 0xffu64).to_u8())
+    acc = fnv_mix(acc, ((v >> 40u64) & 0xffu64).to_u8())
+    acc = fnv_mix(acc, ((v >> 48u64) & 0xffu64).to_u8())
+    fnv_mix(acc, ((v >> 56u64) & 0xffu64).to_u8())
+}
+
+priv fn hash_ty(s: std.meta.Schema, ty: std.meta.Ty, h: u64, depth: u32) -> u64 {
+    if depth > 16u32 { return fnv_mix(h, 0xfeu8) }
+    let acc = h
+    match s.types[ty.id] {
+        .Unit => fnv_mix(acc, 1u8)
+        .Bool => fnv_mix(acc, 2u8)
+        .Scalar { kind } => {
+            acc = fnv_mix(acc, 3u8)
+            match kind {
+                .I8 => fnv_mix(acc, 1u8)
+                .I16 => fnv_mix(acc, 2u8)
+                .I32 => fnv_mix(acc, 3u8)
+                .I64 => fnv_mix(acc, 4u8)
+                .U8 => fnv_mix(acc, 5u8)
+                .U16 => fnv_mix(acc, 6u8)
+                .U32 => fnv_mix(acc, 7u8)
+                .U64 => fnv_mix(acc, 8u8)
+                .F32 => fnv_mix(acc, 9u8)
+                .F64 => fnv_mix(acc, 10u8)
+                _ => fnv_mix(acc, 99u8)
+            }
+        }
+        .Str => fnv_mix(acc, 4u8)
+        .Named { def, args } => {
+            acc = fnv_mix(acc, 5u8)
+            let d = s.defs[def.id]
+            acc = fnv_str(acc, d.path)
+            acc = fnv_u64(acc, args.len())
+            for a in args { acc = hash_ty(s, a, acc, depth + 1u32) }
+            acc
+        }
+        .Slice { elem } => hash_ty(s, elem, fnv_mix(acc, 6u8), depth + 1u32)
+        .Array { len, elem } => hash_ty(s, elem, fnv_u64(fnv_mix(acc, 7u8), len.to_u64()), depth + 1u32)
+        .Tuple { items } => {
+            acc = fnv_u64(fnv_mix(acc, 8u8), items.len())
+            for it in items { acc = hash_ty(s, it, acc, depth + 1u32) }
+            acc
+        }
+        .Param { index } => fnv_u64(fnv_mix(acc, 9u8), index.to_u64())
+        .Buf { elem } => hash_ty(s, elem, fnv_mix(acc, 10u8), depth + 1u32)
+        .View { elem } => hash_ty(s, elem, fnv_mix(acc, 11u8), depth + 1u32)
+        .Mut { elem } => hash_ty(s, elem, fnv_mix(acc, 12u8), depth + 1u32)
+        .SelfType => fnv_mix(acc, 13u8)
+        _ => fnv_mix(acc, 0xf0u8)
+    }
+}
+
+priv fn hash_def(s: std.meta.Schema, d: std.meta.DefInfo, h: u64) -> u64 {
+    let acc = fnv_str(h, d.path)
+    match d.shape {
+        .Struct { fields, .. } => {
+            acc = fnv_u64(fnv_mix(acc, 0x53u8), fields.len())
+            for f in fields {
+                acc = fnv_str(acc, f.name)
+                acc = hash_ty(s, f.ty, acc, 0u32)
+            }
+            acc
+        }
+        .Enum { variants, .. } => {
+            acc = fnv_u64(fnv_mix(acc, 0x45u8), variants.len())
+            for v in variants {
+                acc = fnv_str(acc, v.name)
+                acc = fnv_u64(acc, v.fields.len())
+                for f in v.fields {
+                    acc = fnv_str(acc, f.name)
+                    acc = hash_ty(s, f.ty, acc, 0u32)
+                }
+            }
+            acc
+        }
+        _ => fnv_mix(acc, 0x4fu8)
+    }
+}
+
+@budget(max_steps: 2000000)
+pub fn derive_schema(s: std.meta.Schema) -> std.meta.DerivePlan {
+    let b = std.meta.builder(s)
+    let h = 0xcbf29ce484222325u64
+    h = hash_def(s, s.defs[s.target.id], h)
+    for d in s.defs {
+        h = hash_def(s, d, h)
+    }
+    let lit = std.meta.u64_lit(mut b, h)
+    std.meta.emit(b, [
+        std.meta.ImplFn { name: "schema_hash", overflow: .Default, body: lit }
+    ])
+}
+
+/// Combines multiple compile-time schema hashes (e.g. App + Node + Msg) into one HMR token.
+pub fn combine_schema(a: u64, b: u64) -> u64 {
+    (a ^ b.wrapping_mul(0x9e3779b97f4a7c15u64)).wrapping_mul(0xbf58476d1ce4e5b9u64)
+}

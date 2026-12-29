@@ -1,0 +1,304 @@
+/// Contract test suite for Bite core runtime invariants.
+namespace bite
+
+@derive(Copy, Eq, bind.Pack, bite.Schema)
+priv enum TNode {
+    Board
+    Col { col: u32 }
+    Card { id: u64 }
+    Menu { card_id: u64 }
+}
+
+@derive(Copy, Eq, bind.Pack, bite.Schema)
+priv enum TMsg {
+    MoveCard { id: u64, to: u32 }
+    MoveAndEdit { id: u64, to: u32, title: u32 }
+    ToggleMenu
+    PickClose
+    Bump
+}
+
+@derive(Eq, bind.Pack, bite.Schema)
+priv struct TCard {
+    pub title: str
+    pub col: u32
+}
+
+@derive(bind.Pack, bite.Schema)
+priv struct TApp {
+    pub cards: Store<TCard>
+    pub count: Cell<u64>
+    pub async_state: Async<str>
+    pub card_clicks: Local<u64>
+    pub menu_open: Local<bool>
+}
+
+priv fn TApp.new() -> TApp {
+    let cs = Cells.new()
+    let cards: Store<TCard> = cs.store()
+    let count = cs.cell(0u64)
+    let card_clicks: Local<u64> = cs.local()
+    let menu_open: Local<bool> = cs.local()
+    let cx = Cx.new(0u32, 0u32, LocalStore.new())
+    cards.put_grouped(mut cx, 10u64, 0u64, TCard { title: "Alpha", col: 0u32 })
+    cards.put_grouped(mut cx, 20u64, 2u64, TCard { title: "Beta", col: 2u32 })
+    TApp {
+        cards
+        count
+        async_state: Async.Refreshing("cached")
+        card_clicks
+        menu_open
+    }
+}
+
+impl Ui<TNode> for TApp {
+    fn view(a: Self, node: TNode, mut cx: Cx) -> View {
+        match node {
+            .Board => {
+                let n = a.count.get(mut cx)
+                bite.html"""
+                <div class="board" data-n=${n}>
+                  ${bite.child(TNode.Col { col: 0u32 })}
+                  ${bite.child(TNode.Col { col: 1u32 })}
+                  ${bite.child(TNode.Col { col: 2u32 })}
+                </div>
+                """
+            }
+            .Col { col } => {
+                let ids = a.cards.group_ids(mut cx, col.to_u64())
+                bite.html"""
+                <section class="col">
+                  ${bite.each(ids, { id => id }, { id => TNode.Card { id } })}
+                </section>
+                """
+            }
+            .Card { id } => {
+                let title = match a.cards.get(mut cx, id) {
+                    .Some(c) => c.title.clone()
+                    .None => ""
+                }
+                let clicks = a.card_clicks.of(mut cx)
+                bite.html"""
+                <li class="card">
+                  <span>${title}</span>
+                  <button on:click=${cx.on(TMsg.Bump)}>${clicks}</button>
+                  ${bite.child(TNode.Menu { card_id: id })}
+                </li>
+                """
+            }
+            .Menu { card_id } => {
+                let open = a.menu_open.of(mut cx)
+                bite.html"""
+                <div class="menu" data-card=${card_id}>
+                  <button on:click=${cx.on(TMsg.ToggleMenu)}>Menu</button>
+                  ${if open {
+                      bite.html"<div class='pop' on:click=${cx.on(TMsg.PickClose)}>Open</div>"
+                  } else { bite.none() }}
+                </div>
+                """
+            }
+        }
+    }
+
+    fn on(mut a: Self, node: TNode, msg: [u8], _ev: Event, mut cx: Cx) {
+        let .Some(m) = unpack<TMsg>(msg) else { return }
+        match m {
+            .MoveCard { id, to } => {
+                if a.cards.peek(id) is .Some(c) {
+                    a.cards.put_grouped(mut cx, id, to.to_u64(), TCard { title: c.title.clone(), col: to })
+                }
+            }
+            .MoveAndEdit { id, to, title } => {
+                a.cards.put_grouped(mut cx, id, to.to_u64(), TCard { title: "Edited-${title}", col: to })
+                if node is .Menu { .. } {
+                    a.menu_open.set(mut cx, false)
+                }
+            }
+            .ToggleMenu => {
+                let cur = a.menu_open.of(mut cx)
+                a.menu_open.set(mut cx, !cur)
+            }
+            .PickClose => {
+                a.menu_open.set(mut cx, false)
+            }
+            .Bump => {
+                let cur = a.card_clicks.of(mut cx)
+                a.card_clicks.set(mut cx, cur + 1u64)
+            }
+        }
+    }
+}
+
+priv fn find_owner(rt: Runtime, node: TNode) -> Option<u32> {
+    let want = pack(node)
+    for i in 0..rt.owners.len() {
+        if rt.owners[i].live && rt.owners[i].props == want {
+            return .Some(i.to_u32())
+        }
+    }
+    .None
+}
+
+test "flat view contiguous and sub template diff" {
+    let btn = bite.html"<button>Ok</button>"
+    let closed = bite.html"<div>${bite.none()}${btn}</div>"
+    let hi = bite.html"<span>Hi</span>"
+    let opened = bite.html"<div>${hi}${btn}</div>"
+    // Root chunk always owns [0..2), regardless of whether branch 0 is open or closed.
+    assert(closed.chunks[0u64].tid == opened.chunks[0u64].tid)
+    assert(closed.chunks[0u64].hole_start == 0u32 && closed.chunks[0u64].hole_len == 2u32)
+    assert(opened.chunks[0u64].hole_start == 0u32 && opened.chunks[0u64].hole_len == 2u32)
+    assert(closed.holes[0u64] is .Empty)
+    // Button is Sub 1 when closed and Sub 2 when opened, but both refer to the exact same child tid.
+    let .Sub { chunk: c_closed } = closed.holes[1u64] else { assert(false); return }
+    let .Sub { chunk: c_opened } = opened.holes[1u64] else { assert(false); return }
+    assert(c_closed == 1u32 && c_opened == 2u32)
+    assert(closed.chunks[c_closed.to_u64()].tid == opened.chunks[c_opened.to_u64()].tid)
+}
+
+test "bidirectional cross column adoption and dirty adopted rerun" {
+    let app = TApp.new()
+    let rt = Runtime.new()
+    let root_id = rt.mount_root<TApp, TNode>(app, TNode.Board)
+
+    let .Some(card10) = find_owner(rt, TNode.Card { id: 10u64 }) else { assert(false); return }
+    let .Some(card20) = find_owner(rt, TNode.Card { id: 20u64 }) else { assert(false); return }
+    let .Some(menu10) = find_owner(rt, TNode.Menu { card_id: 10u64 }) else { assert(false); return }
+    let card10_inst = rt.owners[card10.to_u64()].root_inst
+    let card20_inst = rt.owners[card20.to_u64()].root_inst
+
+    // Set Local<u64> on Card 10 and open its nested Menu.
+    rt.dispatch_handler<TApp, TNode>(mut app, Handler { owner: card10, gen: rt.owners[card10.to_u64()].gen, msg: pack(TMsg.Bump) }, Event.None)
+    rt.dispatch_handler<TApp, TNode>(mut app, Handler { owner: menu10, gen: rt.owners[menu10.to_u64()].gen, msg: pack(TMsg.ToggleMenu) }, Event.None)
+
+    // Move Card 10 RIGHT (Col 0 -> Col 2): must adopt with 1 move, 0 mounts, 0 disposes, preserving Local + Menu.
+    let m0 = rt.stat_mounts
+    let d0 = rt.stat_disposes
+    let a0 = rt.stat_adoptions
+    rt.dispatch_handler<TApp, TNode>(
+        mut app,
+        Handler { owner: root_id, gen: rt.owners[root_id.to_u64()].gen, msg: pack(TMsg.MoveCard { id: 10u64, to: 2u32 }) },
+        Event.None
+    )
+    assert(rt.stat_adoptions == a0 + 1u64)
+    assert(rt.stat_mounts == m0)
+    assert(rt.stat_disposes == d0)
+    assert(find_owner(rt, TNode.Card { id: 10u64 }) == .Some(card10))
+    assert(rt.owners[card10.to_u64()].root_inst == card10_inst)
+    // Verify Local<u64> survived move right (slot 2 on Card is clicks = 1; slot 1 is on:click).
+    assert(same_hole_val(rt.insts[card10_inst.to_u64()].holes[2u64], Hole.Int { n: 1i64 }))
+
+    // Move Card 20 LEFT (Col 2 -> Col 0) AND edit its title in ONE event:
+    // Col 0 runs before Col 2, so Card 20 is adopted across order AND its dirty view must rerun!
+    let a1 = rt.stat_adoptions
+    let m1 = rt.stat_mounts
+    let d1 = rt.stat_disposes
+    rt.dispatch_handler<TApp, TNode>(
+        mut app,
+        Handler { owner: root_id, gen: rt.owners[root_id.to_u64()].gen, msg: pack(TMsg.MoveAndEdit { id: 20u64, to: 0u32, title: 99u32 }) },
+        Event.None
+    )
+    assert(rt.stat_adoptions == a1 + 1u64)
+    assert(rt.stat_mounts == m1)
+    assert(rt.stat_disposes == d1)
+    assert(find_owner(rt, TNode.Card { id: 20u64 }) == .Some(card20))
+    assert(rt.owners[card20.to_u64()].root_inst == card20_inst)
+    // Title hole (slot 0) on adopted Card 20 MUST reflect "Edited-99"!
+    assert(same_hole_val(rt.insts[card20_inst.to_u64()].holes[0u64], Hole.Text { s: "Edited-99" }))
+
+    // Move Card 10 LEFT (Col 2 -> Col 0) from its nested Menu while closing the menu AND editing title in one event!
+    rt.dispatch_handler<TApp, TNode>(
+        mut app,
+        Handler { owner: menu10, gen: rt.owners[menu10.to_u64()].gen, msg: pack(TMsg.MoveAndEdit { id: 10u64, to: 0u32, title: 77u32 }) },
+        Event.None
+    )
+    assert(find_owner(rt, TNode.Card { id: 10u64 }) == .Some(card10))
+    assert(same_hole_val(rt.insts[card10_inst.to_u64()].holes[0u64], Hole.Text { s: "Edited-77" }))
+    // Nested Menu was closed during the move and must have re-rendered with slot 2 == Hole.Empty!
+    let menu10_inst = rt.owners[menu10.to_u64()].root_inst
+    assert(rt.insts[menu10_inst.to_u64()].holes[2u64] is .Empty)
+}
+
+test "async pack sanitizes and schema hash detects mismatch" {
+    let app = TApp.new()
+    let h = combine_schema(TApp.schema_hash(), combine_schema(TNode.schema_hash(), TMsg.schema_hash()))
+    let snap = export_snapshot(app, h)
+    // Schema mismatch refuses cleanly.
+    match import_snapshot<TApp>(snap, h ^ 1u64) {
+        .SchemaMismatch => {}
+        _ => assert(false)
+    }
+    // Matching schema restores app AND Async.Refreshing("cached") was packed as Async.Ready("cached").
+    match import_snapshot<TApp>(snap, h) {
+        .Restored(restored) => {
+            assert(restored.async_state == Async.Ready("cached"))
+        }
+        _ => assert(false)
+    }
+    // Pending packs directly as Idle.
+    let p_bytes = pack(Async<str>.Pending)
+    assert(unpack<Async<str>>(p_bytes) == .Some(Async.Idle))
+}
+
+test "lis minimal moves" {
+    // [A(0), B(1), C(2), D(3)] -> [D(3), A(0), B(1), C(2)]: LIS is [0, 1, 2], only D moves!
+    let mask = lis_mask([3i64, 0i64, 1i64, 2i64])
+    assert(!mask[0u64] && mask[1u64] && mask[2u64] && mask[3u64])
+}
+
+test "utf16 emoji offsets and inverse edit" {
+    let s = "päivä 😀 x"
+    // UTF-16: 'p'(0) 'ä'(1) 'i'(2) 'v'(3) 'ä'(4) ' '(5) '😀'(6..8) ' '(8) 'x'(9)
+    // UTF-8 bytes: 'p'(0) 'ä'(1..3) 'i'(3) 'v'(4) 'ä'(5..7) ' '(7) '😀'(8..12) ' '(12) 'x'(13)
+    assert(utf16_to_utf8(s, 9u32) == 13u64)
+    assert(utf8_to_utf16(s, 13u64) == 9u32)
+    let next = apply_utf16_splice(s, 9u32, 1u32, "world")
+    assert(next == "päivä 😀 world")
+    let op = diff_utf16_edit(s, next, 9u32, 14u32)
+    assert(op.at_u16 == 9u32 && op.del_u16 == 1u32 && op.ins == "world" && op.prev_text == "x")
+    // Undo via inverse edit restores original string verbatim.
+    let undone = apply_utf16_splice(next, op.at_u16, utf16_len(op.ins), op.prev_text)
+    assert(undone == s)
+    // Appending multi-byte + emoji text at end of string must never read out of bounds.
+    let app_op = diff_utf16_edit("abc", "abc\n日本語 😀", 3u32, 10u32)
+    assert(app_op.at_u16 == 3u32 && app_op.del_u16 == 0u32 && app_op.ins == "\n日本語 😀")
+    assert(apply_utf16_splice("abc\n日本語 😀", app_op.at_u16, utf16_len(app_op.ins), app_op.prev_text) == "abc")
+}
+
+test "recycle stability 1000 cycles" {
+    let app = TApp.new()
+    let rt = Runtime.new()
+    let root_id = rt.mount_root<TApp, TNode>(app, TNode.Board)
+    let base_owners = rt.live_owners()
+    let base_insts = rt.live_insts()
+
+    for step in 0..1000u64 {
+        let id = 1000u64 + step
+        let cx = Cx.new(root_id, rt.owners[root_id.to_u64()].gen, move rt.locals)
+        app.cards.put_grouped(mut cx, id, 1u64, TCard { title: "Tmp", col: 1u32 })
+        rt.locals = move cx.locals
+        rt.wake(cx.writes)
+        rt.flush<TApp, TNode>(app)
+
+        // Write a Local value on the temporary card so we verify LocalStore stays clean on disposal.
+        if find_owner(rt, TNode.Card { id }) is .Some(cid) {
+            rt.dispatch_handler<TApp, TNode>(
+                mut app,
+                Handler { owner: cid, gen: rt.owners[cid.to_u64()].gen, msg: pack(TMsg.Bump) },
+                Event.None
+            )
+        }
+
+        let cx2 = Cx.new(root_id, rt.owners[root_id.to_u64()].gen, move rt.locals)
+        app.cards.remove(mut cx2, id)
+        rt.locals = move cx2.locals
+        rt.wake(cx2.writes)
+        rt.flush<TApp, TNode>(app)
+    }
+
+    assert(rt.live_owners() == base_owners)
+    assert(rt.live_insts() == base_insts)
+    assert(rt.locals.slots.len() == 0u64)
+    assert(rt.owners.len() < 32u64)
+    assert(rt.insts.len() < 32u64)
+}

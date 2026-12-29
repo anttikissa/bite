@@ -6,36 +6,34 @@ mkdir -p dist dist/examples
 
 BLOOD_VER=$(blood --version | awk '{print $2}')
 PKG_VER=$(node -e 'console.log(JSON.parse(require("node:fs").readFileSync("package.json","utf8")).version)')
-if [ "$BLOOD_VER" != "$PKG_VER" ]; then
-  echo "error: package.json version ($PKG_VER) does not match blood compiler version ($BLOOD_VER)" >&2
-  exit 1
-fi
-
-blood check pkg/bloodstream/ app/ extra/ \
-  examples/todo/ examples/bench/ examples/slack/ examples/monitor/ \
-  examples/collab/ examples/sheet/ examples/logs/ examples/kanban/ examples/kanban_stats/ \
-  examples/outline/ examples/datagrid/ examples/orderbook/ examples/apilab/
-
-TARGETS="
-app.root:dist/app
-extra.root:dist/extra
-ex_todo.root:dist/examples/todo
-ex_bench.root:dist/examples/bench
-ex_slack.root:dist/examples/slack
-ex_monitor.root:dist/examples/monitor
-ex_collab.root:dist/examples/collab
-ex_sheet.root:dist/examples/sheet
-ex_logs.root:dist/examples/logs
-ex_kanban.root:dist/examples/kanban
-ex_kanban_stats.root:dist/examples/kanban_stats
-ex_outline.root:dist/examples/outline
-ex_datagrid.root:dist/examples/datagrid
-ex_orderbook.root:dist/examples/orderbook
-ex_apilab.root:dist/examples/apilab
-"
+case "$PKG_VER" in
+  "${BLOOD_VER}".*) ;;
+  *)
+    echo "error: package.json version ($PKG_VER) must match blood compiler version (${BLOOD_VER}.*)" >&2
+    exit 1
+    ;;
+esac
 
 WFLAGS="--enable-bulk-memory --enable-simd --enable-sign-ext --enable-nontrapping-float-to-int --enable-mutable-globals --enable-multivalue"
-ALL_FILES="dist/bs-host.min.js"
+
+# Fast single-target dev build: `./build.sh --dev ex_todo:dist/examples/todo`
+if [ "${1:-}" = "--dev" ] && [ -n "${2:-}" ]; then
+  pair="$2"
+  entry="${pair%%:*}"
+  base="${pair##*:}"
+  blood build "$entry" -o "${base}.wasm" --emit cdylib --target wasm32-unknown-unknown --dev
+  exit 0
+fi
+
+blood check pkg/bite/ examples/todo/ examples/kanban/ examples/editor/
+
+TARGETS="
+ex_todo.root:dist/examples/todo
+ex_kanban.root:dist/examples/kanban
+ex_editor.root:dist/examples/editor
+"
+
+ALL_FILES="dist/bite.min.js"
 
 for pair in $TARGETS; do
   entry="${pair%%:*}"
@@ -48,13 +46,23 @@ for pair in $TARGETS; do
   else
     cp "$raw" "$out"
   fi
+  # Enforce zero WASM imports (freestanding WASM invariant).
+  node -e '
+    const fs = require("node:fs");
+    const mod = new WebAssembly.Module(fs.readFileSync(process.argv[1]));
+    const imps = WebAssembly.Module.imports(mod);
+    if (imps.length) {
+      console.error("error: freestanding WASM violated in", process.argv[1], imps);
+      process.exit(1);
+    }
+  ' "$out"
   ALL_FILES="$ALL_FILES $out"
 done
 
 if command -v bun >/dev/null 2>&1; then
-  bun build host/bs-host.js --minify --outfile=dist/bs-host.min.js >/dev/null
+  bun build host/bite.js --minify --outfile=dist/bite.min.js >/dev/null
 else
-  cp host/bs-host.js dist/bs-host.min.js
+  cp host/bite.js dist/bite.min.js
 fi
 
 if command -v brotli >/dev/null 2>&1; then
@@ -67,8 +75,8 @@ for f in $ALL_FILES; do
   name="${f#dist/}"
   if command -v brotli >/dev/null 2>&1; then
     br=$(brotli -q 11 -c "$f" | wc -c | tr -d ' ')
-    printf "%-30s raw=%7s B  gzip=%6s B  brotli=%6s B\n" "$name" "$raw" "$gz" "$br"
+    printf "%-28s raw=%7s B  gzip=%6s B  brotli=%6s B\n" "$name" "$raw" "$gz" "$br"
   else
-    printf "%-30s raw=%7s B  gzip=%6s B\n" "$name" "$raw" "$gz"
+    printf "%-28s raw=%7s B  gzip=%6s B\n" "$name" "$raw" "$gz"
   fi
 done

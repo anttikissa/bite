@@ -1,0 +1,469 @@
+/// Flat non-recursive `View` builder, typed `Hole`s, control-flow helpers, `Async<T>`, and UTF-16 helpers.
+namespace bite
+
+/// Owner-stamped opaque event handler safe across library and app boundaries.
+@derive(Eq, bind.Pack)
+pub struct Handler {
+    pub owner: u32
+    pub gen: u32
+    pub msg: Vec<u8>
+}
+
+/// Scoped imperative DOM element reference (packable; rebound on mount/HMR).
+@derive(Copy, Eq, bind.Pack)
+pub struct DomRef { pub id: u32 }
+
+/// Typed element behavior (compile-time checked, no string registry).
+@derive(Copy, Eq)
+pub struct Behavior { pub kind: u16, pub arg: u64 }
+
+pub const BEH_SCROLL_ANCHOR: u16 = 1u16
+pub const BEH_DRAG_ITEM: u16 = 2u16
+pub const BEH_FLIP: u16 = 3u16
+pub const BEH_EDITOR_CARET: u16 = 4u16
+
+pub fn ux_scroll_anchor() -> Behavior { Behavior { kind: BEH_SCROLL_ANCHOR, arg: 0u64 } }
+pub fn ux_drag(id: u64) -> Behavior { Behavior { kind: BEH_DRAG_ITEM, arg: id } }
+pub fn ux_flip(ms: u64) -> Behavior { Behavior { kind: BEH_FLIP, arg: ms } }
+pub fn ux_editor_caret() -> Behavior { Behavior { kind: BEH_EDITOR_CARET, arg: 0u64 } }
+
+/// Geometry measurement returned on the second beat of a synchronous measure query.
+@derive(Copy, Eq)
+pub struct Rect {
+    pub query_id: u32
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+    pub extra0: f32
+    pub extra1: f32
+}
+
+/// Browser event payload passed beside `Msg` in `Ui.on`.
+pub enum Event {
+    None
+    Input { text: str, sel_start_u16: u32, sel_end_u16: u32, composing: bool, input_type: str }
+    CompositionEnd { text: str, sel_start_u16: u32, sel_end_u16: u32 }
+    Change { text: str, checked: bool }
+    Key { key: str, mods: u8, composing: bool }
+    Pointer { x: f32, y: f32, buttons: u8, pid: u32 }
+    Measure { rects: Vec<Rect> }
+}
+
+pub const MOD_CTRL: u8 = 1u8
+pub const MOD_META: u8 = 2u8
+pub const MOD_SHIFT: u8 = 4u8
+pub const MOD_ALT: u8 = 8u8
+
+/// Async state preserving prior data across refreshes.
+/// Custom `bind.Pack` sanitizes `.Pending -> .Idle` and `.Refreshing(v) -> .Ready(v)` on pack.
+@derive(Eq)
+pub enum Async<T> {
+    Idle
+    Pending
+    Ready(T)
+    Refreshing(T)
+    Failed { err: str, old: Option<T> }
+}
+
+pub fn Async.is_pending<T>(a: Async<T>) -> bool {
+    match a {
+        .Pending | .Refreshing(_) => true
+        _ => false
+    }
+}
+
+impl<T: bind.Pack> bind.Pack for Async<T> {
+    fn pack(x: Self, mut out: buf<u8>) {
+        match x {
+            .Idle | .Pending => bind.Pack.pack(0u8, mut out)
+            .Ready(v) | .Refreshing(v) => {
+                bind.Pack.pack(2u8, mut out)
+                bind.Pack.pack(v, mut out)
+            }
+            .Failed { err, old } => {
+                bind.Pack.pack(4u8, mut out)
+                bind.Pack.pack(err, mut out)
+                bind.Pack.pack(old, mut out)
+            }
+        }
+    }
+
+    fn unpack(bytes: [u8], mut r: bind.Reader) -> Self fails { std.Malformed } {
+        let tag = bind.Pack.unpack<u8>(bytes, mut r)?
+        match tag {
+            0u8 | 1u8 => .Idle
+            2u8 | 3u8 => .Ready(bind.Pack.unpack<T>(bytes, mut r)?)
+            4u8 => {
+                let err = bind.Pack.unpack<str>(bytes, mut r)?
+                let old = bind.Pack.unpack<Option<T>>(bytes, mut r)?
+                .Failed { err, old }
+            }
+            _ => fail std.Malformed { at: r.at }
+        }
+    }
+}
+
+/// Typed slot value inside `bite.html"""..."""`.
+pub enum Hole {
+    Empty
+    Text { s: str }
+    Int { n: i64 }
+    Flag { on: bool }
+    RawHtml { html: str }
+    On { h: Handler }
+    Ref { r: DomRef }
+    Beh { b: Behavior }
+    Sub { chunk: u32 }
+    Subs { chunks: Vec<u32> }
+    Kids { keys: Vec<u64>, nodes: Vec<Vec<u8>>, keyed: bool }
+    Portal { target: str, node: Vec<u8> }
+}
+
+/// Fast byte-slice equality without pulling in large SIMD slice_eq monomorphizations.
+pub fn bytes_eq(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+/// Fast string equality without pulling in large SIMD slice_eq monomorphizations.
+pub fn str_eq(a: str, b: str) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a.byte(i) != b.byte(i) { return false }
+    }
+    true
+}
+
+/// Fast 64-bit FNV-1a hash for template strings (interner confirms exact equality on match).
+pub fn hash_str(s: str) -> u64 {
+    let h = 0xcbf29ce484222325u64
+    for i in 0..s.len() {
+        h = (h ^ s.byte(i).to_u64()).wrapping_mul(0x100000001b3u64)
+    }
+    h
+}
+
+/// Compares two scalar/value holes for patching without deriving Eq over nested `Vec`s.
+pub fn same_hole_val(a: Hole, b: Hole) -> bool {
+    match a {
+        .Empty => b is .Empty
+        .Text { s } => if b is .Text { s: bs } { str_eq(s, bs) } else { false }
+        .Int { n } => if b is .Int { n: bn } { n == bn } else { false }
+        .Flag { on } => if b is .Flag { on: bon } { on == bon } else { false }
+        .RawHtml { html } => if b is .RawHtml { html: bh } { str_eq(html, bh) } else { false }
+        .Ref { r } => if b is .Ref { r: br } { r.id == br.id } else { false }
+        .Beh { b: ab } => if b is .Beh { b: bb } { ab.kind == bb.kind && ab.arg == bb.arg } else { false }
+        _ => false
+    }
+}
+
+pub fn pack<M: bind.Pack>(m: M) -> Vec<u8> {
+    let w = std.buf.new<u8>()
+    m.pack(mut w)
+    bind.derive.vec_from_buf<u8>(move w)
+}
+
+pub fn unpack<T: bind.Pack>(b: [u8]) -> Option<T> {
+    try {
+        let r = bind.reader(b)?
+        .Some(bind.Pack.unpack<T>(b, mut r)?)
+    } catch { _ => .None }
+}
+
+pub struct ViewChunk {
+    pub html: str
+    pub tid: u64
+    pub hole_start: u32
+    pub hole_len: u32
+}
+
+/// Flat non-recursive view: every chunk owns a strictly contiguous slice of `holes`.
+pub struct View {
+    pub chunks: Vec<ViewChunk>
+    pub holes: Vec<Hole>
+}
+
+/// List of inline views flattened into sibling sub-chunks without wrapper elements.
+pub struct ViewList {
+    pub items: Vec<View>
+}
+
+pub struct Builder {
+    html: str
+    chunks: Vec<ViewChunk>
+    parent_holes: Vec<Hole>
+    sub_holes: Vec<Hole>
+    n: u64
+}
+
+pub fn builder(holes: u64, static_bytes: u64) -> Builder {
+    Builder {
+        html: str.with_capacity(static_bytes + holes)
+        chunks: []
+        parent_holes: Vec.with_capacity(holes)
+        sub_holes: []
+        n: 0u64
+    }
+}
+
+pub fn Builder.lit(mut b: Builder, chunk: str) {
+    if b.n > 0u64 { b.html.push("\x01") }
+    b.html.push(chunk)
+    b.n += 1u64
+}
+
+priv fn Builder.append_sub_view(mut b: Builder, v: View) -> Option<u32> {
+    if v.chunks.is_empty() { return .None }
+    let base_chunk = (b.chunks.len() + 1u64).to_u32()
+    let base_sub = b.sub_holes.len().to_u32()
+    for c in v.chunks {
+        b.chunks.push(ViewChunk {
+            html: c.html.clone()
+            tid: c.tid
+            hole_start: c.hole_start + base_sub
+            hole_len: c.hole_len
+        })
+    }
+    for h in v.holes {
+        match h {
+            .Sub { chunk } => b.sub_holes.push(Hole.Sub { chunk: chunk + base_chunk })
+            .Subs { chunks } => {
+                let shifted: Vec<u32> = Vec.with_capacity(chunks.len())
+                for c in chunks { shifted.push(c + base_chunk) }
+                b.sub_holes.push(Hole.Subs { chunks: move shifted })
+            }
+            _ => b.sub_holes.push(h.clone())
+        }
+    }
+    .Some(base_chunk)
+}
+
+pub fn Builder.push_view(mut b: Builder, v: View) {
+    match b.append_sub_view(v) {
+        .Some(base_chunk) => b.parent_holes.push(Hole.Sub { chunk: base_chunk })
+        .None => b.parent_holes.push(Hole.Empty)
+    }
+}
+
+pub fn Builder.push_view_list(mut b: Builder, vl: ViewList) {
+    let subs: Vec<u32> = Vec.with_capacity(vl.items.len())
+    for v in vl.items {
+        if b.append_sub_view(v) is .Some(base_chunk) {
+            subs.push(base_chunk)
+        }
+    }
+    if subs.is_empty() {
+        b.parent_holes.push(Hole.Empty)
+    } else {
+        b.parent_holes.push(Hole.Subs { chunks: move subs })
+    }
+}
+
+pub trait IntoHole { fn push(x: Self, mut b: Builder) }
+impl IntoHole for str { fn push(x: Self, mut b: Builder) { b.parent_holes.push(Hole.Text { s: x.clone() }) } }
+impl IntoHole for u64 { fn push(x: Self, mut b: Builder) { b.parent_holes.push(Hole.Int { n: x.to_i64() }) } }
+impl IntoHole for u32 { fn push(x: Self, mut b: Builder) { b.parent_holes.push(Hole.Int { n: x.to_i64() }) } }
+impl IntoHole for i64 { fn push(x: Self, mut b: Builder) { b.parent_holes.push(Hole.Int { n: x }) } }
+impl IntoHole for bool { fn push(x: Self, mut b: Builder) { b.parent_holes.push(Hole.Flag { on: x }) } }
+impl IntoHole for Handler { fn push(x: Self, mut b: Builder) { b.parent_holes.push(Hole.On { h: x.clone() }) } }
+impl IntoHole for DomRef { fn push(x: Self, mut b: Builder) { b.parent_holes.push(Hole.Ref { r: x }) } }
+impl IntoHole for Behavior { fn push(x: Self, mut b: Builder) { b.parent_holes.push(Hole.Beh { b: x }) } }
+impl IntoHole for View { fn push(x: Self, mut b: Builder) { b.push_view(x) } }
+impl IntoHole for ViewList { fn push(x: Self, mut b: Builder) { b.push_view_list(x) } }
+impl IntoHole for Hole { fn push(x: Self, mut b: Builder) { b.parent_holes.push(x.clone()) } }
+
+pub fn Builder.val<T: IntoHole>(mut b: Builder, x: T) {
+    IntoHole.push(x, mut b)
+}
+
+pub fn Builder.finish(move b: Builder) -> View {
+    let Builder { html, chunks, parent_holes, sub_holes, .. } = move b
+    let tid = hash_str(html)
+    let p_len = parent_holes.len().to_u32()
+    let out_chunks: Vec<ViewChunk> = Vec.with_capacity(chunks.len() + 1u64)
+    out_chunks.push(ViewChunk { html, tid, hole_start: 0u32, hole_len: p_len })
+    for c in chunks {
+        out_chunks.push(ViewChunk {
+            html: c.html.clone()
+            tid: c.tid
+            hole_start: c.hole_start + p_len
+            hole_len: c.hole_len
+        })
+    }
+    let out_holes: Vec<Hole> = Vec.with_capacity(parent_holes.len() + sub_holes.len())
+    for h in parent_holes { out_holes.push(h.clone()) }
+    for h in sub_holes { out_holes.push(h.clone()) }
+    View { chunks: out_chunks, holes: out_holes }
+}
+
+pub fn empty() -> Hole { Hole.Empty }
+pub fn none() -> View { View { chunks: [], holes: [] } }
+pub fn raw_html(html: str) -> Hole { Hole.RawHtml { html: html.clone() } }
+
+pub fn child<N: bind.Pack>(n: N) -> Hole {
+    Hole.Kids { keys: [0u64], nodes: [pack(n)], keyed: false }
+}
+
+pub fn portal<N: bind.Pack>(target: str, n: N) -> Hole {
+    Hole.Portal { target: target.clone(), node: pack(n) }
+}
+
+pub fn each<T, N: bind.Pack>(xs: [T], key: T -> u64, item: T -> N) -> Hole {
+    let keys: Vec<u64> = Vec.with_capacity(xs.len())
+    let nodes: Vec<Vec<u8>> = Vec.with_capacity(xs.len())
+    for x in xs {
+        keys.push(key(x))
+        nodes.push(pack(item(x)))
+    }
+    Hole.Kids { keys, nodes, keyed: true }
+}
+
+pub fn each_view<T>(xs: [T], item: T -> View) -> ViewList {
+    let items: Vec<View> = Vec.with_capacity(xs.len())
+    for x in xs { items.push(item(x)) }
+    ViewList { items }
+}
+
+pub fn index<T, N: bind.Pack>(xs: [T], item: (u64, T) -> N) -> Hole {
+    let keys: Vec<u64> = Vec.with_capacity(xs.len())
+    let nodes: Vec<Vec<u8>> = Vec.with_capacity(xs.len())
+    for i in 0..xs.len() {
+        keys.push(i)
+        nodes.push(pack(item(i, xs[i])))
+    }
+    Hole.Kids { keys, nodes, keyed: false }
+}
+
+pub fn repeat<N: bind.Pack>(n: u64, item: u64 -> N) -> Hole {
+    let keys: Vec<u64> = Vec.with_capacity(n)
+    let nodes: Vec<Vec<u8>> = Vec.with_capacity(n)
+    for i in 0..n {
+        keys.push(i)
+        nodes.push(pack(item(i)))
+    }
+    Hole.Kids { keys, nodes, keyed: false }
+}
+
+pub struct LoadingOpts { pub fallback: View }
+
+/// Solid-2-style `<Loading>`: shows `fallback` only before usable data arrives.
+pub fn loading<T>(src: Async<T>, opts: LoadingOpts, ready: T -> Hole) -> View {
+    match src {
+        .Ready(v) | .Refreshing(v) => bite.html"${ready(v)}"
+        .Failed { old: .Some(v), .. } => bite.html"${ready(v)}"
+        _ => opts.fallback.clone()
+    }
+}
+
+/// Converts a UTF-16 code-unit offset (from DOM `selectionStart`/`selectionEnd`) to a UTF-8 byte index.
+pub fn utf16_to_utf8(s: str, u16_off: u32) -> u64 {
+    let n = s.len()
+    let i: u64 = 0u64
+    let units: u32 = 0u32
+    while i < n && units < u16_off {
+        let b = s.byte(i)
+        if b < 0x80u8 {
+            i += 1u64
+            units += 1u32
+        } else if b < 0xe0u8 {
+            i += 2u64
+            units += 1u32
+        } else if b < 0xf0u8 {
+            i += 3u64
+            units += 1u32
+        } else {
+            i += 4u64
+            units += 2u32
+        }
+    }
+    if i > n { n } else { i }
+}
+
+/// Converts a UTF-8 byte index to a UTF-16 code-unit offset (for DOM `setSelectionRange` / `OP_SPLICE_VALUE`).
+pub fn utf8_to_utf16(s: str, byte_off: u64) -> u32 {
+    let limit = if byte_off > s.len() { s.len() } else { byte_off }
+    let i: u64 = 0u64
+    let units: u32 = 0u32
+    while i < limit {
+        let b = s.byte(i)
+        if b < 0x80u8 {
+            i += 1u64
+            units += 1u32
+        } else if b < 0xe0u8 {
+            i += 2u64
+            units += 1u32
+        } else if b < 0xf0u8 {
+            i += 3u64
+            units += 1u32
+        } else {
+            i += 4u64
+            units += 2u32
+        }
+    }
+    units
+}
+
+/// Compact UTF-16 inverse edit for Blood-owned undo/redo.
+@derive(Eq, bind.Pack)
+pub struct EditOp {
+    pub at_u16: u32
+    pub del_u16: u32
+    pub ins: str
+    pub prev_text: str
+    pub sel_before: u32
+    pub sel_after: u32
+}
+
+/// Computes the minimal UTF-16 splice transforming `old_s` into `new_s`.
+pub fn diff_utf16_edit(old_s: str, new_s: str, sel_before: u32, sel_after: u32) -> EditOp {
+    let old_n = old_s.len()
+    let new_n = new_s.len()
+    let pre: u64 = 0u64
+    let min_n = if old_n < new_n { old_n } else { new_n }
+    while pre < min_n && old_s.byte(pre) == new_s.byte(pre) {
+        pre += 1u64
+    }
+    // Step back to UTF-8 codepoint boundary (avoid splitting multi-byte chars or emoji).
+    while pre > 0u64 && ((pre < old_n && (old_s.byte(pre) & 0xc0u8) == 0x80u8) || (pre < new_n && (new_s.byte(pre) & 0xc0u8) == 0x80u8)) {
+        pre -= 1u64
+    }
+    let old_end = old_n
+    let new_end = new_n
+    while old_end > pre && new_end > pre && old_s.byte(old_end - 1u64) == new_s.byte(new_end - 1u64) {
+        old_end -= 1u64
+        new_end -= 1u64
+    }
+    while (old_end < old_n && (old_s.byte(old_end) & 0xc0u8) == 0x80u8) || (new_end < new_n && (new_s.byte(new_end) & 0xc0u8) == 0x80u8) {
+        if old_end < old_n { old_end += 1u64 }
+        if new_end < new_n { new_end += 1u64 }
+    }
+    let at_u16 = utf8_to_utf16(old_s, pre)
+    let del_u16 = utf8_to_utf16(old_s, old_end) - at_u16
+    let ins_b = std.bytes.Bytes.with_capacity(new_end - pre)
+    for i in pre..new_end { ins_b.push_byte(new_s.byte(i)) }
+    let prev_b = std.bytes.Bytes.with_capacity(old_end - pre)
+    for i in pre..old_end { prev_b.push_byte(old_s.byte(i)) }
+    EditOp {
+        at_u16
+        del_u16
+        ins: std.text.from_utf8_lossy(ins_b.view_of())
+        prev_text: std.text.from_utf8_lossy(prev_b.view_of())
+        sel_before
+        sel_after
+    }
+}
+
+/// Applies a UTF-16 splice `(at_u16, del_u16, ins)` to a UTF-8 string.
+pub fn apply_utf16_splice(s: str, at_u16: u32, del_u16: u32, ins: str) -> str {
+    let b_start = utf16_to_utf8(s, at_u16)
+    let b_end = utf16_to_utf8(s, at_u16 + del_u16)
+    let out = std.bytes.Bytes.with_capacity(b_start + ins.len() + (s.len() - b_end))
+    for i in 0..b_start { out.push_byte(s.byte(i)) }
+    out.push_str(ins)
+    for i in b_end..s.len() { out.push_byte(s.byte(i)) }
+    std.text.from_utf8_lossy(out.view_of())
+}

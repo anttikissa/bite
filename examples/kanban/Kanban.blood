@@ -1,661 +1,450 @@
-/// Practical Example 8: Kanban board in Bloodstream (zero VDOM).
-///   - A column is a linked list, so a move relinks one card and emits one `OP_MOVE_BEFORE`.
-///     The cost is the same with 10 cards or 10,000, and no other card is touched.
-///   - Cards stream in over HTTP and appear chunk by chunk.
-///   - The statistics are a second WASM module. The browser downloads it on first use.
+/// Kanban in Bite: bidirectional cross-column adoption preserving Local<T>, nested CardMenu,
+/// focus, and simultaneous move+title-edit reruns.
 namespace ex_kanban
 
-priv const HMR_SCHEMA: u32 = 0x4b41_4e01u32
-priv const ROOT_MAGIC: u32 = 0x4b41_4e41u32
-
-priv const TPL_SHELL: u32 = 1u32
-priv const TPL_CARD: u32 = 2u32
-priv const CARD_SLOTS: u32 = 6u32
-priv const SHELL_SLOTS: u32 = 39u32
-
-priv const COLS: u32 = 4u32
-priv const NONE: u32 = 0xffff_ffffu32
-priv const IMPORT_COUNT: u32 = 40u32
-priv const STATS_URL: str = "/wasm/examples/kanban_stats.wasm"
-priv const TOPIC_COUNTS: u32 = 1u32
-
-priv const H_URL_INIT: u32 = 0u32
-priv const H_ADD: u32 = 1u32
-priv const H_DRAFT: u32 = 2u32
-priv const H_DRAFT_PRIO: u32 = 3u32
-priv const H_PRIO: u32 = 4u32
-priv const H_SEARCH: u32 = 5u32
-priv const H_STRESS: u32 = 6u32
-priv const H_IMPORT: u32 = 7u32
-priv const H_STATS: u32 = 8u32
-priv const H_TAB: u32 = 9u32
-priv const H_SCROLL: u32 = 10u32
-priv const H_LEFT: u32 = 11u32
-priv const H_RIGHT: u32 = 12u32
-priv const H_DROP: u32 = 13u32
-
-/// `prev` and `next` are card indexes in the same column, or NONE at the ends.
+@derive(Eq, bind.Pack, bite.Schema)
 pub struct Card {
     pub title: str
     pub owner: str
     pub prio: u32
     pub col: u32
-    pub node: u32
-    pub visible: bool
-    pub prev: u32
-    pub next: u32
 }
 
+@derive(Copy, Eq, bind.Pack, bite.Schema)
+pub enum Node {
+    Board
+    Column { col: u32 }
+    Card { id: u64 }
+    CardMenu { id: u64 }
+}
+
+@derive(Copy, Eq, bind.Pack, bite.Schema)
+pub enum Msg {
+    Draft
+    DraftPrio
+    AddCard
+    Search
+    FilterPrio { prio: u32 }
+    SetMobileCol { col: u32 }
+    MoveCard { id: u64, to: u32 }
+    ToggleEdit
+    EditDraft
+    SaveEdit { id: u64 }
+    DeleteCard { id: u64 }
+    ToggleMenu
+    MoveAndTag { id: u64, to: u32 }
+}
+
+@derive(bind.Pack, bite.Schema)
 pub struct KanbanApp {
-    pub rt: bloodstream.Runtime
-    pub base: u32
-    pub total: bloodstream.SigStr
-    pub note: bloodstream.SigStr
-    pub stats_label: bloodstream.SigStr
-    pub show_stats: bloodstream.SigBool
-    pub prio_on: Vec<bloodstream.SigBool>
-    pub tab_on: Vec<bloodstream.SigBool>
-    pub counts: Vec<bloodstream.SigStr>
-    pub cards: Vec<Card>
-    pub head: Vec<u32>
-    pub tail: Vec<u32>
-    pub shown: Vec<u32>
-    /// Card counts by `col * 3 + prio`.
-    pub matrix: Vec<u32>
-    pub scroll_top: Vec<u32>
-    pub draft: str
-    pub draft_prio: u32
-    pub prio: u32
-    pub query: str
-    pub tab: u32
-    pub stats_open: bool
-    pub stats_loaded: bool
-    pub import_req: u32
-    pub import_got: u32
-    pub import_skip: u32
-    pub import_buf: bloodstream.LineBuffer
+    pub cards: bite.Store<Card>
+    pub draft: bite.Cell<str>
+    pub draft_prio: bite.Cell<u32>
+    pub search: bite.Cell<str>
+    pub prio_filter: bite.Cell<u32>
+    pub mobile_col: bite.Cell<u32>
+    pub next_id: u64
+    pub add_ref: bite.DomRef
+    // Per-card and per-menu runtime-owned Local<T> (preserved across column moves!).
+    pub editing: bite.Local<bool>
+    pub edit_draft: bite.Local<str>
+    pub menu_open: bite.Local<bool>
+    pub card_notes: bite.Local<u64>
 }
 
-priv fn col_name(c: u32) -> str {
-    if c == 0u32 { "Backlog" } else if c == 1u32 { "In progress" } else if c == 2u32 { "Review" } else { "Done" }
-}
-
-priv fn prio_name(p: u32) -> str {
-    if p == 0u32 { "P0" } else if p == 1u32 { "P1" } else { "P2" }
-}
-
-priv fn shell_html() -> str {
-    let s = "<section class=\"Kanban\" data-bs=\"0\">"
-    s.push("<header class=\"head\"><div><h1>Kanban</h1><div class=\"sub\">Drag cards across lanes or use arrows; each move updates one DOM node</div></div><span class=\"made\">Made by Opus</span></header>")
-    s.push("<div class=\"controls\"><form class=\"add\" data-bs=\"1\"><input class=\"field title\" data-bs=\"2\" type=\"text\" maxlength=\"120\" autocomplete=\"off\" enterkeyhint=\"done\" aria-label=\"Title of the new card\" placeholder=\"New card in Backlog\">")
-    s.push("<select class=\"field prio\" data-bs=\"3\" aria-label=\"Priority of the new card\"><option value=\"0\">P0</option><option value=\"1\" selected>P1</option><option value=\"2\">P2</option></select>")
-    s.push("<button type=\"submit\" class=\"Button\">Add card</button></form>")
-    s.push("<div class=\"filters\"><div class=\"group\" role=\"group\" aria-label=\"Priority filter\">")
-    s.push("<button type=\"button\" class=\"Button ghost\" data-bs=\"4\">All</button>")
-    for p in 0u32..3u32 { s.push("<button type=\"button\" class=\"Button ghost\" data-bs=\"${p + 5u32}\">${prio_name(p)}</button>") }
-    s.push("</div><input class=\"field search\" data-bs=\"8\" data-bs-search=\"1\" type=\"search\" maxlength=\"100\" autocomplete=\"off\" autocapitalize=\"off\" spellcheck=\"false\" enterkeyhint=\"search\" aria-label=\"Search cards\" placeholder=\"Search cards\"></div>")
-    s.push("<div class=\"group\"><button type=\"button\" class=\"Button ghost\" data-bs=\"9\">+500 cards</button>")
-    s.push("<button type=\"button\" class=\"Button ghost\" data-bs=\"10\">Import ${IMPORT_COUNT}</button>")
-    s.push("<button type=\"button\" class=\"Button ghost\" data-bs=\"11\"></button></div></div>")
-    s.push("<div class=\"stat\" role=\"status\"><strong data-bs=\"12\"></strong><span data-bs=\"13\"></span></div>")
-    s.push("<div class=\"tabs\" role=\"group\" aria-label=\"Column\">")
-    for c in 0u32..COLS { s.push("<button type=\"button\" class=\"Button ghost\" data-bs=\"${c + 15u32}\"><span>${col_name(c)}</span><span data-bs=\"${c + 19u32}\"></span></button>") }
-    s.push("</div><div class=\"stage\"><div class=\"stats\" data-bs=\"14\"><p>Loading the statistics module...</p></div><div class=\"board\">")
-    for c in 0u32..COLS {
-        s.push("<section class=\"column\" data-bs=\"${c + 23u32}\" aria-label=\"${col_name(c)}\"><h2>${col_name(c)} <span class=\"count\" data-bs=\"${c + 27u32}\"></span></h2>")
-        s.push("<div class=\"list\" data-bs=\"${c + 31u32}\"><div class=\"cards\" data-bs=\"${c + 35u32}\"></div></div></section>")
-    }
-    s.push("</div></div></section>")
-    s
-}
-
-priv fn card_html() -> str {
-    let s = "<article class=\"card\" draggable=\"true\" data-bs=\"0\"><div class=\"name\" data-bs=\"1\"></div><div class=\"foot\"><span class=\"badge\" data-bs=\"2\"></span><span class=\"owner\" data-bs=\"3\"></span>"
-    s.push("<button type=\"button\" class=\"Button ghost move\" data-bs=\"4\"><svg viewBox=\"0 0 16 16\" aria-hidden=\"true\"><path d=\"M10 3 5 8l5 5\"/></svg></button>")
-    s.push("<button type=\"button\" class=\"Button ghost move\" data-bs=\"5\"><svg viewBox=\"0 0 16 16\" aria-hidden=\"true\"><path d=\"m6 3 5 5-5 5\"/></svg></button></div></article>")
-    s
-}
-
-// ── Columns as linked lists ──────────────────────────────────────────────────
-
-priv fn unlink(mut a: KanbanApp, i: u32) {
-    let c = a.cards[i.to_u64()].col.to_u64()
-    let prev = a.cards[i.to_u64()].prev
-    let next = a.cards[i.to_u64()].next
-    if prev == NONE { a.head[c] = next } else { a.cards[prev.to_u64()].next = next }
-    if next == NONE { a.tail[c] = prev } else { a.cards[next.to_u64()].prev = prev }
-}
-
-priv fn link_first(mut a: KanbanApp, i: u32, col: u32) {
-    let c = col.to_u64()
-    let next = a.head[c]
-    a.cards[i.to_u64()].col = col
-    a.cards[i.to_u64()].prev = NONE
-    a.cards[i.to_u64()].next = next
-    if next == NONE { a.tail[c] = i } else { a.cards[next.to_u64()].prev = i }
-    a.head[c] = i
-}
-
-priv fn link_last(mut a: KanbanApp, i: u32, col: u32) {
-    let c = col.to_u64()
-    let prev = a.tail[c]
-    a.cards[i.to_u64()].col = col
-    a.cards[i.to_u64()].prev = prev
-    a.cards[i.to_u64()].next = NONE
-    if prev == NONE { a.head[c] = i } else { a.cards[prev.to_u64()].next = i }
-    a.tail[c] = i
-}
-
-priv fn link_before(mut a: KanbanApp, i: u32, col: u32, before_i: u32) {
-    if before_i == NONE {
-        link_last(mut a, i, col)
-        return
-    }
-    let c = col.to_u64()
-    let prev = a.cards[before_i.to_u64()].prev
-    a.cards[i.to_u64()].col = col
-    a.cards[i.to_u64()].prev = prev
-    a.cards[i.to_u64()].next = before_i
-    a.cards[before_i.to_u64()].prev = i
-    if prev == NONE { a.head[c] = i } else { a.cards[prev.to_u64()].next = i }
-}
-
-// ── Cards ────────────────────────────────────────────────────────────────────
-
-priv fn matches(a: KanbanApp, i: u64) -> bool {
-    if a.prio != 0u32 && a.cards[i].prio + 1u32 != a.prio { return false }
-    a.query.is_empty() || bloodstream.contains_ci(a.cards[i].title, a.query) || bloodstream.contains_ci(a.cards[i].owner, a.query)
-}
-
-/// Adds or removes a card in the counts of its column.
-priv fn tally(mut a: KanbanApp, i: u64, add: bool) {
-    let cell = (a.cards[i].col * 3u32 + a.cards[i].prio).to_u64()
-    let c = a.cards[i].col.to_u64()
-    if add { a.matrix[cell] += 1u32 } else { a.matrix[cell] -= 1u32 }
-    if a.cards[i].visible {
-        if add { a.shown[c] += 1u32 } else { a.shown[c] -= 1u32 }
+priv fn col_name(col: u32) -> str {
+    match col {
+        0u32 => "Backlog"
+        1u32 => "In Progress"
+        2u32 => "Review"
+        _ => "Done"
     }
 }
 
-priv fn label_moves(mut a: KanbanApp, i: u64) {
-    let node = a.cards[i].node
-    let c = a.cards[i].col
-    a.rt.ops.set_prop(node + 4u32, "disabled", if c == 0u32 { "1" } else { "" })
-    a.rt.ops.set_prop(node + 5u32, "disabled", if c + 1u32 == COLS { "1" } else { "" })
-    if c > 0u32 { a.rt.ops.set_attr(node + 4u32, "aria-label", "Move to ${col_name(c - 1u32)}") }
-    if c + 1u32 < COLS { a.rt.ops.set_attr(node + 5u32, "aria-label", "Move to ${col_name(c + 1u32)}") }
-}
-
-/// Keeps the visible cards of a scrolled column in place while a card enters above them.
-priv fn hold_scroll(mut a: KanbanApp, col: u32, mode: u8) {
-    if a.scroll_top[col.to_u64()] > 0u32 { a.rt.ops.scroll_ctrl(a.base + 31u32 + col, mode, 0u32) }
-}
-
-priv fn add_card(mut a: KanbanApp, move title: str, move owner: str, prio: u32, col: u32, first: bool) {
-    let i = a.cards.len()
-    let body = a.base + 35u32 + col
-    let head = a.head[col.to_u64()]
-    let node = if first && head != NONE {
-        let before = a.cards[head.to_u64()].node
-        a.rt.mount_before(body, before, TPL_CARD, CARD_SLOTS)
-    } else {
-        a.rt.mount(body, TPL_CARD, CARD_SLOTS)
-    }
-    a.rt.ops.set_attr(node, "data-bs-drag", "${i}")
-    a.rt.ops.set_text(node + 1u32, title)
-    a.rt.ops.set_text(node + 2u32, prio_name(prio))
-    a.rt.ops.toggle_class(node + 2u32, if prio == 0u32 { "p0" } else if prio == 1u32 { "p1" } else { "p2" }, true)
-    a.rt.ops.set_text(node + 3u32, owner)
-    a.rt.ops.listen(node + 4u32, bloodstream.EV_CLICK, H_LEFT, i.to_u32())
-    a.rt.ops.listen(node + 5u32, bloodstream.EV_CLICK, H_RIGHT, i.to_u32())
-    a.cards.push(Card { title: move title, owner: move owner, prio, col, node, visible: true, prev: NONE, next: NONE })
-    if first { link_first(mut a, i.to_u32(), col) } else { link_last(mut a, i.to_u32(), col) }
-    if !matches(a, i) {
-        a.cards[i].visible = false
-        a.rt.ops.set_hidden(node, true)
-    }
-    tally(mut a, i, true)
-    label_moves(mut a, i)
-}
-
-priv fn move_card(mut a: KanbanApp, i: u32, right: bool) {
-    let k = i.to_u64()
-    if k >= a.cards.len() { return }
-    let from = a.cards[k].col
-    if (right && from + 1u32 >= COLS) || (!right && from == 0u32) { return }
-    let to = if right { from + 1u32 } else { from - 1u32 }
-    let node = a.cards[k].node
-    let head = a.head[to.to_u64()]
-    let before = if head == NONE { 0u32 } else { a.cards[head.to_u64()].node }
-    tally(mut a, k, false)
-    unlink(mut a, i)
-    link_first(mut a, i, to)
-    tally(mut a, k, true)
-    hold_scroll(mut a, to, bloodstream.SCROLL_ANCHOR_SAVE)
-    a.rt.ops.move_before(node, a.base + 35u32 + to, before)
-    label_moves(mut a, k)
-    // The pressed button is disabled in an end column, so focus goes to the other one.
-    if to == 0u32 { a.rt.ops.focus(node + 5u32) }
-    if to + 1u32 == COLS { a.rt.ops.focus(node + 4u32) }
-    hold_scroll(mut a, to, bloodstream.SCROLL_ANCHOR_RESTORE)
-    a.rt.set_str(a.note, "Moved \"${a.cards[k].title}\" to ${col_name(to)}.")
-}
-
-priv fn drop_card(mut a: KanbanApp, to: u32, payload: str) {
-    if to >= COLS { return }
-    let parts = bloodstream.split(payload, 124u8)
-    if parts.is_empty() || parts[0u64].is_empty() { return }
-    let i = bloodstream.parse_u32(parts[0u64])
-    let k = i.to_u64()
-    if k >= a.cards.len() { return }
-    let has_before = parts.len() >= 2u64 && !parts[1u64].is_empty()
-    let before_i = if has_before { bloodstream.parse_u32(parts[1u64]) } else { NONE }
-    if before_i == i { return }
-    if before_i != NONE {
-        let bk = before_i.to_u64()
-        if bk >= a.cards.len() || a.cards[bk].col != to { return }
-    }
-    let from = a.cards[k].col
-    let node = a.cards[k].node
-    let before_node = if before_i == NONE { 0u32 } else { a.cards[before_i.to_u64()].node }
-    tally(mut a, k, false)
-    unlink(mut a, i)
-    link_before(mut a, i, to, before_i)
-    tally(mut a, k, true)
-    a.rt.ops.move_before(node, a.base + 35u32 + to, before_node)
-    label_moves(mut a, k)
-    if from == to {
-        a.rt.set_str(a.note, "Reordered \"${a.cards[k].title}\" in ${col_name(to)}.")
-    } else {
-        a.rt.set_str(a.note, "Dragged \"${a.cards[k].title}\" to ${col_name(to)}.")
+priv fn prio_label(p: u32) -> str {
+    match p {
+        0u32 => "P0"
+        1u32 => "P1"
+        _ => "P2"
     }
 }
 
-/// Shows and hides only the cards whose visibility changes.
-priv fn apply_filter(mut a: KanbanApp) {
-    for i in 0u64..a.cards.len() {
-        let on = matches(a, i)
-        if on == a.cards[i].visible { continue }
-        let c = a.cards[i].col.to_u64()
-        if on { a.shown[c] += 1u32 } else { a.shown[c] -= 1u32 }
-        a.cards[i].visible = on
-        a.rt.ops.set_hidden(a.cards[i].node, !on)
-    }
-}
-
-priv fn add_samples(mut a: KanbanApp, count: u32) {
-    let verbs = ["Cache", "Measure", "Simplify", "Document", "Test", "Ship", "Trace"]
-    let things = ["login flow", "opcode decoder", "search index", "billing export", "font loading"]
-    let owners = ["Maya", "Ada", "Sami", "Olli", "Linnea", "Mikko"]
-    let start = a.cards.len().to_u32()
-    for n in start..start + count {
-        let title = "${verbs[(n % 7u32).to_u64()]} ${things[(n % 5u32).to_u64()]} #${n + 1u32}"
-        add_card(mut a, move title, owners[((n + n / 12u32) % 6u32).to_u64()].clone(), n % 3u32, n % COLS, false)
-    }
-}
-
-// ── Import ───────────────────────────────────────────────────────────────────
-
-priv fn start_import(mut a: KanbanApp, skip: u32) {
-    if a.import_req != 0u32 { return }
-    a.import_req = a.rt.alloc_req()
-    a.import_got = 0u32
-    a.import_skip = skip
-    a.import_buf.clear()
-    a.rt.ops.fetch_stream(a.import_req, "/api/kanban/stream?count=${IMPORT_COUNT}")
-    a.rt.set_str(a.note, "Importing cards...")
-}
-
-/// Lines: `CARD|col|prio|owner|title`.
-priv fn receive_import(mut a: KanbanApp, text: str, done: bool, failed: bool) {
-    if !failed {
-        for line in a.import_buf.push_lines(if done { "${text}\n" } else { text.clone() }) {
-            let f = bloodstream.split_n(line, 124u8, 5u64)
-            if f.len() < 5u64 || f[0u64] != "CARD" { continue }
-            let col = bloodstream.parse_u32(f[1u64])
-            let prio = bloodstream.parse_u32(f[2u64])
-            if col >= COLS || prio > 2u32 { continue }
-            a.import_got += 1u32
-            if a.import_got > a.import_skip { add_card(mut a, f[4u64].clone(), f[3u64].clone(), prio, col, false) }
+priv fn contains_ci(hay: str, needle: str) -> bool {
+    if needle.is_empty() { return true }
+    let hn = hay.len()
+    let nn = needle.len()
+    if nn > hn { return false }
+    let limit = hn - nn + 1u64
+    for i in 0..limit {
+        let ok = true
+        for j in 0..nn {
+            let a = hay.byte(i + j)
+            let b = needle.byte(j)
+            let al = if a >= 65u8 && a <= 90u8 { a + 32u8 } else { a }
+            let bl = if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+            if al != bl { ok = false; break }
         }
+        if ok { return true }
     }
-    if done || failed { a.import_req = 0u32 }
-    a.rt.set_str(a.note, if failed { "Import failed after ${a.import_got} cards." }
-        else if done { "Imported ${a.import_got} cards as a stream." }
-        else { "Importing cards: ${a.import_got}..." })
+    false
 }
 
-// ── View state ───────────────────────────────────────────────────────────────
-
-/// Loads the module on first use. Later the panel only hides and shows.
-priv fn show_stats(mut a: KanbanApp, open: bool) {
-    a.stats_open = open
-    if open && !a.stats_loaded {
-        a.stats_loaded = true
-        a.rt.ops.load_module(a.base + 14u32, STATS_URL)
+priv fn trim_ascii(s: str) -> str {
+    let n = s.len()
+    let start: u64 = 0u64
+    while start < n && (s.byte(start) == 32u8 || s.byte(start) == 9u8 || s.byte(start) == 10u8 || s.byte(start) == 13u8) {
+        start += 1u64
     }
+    let end = n
+    while end > start && (s.byte(end - 1u64) == 32u8 || s.byte(end - 1u64) == 9u8 || s.byte(end - 1u64) == 10u8 || s.byte(end - 1u64) == 13u8) {
+        end -= 1u64
+    }
+    if start == 0u64 && end == n { return s.clone() }
+    let b = std.bytes.Bytes.with_capacity(end - start)
+    for i in start..end { b.push_byte(s.byte(i)) }
+    std.text.from_utf8_lossy(b.view_of())
 }
 
-priv fn sync(mut a: KanbanApp) {
-    let filtered = a.prio != 0u32 || !a.query.is_empty()
-    let payload = ""
-    let shown = 0u32
-    for c in 0u64..COLS.to_u64() {
-        let all = 0u32
-        for p in 0u64..3u64 {
-            let n = a.matrix[c * 3u64 + p]
-            all += n
-            payload.push("${n}|")
-        }
-        shown += a.shown[c]
-        a.rt.set_str(a.counts[c], if filtered { "${a.shown[c]} of ${all}" } else { "${all}" })
-        a.rt.set_bool(a.tab_on[c], a.tab.to_u64() == c)
-    }
-    a.rt.set_str(a.total, if filtered { "${shown} of ${a.cards.len()} cards" } else { "${a.cards.len()} cards" })
-    for p in 0u64..a.prio_on.len() { a.rt.set_bool(a.prio_on[p], a.prio.to_u64() == p) }
-    a.rt.set_bool(a.show_stats, a.stats_open)
-    a.rt.set_str(a.stats_label, if a.stats_open { "Hide statistics" } else { "Statistics" })
-    if a.stats_open { a.rt.ops.post_module(a.base + 14u32, TOPIC_COUNTS, payload) }
+priv fn seed(mut cards: bite.Store<Card>, mut cx: bite.Cx, id: u64, title: str, owner: str, prio: u32, col: u32) {
+    cards.put_grouped(mut cx, id, col.to_u64(), Card { title: title.clone(), owner: owner.clone(), prio, col })
 }
 
-priv fn sync_url(mut a: KanbanApp) {
-    let qs = ""
-    if a.prio != 0u32 { qs.push("prio=${prio_name(a.prio - 1u32)}") }
-    if !a.query.is_empty() {
-        if !qs.is_empty() { qs.push("&") }
-        qs.push("q=")
-        qs.push(bloodstream.url_encode(a.query))
-    }
-    a.rt.ops.set_query(qs)
-}
+priv fn KanbanApp.new() -> KanbanApp {
+    let cs = bite.Cells.new()
+    let cards: bite.Store<Card> = cs.store()
+    let draft = cs.cell("")
+    let draft_prio = cs.cell(1u32)
+    let search = cs.cell("")
+    let prio_filter = cs.cell(3u32) // 3 = All
+    let mobile_col = cs.cell(0u32)
+    let add_ref = cs.dom_ref()
+    let editing: bite.Local<bool> = cs.local()
+    let edit_draft: bite.Local<str> = cs.local()
+    let menu_open: bite.Local<bool> = cs.local()
+    let card_notes: bite.Local<u64> = cs.local()
 
-priv fn read_url(mut a: KanbanApp, qs: str) {
-    for part in bloodstream.split(qs, 38u8) {
-        let kv = bloodstream.split_n(part, 61u8, 2u64)
-        if kv.len() < 2u64 { continue }
-        if kv[0u64] == "prio" {
-            for p in 0u32..3u32 { if kv[1u64] == prio_name(p) { a.prio = p + 1u32 } }
-        } else if kv[0u64] == "q" {
-            a.query = bloodstream.trim_ascii(bloodstream.url_decode(kv[1u64]))
-            a.rt.ops.set_prop(a.base + 8u32, "value", a.query)
-        }
-    }
-    apply_filter(mut a)
-}
-
-priv fn submit(mut a: KanbanApp) {
-    let title = bloodstream.trim_ascii(a.draft)
-    if title.is_empty() {
-        a.rt.ops.focus(a.base + 2u32)
-        return
-    }
-    let prio = a.draft_prio
-    hold_scroll(mut a, 0u32, bloodstream.SCROLL_ANCHOR_SAVE)
-    a.rt.set_str(a.note, "Added \"${title}\" at the top of Backlog.")
-    add_card(mut a, move title, "You", prio, 0u32, true)
-    hold_scroll(mut a, 0u32, bloodstream.SCROLL_ANCHOR_RESTORE)
-    a.draft = ""
-    a.rt.ops.set_prop(a.base + 2u32, "value", "")
-}
-
-// ── App ──────────────────────────────────────────────────────────────────────
-
-priv fn build_app() -> KanbanApp {
-    let rt = bloodstream.Runtime.new()
-    let total = rt.sig_str("")
-    let note = rt.sig_str("")
-    let stats_label = rt.sig_str("")
-    let show_stats = rt.sig_bool(false)
-    let prio_on: Vec<bloodstream.SigBool> = []
-    let tab_on: Vec<bloodstream.SigBool> = []
-    let counts: Vec<bloodstream.SigStr> = []
-
-    rt.ops.def_tpl(TPL_SHELL, shell_html())
-    rt.ops.def_tpl(TPL_CARD, card_html())
-    let b = rt.mount(bloodstream.ROOT_NODE, TPL_SHELL, SHELL_SLOTS)
-    rt.ops.listen(b + 1u32, bloodstream.EV_SUBMIT, H_ADD, 0u32)
-    rt.ops.listen(b + 2u32, bloodstream.EV_INPUT, H_DRAFT, 0u32)
-    rt.ops.listen(b + 3u32, bloodstream.EV_CHANGE, H_DRAFT_PRIO, 0u32)
-    for p in 0u32..4u32 {
-        let on = rt.sig_bool(false)
-        rt.ops.listen(b + 4u32 + p, bloodstream.EV_CLICK, H_PRIO, p)
-        rt.bind_class(b + 4u32 + p, on, "active")
-        prio_on.push(on)
-    }
-    rt.ops.listen(b + 8u32, bloodstream.EV_INPUT, H_SEARCH, 0u32)
-    rt.ops.listen(b + 9u32, bloodstream.EV_CLICK, H_STRESS, 0u32)
-    rt.ops.listen(b + 10u32, bloodstream.EV_CLICK, H_IMPORT, 0u32)
-    rt.ops.listen(b + 11u32, bloodstream.EV_CLICK, H_STATS, 0u32)
-    rt.bind_text_str(b + 11u32, stats_label)
-    rt.bind_text_str(b + 12u32, total)
-    rt.bind_text_str(b + 13u32, note)
-    rt.bind_show(b + 14u32, show_stats)
-    for c in 0u32..COLS {
-        let on = rt.sig_bool(false)
-        let count = rt.sig_str("")
-        rt.ops.listen(b + 15u32 + c, bloodstream.EV_CLICK, H_TAB, c)
-        rt.bind_class(b + 15u32 + c, on, "active")
-        rt.bind_class(b + 23u32 + c, on, "current")
-        rt.bind_text_str(b + 19u32 + c, count)
-        rt.bind_text_str(b + 27u32 + c, count)
-        rt.ops.listen(b + 23u32 + c, bloodstream.EV_DROP, H_DROP, c)
-        rt.ops.listen(b + 31u32 + c, bloodstream.EV_SCROLL, H_SCROLL, c)
-        rt.ops.scroll_ctrl(b + 31u32 + c, bloodstream.SCROLL_UNFOLLOW, 0u32)
-        tab_on.push(on)
-        counts.push(count)
-    }
+    let cx = bite.Cx.new(0u32, 0u32, bite.LocalStore.new())
+    seed(mut cards, mut cx, 1u64, "Pre-parse directive extraction before HTML parser", "Core", 0u32, 0u32)
+    seed(mut cards, mut cx, 2u64, "Two-pass order-independent column adoption", "Runtime", 0u32, 0u32)
+    seed(mut cards, mut cx, 3u64, "Runtime-owned Local<T> under (owner, gen, cell)", "State", 1u32, 1u32)
+    seed(mut cards, mut cx, 4u64, "Requeue dirty adopted owners before emitting BTOP", "Flush", 0u32, 1u32)
+    seed(mut cards, mut cx, 5u64, "Document event delegation for body portals", "Host", 1u32, 2u32)
+    seed(mut cards, mut cx, 6u64, "Safari moveBefore fallback preserving focus", "Host", 2u32, 2u32)
+    seed(mut cards, mut cx, 7u64, "Schema-hashed HMR with Async pack sanitization", "HMR", 1u32, 3u32)
+    seed(mut cards, mut cx, 8u64, "Zero-import freestanding WASM target", "Build", 2u32, 3u32)
 
     KanbanApp {
-        rt: move rt,
-        base: b,
-        total, note, stats_label, show_stats,
-        prio_on: move prio_on,
-        tab_on: move tab_on,
-        counts: move counts,
-        cards: [],
-        head: [NONE, NONE, NONE, NONE],
-        tail: [NONE, NONE, NONE, NONE],
-        shown: [0u32, 0u32, 0u32, 0u32],
-        matrix: [0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32],
-        scroll_top: [0u32, 0u32, 0u32, 0u32],
-        draft: "",
-        draft_prio: 1u32,
-        prio: 0u32,
-        query: "",
-        tab: 0u32,
-        stats_open: false,
-        stats_loaded: false,
-        import_req: 0u32,
-        import_got: 0u32,
-        import_skip: 0u32,
-        import_buf: bloodstream.LineBuffer.new(),
+        cards
+        draft
+        draft_prio
+        search
+        prio_filter
+        mobile_col
+        next_id: 9u64
+        add_ref
+        editing
+        edit_draft
+        menu_open
+        card_notes
     }
 }
 
-@export("bs_open")
-pub fn bs_open() -> u64 {
-    let a = build_app()
-    add_samples(mut a, 24u32)
-    sync(mut a)
-    a.rt.flush()
-    std.hot.box_new(move a)
+priv fn prio_opt(val: str, label: str) -> bite.View {
+    bite.html"<option value=${val}>${label}</option>"
 }
 
-@export("bs_init")
-pub fn bs_init(handle: u64, mut out: [u8]) -> u32 {
-    let .Some(a) = std.hot.try_box_take<KanbanApp>(handle) else { return 0u32 }
-    let n = a.rt.ops.finish_into(mut out)
-    let _ = std.hot.try_box_put<KanbanApp>(handle, move a)
-    n
-}
+impl bite.Ui<Node> for KanbanApp {
+    fn view(a: Self, node: Node, mut cx: bite.Cx) -> bite.View {
+        match node {
+            .Board => {
+                let draft = a.draft.get(mut cx)
+                let dp = a.draft_prio.get(mut cx)
+                let q = a.search.get(mut cx)
+                let pf = a.prio_filter.get(mut cx)
+                let mcol = a.mobile_col.get(mut cx)
+                let total = a.cards.len(mut cx)
+                let dp_str = "${dp}"
+                let prio_opts = [
+                    prio_opt("0", "P0 Critical"),
+                    prio_opt("1", "P1 High"),
+                    prio_opt("2", "P2 Normal"),
+                ]
 
-@export("bs_flush")
-pub fn bs_flush(handle: u64, mut out: [u8]) -> u32 {
-    let .Some(a) = std.hot.try_box_take<KanbanApp>(handle) else { return 0u32 }
-    let n = a.rt.ops.write_last(mut out)
-    let _ = std.hot.try_box_put<KanbanApp>(handle, move a)
-    n
-}
+                bite.html"""
+                <section class="Kanban">
+                  <header class="head">
+                    <div>
+                      <h1>Kanban</h1>
+                      <div class="sub">Bite · Two-pass cross-column adoption preserves Local state &amp; DOM nodes</div>
+                    </div>
+                    <span class="made">${total} cards</span>
+                  </header>
 
-@export("bs_event")
-pub fn bs_event(handle: u64, handler: u32, arg: u32, payload: [u8], mut out: [u8]) -> u32 {
-    let .Some(a) = std.hot.try_box_take<KanbanApp>(handle) else { return 0u32 }
-    a.rt.ops.clear()
-    let text = std.text.from_utf8_lossy(payload)
-    if handler == H_URL_INIT {
-        read_url(mut a, text)
-    } else if handler == H_ADD {
-        submit(mut a)
-    } else if handler == H_DRAFT {
-        a.draft = move text
-    } else if handler == H_DRAFT_PRIO {
-        a.draft_prio = bloodstream.parse_u32(text) % 3u32
-    } else if handler == H_PRIO {
-        a.prio = arg
-        apply_filter(mut a)
-        sync_url(mut a)
-    } else if handler == H_SEARCH {
-        a.query = bloodstream.trim_ascii(text)
-        apply_filter(mut a)
-        sync_url(mut a)
-    } else if handler == H_STRESS {
-        add_samples(mut a, 500u32)
-        a.rt.set_str(a.note, "Added 500 cards in one batch.")
-    } else if handler == H_IMPORT {
-        start_import(mut a, 0u32)
-    } else if handler == H_STATS {
-        let open = !a.stats_open
-        show_stats(mut a, open)
-    } else if handler == H_TAB && arg < COLS {
-        a.tab = arg
-    } else if handler == H_SCROLL && arg < COLS {
-        a.scroll_top[arg.to_u64()] = bloodstream.parse_u32(bloodstream.split(text, 124u8)[0u64])
-    } else if handler == H_LEFT || handler == H_RIGHT {
-        move_card(mut a, arg, handler == H_RIGHT)
-    } else if handler == H_DROP {
-        drop_card(mut a, arg, text)
-    }
-    if handler != H_SCROLL && handler != H_DRAFT { sync(mut a) }
-    a.rt.flush()
-    let n = a.rt.ops.finish_into(mut out)
-    let _ = std.hot.try_box_put<KanbanApp>(handle, move a)
-    n
-}
+                  <div class="controls">
+                    <form class="add" on:submit=${cx.on(Msg.AddCard)}>
+                      <input class="field title" type="text" placeholder="Add a card..."
+                             autocomplete="off" ${a.add_ref} prop:value=${draft}
+                             on:input=${cx.on(Msg.Draft)}>
+                      <select class="prio" prop:value=${dp_str} on:change=${cx.on(Msg.DraftPrio)}>
+                        ${bite.each_view(prio_opts, { v => v.clone() })}
+                      </select>
+                      <button type="submit" class="Button">Add</button>
+                    </form>
+                    <div class="filters">
+                      <input class="field search" type="search" placeholder="Search cards..."
+                             prop:value=${q} on:input=${cx.on(Msg.Search)}>
+                      <div class="group">
+                        <button type="button" class="Button ghost small" class:active=${pf == 3u32}
+                                on:click=${cx.on(Msg.FilterPrio { prio: 3u32 })}>All</button>
+                        <button type="button" class="Button ghost small" class:active=${pf == 0u32}
+                                on:click=${cx.on(Msg.FilterPrio { prio: 0u32 })}>P0</button>
+                        <button type="button" class="Button ghost small" class:active=${pf == 1u32}
+                                on:click=${cx.on(Msg.FilterPrio { prio: 1u32 })}>P1</button>
+                        <button type="button" class="Button ghost small" class:active=${pf == 2u32}
+                                on:click=${cx.on(Msg.FilterPrio { prio: 2u32 })}>P2</button>
+                      </div>
+                    </div>
+                  </div>
 
-@export("bs_async")
-pub fn bs_async(handle: u64, req_id: u32, data: [u8], done: u32, is_err: u32, mut out: [u8]) -> u32 {
-    let .Some(a) = std.hot.try_box_take<KanbanApp>(handle) else { return 0u32 }
-    a.rt.ops.clear()
-    if req_id != 0u32 && req_id == a.import_req {
-        receive_import(mut a, std.text.from_utf8_lossy(data), done == 1u32, is_err != 0u32)
-        sync(mut a)
-    }
-    a.rt.flush()
-    let n = a.rt.ops.finish_into(mut out)
-    let _ = std.hot.try_box_put<KanbanApp>(handle, move a)
-    n
-}
+                  <div class="tabs">
+                    <button type="button" class="Button ghost" class:active=${mcol == 0u32}
+                            on:click=${cx.on(Msg.SetMobileCol { col: 0u32 })}>Backlog</button>
+                    <button type="button" class="Button ghost" class:active=${mcol == 1u32}
+                            on:click=${cx.on(Msg.SetMobileCol { col: 1u32 })}>Active</button>
+                    <button type="button" class="Button ghost" class:active=${mcol == 2u32}
+                            on:click=${cx.on(Msg.SetMobileCol { col: 2u32 })}>Review</button>
+                    <button type="button" class="Button ghost" class:active=${mcol == 3u32}
+                            on:click=${cx.on(Msg.SetMobileCol { col: 3u32 })}>Done</button>
+                  </div>
 
-@export("bs_export_state")
-pub fn bs_export_state(handle: u64, mut out: [u8]) -> u32 {
-    let .Some(a) = std.hot.try_box_take<KanbanApp>(handle) else { return 0u32 }
-    let w = a.rt.hmr_begin(HMR_SCHEMA)
-    w.push_str(a.draft)
-    w.push_u32(a.draft_prio)
-    w.push_u32(a.prio)
-    w.push_str(a.query)
-    w.push_u32(a.tab)
-    w.push_bool(a.stats_open)
-    w.push_str(a.rt.get_str(a.note))
-    w.push_bool(a.import_req != 0u32)
-    w.push_u32(if a.import_got > a.import_skip { a.import_got } else { a.import_skip })
-    for c in 0u64..COLS.to_u64() { w.push_u32(a.scroll_top[c]) }
-    w.push_u32(a.cards.len().to_u32())
-    for c in 0u64..COLS.to_u64() {
-        let i = a.head[c]
-        while i != NONE {
-            let k = i.to_u64()
-            w.push_u32(a.cards[k].col)
-            w.push_u32(a.cards[k].prio)
-            w.push_str(a.cards[k].owner)
-            w.push_str(a.cards[k].title)
-            i = a.cards[k].next
+                  <div class="stage">
+                    <div class="board">
+                      ${bite.child(Node.Column { col: 0u32 })}
+                      ${bite.child(Node.Column { col: 1u32 })}
+                      ${bite.child(Node.Column { col: 2u32 })}
+                      ${bite.child(Node.Column { col: 3u32 })}
+                    </div>
+                  </div>
+                </section>
+                """
+            }
+
+            .Column { col } => {
+                let ids = a.cards.group_ids(mut cx, col.to_u64())
+                let q = a.search.get(mut cx)
+                let pf = a.prio_filter.get(mut cx)
+                let mcol = a.mobile_col.get(mut cx)
+                let visible: Vec<u64> = []
+                for id in ids {
+                    if a.cards.get(mut cx, id) is .Some(c) {
+                        let prio_ok = pf == 3u32 || c.prio == pf
+                        let q_ok = contains_ci(c.title, q) || contains_ci(c.owner, q)
+                        if prio_ok && q_ok { visible.push(id) }
+                    }
+                }
+                let heading = col_name(col)
+                let cnt = visible.len()
+                bite.html"""
+                <section class="column" class:current=${mcol == col} data-col=${col}>
+                  <h2>${heading}<span class="count">${cnt}</span></h2>
+                  <div class="list">
+                    <div class="cards">
+                      ${bite.each(visible, { id => id }, { id => Node.Card { id } })}
+                    </div>
+                  </div>
+                </section>
+                """
+            }
+
+            .Card { id } => {
+                let .Some(c) = a.cards.get(mut cx, id) else { return bite.none() }
+                let title = c.title.clone()
+                let owner = c.owner.clone()
+                let prio = c.prio
+                let col = c.col
+                let editing = a.editing.of(mut cx)
+                let draft = a.edit_draft.of(mut cx)
+                let prev_col = if col > 0u32 { col - 1u32 } else { 0u32 }
+                let next_col = if col < 3u32 { col + 1u32 } else { 3u32 }
+
+                bite.html"""
+                <article class="card" data-card-id=${id} ${bite.ux_drag(id)}>
+                  ${if editing {
+                      bite.html"""
+                      <form class="card-edit" on:submit=${cx.on(Msg.SaveEdit { id })}>
+                        <input class="field" type="text" prop:value=${draft} on:input=${cx.on(Msg.EditDraft)}>
+                        <button type="submit" class="Button small">Save</button>
+                      </form>
+                      """
+                  } else {
+                      bite.html"<div class='name' on:click=${cx.on(Msg.ToggleEdit)}>${title}</div>"
+                  }}
+                  <div class="foot">
+                    <span class="badge" class:p0=${prio == 0u32} class:p1=${prio == 1u32} class:p2=${prio == 2u32}>${prio_label(prio)}</span>
+                    <span class="owner">${owner}</span>
+                    ${bite.child(Node.CardMenu { id })}
+                    <button type="button" class="Button ghost move" aria-label="Move left"
+                            disabled=${col == 0u32}
+                            on:click=${cx.on(Msg.MoveCard { id, to: prev_col })}>&lt;</button>
+                    <button type="button" class="Button ghost move" aria-label="Move right"
+                            disabled=${col == 3u32}
+                            on:click=${cx.on(Msg.MoveCard { id, to: next_col })}>&gt;</button>
+                  </div>
+                </article>
+                """
+            }
+
+            .CardMenu { id } => {
+                let .Some(c) = a.cards.get(mut cx, id) else { return bite.none() }
+                let col = c.col
+                let open = a.menu_open.of(mut cx)
+                let target_col = if col == 3u32 { 0u32 } else { col + 1u32 }
+                let action_lbl = if col == 3u32 { "Reopen + tag" } else { "Advance + tag" }
+
+                bite.html"""
+                <div class="card-menu">
+                  <button type="button" class="Button ghost small menu-btn"
+                          aria-expanded=${if open { "true" } else { "false" }}
+                          on:click=${cx.on(Msg.ToggleMenu)}>...</button>
+                  ${if open {
+                      bite.html"""
+                      <div class="card-pop">
+                        <button type="button" class="Button ghost small"
+                                on:click=${cx.on(Msg.MoveAndTag { id, to: target_col })}>${action_lbl}</button>
+                        <button type="button" class="Button danger small"
+                                on:click=${cx.on(Msg.DeleteCard { id })}>Delete</button>
+                      </div>
+                      """
+                  } else { bite.none() }}
+                </div>
+                """
+            }
         }
     }
-    let n = w.finish_into(mut out)
-    let _ = std.hot.try_box_put<KanbanApp>(handle, move a)
-    n
-}
 
-priv fn clear_cards(mut a: KanbanApp) {
-    a.cards.clear()
-    for c in 0u32..COLS {
-        a.head[c.to_u64()] = NONE
-        a.tail[c.to_u64()] = NONE
-        a.shown[c.to_u64()] = 0u32
-        a.rt.ops.clear_children(a.base + 35u32 + c)
-    }
-    for i in 0u64..a.matrix.len() { a.matrix[i] = 0u32 }
-}
-
-@export("bs_import_state")
-pub fn bs_import_state(handle: u64, data: [u8], mut out: [u8]) -> u32 {
-    let .Some(a) = std.hot.try_box_take<KanbanApp>(handle) else { return 0u32 }
-    a.rt.ops.clear()
-    let c = a.rt.hmr_open(HMR_SCHEMA, data)
-    if c.ok {
-        clear_cards(mut a)
-        a.draft = c.read_str(data)
-        a.draft_prio = c.read_u32(data)
-        a.prio = c.read_u32(data)
-        a.query = c.read_str(data)
-        a.tab = c.read_u32(data)
-        let stats = c.read_bool(data)
-        a.rt.set_str(a.note, c.read_str(data))
-        let importing = c.read_bool(data)
-        let got = c.read_u32(data)
-        for i in 0u64..COLS.to_u64() { a.scroll_top[i] = c.read_u32(data) }
-        let count = c.read_u32(data)
-        for _ in 0u32..count {
-            let col = c.read_u32(data)
-            let prio = c.read_u32(data)
-            let owner = c.read_str(data)
-            let title = c.read_str(data)
-            if !c.ok || col >= COLS || prio > 2u32 { break }
-            add_card(mut a, move title, move owner, prio, col, false)
+    fn on(mut a: Self, node: Node, msg: [u8], ev: bite.Event, mut cx: bite.Cx) {
+        let .Some(m) = bite.unpack<Msg>(msg) else { return }
+        match m {
+            .Draft => {
+                if ev is .Input { text, .. } { a.draft.set(mut cx, text.clone()) }
+            }
+            .DraftPrio => {
+                if ev is .Change { text, .. } {
+                    let p = if text == "0" { 0u32 } else if text == "2" { 2u32 } else { 1u32 }
+                    a.draft_prio.set(mut cx, p)
+                }
+            }
+            .AddCard => {
+                cx.prevent_default()
+                let title = trim_ascii(a.draft.peek())
+                if !title.is_empty() {
+                    let id = a.next_id
+                    a.next_id += 1u64
+                    let prio = a.draft_prio.peek()
+                    let col = a.mobile_col.peek()
+                    a.cards.put_grouped(mut cx, id, col.to_u64(), Card { title: move title, owner: "You", prio, col })
+                    a.draft.set(mut cx, "")
+                    cx.focus(a.add_ref)
+                }
+            }
+            .Search => {
+                if ev is .Input { text, .. } { a.search.set(mut cx, text.clone()) }
+            }
+            .FilterPrio { prio } => a.prio_filter.set(mut cx, prio)
+            .SetMobileCol { col } => a.mobile_col.set(mut cx, col)
+            .MoveCard { id, to } => {
+                if a.cards.peek(id) is .Some(c) && c.col != to {
+                    a.cards.put_grouped(mut cx, id, to.to_u64(), Card { title: c.title.clone(), owner: c.owner.clone(), prio: c.prio, col: to })
+                }
+            }
+            .ToggleEdit => {
+                let cur = a.editing.of(mut cx)
+                if !cur && node is .Card { id } {
+                    if a.cards.peek(id) is .Some(c) {
+                        a.edit_draft.set(mut cx, c.title.clone())
+                    }
+                }
+                a.editing.set(mut cx, !cur)
+            }
+            .EditDraft => {
+                if ev is .Input { text, .. } { a.edit_draft.set(mut cx, text) }
+            }
+            .SaveEdit { id } => {
+                cx.prevent_default()
+                let next_title = trim_ascii(a.edit_draft.of(mut cx))
+                if !next_title.is_empty() && a.cards.peek(id) is .Some(c) {
+                    a.cards.put_grouped(mut cx, id, c.col.to_u64(), Card { title: move next_title, owner: c.owner.clone(), prio: c.prio, col: c.col })
+                }
+                a.editing.set(mut cx, false)
+            }
+            .DeleteCard { id } => {
+                a.cards.remove(mut cx, id)
+            }
+            .ToggleMenu => {
+                let cur = a.menu_open.of(mut cx)
+                a.menu_open.set(mut cx, !cur)
+            }
+            .MoveAndTag { id, to } => {
+                // Moves the card, edits its title, AND closes the menu in one atomic flush!
+                if a.cards.peek(id) is .Some(c) {
+                    let next_title = "${c.title} [${col_name(to)}]"
+                    a.cards.put_grouped(mut cx, id, to.to_u64(), Card { title: move next_title, owner: c.owner.clone(), prio: c.prio, col: to })
+                }
+                a.menu_open.set(mut cx, false)
+            }
         }
-        a.rt.ops.set_prop(a.base + 2u32, "value", a.draft)
-        a.rt.ops.set_prop(a.base + 3u32, "value", "${a.draft_prio}")
-        a.rt.ops.set_prop(a.base + 8u32, "value", a.query)
-        show_stats(mut a, stats)
-        // The server sends the same cards again, so the import resumes after those already here.
-        if importing { start_import(mut a, got) }
-        sync(mut a)
     }
-    a.rt.flush()
-    let n = a.rt.ops.finish_into(mut out)
-    let _ = std.hot.try_box_put<KanbanApp>(handle, move a)
-    n
 }
 
-@export("bs_close")
-pub fn bs_close(handle: u64) -> u32 {
-    if std.hot.try_box_drop<KanbanApp>(handle) { 1u32 } else { 0u32 }
+priv fn schema() -> u64 {
+    bite.combine_schema(KanbanApp.schema_hash(), bite.combine_schema(Node.schema_hash(), Msg.schema_hash()))
 }
 
-@export("bs_root")
+@export("bite_open")
+pub fn bite_open() -> u64 { bite.host_open<KanbanApp, Node>(KanbanApp.new(), Node.Board, schema()) }
+
+@export("bite_init")
+pub fn bite_init(handle: u64, mut out: [u8]) -> u32 { bite.host_init<KanbanApp, Node>(handle, mut out) }
+
+@export("bite_flush")
+pub fn bite_flush(handle: u64, mut out: [u8]) -> u32 { bite.host_flush<KanbanApp, Node>(handle, mut out) }
+
+@export("bite_event")
+pub fn bite_event(handle: u64, owner: u32, gen: u32, inst: u32, slot: u32, kind: u32, payload: [u8], mut out: [u8]) -> u32 {
+    bite.host_event<KanbanApp, Node>(handle, owner, gen, inst, slot, kind, payload, mut out)
+}
+
+@export("bite_resume")
+pub fn bite_resume(handle: u64, payload: [u8], mut out: [u8]) -> u32 {
+    bite.host_resume<KanbanApp, Node>(handle, payload, mut out)
+}
+
+@export("bite_export_state")
+pub fn bite_export_state(handle: u64, mut out: [u8]) -> u32 {
+    bite.host_export_state<KanbanApp, Node>(handle, mut out)
+}
+
+@export("bite_import_state")
+pub fn bite_import_state(handle: u64, data: [u8], mut out: [u8]) -> u32 {
+    bite.host_import_state<KanbanApp, Node>(handle, data, mut out)
+}
+
+@export("bite_close")
+pub fn bite_close(handle: u64) -> u32 { bite.host_close<KanbanApp, Node>(handle) }
+
+@export("bite_root")
 pub fn root(flag: u32) -> u32 {
-    if flag == ROOT_MAGIC {
-        let h = bs_open()
+    if flag == 0x4b41_4e32u32 {
+        let h = bite_open()
         let inp: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
         let out: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
-        let _ = bs_init(h, mut out)
-        let _ = bs_flush(h, mut out)
-        let _ = bs_event(h, 0u32, 0u32, inp, mut out)
-        let _ = bs_async(h, 0u32, inp, 0u32, 0u32, mut out)
-        let _ = bs_export_state(h, mut out)
-        let _ = bs_import_state(h, inp, mut out)
-        let _ = bs_close(h)
+        let _ = bite_init(h, mut out)
+        let _ = bite_flush(h, mut out)
+        let _ = bite_event(h, 0u32, 0u32, 0u32, 0u32, 0u32, inp, mut out)
+        let _ = bite_resume(h, inp, mut out)
+        let _ = bite_export_state(h, mut out)
+        let _ = bite_import_state(h, inp, mut out)
+        let _ = bite_close(h)
     }
-    ROOT_MAGIC
+    0x4b41_4e32u32
 }
