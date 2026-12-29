@@ -647,6 +647,7 @@ priv fn SlackApp.apply_record(mut a: SlackApp, mut cx: bite.Cx, line: str, from_
         let mid = parse_u64_or(parts[2u64], 0u64)
         let rx = parse_reactions(parts[3u64])
         if a.messages.peek(mid) is .Some(m) {
+            if m.reactions == rx { return false }
             a.messages.put_grouped_sorted(mut cx, mid, ch, ChatMsg {
                 id: m.id
                 channel: m.channel
@@ -659,10 +660,6 @@ priv fn SlackApp.apply_record(mut a: SlackApp, mut cx: bite.Cx, line: str, from_
                 pending: m.pending
                 text: m.text.clone()
             })
-            if from_sse {
-                cx.animate(msg_dom_ref(mid), bite.ANIM_PULSE, 320u32)
-                cx.animate(a.sse_badge_ref, bite.ANIM_PULSE, 260u32)
-            }
         }
         return false
     }
@@ -1477,8 +1474,6 @@ impl bite.Ui<Node> for SlackApp {
             .Navigate => {
                 if ev is .Navigate { url } {
                     let parsed = parse_slack_route(url)
-                    let prev_tab = a.prev_tab
-                    let prev_thread = a.prev_thread
                     let was_booted = a.booted
                     a.booted = true
                     a.prev_tab = parsed.tab
@@ -1493,15 +1488,9 @@ impl bite.Ui<Node> for SlackApp {
                         if need_load {
                             a.open_channel_slug(mut cx, parsed.slug)
                         }
-                        if was_booted && prev_tab != TAB_CHANNEL {
-                            cx.animate(a.stage_ref, bite.ANIM_SLIDE_IN_RIGHT, 220u32)
-                        }
                     } else if parsed.tab == TAB_HOME {
                         if !was_booted {
                             a.open_channel(mut cx, a.active_ch.peek())
-                        }
-                        if was_booted && prev_tab == TAB_CHANNEL {
-                            cx.animate(a.stage_ref, bite.ANIM_SLIDE_IN_LEFT, 190u32)
                         }
                     } else {
                         // Secondary tabs (DMs / Activity / Later / Threads): refresh overview so lists are fresh.
@@ -1509,27 +1498,18 @@ impl bite.Ui<Node> for SlackApp {
                         if !was_booted {
                             a.open_channel(mut cx, a.active_ch.peek())
                         }
-                        if was_booted && prev_tab == TAB_CHANNEL {
-                            cx.animate(a.stage_ref, bite.ANIM_SLIDE_IN_LEFT, 190u32)
-                        }
                     }
 
                     if parsed.thread != a.thread_parent.peek() {
                         if parsed.thread == 0u64 {
                             a.thread_query.cancel(mut cx)
                             a.thread_parent.set(mut cx, 0u64)
-                            if was_booted && prev_thread != 0u64 {
-                                cx.animate(a.stage_ref, bite.ANIM_SLIDE_IN_LEFT, 190u32)
-                            }
                         } else if parsed.thread < TEMP_ID_BASE {
                             let target_ch = match a.find_channel_by_slug(parsed.slug) {
                                 .Some(cid) => cid
                                 .None => a.active_ch.peek()
                             }
                             a.open_thread_fetch(mut cx, target_ch, parsed.thread)
-                            if was_booted {
-                                cx.animate(a.thread_ref, bite.ANIM_SLIDE_IN_RIGHT, 220u32)
-                            }
                         }
                     }
                 }
@@ -1784,7 +1764,6 @@ impl bite.Ui<Node> for SlackApp {
                 let slug = a.slug_of(ch)
                 cx.navigate(channel_href(slug, id))
                 a.open_thread_fetch(mut cx, ch, id)
-                cx.animate(a.thread_ref, bite.ANIM_SLIDE_IN_RIGHT, 220u32)
             }
             .CloseThread => {
                 a.thread_query.cancel(mut cx)
@@ -1792,7 +1771,6 @@ impl bite.Ui<Node> for SlackApp {
                 let ch = a.active_ch.peek()
                 let slug = a.slug_of(ch)
                 cx.navigate(channel_href(slug, 0u64))
-                cx.animate(a.stage_ref, bite.ANIM_SLIDE_IN_LEFT, 190u32)
             }
             .ThreadRes => {
                 if ev is .Net { req_id, kind, data, .. } {
@@ -1873,11 +1851,12 @@ priv fn SlackApp.view_channel_stage(a: SlackApp, mut cx: bite.Cx) -> bite.View {
     }
 
     let active = a.active_ch.get(mut cx)
+    let slow = a.slow_mode.get(mut cx)
     let q_state = a.feed_query.state(mut cx)
     let shown_ch = a.feed_query.shown_key(mut cx) ?? active
-    let shown_ok = if shown_ch == 0u64 { active } else { shown_ch }
+    let shown_ok = if slow && shown_ch != 0u64 { shown_ch } else { active }
     let pending_ch = a.feed_query.pending_key(mut cx)
-    let is_refreshing = q_state is .Refreshing(_)
+    let is_refreshing = slow && (q_state is .Refreshing(_))
     let cur_ch = a.channels.get(mut cx, shown_ok)
     let ch_name = match cur_ch { .Some(c) => c.name.clone(), .None => "general" }
     let ch_topic = match cur_ch { .Some(c) => c.topic.clone(), .None => "Loading channel..." }
@@ -1957,23 +1936,28 @@ priv fn SlackApp.view_channel_stage(a: SlackApp, mut cx: bite.Cx) -> bite.View {
 
           <div class="sl-date-divider"><span>Today</span></div>
 
-          ${bite.loading(q_state, bite.LoadingOpts { fallback: bite.html"<div class='sl-empty-hint'>Streaming channel history...</div>" }) { ready_ch =>
-              let target = if ready_ch == 0u64 { shown_ok } else { ready_ch }
+          ${{
+              let target = shown_ok
               let all_ids = a.messages.group_ids(mut cx, target)
-              let ids: Vec<u64> = if search.is_empty() {
-                  all_ids
+              let is_loading_empty = all_ids.is_empty() && (q_state is .Pending || q_state is .Refreshing(_))
+              if is_loading_empty {
+                  bite.html"<div class='sl-empty-hint'>Streaming channel history...</div>"
               } else {
-                  let f: Vec<u64> = []
-                  for mid in all_ids {
-                      if a.messages.get(mut cx, mid) is .Some(msg_row) {
-                          if contains_ci(msg_row.text, search) || contains_ci(msg_row.author, search) {
-                              f.push(mid)
+                  let ids: Vec<u64> = if search.is_empty() {
+                      all_ids
+                  } else {
+                      let f: Vec<u64> = []
+                      for mid in all_ids {
+                          if a.messages.get(mut cx, mid) is .Some(msg_row) {
+                              if contains_ci(msg_row.text, search) || contains_ci(msg_row.author, search) {
+                                  f.push(mid)
+                              }
                           }
                       }
+                      f
                   }
-                  f
+                  bite.html"<div>${bite.each(ids, { id => id }, { id => Node.Message { id } })}</div>"
               }
-              bite.each(ids, { id => id }, { id => Node.Message { id } })
           }}
         </div>
       </div>

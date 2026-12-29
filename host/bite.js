@@ -273,6 +273,8 @@ function moveNodesPreservingState(nodes, par, ref) {
 }
 
 export async function mountModule(url, rootEl, opts = {}) {
+  let lastUrl = location.pathname + location.search + location.hash;
+
   const state = {
     url,
     root: rootEl,
@@ -909,6 +911,7 @@ export async function mountModule(url, rootEl, opts = {}) {
         case 24: { // OP_NAVIGATE
           const replace = !!bytes[p++], nextUrl = str();
           if (nextUrl) {
+            lastUrl = nextUrl;
             const cur = location.pathname + location.search + location.hash;
             if (cur !== nextUrl) {
               if (replace) history.replaceState(null, "", nextUrl);
@@ -1069,18 +1072,30 @@ export async function mountModule(url, rootEl, opts = {}) {
     }
   }
 
-  function deliverNavigate(nextUrl) {
+  function deliverNavigate(nextUrl, nativeTransition = false) {
     if (state.destroyed || state.reloading || state.crashed || !state.ex || !state.handle) return;
     if (typeof state.ex.bite_navigate !== "function") return;
-    const bytes = TE.encode(nextUrl || "/");
-    runBatch((op, oc) => withIn(bytes, (ip, il) =>
-      state.ex.bite_navigate(state.handle, ip, il, op, oc)
-    ), null, 0);
+    const targetUrl = nextUrl || "/";
+    const prevUrl = lastUrl;
+    lastUrl = targetUrl;
+    const run = () => {
+      if (state.destroyed || state.reloading || state.crashed || !state.ex || !state.handle) return;
+      const bytes = TE.encode(targetUrl);
+      runBatch((op, oc) => withIn(bytes, (ip, il) =>
+        state.ex.bite_navigate(state.handle, ip, il, op, oc)
+      ), null, 0);
+    };
+    if (!nativeTransition && typeof opts.onNavigateTransition === "function") {
+      opts.onNavigateTransition(prevUrl, targetUrl, run);
+      return;
+    }
+    run();
   }
 
-  function onPopState() {
+  function onPopState(ev) {
     if (opts.router === false) return;
-    deliverNavigate(location.pathname + location.search + location.hash);
+    const native = !!(ev && "hasUAVisualTransition" in ev && ev.hasUAVisualTransition);
+    deliverNavigate(location.pathname + location.search + location.hash, native);
   }
   function onPageHide() {
     for (const ac of state.aborts.values()) ac.abort();
@@ -1196,7 +1211,7 @@ export async function mountModule(url, rootEl, opts = {}) {
       runBatch((op, oc) => ex.bite_init(state.handle, op, oc));
     }
     if (opts.router !== false && typeof ex.bite_navigate === "function") {
-      deliverNavigate(location.pathname + location.search + location.hash);
+      deliverNavigate(location.pathname + location.search + location.hash, true);
     }
     state.bootMs = performance.now() - t0;
     state.version++;
