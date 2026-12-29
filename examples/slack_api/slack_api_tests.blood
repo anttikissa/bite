@@ -1,7 +1,8 @@
-/// Loopback tests for `ex_slack_api` proving `@derive(http.Api)`, `@derive(http.Query)`, and `SseHub`.
+/// Loopback tests for `ex_slack_api` proving `@derive(http.Api)`, `@derive(http.Query)`,
+/// opaque channel slugs, multi-emoji reactions, saved items, and `http.SseHub`.
 namespace slack_api
 
-test "SlackApi serves channels, validated queries, mutations, and publishes SSE frames" {
+test "SlackApi serves slug channels, validated queries, multi-emoji reactions, save, and SSE frames" {
     provide {
         std.sys.Host,
         http.SseHub.Memory(http.SseHubConfig {}),
@@ -18,8 +19,9 @@ test "SlackApi serves channels, validated queries, mutations, and publishes SSE 
         let r_ch = srv.get("/api/slack/channels")
         assert r_ch.status == 200u16
         let ch_txt = r_ch.body_text()?
-        assert ch_txt.contains("ch\t1\tgeneral\t")
-        assert ch_txt.contains("ch\t2\tengineering\t")
+        assert ch_txt.contains("ch\t1\tc7k9m2x\tch\tgeneral\t")
+        assert ch_txt.contains("ch\t2\tc4p8n3q\tch\tengineering\t")
+        assert ch_txt.contains("ch\t5\td6m4p2k\tdm\tAino\t")
 
         let r_msgs = srv.get("/api/slack/messages?channel=2&limit=5")
         assert r_msgs.status == 200u16
@@ -37,10 +39,24 @@ test "SlackApi serves channels, validated queries, mutations, and publishes SSE 
         let r_send = srv.call(http.TestReq.post("/api/slack/messages").body_text("1\tn-99\tYou\tHello Blood http"))
         assert r_send.status == 200u16
         assert r_send.body_text()?.contains("Hello Blood http")
+        assert http.SseHub.drain_pending().len() == 1u64
 
-        let delivered = http.SseHub.drain_pending()
-        assert delivered.len() == 1u64
-        assert delivered[0u64].frame.data.contains("Hello Blood http")
+        // Toggle multi-emoji reaction on message 60 (adds 🔥, then removes it)
+        let r_rx1 = srv.call(http.TestReq.post("/api/slack/react").body_text("1\t60\t🔥"))
+        assert r_rx1.status == 200u16
+        assert r_rx1.body_text()?.contains("🔥:1:1")
+        assert http.SseHub.drain_pending().len() == 1u64
+
+        let r_rx2 = srv.call(http.TestReq.post("/api/slack/react").body_text("1\t60\t🔥"))
+        assert r_rx2.status == 200u16
+        assert !r_rx2.body_text()?.contains("🔥:")
+        assert http.SseHub.drain_pending().len() == 1u64
+
+        // Toggle saved item
+        let r_save = srv.call(http.TestReq.post("/api/slack/save").body_text("1\t60"))
+        assert r_save.status == 200u16
+        assert r_save.body_text()?.contains("save\t1\t60\t1")
+        assert http.SseHub.drain_pending().len() == 1u64
 
         let r_sim = srv.call(http.TestReq.post("/api/slack/simulate").body_text("react\t1"))
         assert r_sim.status == 200u16

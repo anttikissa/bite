@@ -1,8 +1,8 @@
-/// Slack vertical slice proving Bite 0.0.26.2 client routing and async transport:
-/// `bite.Url` History API routing, `Query<K, T>` auto-abort on channel switch, `LineFramer` streaming & SSE,
-/// single-owner reaction updates, optimistic sends by client mutation nonce,
-/// userland scroll-anchor preservation (`EV_SCROLL` + `Q_RECT` + `OP_SET_SCROLL`),
-/// and `ThreadDrawer`.
+/// Slack client application built on Bite:
+/// Authentic Slack dark desktop & mobile Home UI, opaque `/channel/:slug` links,
+/// multi-emoji reactions with standard Unicode emoji picker, inline `#channel` / `@mention` / `/channel/...` links,
+/// live SSE updates via Blood's `http.SseHub`, `Query<K, T>` stale-while-revalidate + auto-abort,
+/// userland scroll-anchor preservation, and slide transitions for mobile navigation.
 namespace ex_slack
 
 const Q_BEFORE_PREPEND: u32 = 1u32
@@ -10,11 +10,18 @@ const Q_AFTER_PREPEND: u32 = 2u32
 const Q_SCROLL_BOTTOM: u32 = 3u32
 const TEMP_ID_BASE: u64 = 1000000000u64
 
+const TAB_HOME: u8 = 0u8
+const TAB_CHANNEL: u8 = 1u8
+const TAB_DMS: u8 = 2u8
+const TAB_ACTIVITY: u8 = 3u8
+const TAB_LATER: u8 = 4u8
+const TAB_THREADS: u8 = 5u8
+
 @derive(Copy, Eq, bind.Pack, bite.Schema)
 pub enum Node {
     Workspace
-    ChannelList
-    Feed
+    Sidebar
+    Stage
     Message { id: u64 }
     Composer
     ThreadDrawer { parent_id: u64 }
@@ -25,18 +32,26 @@ pub enum Msg {
     Boot
     Navigate
     ChannelsRes
-    SelectChannel { ch: u64 }
-    SelectChannelMobile
+    OverviewRes
     FeedRes
     SseEvent
     LoadOlder
     OlderRes
     ToggleSlow
+    ToggleChannelsOpen
+    ToggleDmsOpen
+    SearchInput
+    ClearSearch
     DraftInput
     SendMessage
     SendRes { temp_id: u64 }
-    ToggleReact { id: u64 }
+    ToggleReactionIdx { id: u64, idx: u8 }
+    AddPaletteEmoji { id: u64, emoji_idx: u8 }
+    ToggleEmojiPicker { id: u64 }
+    CloseEmojiPicker
+    ToggleSave { id: u64 }
     ReactRes
+    SaveRes
     SimReact
     SimMsg
     SimRes
@@ -53,9 +68,19 @@ pub enum Msg {
 @derive(Eq, bind.Pack, bite.Schema)
 pub struct Channel {
     pub id: u64
+    pub slug: str
+    pub kind: str // "ch" or "dm"
     pub name: str
     pub topic: str
     pub unread: u32
+    pub presence: str
+}
+
+@derive(Eq, bind.Pack, bite.Schema)
+pub struct Reaction {
+    pub emoji: str
+    pub count: u32
+    pub mine: bool
 }
 
 @derive(Eq, bind.Pack, bite.Schema)
@@ -64,9 +89,9 @@ pub struct ChatMsg {
     pub channel: u64
     pub author: str
     pub time: str
-    pub likes: u32
-    pub liked: bool
+    pub reactions: Vec<Reaction>
     pub replies: u32
+    pub saved: bool
     pub nonce: str
     pub pending: bool
     pub text: str
@@ -87,11 +112,17 @@ pub struct SlackApp {
     pub channels: bite.Store<Channel>
     pub messages: bite.Store<ChatMsg>
     pub replies: bite.Store<Reply>
+    pub active_tab: bite.Cell<u8>
     pub active_ch: bite.Cell<u64>
+    pub requested_slug: bite.Cell<str>
+    pub missing_slug: bite.Cell<str>
     pub feed_query: bite.Query<u64, u64>
     pub thread_query: bite.Query<u64, u64>
     pub sse_live: bite.Cell<bool>
     pub slow_mode: bite.Cell<bool>
+    pub channels_open: bite.Cell<bool>
+    pub dms_open: bite.Cell<bool>
+    pub search_query: bite.Cell<str>
     pub loading_older: bite.Cell<bool>
     pub has_more: bite.Cell<bool>
     pub oldest_id: bite.Cell<u64>
@@ -100,10 +131,13 @@ pub struct SlackApp {
     pub draft: bite.Cell<str>
     pub thread_parent: bite.Cell<u64>
     pub reply_draft: bite.Cell<str>
+    pub picker_msg: bite.Cell<u64>
     pub feed_ref: bite.DomRef
     pub composer_ref: bite.DomRef
     pub reply_ref: bite.DomRef
     pub sse_badge_ref: bite.DomRef
+    pub stage_ref: bite.DomRef
+    pub thread_ref: bite.DomRef
     pub feed_framer: bite.LineFramer
     pub sse_framer: bite.LineFramer
     pub older_framer: bite.LineFramer
@@ -115,6 +149,9 @@ pub struct SlackApp {
     pub prev_scroll_top: f32
     pub prev_scroll_height: f32
     pub ch_cursors: Vec<(u64, u64, bool)>
+    pub booted: bool
+    pub prev_tab: u8
+    pub prev_thread: u64
 }
 
 pub fn SlackApp.new() -> SlackApp {
@@ -122,11 +159,17 @@ pub fn SlackApp.new() -> SlackApp {
     let channels: bite.Store<Channel> = cs.store()
     let messages: bite.Store<ChatMsg> = cs.store()
     let replies: bite.Store<Reply> = cs.store()
+    let active_tab = cs.cell(TAB_HOME)
     let active_ch = cs.cell(1u64)
+    let requested_slug = cs.cell("")
+    let missing_slug = cs.cell("")
     let feed_query: bite.Query<u64, u64> = cs.query()
     let thread_query: bite.Query<u64, u64> = cs.query()
     let sse_live = cs.cell(false)
     let slow_mode = cs.cell(false)
+    let channels_open = cs.cell(true)
+    let dms_open = cs.cell(true)
+    let search_query = cs.cell("")
     let loading_older = cs.cell(false)
     let has_more = cs.cell(true)
     let oldest_id = cs.cell(0u64)
@@ -135,20 +178,29 @@ pub fn SlackApp.new() -> SlackApp {
     let draft = cs.cell("")
     let thread_parent = cs.cell(0u64)
     let reply_draft = cs.cell("")
+    let picker_msg = cs.cell(0u64)
     let feed_ref = cs.dom_ref()
     let composer_ref = cs.dom_ref()
     let reply_ref = cs.dom_ref()
     let sse_badge_ref = cs.dom_ref()
+    let stage_ref = cs.dom_ref()
+    let thread_ref = cs.dom_ref()
 
     SlackApp {
         channels
         messages
         replies
+        active_tab
         active_ch
+        requested_slug
+        missing_slug
         feed_query
         thread_query
         sse_live
         slow_mode
+        channels_open
+        dms_open
+        search_query
         loading_older
         has_more
         oldest_id
@@ -157,10 +209,13 @@ pub fn SlackApp.new() -> SlackApp {
         draft
         thread_parent
         reply_draft
+        picker_msg
         feed_ref
         composer_ref
         reply_ref
         sse_badge_ref
+        stage_ref
+        thread_ref
         feed_framer: bite.LineFramer.new()
         sse_framer: bite.LineFramer.new()
         older_framer: bite.LineFramer.new()
@@ -172,7 +227,35 @@ pub fn SlackApp.new() -> SlackApp {
         prev_scroll_top: 0.0f32
         prev_scroll_height: 0.0f32
         ch_cursors: []
+        booted: false
+        prev_tab: TAB_HOME
+        prev_thread: 0u64
     }
+}
+
+priv fn palette_emojis() -> Vec<str> {
+    [
+        "👍", "❤️", "🚀", "🔥", "🎉", "👀",
+        "😂", "🙌", "✅", "💯", "🤔", "👏",
+        "💡", "🎯", "⚡", "🐛", "✨", "🙏",
+        "😅", "🥳", "☕", "👎", "🫶", "🫡",
+    ]
+}
+
+priv fn emoji_at(idx: u8) -> str {
+    let list = palette_emojis()
+    let i = idx.to_u64()
+    if i < list.len() { list[i].clone() } else { "👍" }
+}
+
+priv fn trim_cr(s: str) -> str {
+    let n = s.len()
+    if n > 0u64 && s.byte(n - 1u64) == 13u8 {
+        let out = std.bytes.Bytes.with_capacity(n - 1u64)
+        for i in 0..(n - 1u64) { out.push_byte(s.byte(i)) }
+        return std.text.from_utf8_lossy(out.view_of())
+    }
+    s.clone()
 }
 
 priv fn parse_u64_or(s: str, def: u64) -> u64 {
@@ -188,23 +271,119 @@ priv fn parse_u32_or(s: str, def: u32) -> u32 {
     parse_u64_or(s, def.to_u64()).to_u32()
 }
 
-priv fn parse_slack_route(u: bite.Url) -> (u64, u64) {
-    let ch = match u.match_path("/channels/:id") {
-        .Some(p) => p.u64("id") ?? 1u64
-        .None => u.query_u64("ch") ?? 1u64
+priv fn parse_reactions(raw: str) -> Vec<Reaction> {
+    let out: Vec<Reaction> = []
+    if raw.is_empty() { return out }
+    for entry in raw.split(",") {
+        if entry.is_empty() { continue }
+        let parts = entry.split(":")
+        if parts.len() >= 3u64 {
+            let em = parts[0u64].trim().clone()
+            let cnt = parse_u32_or(parts[1u64], 0u32)
+            let mine = bite.str_eq(parts[2u64].trim(), "1")
+            if !em.is_empty() && cnt > 0u32 {
+                out.push(Reaction { emoji: em, count: cnt, mine })
+            }
+        }
     }
-    let ch_ok = if ch >= 1u64 && ch <= 4u64 { ch } else { 1u64 }
-    let thread = u.query_u64("thread") ?? 0u64
-    (ch_ok, thread)
+    out
 }
 
-priv fn slack_href(cur: bite.Url, ch: u64, thread: u64) -> str {
-    let in_showcase = cur.query_str("ex") is .Some(_)
-    if in_showcase {
-        if thread != 0u64 { "/?ex=slack&ch=${ch}&thread=${thread}" } else { "/?ex=slack&ch=${ch}" }
-    } else {
-        if thread != 0u64 { "/channels/${ch}?thread=${thread}" } else { "/channels/${ch}" }
+priv fn lower_ascii(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= 65u8 && b <= 90u8 {
+            out.push_byte(b + 32u8)
+        } else {
+            out.push_byte(b)
+        }
     }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn contains_ci(hay: str, needle: str) -> bool {
+    if needle.is_empty() { return true }
+    lower_ascii(hay).contains(lower_ascii(needle))
+}
+
+priv fn strip_punct_end(tok: str) -> (str, str) {
+    let end = tok.len()
+    while end > 0u64 {
+        let b = tok.byte(end - 1u64)
+        if b == 46u8 || b == 44u8 || b == 33u8 || b == 63u8 || b == 58u8 || b == 59u8 || b == 41u8 {
+            end -= 1u64
+        } else {
+            break
+        }
+    }
+    let head_b = std.bytes.Bytes.with_capacity(end)
+    for i in 0..end { head_b.push_byte(tok.byte(i)) }
+    let tail_b = std.bytes.Bytes.with_capacity(tok.len() - end)
+    for i in end..tok.len() { tail_b.push_byte(tok.byte(i)) }
+    (std.text.from_utf8_lossy(head_b.view_of()), std.text.from_utf8_lossy(tail_b.view_of()))
+}
+
+priv struct ParsedRoute {
+    pub tab: u8
+    pub slug: str
+    pub thread: u64
+}
+
+priv fn parse_slack_route(u: bite.Url) -> ParsedRoute {
+    if u.match_path("/slack/channel/:slug/thread/:tid") is .Some(p) {
+        return ParsedRoute {
+            tab: TAB_CHANNEL
+            slug: p.get("slug") ?? ""
+            thread: p.u64("tid") ?? 0u64
+        }
+    }
+    if u.match_path("/channel/:slug/thread/:tid") is .Some(p) {
+        return ParsedRoute {
+            tab: TAB_CHANNEL
+            slug: p.get("slug") ?? ""
+            thread: p.u64("tid") ?? 0u64
+        }
+    }
+    if u.match_path("/slack/channel/:slug") is .Some(p) {
+        return ParsedRoute {
+            tab: TAB_CHANNEL
+            slug: p.get("slug") ?? ""
+            thread: u.query_u64("thread") ?? 0u64
+        }
+    }
+    if u.match_path("/channel/:slug") is .Some(p) {
+        return ParsedRoute {
+            tab: TAB_CHANNEL
+            slug: p.get("slug") ?? ""
+            thread: u.query_u64("thread") ?? 0u64
+        }
+    }
+    if u.match_path("/channels/:slug") is .Some(p) {
+        return ParsedRoute {
+            tab: TAB_CHANNEL
+            slug: p.get("slug") ?? ""
+            thread: u.query_u64("thread") ?? 0u64
+        }
+    }
+    if u.is("/slack/dms") || u.is("/dms") {
+        return ParsedRoute { tab: TAB_DMS, slug: "", thread: 0u64 }
+    }
+    if u.is("/slack/activity") || u.is("/activity") {
+        return ParsedRoute { tab: TAB_ACTIVITY, slug: "", thread: 0u64 }
+    }
+    if u.is("/slack/later") || u.is("/later") {
+        return ParsedRoute { tab: TAB_LATER, slug: "", thread: 0u64 }
+    }
+    if u.is("/slack/threads") || u.is("/threads") {
+        return ParsedRoute { tab: TAB_THREADS, slug: "", thread: 0u64 }
+    }
+    ParsedRoute { tab: TAB_HOME, slug: "", thread: u.query_u64("thread") ?? 0u64 }
+}
+
+priv fn channel_href(slug: str, thread: u64) -> str {
+    let s = if slug.is_empty() { "c7k9m2x" } else { slug }
+    if thread != 0u64 { "/channel/${s}/thread/${thread}" } else { "/channel/${s}" }
 }
 
 priv fn initials(name: str) -> str {
@@ -221,8 +400,45 @@ priv fn initials(name: str) -> str {
     std.text.from_utf8_lossy(out.view_of())
 }
 
+priv fn avatar_tone(name: str) -> str {
+    let lo = lower_ascii(name)
+    if lo == "aino" { return "av-teal" }
+    if lo == "mika" { return "av-blue" }
+    if lo == "linnea" { return "av-rose" }
+    if lo == "olli" { return "av-amber" }
+    if lo == "sami" { return "av-purple" }
+    if lo == "kerttu" { return "av-emerald" }
+    "av-indigo"
+}
+
 priv fn msg_dom_ref(id: u64) -> bite.DomRef {
     bite.DomRef { id: 10000u32 + (id & 0xffffu64).to_u32() }
+}
+
+priv fn SlackApp.find_channel_by_slug(a: SlackApp, slug: str) -> Option<u64> {
+    if slug.is_empty() { return .None }
+    let lo = lower_ascii(slug)
+    let ids = a.channels.peek_ids()
+    for id in ids {
+        if a.channels.peek(id) is .Some(c) {
+            if lower_ascii(c.slug) == lo || lower_ascii(c.name) == lo {
+                return .Some(c.id)
+            }
+        }
+    }
+    // Numeric fallback (legacy `/channels/2`)
+    let num = parse_u64_or(slug, 0u64)
+    if num != 0u64 && a.channels.peek(num) is .Some(_) {
+        return .Some(num)
+    }
+    .None
+}
+
+priv fn SlackApp.slug_of(a: SlackApp, ch_id: u64) -> str {
+    match a.channels.peek(ch_id) {
+        .Some(c) => c.slug.clone()
+        .None => if ch_id == 2u64 { "c4p8n3q" } else if ch_id == 3u64 { "c2r6v5w" } else if ch_id == 4u64 { "c9t3y8z" } else { "c7k9m2x" }
+    }
 }
 
 priv fn SlackApp.save_cursor(mut a: SlackApp, ch: u64, oldest: u64, more: bool) {
@@ -261,22 +477,121 @@ priv fn SlackApp.remove_pending_nonce(mut a: SlackApp, nonce: str) -> Option<u64
     found
 }
 
+priv fn SlackApp.start_sse_for(mut a: SlackApp, mut cx: bite.Cx, ch: u64) {
+    if a.sse_req != 0u32 {
+        cx.abort(a.sse_req)
+    }
+    a.sse_live.set(mut cx, false)
+    let sse_id = cx.sse("/api/slack/events?channel=${ch}", cx.on(Msg.SseEvent))
+    a.sse_req = sse_id
+    a.sse_framer.reset(sse_id)
+}
+
+priv fn SlackApp.open_channel(mut a: SlackApp, mut cx: bite.Cx, ch: u64) {
+    a.active_ch.set(mut cx, ch)
+    a.missing_slug.set(mut cx, "")
+    a.unread_below.set(mut cx, 0u32)
+    a.at_bottom.set(mut cx, true)
+    a.loading_older.set(mut cx, false)
+    a.picker_msg.set(mut cx, 0u64)
+    if a.older_req != 0u32 {
+        cx.abort(a.older_req)
+        a.older_req = 0u32
+    }
+    if a.channels.peek(ch) is .Some(c) && c.unread > 0u32 {
+        a.channels.put(mut cx, ch, Channel {
+            id: c.id
+            slug: c.slug.clone()
+            kind: c.kind.clone()
+            name: c.name.clone()
+            topic: c.topic.clone()
+            unread: 0u32
+            presence: c.presence.clone()
+        })
+    }
+    let cur = a.get_cursor(ch)
+    a.oldest_id.set(mut cx, cur.0)
+    a.has_more.set(mut cx, cur.1)
+
+    a.start_sse_for(mut cx, ch)
+
+    let delay = if a.slow_mode.peek() { "&delay=650" } else { "" }
+    let req_id = a.feed_query.stream_get(
+        mut cx,
+        ch,
+        "/api/slack/messages?channel=${ch}&limit=25${delay}",
+        cx.on(Msg.FeedRes)
+    )
+    a.feed_framer.reset(req_id)
+}
+
+priv fn SlackApp.open_channel_slug(mut a: SlackApp, mut cx: bite.Cx, slug: str) {
+    a.requested_slug.set(mut cx, slug.clone())
+    if a.find_channel_by_slug(slug) is .Some(ch_id) {
+        a.open_channel(mut cx, ch_id)
+        return
+    }
+    // If channels are already loaded and slug isn't found, show not-found screen cleanly.
+    if !a.channels.peek_ids().is_empty() {
+        a.missing_slug.set(mut cx, slug.clone())
+        a.picker_msg.set(mut cx, 0u64)
+        return
+    }
+    // Channels not yet loaded (direct hard-refresh to `/channel/<slug>`): ask server directly by slug.
+    a.missing_slug.set(mut cx, "")
+    let delay = if a.slow_mode.peek() { "&delay=650" } else { "" }
+    let req_id = a.feed_query.stream_get(
+        mut cx,
+        0u64,
+        "/api/slack/messages?slug=${slug}&limit=25${delay}",
+        cx.on(Msg.FeedRes)
+    )
+    a.feed_framer.reset(req_id)
+}
+
+priv fn SlackApp.open_thread_fetch(mut a: SlackApp, mut cx: bite.Cx, ch: u64, parent_id: u64) {
+    if parent_id == 0u64 || parent_id >= TEMP_ID_BASE { return }
+    a.thread_parent.set(mut cx, parent_id)
+    a.reply_draft.set(mut cx, "")
+    a.picker_msg.set(mut cx, 0u64)
+    let req_id = a.thread_query.stream_get(
+        mut cx,
+        parent_id,
+        "/api/slack/thread?channel=${ch}&parent=${parent_id}",
+        cx.on(Msg.ThreadRes)
+    )
+    a.thread_framer.reset(req_id)
+}
+
 priv fn SlackApp.apply_record(mut a: SlackApp, mut cx: bite.Cx, line: str, from_sse: bool) -> bool {
     if line.is_empty() { return false }
     let parts = line.split("\t")
     if parts.is_empty() { return false }
     let kind = parts[0u64]
 
-    if bite.str_eq(kind, "ch") && parts.len() >= 5u64 {
+    if bite.str_eq(kind, "ch") && parts.len() >= 7u64 {
         let id = parse_u64_or(parts[1u64], 0u64)
         if id == 0u64 { return false }
-        let unread = if id == a.active_ch.peek() { 0u32 } else { parse_u32_or(parts[4u64], 0u32) }
+        let unread = if id == a.active_ch.peek() && a.active_tab.peek() == TAB_CHANNEL {
+            0u32
+        } else {
+            parse_u32_or(parts[6u64], 0u32)
+        }
+        let presence = if parts.len() >= 8u64 { parts[7u64].clone() } else { "" }
         a.channels.put(mut cx, id, Channel {
             id
-            name: parts[2u64].clone()
-            topic: parts[3u64].clone()
+            slug: parts[2u64].clone()
+            kind: parts[3u64].clone()
+            name: parts[4u64].clone()
+            topic: parts[5u64].clone()
             unread
+            presence
         })
+        return false
+    }
+
+    if bite.str_eq(kind, "notfound") && parts.len() >= 2u64 {
+        a.missing_slug.set(mut cx, parts[1u64].clone())
         return false
     }
 
@@ -284,8 +599,14 @@ priv fn SlackApp.apply_record(mut a: SlackApp, mut cx: bite.Cx, line: str, from_
         let ch = parse_u64_or(parts[1u64], 0u64)
         let more = bite.str_eq(parts[2u64], "1")
         let oldest = parse_u64_or(parts[3u64], 0u64)
-        a.save_cursor(ch, oldest, more)
-        if ch == a.active_ch.peek() {
+        if ch != 0u64 {
+            let prev_ch = a.active_ch.peek()
+            if prev_ch != ch || a.sse_req == 0u32 {
+                a.active_ch.set(mut cx, ch)
+                a.start_sse_for(mut cx, ch)
+            }
+            a.missing_slug.set(mut cx, "")
+            a.save_cursor(ch, oldest, more)
             let cur = a.get_cursor(ch)
             a.oldest_id.set(mut cx, cur.0)
             a.has_more.set(mut cx, cur.1)
@@ -298,7 +619,6 @@ priv fn SlackApp.apply_record(mut a: SlackApp, mut cx: bite.Cx, line: str, from_
         let ch = parse_u64_or(parts[2u64], 0u64)
         if id == 0u64 || ch == 0u64 { return false }
         let nonce = parts[8u64].clone()
-        // Match optimistic send strictly by client mutation nonce (never message text).
         if a.remove_pending_nonce(nonce) is .Some(temp_id) {
             a.messages.remove(mut cx, temp_id)
         }
@@ -308,9 +628,9 @@ priv fn SlackApp.apply_record(mut a: SlackApp, mut cx: bite.Cx, line: str, from_
             channel: ch
             author: parts[3u64].clone()
             time: parts[4u64].clone()
-            likes: parse_u32_or(parts[5u64], 0u32)
-            liked: bite.str_eq(parts[6u64], "1")
-            replies: parse_u32_or(parts[7u64], 0u32)
+            reactions: parse_reactions(parts[5u64])
+            replies: parse_u32_or(parts[6u64], 0u32)
+            saved: bite.str_eq(parts[7u64], "1")
             nonce
             pending: false
             text: parts[9u64].clone()
@@ -322,21 +642,19 @@ priv fn SlackApp.apply_record(mut a: SlackApp, mut cx: bite.Cx, line: str, from_
         return false
     }
 
-    if bite.str_eq(kind, "react") && parts.len() >= 5u64 {
+    if bite.str_eq(kind, "react") && parts.len() >= 4u64 {
         let ch = parse_u64_or(parts[1u64], 0u64)
         let mid = parse_u64_or(parts[2u64], 0u64)
-        let likes = parse_u32_or(parts[3u64], 0u32)
-        let liked = bite.str_eq(parts[4u64], "1")
+        let rx = parse_reactions(parts[3u64])
         if a.messages.peek(mid) is .Some(m) {
-            // Updating an existing row in the same group writes ONLY dep (messages, mid).
             a.messages.put_grouped_sorted(mut cx, mid, ch, ChatMsg {
                 id: m.id
                 channel: m.channel
                 author: m.author.clone()
                 time: m.time.clone()
-                likes
-                liked
+                reactions: move rx
                 replies: m.replies
+                saved: m.saved
                 nonce: m.nonce.clone()
                 pending: m.pending
                 text: m.text.clone()
@@ -345,6 +663,27 @@ priv fn SlackApp.apply_record(mut a: SlackApp, mut cx: bite.Cx, line: str, from_
                 cx.animate(msg_dom_ref(mid), bite.ANIM_PULSE, 320u32)
                 cx.animate(a.sse_badge_ref, bite.ANIM_PULSE, 260u32)
             }
+        }
+        return false
+    }
+
+    if bite.str_eq(kind, "save") && parts.len() >= 4u64 {
+        let ch = parse_u64_or(parts[1u64], 0u64)
+        let mid = parse_u64_or(parts[2u64], 0u64)
+        let saved = bite.str_eq(parts[3u64], "1")
+        if a.messages.peek(mid) is .Some(m) {
+            a.messages.put_grouped_sorted(mut cx, mid, ch, ChatMsg {
+                id: m.id
+                channel: m.channel
+                author: m.author.clone()
+                time: m.time.clone()
+                reactions: m.reactions.clone()
+                replies: m.replies
+                saved
+                nonce: m.nonce.clone()
+                pending: m.pending
+                text: m.text.clone()
+            })
         }
         return false
     }
@@ -370,9 +709,9 @@ priv fn SlackApp.apply_record(mut a: SlackApp, mut cx: bite.Cx, line: str, from_
                 channel: m.channel
                 author: m.author.clone()
                 time: m.time.clone()
-                likes: m.likes
-                liked: m.liked
+                reactions: m.reactions.clone()
                 replies: total
+                saved: m.saved
                 nonce: m.nonce.clone()
                 pending: m.pending
                 text: m.text.clone()
@@ -387,249 +726,691 @@ priv fn SlackApp.apply_record(mut a: SlackApp, mut cx: bite.Cx, line: str, from_
     false
 }
 
-priv fn SlackApp.open_channel(mut a: SlackApp, mut cx: bite.Cx, ch: u64) {
-    a.active_ch.set(mut cx, ch)
-    a.unread_below.set(mut cx, 0u32)
-    a.at_bottom.set(mut cx, true)
-    a.loading_older.set(mut cx, false)
-    if a.older_req != 0u32 {
-        cx.abort(a.older_req)
-        a.older_req = 0u32
-    }
-    if a.channels.peek(ch) is .Some(c) && c.unread > 0u32 {
-        a.channels.put(mut cx, ch, Channel { id: c.id, name: c.name.clone(), topic: c.topic.clone(), unread: 0u32 })
-    }
-    let cur = a.get_cursor(ch)
-    a.oldest_id.set(mut cx, cur.0)
-    a.has_more.set(mut cx, cur.1)
+/// Tokenizes message text so `#channel`, `@user`, and `/channel/<slug>` render as real clickable links.
+priv struct TextSeg {
+    pub kind: u8 // 0 = plain, 1 = channel link, 2 = user mention
+    pub text: str
+    pub href: str
+}
 
-    // Switch SSE subscription cleanly: abort previous EventSource, open new channel stream.
-    if a.sse_req != 0u32 {
-        cx.abort(a.sse_req)
-    }
-    a.sse_live.set(mut cx, false)
-    let sse_id = cx.sse("/api/slack/events?channel=${ch}", cx.on(Msg.SseEvent))
-    a.sse_req = sse_id
-    a.sse_framer.reset(sse_id)
+priv fn tokenize_text(a: SlackApp, text: str) -> Vec<TextSeg> {
+    let segs: Vec<TextSeg> = []
+    let plain_buf = std.bytes.Bytes.with_capacity(text.len())
+    let words = text.split(" ")
+    for wi in 0..words.len() {
+        let w = words[wi]
+        let lead_space = if wi > 0u64 { " " } else { "" }
+        let matched = false
 
-    // Keyed Query.stream_get automatically aborts any previous channel's in-flight request!
-    let delay = if a.slow_mode.peek() { "&delay=650" } else { "" }
-    let req_id = a.feed_query.stream_get(
-        mut cx,
-        ch,
-        "/api/slack/messages?channel=${ch}&limit=25${delay}",
-        cx.on(Msg.FeedRes)
-    )
-    a.feed_framer.reset(req_id)
+        if (w.starts_with("/channel/") && w.len() > 9u64) || (w.starts_with("/slack/channel/") && w.len() > 15u64) {
+            let split = strip_punct_end(w)
+            let raw_path = split.0
+            let tail = split.1
+            if !plain_buf.is_empty() {
+                segs.push(TextSeg { kind: 0u8, text: std.text.from_utf8_lossy(plain_buf.view_of()), href: "" })
+                plain_buf.clear()
+            }
+            if !lead_space.is_empty() {
+                segs.push(TextSeg { kind: 0u8, text: " ", href: "" })
+            }
+            segs.push(TextSeg { kind: 1u8, text: raw_path.clone(), href: raw_path })
+            if !tail.is_empty() { plain_buf.push_str(tail) }
+            matched = true
+        } else if w.starts_with("#") && w.len() > 1u64 {
+            let split = strip_punct_end(w)
+            let token = split.0
+            let tail = split.1
+            let name_b = std.bytes.Bytes.with_capacity(token.len() - 1u64)
+            for k in 1..token.len() { name_b.push_byte(token.byte(k)) }
+            let cname = std.text.from_utf8_lossy(name_b.view_of())
+            if a.find_channel_by_slug(cname) is .Some(cid) {
+                let slug = a.slug_of(cid)
+                if !plain_buf.is_empty() {
+                    segs.push(TextSeg { kind: 0u8, text: std.text.from_utf8_lossy(plain_buf.view_of()), href: "" })
+                    plain_buf.clear()
+                }
+                if !lead_space.is_empty() {
+                    segs.push(TextSeg { kind: 0u8, text: " ", href: "" })
+                }
+                segs.push(TextSeg { kind: 1u8, text: token, href: "/channel/${slug}" })
+                if !tail.is_empty() { plain_buf.push_str(tail) }
+                matched = true
+            }
+        } else if w.starts_with("@") && w.len() > 1u64 {
+            let split = strip_punct_end(w)
+            let token = split.0
+            let tail = split.1
+            let name_b = std.bytes.Bytes.with_capacity(token.len() - 1u64)
+            for k in 1..token.len() { name_b.push_byte(token.byte(k)) }
+            let uname = std.text.from_utf8_lossy(name_b.view_of())
+            let href = match a.find_channel_by_slug(uname) {
+                .Some(cid) => "/channel/${a.slug_of(cid)}"
+                .None => "/slack/dms"
+            }
+            if !plain_buf.is_empty() {
+                segs.push(TextSeg { kind: 0u8, text: std.text.from_utf8_lossy(plain_buf.view_of()), href: "" })
+                plain_buf.clear()
+            }
+            if !lead_space.is_empty() {
+                segs.push(TextSeg { kind: 0u8, text: " ", href: "" })
+            }
+            segs.push(TextSeg { kind: 2u8, text: token, href })
+            if !tail.is_empty() { plain_buf.push_str(tail) }
+            matched = true
+        }
+
+        if !matched {
+            if !lead_space.is_empty() { plain_buf.push_str(" ") }
+            plain_buf.push_str(w)
+        }
+    }
+    if !plain_buf.is_empty() {
+        segs.push(TextSeg { kind: 0u8, text: std.text.from_utf8_lossy(plain_buf.view_of()), href: "" })
+    }
+    segs
+}
+
+priv fn render_rich_text(a: SlackApp, text: str) -> bite.View {
+    let segs = tokenize_text(a, text)
+    bite.html"<span class='rich-text'>${bite.each_view(segs, { seg =>
+        if seg.kind == 1u8 {
+            bite.html"<a class='mention-link ch-mention' href=${seg.href}>${seg.text}</a>"
+        } else if seg.kind == 2u8 {
+            bite.html"<a class='mention-link user-mention' href=${seg.href}>${seg.text}</a>"
+        } else {
+            bite.html"<span>${seg.text}</span>"
+        }
+    })}</span>"
+}
+
+priv fn SlackApp.total_dm_unread(a: SlackApp, mut cx: bite.Cx) -> u32 {
+    let total: u32 = 0u32
+    let ids = a.channels.ids(mut cx)
+    for id in ids {
+        if a.channels.get(mut cx, id) is .Some(c) && bite.str_eq(c.kind, "dm") {
+            total += c.unread
+        }
+    }
+    total
+}
+
+priv fn SlackApp.total_ch_unread(a: SlackApp, mut cx: bite.Cx) -> u32 {
+    let total: u32 = 0u32
+    let ids = a.channels.ids(mut cx)
+    for id in ids {
+        if a.channels.get(mut cx, id) is .Some(c) && bite.str_eq(c.kind, "ch") {
+            total += c.unread
+        }
+    }
+    total
+}
+
+priv fn SlackApp.saved_msg_ids(a: SlackApp, mut cx: bite.Cx) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let all = a.messages.ids(mut cx)
+    for id in all {
+        if a.messages.get(mut cx, id) is .Some(m) && m.saved {
+            out.push(id)
+        }
+    }
+    out
+}
+
+priv fn SlackApp.thread_msg_ids(a: SlackApp, mut cx: bite.Cx) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let all = a.messages.ids(mut cx)
+    for id in all {
+        if a.messages.get(mut cx, id) is .Some(m) && m.replies > 0u32 {
+            out.push(id)
+        }
+    }
+    out
+}
+
+priv fn SlackApp.activity_msg_ids(a: SlackApp, mut cx: bite.Cx) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let all = a.messages.ids(mut cx)
+    // Walk newest-first and keep up to 12 recent mentions & active threads.
+    let i = all.len()
+    while i > 0u64 && out.len() < 12u64 {
+        i -= 1u64
+        let id = all[i]
+        if a.messages.get(mut cx, id) is .Some(m) {
+            let is_recent = !m.text.starts_with("#")
+            if m.replies > 0u32 || (is_recent && (m.text.contains("@Aino") || m.text.contains("@Mika") || m.text.contains("@Linnea"))) {
+                out.push(id)
+            }
+        }
+    }
+    out
 }
 
 impl bite.Ui<Node> for SlackApp {
     fn view(a: Self, node: Node, mut cx: bite.Cx) -> bite.View {
         match node {
             .Workspace => {
+                let tab = a.active_tab.get(mut cx)
                 let thread_id = a.thread_parent.get(mut cx)
                 let has_thread = thread_id != 0u64
+                let live = a.sse_live.get(mut cx)
+                let search = a.search_query.get(mut cx)
+                let dm_unread = a.total_dm_unread(mut cx)
+                let act_count = a.activity_msg_ids(mut cx).len()
+                let is_home = tab == TAB_HOME
+                let is_channel = tab == TAB_CHANNEL
+                let is_dms = tab == TAB_DMS
+                let is_activity = tab == TAB_ACTIVITY
+                let is_later = tab == TAB_LATER
+                let is_threads = tab == TAB_THREADS
+                let show_mobile_tabs = !is_channel && !has_thread
                 bite.html"""
-                <section class="Slack" class:with-thread=${has_thread}>
-                  ${bite.child(Node.ChannelList)}
-                  ${bite.child(Node.Feed)}
-                  ${if has_thread { bite.child(Node.ThreadDrawer { parent_id: thread_id }) } else { bite.empty() }}
+                <section class="Slack"
+                  class:with-thread=${has_thread}
+                  class:mob-home=${is_home}
+                  class:mob-channel=${is_channel}
+                  class:mob-secondary=${is_dms || is_activity || is_later || is_threads}
+                  class:mob-thread=${has_thread}>
+
+                  <header class="sl-topbar">
+                    <div class="sl-topbar-left">
+                      <a class="sl-apps-btn" href="/" title="Back to Bite apps">&larr; Apps</a>
+                    </div>
+                    <div class="sl-search-box">
+                      <svg class="sl-ic-sm" viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                        <circle cx="9" cy="9" r="6"></circle>
+                        <path d="M13.5 13.5L17 17" stroke-linecap="round"></path>
+                      </svg>
+                      <input type="search" class="sl-search-input" placeholder="Search Bite workspace..." aria-label="Search workspace" prop:value=${search} on:input=${cx.on(Msg.SearchInput)}>
+                      ${if !search.is_empty() {
+                          bite.html"<button type='button' class='sl-search-clear' aria-label='Clear search' on:click=${cx.on(Msg.ClearSearch)}>&times;</button>"
+                      } else { bite.none() }}
+                    </div>
+                    <div class="sl-topbar-right">
+                      <span class="sl-live-pill" class:offline=${!live} ${a.sse_badge_ref}>${if live { "Live" } else { "Sync" }}</span>
+                      <button type="button" class="sl-top-action" data-action="sim-react" on:click=${cx.on(Msg.SimReact)}>Live +1</button>
+                      <button type="button" class="sl-top-action" data-action="sim-msg" on:click=${cx.on(Msg.SimMsg)}>Live msg</button>
+                    </div>
+                  </header>
+
+                  <div class="sl-shell">
+                    <nav class="sl-rail" aria-label="Workspace navigation">
+                      <a class="sl-ws-tile" href="/slack" title="Bite Workspace">
+                        <img src="/logo.png" alt="Bite" width="28" height="28">
+                      </a>
+
+                      <a class="sl-rail-btn" class:active=${is_home || is_channel || is_threads} href="/slack">
+                        <span class="sl-rail-icon">
+                          <svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+                            <path d="M3 9.5L10 3.5L17 9.5V16.5H12.5V12H7.5V16.5H3V9.5Z" stroke-linejoin="round"></path>
+                          </svg>
+                        </span>
+                        <span class="sl-rail-label">Home</span>
+                      </a>
+
+                      <a class="sl-rail-btn" class:active=${is_dms} href="/slack/dms">
+                        <span class="sl-rail-icon">
+                          <svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+                            <path d="M4 5.5C4 4.67 4.67 4 5.5 4H14.5C15.33 4 16 4.67 16 5.5V12.5C16 13.33 15.33 14 14.5 14H8L4.5 16.5V14H5.5C4.67 14 4 13.33 4 12.5V5.5Z" stroke-linejoin="round"></path>
+                          </svg>
+                          ${if dm_unread > 0u32 { bite.html"<span class='sl-rail-badge'>${dm_unread}</span>" } else { bite.none() }}
+                        </span>
+                        <span class="sl-rail-label">DMs</span>
+                      </a>
+
+                      <a class="sl-rail-btn" class:active=${is_activity} href="/slack/activity">
+                        <span class="sl-rail-icon">
+                          <svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+                            <path d="M10 3.5C7.5 3.5 5.5 5.5 5.5 8V11.5L4 13.5H16L14.5 11.5V8C14.5 5.5 12.5 3.5 10 3.5Z" stroke-linejoin="round"></path>
+                            <path d="M8.5 15.5C8.9 16.2 9.4 16.5 10 16.5C10.6 16.5 11.1 16.2 11.5 15.5" stroke-linecap="round"></path>
+                          </svg>
+                          ${if act_count > 0u64 { bite.html"<span class='sl-rail-badge'>${act_count}</span>" } else { bite.none() }}
+                        </span>
+                        <span class="sl-rail-label">Activity</span>
+                      </a>
+
+                      <a class="sl-rail-btn" class:active=${is_later} href="/slack/later">
+                        <span class="sl-rail-icon">
+                          <svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+                            <path d="M5.5 4H14.5V16.5L10 13.2L5.5 16.5V4Z" stroke-linejoin="round"></path>
+                          </svg>
+                        </span>
+                        <span class="sl-rail-label">Later</span>
+                      </a>
+
+                      <div class="sl-rail-spacer"></div>
+                      <div class="sl-rail-me" title="You (Active)">
+                        <span class="sl-avatar sm av-indigo">YO</span>
+                        <span class="sl-presence online" aria-hidden="true"></span>
+                      </div>
+                    </nav>
+
+                    ${bite.child(Node.Sidebar)}
+                    ${bite.child(Node.Stage)}
+                    ${if has_thread { bite.child(Node.ThreadDrawer { parent_id: thread_id }) } else { bite.empty() }}
+                  </div>
+
+                  ${if show_mobile_tabs {
+                      bite.html"""
+                      <nav class="sl-mob-tabs" aria-label="Slack tabs">
+                        <a class="sl-mob-tab" class:active=${is_home || is_threads} href="/slack">
+                          <svg viewBox="0 0 20 20" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+                            <path d="M3 9.5L10 3.5L17 9.5V16.5H12.5V12H7.5V16.5H3V9.5Z" stroke-linejoin="round"></path>
+                          </svg>
+                          <span>Home</span>
+                        </a>
+                        <a class="sl-mob-tab" class:active=${is_dms} href="/slack/dms">
+                          <span class="sl-mob-tab-ic">
+                            <svg viewBox="0 0 20 20" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+                              <path d="M4 5.5C4 4.67 4.67 4 5.5 4H14.5C15.33 4 16 4.67 16 5.5V12.5C16 13.33 15.33 14 14.5 14H8L4.5 16.5V14H5.5C4.67 14 4 13.33 4 12.5V5.5Z" stroke-linejoin="round"></path>
+                            </svg>
+                            ${if dm_unread > 0u32 { bite.html"<span class='sl-mob-badge'>${dm_unread}</span>" } else { bite.none() }}
+                          </span>
+                          <span>DMs</span>
+                        </a>
+                        <a class="sl-mob-tab" class:active=${is_activity} href="/slack/activity">
+                          <span class="sl-mob-tab-ic">
+                            <svg viewBox="0 0 20 20" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+                              <path d="M10 3.5C7.5 3.5 5.5 5.5 5.5 8V11.5L4 13.5H16L14.5 11.5V8C14.5 5.5 12.5 3.5 10 3.5Z" stroke-linejoin="round"></path>
+                              <path d="M8.5 15.5C8.9 16.2 9.4 16.5 10 16.5C10.6 16.5 11.1 16.2 11.5 15.5" stroke-linecap="round"></path>
+                            </svg>
+                            ${if act_count > 0u64 { bite.html"<span class='sl-mob-badge'>${act_count}</span>" } else { bite.none() }}
+                          </span>
+                          <span>Activity</span>
+                        </a>
+                        <a class="sl-mob-tab" class:active=${is_later} href="/slack/later">
+                          <svg viewBox="0 0 20 20" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+                            <path d="M5.5 4H14.5V16.5L10 13.2L5.5 16.5V4Z" stroke-linejoin="round"></path>
+                          </svg>
+                          <span>Later</span>
+                        </a>
+                      </nav>
+                      """
+                  } else { bite.none() }}
                 </section>
                 """
             }
-            .ChannelList => {
-                let ch_ids = a.channels.ids(mut cx)
+
+            .Sidebar => {
+                let all_ids = a.channels.ids(mut cx)
                 let active = a.active_ch.get(mut cx)
-                let cur_url = cx.url()
-                let live = a.sse_live.get(mut cx)
+                let tab = a.active_tab.get(mut cx)
+                let ch_open = a.channels_open.get(mut cx)
+                let dm_open = a.dms_open.get(mut cx)
                 let slow = a.slow_mode.get(mut cx)
+                let search = a.search_query.get(mut cx).trim().clone()
+                let saved_n = a.saved_msg_ids(mut cx).len()
+                let threads_n = a.thread_msg_ids(mut cx).len()
+                let ch_unread = a.total_ch_unread(mut cx)
+                let dm_unread = a.total_dm_unread(mut cx)
+
+                let ch_ids: Vec<u64> = []
+                let dm_ids: Vec<u64> = []
+                for id in all_ids {
+                    if a.channels.get(mut cx, id) is .Some(c) {
+                        if !search.is_empty() && !contains_ci(c.name, search) && !contains_ci(c.topic, search) {
+                            continue
+                        }
+                        if bite.str_eq(c.kind, "dm") { dm_ids.push(id) } else { ch_ids.push(id) }
+                    }
+                }
+
                 bite.html"""
-                <aside class="sidebar" aria-label="Channels">
-                  <div class="sidebar-head">
-                    <h2>Channels</h2>
-                    <span class="sse-pill" class:offline=${!live} ${a.sse_badge_ref}>${if live { "SSE live" } else { "Connecting" }}</span>
+                <aside class="sl-sidebar" aria-label="Workspace Home">
+                  <div class="sl-ws-header">
+                    <div class="sl-ws-title-row">
+                      <img class="sl-ws-mob-logo" src="/logo.png" alt="" width="28" height="28">
+                      <h1 class="sl-ws-name">Bite</h1>
+                    </div>
+                    <a class="sl-mob-apps-link" href="/">Apps</a>
                   </div>
-                  <ul class="channel-list">
-                    ${bite.each_view(ch_ids, { id =>
-                        let name = match a.channels.get(mut cx, id) {
-                            .Some(c) => c.name.clone()
-                            .None => "channel"
-                        }
-                        let unread = match a.channels.get(mut cx, id) {
-                            .Some(c) => c.unread
-                            .None => 0u32
-                        }
-                        let href = slack_href(cur_url, id, 0u64)
-                        bite.html"""
-                        <li>
-                          <a class="channel-btn" class:active=${id == active} href=${href} data-ch=${"${id}"}>
-                            <span># ${name}</span>
-                            ${if unread > 0u32 { bite.html"<span class='unread-badge'>${unread}</span>" } else { bite.none() }}
-                          </a>
-                        </li>
-                        """
-                    })}
-                  </ul>
-                  <div class="sidebar-tools">
-                    <label class="tool-toggle">
+
+                  <div class="sl-mob-search-wrap">
+                    <div class="sl-mob-search">
+                      <svg class="sl-ic-sm" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                        <circle cx="9" cy="9" r="6"></circle>
+                        <path d="M13.5 13.5L17 17" stroke-linecap="round"></path>
+                      </svg>
+                      <input type="search" placeholder="Jump to or search..." aria-label="Jump to or search" prop:value=${search} on:input=${cx.on(Msg.SearchInput)}>
+                      ${if !search.is_empty() {
+                          bite.html"<button type='button' class='sl-search-clear' aria-label='Clear' on:click=${cx.on(Msg.ClearSearch)}>&times;</button>"
+                      } else { bite.none() }}
+                    </div>
+                  </div>
+
+                  <div class="sl-sidebar-scroll">
+                    <div class="sl-mob-cards">
+                      <a class="sl-quick-card" href="/slack/threads">
+                        <span class="sl-qc-title">Threads</span>
+                        <span class="sl-qc-sub">${threads_n} active</span>
+                      </a>
+                      <a class="sl-quick-card" href="/slack/later">
+                        <span class="sl-qc-title">Later</span>
+                        <span class="sl-qc-sub">${saved_n} saved</span>
+                      </a>
+                      <a class="sl-quick-card" href="/slack/dms">
+                        <span class="sl-qc-title">DMs</span>
+                        <span class="sl-qc-sub">${if dm_unread > 0u32 { "${dm_unread} unread" } else { "All caught up" }}</span>
+                      </a>
+                      <a class="sl-quick-card" href="/slack/activity">
+                        <span class="sl-qc-title">Catch up</span>
+                        <span class="sl-qc-sub">${if ch_unread > 0u32 { "${ch_unread} new" } else { "Up to date" }}</span>
+                      </a>
+                    </div>
+
+                    <div class="sl-side-quick-links">
+                      <a class="sl-side-row" class:active=${tab == TAB_THREADS} href="/slack/threads">
+                        <svg class="sl-row-ic" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+                          <path d="M4 5.5H16M4 10H13M4 14.5H10" stroke-linecap="round"></path>
+                        </svg>
+                        <span>Threads</span>
+                        ${if threads_n > 0u64 { bite.html"<span class='sl-row-muted'>${threads_n}</span>" } else { bite.none() }}
+                      </a>
+                      <a class="sl-side-row" class:active=${tab == TAB_LATER} href="/slack/later">
+                        <svg class="sl-row-ic" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+                          <path d="M5.5 4H14.5V16.5L10 13.2L5.5 16.5V4Z" stroke-linejoin="round"></path>
+                        </svg>
+                        <span>Later</span>
+                        ${if saved_n > 0u64 { bite.html"<span class='sl-row-muted'>${saved_n}</span>" } else { bite.none() }}
+                      </a>
+                    </div>
+
+                    <div class="sl-sec">
+                      <button type="button" class="sl-sec-head" on:click=${cx.on(Msg.ToggleChannelsOpen)}>
+                        <span class="sl-caret" class:closed=${!ch_open}>&#9662;</span>
+                        <span>Channels</span>
+                      </button>
+                      ${if ch_open {
+                          bite.html"""
+                          <ul class="sl-ch-list">
+                            ${bite.each_view(ch_ids, { id =>
+                                let c = a.channels.get(mut cx, id)
+                                let name = match c { .Some(v) => v.name.clone(), .None => "channel" }
+                                let slug = match c { .Some(v) => v.slug.clone(), .None => "c7k9m2x" }
+                                let unread = match c { .Some(v) => v.unread, .None => 0u32 }
+                                let is_cur = id == active && (tab == TAB_HOME || tab == TAB_CHANNEL)
+                                bite.html"""
+                                <li>
+                                  <a class="sl-ch-item" class:active=${is_cur} class:unread=${unread > 0u32} href=${"/channel/${slug}"} data-ch=${"${id}"} data-slug=${slug}>
+                                    <span class="sl-hash" aria-hidden="true">#</span>
+                                    <span class="sl-ch-name">${name}</span>
+                                    ${if unread > 0u32 { bite.html"<span class='sl-unread-pill'>${unread}</span>" } else { bite.none() }}
+                                  </a>
+                                </li>
+                                """
+                            })}
+                          </ul>
+                          """
+                      } else { bite.none() }}
+                    </div>
+
+                    <div class="sl-sec">
+                      <button type="button" class="sl-sec-head" on:click=${cx.on(Msg.ToggleDmsOpen)}>
+                        <span class="sl-caret" class:closed=${!dm_open}>&#9662;</span>
+                        <span>Direct messages</span>
+                      </button>
+                      ${if dm_open {
+                          bite.html"""
+                          <ul class="sl-ch-list">
+                            ${bite.each_view(dm_ids, { id =>
+                                let c = a.channels.get(mut cx, id)
+                                let name = match c { .Some(v) => v.name.clone(), .None => "User" }
+                                let slug = match c { .Some(v) => v.slug.clone(), .None => "d6m4p2k" }
+                                let unread = match c { .Some(v) => v.unread, .None => 0u32 }
+                                let pres = match c { .Some(v) => v.presence.clone(), .None => "" }
+                                let is_cur = id == active && (tab == TAB_HOME || tab == TAB_CHANNEL)
+                                bite.html"""
+                                <li>
+                                  <a class="sl-ch-item dm" class:active=${is_cur} class:unread=${unread > 0u32} href=${"/channel/${slug}"} data-ch=${"${id}"} data-slug=${slug}>
+                                    <span class="sl-dm-av-wrap">
+                                      <span class=${"sl-avatar xs ${avatar_tone(name)}"}>${initials(name)}</span>
+                                      <span class=${"sl-presence xs ${pres}"} aria-hidden="true"></span>
+                                    </span>
+                                    <span class="sl-ch-name">${name}</span>
+                                    ${if unread > 0u32 { bite.html"<span class='sl-unread-pill'>${unread}</span>" } else { bite.none() }}
+                                  </a>
+                                </li>
+                                """
+                            })}
+                          </ul>
+                          """
+                      } else { bite.none() }}
+                    </div>
+                  </div>
+
+                  <div class="sl-sidebar-foot">
+                    <label class="sl-slow-toggle">
                       <input type="checkbox" prop:checked=${slow} on:change=${cx.on(Msg.ToggleSlow)}>
-                      <span>Slow channel fetch (650 ms)</span>
+                      <span>Slow fetch (650 ms)</span>
                     </label>
                   </div>
                 </aside>
                 """
             }
-            .Feed => {
-                let active = a.active_ch.get(mut cx)
-                let q_state = a.feed_query.state(mut cx)
-                let shown_ch = a.feed_query.shown_key(mut cx) ?? active
-                let pending_ch = a.feed_query.pending_key(mut cx)
-                let is_refreshing = q_state is .Refreshing(_)
-                let ch_name = match a.channels.get(mut cx, shown_ch) {
-                    .Some(c) => c.name.clone()
-                    .None => "general"
+
+            .Stage => {
+                let tab = a.active_tab.get(mut cx)
+                if tab == TAB_DMS {
+                    return a.view_dms(mut cx)
                 }
-                let ch_topic = match a.channels.get(mut cx, shown_ch) {
-                    .Some(c) => c.topic.clone()
-                    .None => "Loading channel..."
+                if tab == TAB_ACTIVITY {
+                    return a.view_activity(mut cx)
                 }
-                let pending_name = match pending_ch {
-                    .Some(pid) => match a.channels.get(mut cx, pid) {
-                        .Some(c) => "#${c.name}"
-                        .None => "channel"
-                    }
-                    .None => ""
+                if tab == TAB_LATER {
+                    return a.view_later(mut cx)
                 }
-                let has_more = a.has_more.get(mut cx)
-                let loading_older = a.loading_older.get(mut cx)
-                let unread_below = a.unread_below.get(mut cx)
-                let ch_ids = a.channels.ids(mut cx)
-                bite.html"""
-                <div class="main-pane">
-                  <header class="feed-head">
-                    <div class="title-wrap">
-                      <h2 data-shown-channel=${"${shown_ch}"}># ${ch_name}</h2>
-                      <p class="topic">${ch_topic}</p>
-                    </div>
-                    <select class="mobile-ch" aria-label="Channel" prop:value=${"${active}"} on:change=${cx.on(Msg.SelectChannelMobile)}>
-                      ${bite.each_view(ch_ids, { id =>
-                          let name = match a.channels.get(mut cx, id) {
-                              .Some(c) => "#${c.name}"
-                              .None => "#channel"
-                          }
-                          bite.html"<option value=${"${id}"}>${name}</option>"
-                      })}
-                    </select>
-                    <div class="head-actions">
-                      <button type="button" class="Button ghost small" data-action="sim-react" on:click=${cx.on(Msg.SimReact)}>Live +1</button>
-                      <button type="button" class="Button ghost small" data-action="sim-msg" on:click=${cx.on(Msg.SimMsg)}>Live msg</button>
-                    </div>
-                  </header>
-                  ${if is_refreshing {
-                      bite.html"<div class='refresh-bar'>Switching to ${pending_name} — keeping #${ch_name} visible until stream arrives...</div>"
-                  } else { bite.none() }}
-                  ${match q_state {
-                      .Failed { err, .. } => bite.html"<div class='err-bar'><span>Failed to load: ${err}</span><button type='button' class='Button ghost small' on:click=${cx.on(Msg.SelectChannel { ch: active })}>Retry</button></div>"
-                      _ => bite.none()
-                  }}
-                  <div class="feed-scroll" ${a.feed_ref} on:scroll=${cx.on(Msg.FeedScroll)}>
-                    <div class="feed-body">
-                      ${if has_more {
-                          bite.html"""
-                          <div class="older-wrap">
-                            <button type="button" class="Button ghost small" data-action="load-older" disabled=${loading_older} on:click=${cx.on(Msg.LoadOlder)}>
-                              ${if loading_older { "Loading older..." } else { "Load older messages" }}
-                            </button>
-                          </div>
-                          """
-                      } else { bite.none() }}
-                      ${bite.loading(q_state, bite.LoadingOpts { fallback: bite.html"<div class='loading-box'>Streaming channel history...</div>" }) { ready_ch =>
-                          let ids = a.messages.group_ids(mut cx, ready_ch)
-                          bite.each(ids, { id => id }, { id => Node.Message { id } })
-                      }}
-                    </div>
-                  </div>
-                  ${if unread_below > 0u32 {
-                      bite.html"<button type='button' class='unread-jump' data-action='jump-bottom' on:click=${cx.on(Msg.JumpBottom)}>${unread_below} new — Jump to latest</button>"
-                  } else { bite.none() }}
-                  ${bite.child(Node.Composer)}
-                </div>
-                """
+                if tab == TAB_THREADS {
+                    return a.view_threads(mut cx)
+                }
+                a.view_channel_stage(mut cx)
             }
+
             .Message { id } => {
+                // Subscribe to channel list count so `#channel` links activate once channels load.
+                let _ = a.channels.len(mut cx)
                 let m = a.messages.get(mut cx, id)
                 let author = match m { .Some(v) => v.author.clone(), .None => "" }
                 let time = match m { .Some(v) => v.time.clone(), .None => "" }
                 let text = match m { .Some(v) => v.text.clone(), .None => "" }
-                let likes = match m { .Some(v) => v.likes, .None => 0u32 }
-                let liked = match m { .Some(v) => v.liked, .None => false }
+                let reactions: Vec<Reaction> = match m { .Some(v) => v.reactions.clone(), .None => [] }
                 let replies = match m { .Some(v) => v.replies, .None => 0u32 }
+                let saved = match m { .Some(v) => v.saved, .None => false }
                 let pending = match m { .Some(v) => v.pending, .None => false }
-                let like_label = if likes == 0u32 { "+1" } else { "+1 ${likes}" }
-                let reply_label = if replies == 0u32 { "Reply" } else if replies == 1u32 { "1 reply" } else { "${replies} replies" }
+                let ch_id = match m { .Some(v) => v.channel, .None => a.active_ch.peek() }
+                let slug = a.slug_of(ch_id)
+                let rx_indices: Vec<u64> = []
+                for ri in 0..reactions.len() { rx_indices.push(ri) }
+                let reply_label = if replies == 1u32 { "1 reply" } else { "${replies} replies" }
+
                 bite.html"""
-                <article class="Message" class:pending=${pending} data-msg-id=${"${id}"} ${msg_dom_ref(id)}>
-                  <div class="avatar" aria-hidden="true">${initials(author)}</div>
-                  <div class="body">
-                    <div class="meta">
-                      <strong>${author}</strong>
-                      <time>${time}</time>
-                      ${if pending { bite.html"<span class='sending-tag'>Sending...</span>" } else { bite.none() }}
+                <article class="sl-msg" class:pending=${pending} data-msg-id=${"${id}"} ${msg_dom_ref(id)}>
+                  <div class=${"sl-avatar md ${avatar_tone(author)}"} aria-hidden="true">${initials(author)}</div>
+                  <div class="sl-msg-body">
+                    <div class="sl-msg-meta">
+                      <strong class="sl-msg-author">${author}</strong>
+                      <time class="sl-msg-time">${time}</time>
+                      ${if pending { bite.html"<span class='sl-msg-tag'>Sending...</span>" } else { bite.none() }}
+                      ${if saved { bite.html"<span class='sl-msg-saved'>Saved for later</span>" } else { bite.none() }}
                     </div>
-                    <div class="text">${text}</div>
-                    <div class="actions">
-                      <button type="button" class="react-btn" class:mine=${liked} aria-pressed=${if liked { "true" } else { "false" }} on:click=${cx.on(Msg.ToggleReact { id })}>${like_label}</button>
-                      <button type="button" class="thread-btn" on:click=${cx.on(Msg.OpenThread { id })}>${reply_label}</button>
+                    <div class="sl-msg-text">${render_rich_text(a, text)}</div>
+
+                    ${if !reactions.is_empty() {
+                        bite.html"""
+                        <div class="sl-reactions">
+                          ${bite.each_view(rx_indices, { ri =>
+                              let r = reactions[ri]
+                              bite.html"""
+                              <button type="button" class="sl-rx-pill" class:mine=${r.mine} aria-pressed=${if r.mine { "true" } else { "false" }} on:click=${cx.on(Msg.ToggleReactionIdx { id, idx: ri.to_u8() })}>
+                                <span class="sl-rx-em">${r.emoji}</span>
+                                <span class="sl-rx-cnt">${r.count}</span>
+                              </button>
+                              """
+                          })}
+                          <button type="button" class="sl-rx-add" aria-label="Add reaction" title="Add reaction" on:click=${cx.on(Msg.ToggleEmojiPicker { id })}>
+                            <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                              <circle cx="9.5" cy="10.5" r="6.5"></circle>
+                              <circle cx="7.3" cy="9.2" r="0.8" fill="currentColor"></circle>
+                              <circle cx="11.7" cy="9.2" r="0.8" fill="currentColor"></circle>
+                              <path d="M7 12.2C7.6 13.3 8.5 13.8 9.5 13.8C10.5 13.8 11.4 13.3 12 12.2" stroke-linecap="round"></path>
+                              <path d="M15.5 3.5V7.5M13.5 5.5H17.5" stroke-linecap="round"></path>
+                            </svg>
+                          </button>
+                        </div>
+                        """
+                    } else { bite.none() }}
+
+                    ${if replies > 0u32 {
+                        bite.html"""
+                        <div class="sl-thread-bar">
+                          <a class="sl-thread-link" href=${channel_href(slug, id)}>
+                            <span class="sl-thread-avatars" aria-hidden="true">
+                              <span class="sl-avatar xxs av-rose">LI</span>
+                              <span class="sl-avatar xxs av-amber">OL</span>
+                            </span>
+                            <span class="sl-thread-count">${reply_label}</span>
+                            <span class="sl-thread-hint">View thread &rsaquo;</span>
+                          </a>
+                        </div>
+                        """
+                    } else { bite.none() }}
+
+                    <div class="sl-msg-mob-actions">
+                      ${if reactions.is_empty() {
+                          bite.html"<button type='button' class='sl-mob-act-btn' aria-label='Add reaction' on:click=${cx.on(Msg.ToggleEmojiPicker { id })}>&#9786;+</button>"
+                      } else { bite.none() }}
+                      ${if replies == 0u32 {
+                          bite.html"<a class='sl-mob-act-btn' href=${channel_href(slug, id)}>Reply</a>"
+                      } else { bite.none() }}
+                      <button type="button" class="sl-mob-act-btn" class:active=${saved} on:click=${cx.on(Msg.ToggleSave { id })}>
+                        <span>${if saved { "Saved" } else { "Save" }}</span>
+                      </button>
                     </div>
+                  </div>
+
+                  <div class="sl-hover-bar" role="toolbar" aria-label="Message actions">
+                    <button type="button" class="sl-hb-btn" title="Thumbs up" on:click=${cx.on(Msg.AddPaletteEmoji { id, emoji_idx: 0u8 })}>👍</button>
+                    <button type="button" class="sl-hb-btn" title="Heart" on:click=${cx.on(Msg.AddPaletteEmoji { id, emoji_idx: 1u8 })}>❤️</button>
+                    <button type="button" class="sl-hb-btn" title="Rocket" on:click=${cx.on(Msg.AddPaletteEmoji { id, emoji_idx: 2u8 })}>🚀</button>
+                    <button type="button" class="sl-hb-btn" title="Eyes" on:click=${cx.on(Msg.AddPaletteEmoji { id, emoji_idx: 5u8 })}>👀</button>
+                    <span class="sl-hb-sep" aria-hidden="true"></span>
+                    <button type="button" class="sl-hb-btn" data-action="open-picker" title="Add reaction" aria-label="Add reaction" on:click=${cx.on(Msg.ToggleEmojiPicker { id })}>
+                      <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                        <circle cx="9.5" cy="10.5" r="6.5"></circle>
+                        <circle cx="7.3" cy="9.2" r="0.8" fill="currentColor"></circle>
+                        <circle cx="11.7" cy="9.2" r="0.8" fill="currentColor"></circle>
+                        <path d="M7 12.2C7.6 13.3 8.5 13.8 9.5 13.8C10.5 13.8 11.4 13.3 12 12.2" stroke-linecap="round"></path>
+                        <path d="M15.5 3.5V7.5M13.5 5.5H17.5" stroke-linecap="round"></path>
+                      </svg>
+                    </button>
+                    <a class="sl-hb-btn" title="Reply in thread" aria-label="Reply in thread" href=${channel_href(slug, id)}>
+                      <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                        <path d="M4 5.5C4 4.67 4.67 4 5.5 4H14.5C15.33 4 16 4.67 16 5.5V12.5C16 13.33 15.33 14 14.5 14H8L4.5 16.5V14H5.5C4.67 14 4 13.33 4 12.5V5.5Z" stroke-linejoin="round"></path>
+                      </svg>
+                    </a>
+                    <button type="button" class="sl-hb-btn" class:saved=${saved} title=${if saved { "Remove from Later" } else { "Save for later" }} aria-label="Save for later" on:click=${cx.on(Msg.ToggleSave { id })}>
+                      <svg viewBox="0 0 20 20" width="16" height="16" fill=${if saved { "currentColor" } else { "none" }} stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                        <path d="M5.5 4H14.5V16.5L10 13.2L5.5 16.5V4Z" stroke-linejoin="round"></path>
+                      </svg>
+                    </button>
                   </div>
                 </article>
                 """
             }
+
             .Composer => {
                 let active = a.active_ch.get(mut cx)
-                let ch_name = match a.channels.get(mut cx, active) {
-                    .Some(c) => c.name.clone()
-                    .None => "general"
-                }
+                let c = a.channels.get(mut cx, active)
+                let is_dm = match c { .Some(v) => bite.str_eq(v.kind, "dm"), .None => false }
+                let ch_name = match c { .Some(v) => v.name.clone(), .None => "general" }
+                let placeholder = if is_dm { "Message ${ch_name}" } else { "Message #${ch_name}" }
                 let draft = a.draft.get(mut cx)
+                let can_send = !draft.trim().is_empty()
                 bite.html"""
-                <form class="composer" on:submit=${cx.on(Msg.SendMessage)}>
-                  <input type="text" placeholder=${"Message #${ch_name}"} aria-label="Message" ${a.composer_ref} prop:value=${draft} on:input=${cx.on(Msg.DraftInput)}>
-                  <button type="submit" class="Button">Send</button>
-                </form>
+                <div class="sl-composer-wrap">
+                  <form class="sl-composer" on:submit=${cx.on(Msg.SendMessage)}>
+                    <input type="text" class="sl-composer-input" placeholder=${placeholder} aria-label=${placeholder} ${a.composer_ref} prop:value=${draft} on:input=${cx.on(Msg.DraftInput)}>
+                    <div class="sl-composer-bar">
+                      <span class="sl-composer-hint">Try typing #engineering, @Aino, or /channel/c2r6v5w</span>
+                      <button type="submit" class="sl-send-btn" class:ready=${can_send} disabled=${!can_send} aria-label="Send message">
+                        <svg viewBox="0 0 20 20" width="16" height="16" fill="currentColor" aria-hidden="true">
+                          <path d="M3.2 4.2L17 10L3.2 15.8L5.3 10.9L11.5 10L5.3 9.1L3.2 4.2Z"></path>
+                        </svg>
+                      </button>
+                    </div>
+                  </form>
+                </div>
                 """
             }
+
             .ThreadDrawer { parent_id } => {
                 let p = a.messages.get(mut cx, parent_id)
                 let p_author = match p { .Some(v) => v.author.clone(), .None => "" }
+                let p_time = match p { .Some(v) => v.time.clone(), .None => "" }
                 let p_text = match p { .Some(v) => v.text.clone(), .None => "" }
+                let p_ch = match p { .Some(v) => v.channel, .None => a.active_ch.peek() }
+                let ch_name = match a.channels.get(mut cx, p_ch) { .Some(c) => c.name.clone(), .None => "general" }
+                let ch_is_dm = match a.channels.get(mut cx, p_ch) { .Some(c) => bite.str_eq(c.kind, "dm"), .None => false }
+                let ch_slug = a.slug_of(p_ch)
                 let tq = a.thread_query.state(mut cx)
                 let rdraft = a.reply_draft.get(mut cx)
+                let can_reply = !rdraft.trim().is_empty()
+                let rids = a.replies.group_ids(mut cx, parent_id)
+                let rep_count = rids.len()
+                let rep_div = if rep_count == 1u64 { "1 reply" } else { "${rep_count} replies" }
+
                 bite.html"""
-                <aside class="thread-drawer" aria-label="Thread">
-                  <div class="thread-head">
-                    <h3>Thread</h3>
-                    <button type="button" class="Button ghost small" on:click=${cx.on(Msg.CloseThread)}>Close</button>
-                  </div>
-                  <div class="thread-parent">
-                    <strong>${p_author}</strong>
-                    <div>${p_text}</div>
-                  </div>
-                  <div class="thread-scroll">
-                    <div class="thread-body">
-                      ${bite.loading(tq, bite.LoadingOpts { fallback: bite.html"<div class='loading-box'>Loading replies...</div>" }) { pid =>
-                          let rids = a.replies.group_ids(mut cx, pid)
-                          if rids.is_empty() {
-                              bite.html"<div class='loading-box'>No replies yet.</div>"
+                <aside class="sl-thread-pane" ${a.thread_ref} aria-label="Thread">
+                  <header class="sl-pane-head">
+                    <div class="sl-pane-head-left">
+                      <a class="sl-back-btn" href=${channel_href(ch_slug, 0u64)} aria-label="Back to channel">&lsaquo;</a>
+                      <div>
+                        <h2 class="sl-pane-title">Thread</h2>
+                        <p class="sl-pane-sub">${if ch_is_dm { ch_name } else { "#${ch_name}" }}</p>
+                      </div>
+                    </div>
+                    <button type="button" class="sl-close-btn" aria-label="Close thread" on:click=${cx.on(Msg.CloseThread)}>&times;</button>
+                  </header>
+
+                  <div class="sl-thread-scroll">
+                    <div class="sl-thread-parent">
+                      <div class=${"sl-avatar md ${avatar_tone(p_author)}"} aria-hidden="true">${initials(p_author)}</div>
+                      <div class="sl-msg-body">
+                        <div class="sl-msg-meta">
+                          <strong class="sl-msg-author">${p_author}</strong>
+                          <time class="sl-msg-time">${p_time}</time>
+                        </div>
+                        <div class="sl-msg-text">${render_rich_text(a, p_text)}</div>
+                      </div>
+                    </div>
+
+                    <div class="sl-thread-divider">
+                      <span>${rep_div}</span>
+                    </div>
+
+                    <div class="sl-thread-list">
+                      ${bite.loading(tq, bite.LoadingOpts { fallback: bite.html"<div class='sl-empty-hint'>Loading replies...</div>" }) { pid =>
+                          let list = a.replies.group_ids(mut cx, pid)
+                          if list.is_empty() {
+                              bite.html"<div class='sl-empty-hint'>No replies yet — start the conversation below.</div>"
                           } else {
                               bite.html"""
-                              <div class="msg-list">
-                                ${bite.each_view(rids, { rid =>
+                              <div>
+                                ${bite.each_view(list, { rid =>
                                     let r = a.replies.get(mut cx, rid)
                                     let ra = match r { .Some(v) => v.author.clone(), .None => "" }
                                     let rt = match r { .Some(v) => v.time.clone(), .None => "" }
                                     let rx = match r { .Some(v) => v.text.clone(), .None => "" }
-                                    bite.html"<div class='reply-card'><div class='meta'><strong>${ra}</strong><span>${rt}</span></div><div>${rx}</div></div>"
+                                    bite.html"""
+                                    <div class="sl-reply-row">
+                                      <div class=${"sl-avatar sm ${avatar_tone(ra)}"} aria-hidden="true">${initials(ra)}</div>
+                                      <div class="sl-msg-body">
+                                        <div class="sl-msg-meta">
+                                          <strong class="sl-msg-author">${ra}</strong>
+                                          <time class="sl-msg-time">${rt}</time>
+                                        </div>
+                                        <div class="sl-msg-text">${render_rich_text(a, rx)}</div>
+                                      </div>
+                                    </div>
+                                    """
                                 })}
                               </div>
                               """
@@ -637,10 +1418,20 @@ impl bite.Ui<Node> for SlackApp {
                       }}
                     </div>
                   </div>
-                  <form class="composer" on:submit=${cx.on(Msg.SendReply)}>
-                    <input type="text" placeholder="Reply in thread..." aria-label="Thread reply" ${a.reply_ref} prop:value=${rdraft} on:input=${cx.on(Msg.ReplyInput)}>
-                    <button type="submit" class="Button small">Reply</button>
-                  </form>
+
+                  <div class="sl-composer-wrap compact">
+                    <form class="sl-composer" on:submit=${cx.on(Msg.SendReply)}>
+                      <input type="text" class="sl-composer-input" placeholder="Reply..." aria-label="Reply in thread" ${a.reply_ref} prop:value=${rdraft} on:input=${cx.on(Msg.ReplyInput)}>
+                      <div class="sl-composer-bar">
+                        <span class="sl-composer-hint">Reply to thread</span>
+                        <button type="submit" class="sl-send-btn" class:ready=${can_reply} disabled=${!can_reply} aria-label="Send reply">
+                          <svg viewBox="0 0 20 20" width="16" height="16" fill="currentColor" aria-hidden="true">
+                            <path d="M3.2 4.2L17 10L3.2 15.8L5.3 10.9L11.5 10L5.3 9.1L3.2 4.2Z"></path>
+                          </svg>
+                        </button>
+                      </div>
+                    </form>
+                  </div>
                 </aside>
                 """
             }
@@ -681,32 +1472,64 @@ impl bite.Ui<Node> for SlackApp {
         match m {
             .Boot => {
                 let _ = cx.fetch_get("/api/slack/channels", cx.on(Msg.ChannelsRes))
-                let ch = a.active_ch.peek()
-                a.open_channel(mut cx, ch)
+                let _ = cx.fetch_get("/api/slack/overview", cx.on(Msg.OverviewRes))
             }
             .Navigate => {
                 if ev is .Navigate { url } {
                     let parsed = parse_slack_route(url)
-                    let next_ch = parsed.0
-                    let next_thread = parsed.1
-                    if next_ch != a.active_ch.peek() {
-                        a.thread_parent.set(mut cx, 0u64)
-                        a.open_channel(mut cx, next_ch)
+                    let prev_tab = a.prev_tab
+                    let prev_thread = a.prev_thread
+                    let was_booted = a.booted
+                    a.booted = true
+                    a.prev_tab = parsed.tab
+                    a.prev_thread = parsed.thread
+
+                    a.active_tab.set(mut cx, parsed.tab)
+                    a.picker_msg.set(mut cx, 0u64)
+
+                    if parsed.tab == TAB_CHANNEL && !parsed.slug.is_empty() {
+                        let cur_slug = a.slug_of(a.active_ch.peek())
+                        let need_load = !was_booted || lower_ascii(cur_slug) != lower_ascii(parsed.slug) || a.missing_slug.peek() != ""
+                        if need_load {
+                            a.open_channel_slug(mut cx, parsed.slug)
+                        }
+                        if was_booted && prev_tab != TAB_CHANNEL {
+                            cx.animate(a.stage_ref, bite.ANIM_SLIDE_IN_RIGHT, 220u32)
+                        }
+                    } else if parsed.tab == TAB_HOME {
+                        if !was_booted {
+                            a.open_channel(mut cx, a.active_ch.peek())
+                        }
+                        if was_booted && prev_tab == TAB_CHANNEL {
+                            cx.animate(a.stage_ref, bite.ANIM_SLIDE_IN_LEFT, 190u32)
+                        }
+                    } else {
+                        // Secondary tabs (DMs / Activity / Later / Threads): refresh overview so lists are fresh.
+                        let _ = cx.fetch_get("/api/slack/overview", cx.on(Msg.OverviewRes))
+                        if !was_booted {
+                            a.open_channel(mut cx, a.active_ch.peek())
+                        }
+                        if was_booted && prev_tab == TAB_CHANNEL {
+                            cx.animate(a.stage_ref, bite.ANIM_SLIDE_IN_LEFT, 190u32)
+                        }
                     }
-                    if next_thread != a.thread_parent.peek() {
-                        if next_thread == 0u64 {
+
+                    if parsed.thread != a.thread_parent.peek() {
+                        if parsed.thread == 0u64 {
                             a.thread_query.cancel(mut cx)
                             a.thread_parent.set(mut cx, 0u64)
-                        } else if next_thread < TEMP_ID_BASE {
-                            a.thread_parent.set(mut cx, next_thread)
-                            a.reply_draft.set(mut cx, "")
-                            let req_id = a.thread_query.stream_get(
-                                mut cx,
-                                next_thread,
-                                "/api/slack/thread?channel=${next_ch}&parent=${next_thread}",
-                                cx.on(Msg.ThreadRes)
-                            )
-                            a.thread_framer.reset(req_id)
+                            if was_booted && prev_thread != 0u64 {
+                                cx.animate(a.stage_ref, bite.ANIM_SLIDE_IN_LEFT, 190u32)
+                            }
+                        } else if parsed.thread < TEMP_ID_BASE {
+                            let target_ch = match a.find_channel_by_slug(parsed.slug) {
+                                .Some(cid) => cid
+                                .None => a.active_ch.peek()
+                            }
+                            a.open_thread_fetch(mut cx, target_ch, parsed.thread)
+                            if was_booted {
+                                cx.animate(a.thread_ref, bite.ANIM_SLIDE_IN_RIGHT, 220u32)
+                            }
                         }
                     }
                 }
@@ -715,21 +1538,27 @@ impl bite.Ui<Node> for SlackApp {
                 if ev is .Net { kind: .Done, data, .. } {
                     let txt = bite.bytes_to_str(data)
                     for line in txt.split("\n") {
-                        let _ = a.apply_record(mut cx, line.trim(), false)
+                        let _ = a.apply_record(mut cx, trim_cr(line), false)
+                    }
+                    // If a slug was requested before channels loaded, verify/re-bind active_ch now.
+                    let req_slug = a.requested_slug.peek()
+                    if a.active_tab.peek() == TAB_CHANNEL && !req_slug.is_empty() {
+                        if a.find_channel_by_slug(req_slug) is .Some(cid) {
+                            a.missing_slug.set(mut cx, "")
+                            if a.active_ch.peek() != cid {
+                                a.active_ch.set(mut cx, cid)
+                                a.start_sse_for(mut cx, cid)
+                            }
+                        }
                     }
                 }
             }
-            .SelectChannel { ch } => {
-                a.thread_parent.set(mut cx, 0u64)
-                cx.navigate(slack_href(cx.url_peek(), ch, 0u64))
-                a.open_channel(mut cx, ch)
-            }
-            .SelectChannelMobile => {
-                if ev is .Change { text, .. } {
-                    let ch = parse_u64_or(text, 1u64)
-                    a.thread_parent.set(mut cx, 0u64)
-                    cx.navigate(slack_href(cx.url_peek(), ch, 0u64))
-                    a.open_channel(mut cx, ch)
+            .OverviewRes => {
+                if ev is .Net { kind: .Done, data, .. } {
+                    let txt = bite.bytes_to_str(data)
+                    for line in txt.split("\n") {
+                        let _ = a.apply_record(mut cx, trim_cr(line), false)
+                    }
                 }
             }
             .FeedRes => {
@@ -810,37 +1639,55 @@ impl bite.Ui<Node> for SlackApp {
                     a.slow_mode.set(mut cx, checked)
                 }
             }
+            .ToggleChannelsOpen => {
+                a.channels_open.set(mut cx, !a.channels_open.peek())
+            }
+            .ToggleDmsOpen => {
+                a.dms_open.set(mut cx, !a.dms_open.peek())
+            }
+            .SearchInput => {
+                if ev is .Input { text, .. } {
+                    a.search_query.set(mut cx, text.clone())
+                }
+            }
+            .ClearSearch => {
+                a.search_query.set(mut cx, "")
+            }
             .DraftInput => {
                 if ev is .Input { text, .. } {
                     a.draft.set(mut cx, text.clone())
                 }
             }
             .SendMessage => {
-                let body_txt = a.draft.peek().trim().clone()
-                if body_txt.is_empty() { return }
+                let txt = a.draft.peek().trim().clone()
+                if txt.is_empty() { return }
                 let ch = a.active_ch.peek()
                 let seq = a.nonce_seq
                 a.nonce_seq += 1u64
-                let nonce = "n-${seq}"
+                let nonce = "n${seq}"
                 let temp_id = TEMP_ID_BASE + seq
                 a.pending_nonces.push((nonce.clone(), temp_id))
+                a.draft.set(mut cx, "")
                 a.messages.put_grouped_sorted(mut cx, temp_id, ch, ChatMsg {
                     id: temp_id
                     channel: ch
                     author: "You"
                     time: "now"
-                    likes: 0u32
-                    liked: false
+                    reactions: []
                     replies: 0u32
+                    saved: false
                     nonce: nonce.clone()
                     pending: true
-                    text: body_txt.clone()
+                    text: txt.clone()
                 })
-                a.draft.set(mut cx, "")
                 a.at_bottom.set(mut cx, true)
                 a.unread_below.set(mut cx, 0u32)
                 cx.query_rect(Q_SCROLL_BOTTOM, a.feed_ref)
-                let _ = cx.fetch_post("/api/slack/messages", "${ch}\t${nonce}\tYou\t${body_txt}", cx.on(Msg.SendRes { temp_id }))
+                let _ = cx.fetch_post(
+                    "/api/slack/messages",
+                    "${ch}\t${nonce}\tYou\t${txt}",
+                    cx.on(Msg.SendRes { temp_id })
+                )
             }
             .SendRes { temp_id } => {
                 if ev is .Net { kind, data, .. } {
@@ -848,8 +1695,9 @@ impl bite.Ui<Node> for SlackApp {
                         .Done => {
                             let txt = bite.bytes_to_str(data)
                             for line in txt.split("\n") {
-                                let _ = a.apply_record(mut cx, line.trim(), false)
+                                let _ = a.apply_record(mut cx, trim_cr(line), false)
                             }
+                            cx.query_rect(Q_SCROLL_BOTTOM, a.feed_ref)
                         }
                         .Error => {
                             a.messages.remove(mut cx, temp_id)
@@ -858,35 +1706,65 @@ impl bite.Ui<Node> for SlackApp {
                     }
                 }
             }
-            .ToggleReact { id } => {
+            .ToggleReactionIdx { id, idx } => {
                 if id >= TEMP_ID_BASE { return }
                 let ch = a.active_ch.peek()
-                let _ = cx.fetch_post("/api/slack/react", "${ch}\t${id}", cx.on(Msg.ReactRes))
+                let emoji = match a.messages.peek(id) {
+                    .Some(msg_row) => {
+                        let i = idx.to_u64()
+                        if i < msg_row.reactions.len() { msg_row.reactions[i].emoji.clone() } else { "👍" }
+                    }
+                    .None => "👍"
+                }
+                let _ = cx.fetch_post("/api/slack/react", "${ch}\t${id}\t${emoji}", cx.on(Msg.ReactRes))
             }
-            .ReactRes => {
+            .AddPaletteEmoji { id, emoji_idx } => {
+                if id >= TEMP_ID_BASE { return }
+                let ch = a.active_ch.peek()
+                let emoji = emoji_at(emoji_idx)
+                a.picker_msg.set(mut cx, 0u64)
+                let _ = cx.fetch_post("/api/slack/react", "${ch}\t${id}\t${emoji}", cx.on(Msg.ReactRes))
+            }
+            .ToggleEmojiPicker { id } => {
+                if a.picker_msg.peek() == id {
+                    a.picker_msg.set(mut cx, 0u64)
+                } else {
+                    a.picker_msg.set(mut cx, id)
+                }
+            }
+            .CloseEmojiPicker => {
+                a.picker_msg.set(mut cx, 0u64)
+            }
+            .ToggleSave { id } => {
+                if id >= TEMP_ID_BASE { return }
+                let ch = match a.messages.peek(id) {
+                    .Some(msg_row) => msg_row.channel
+                    .None => a.active_ch.peek()
+                }
+                let _ = cx.fetch_post("/api/slack/save", "${ch}\t${id}", cx.on(Msg.SaveRes))
+            }
+            .ReactRes | .SaveRes | .SimRes => {
                 if ev is .Net { kind: .Done, data, .. } {
                     let txt = bite.bytes_to_str(data)
                     for line in txt.split("\n") {
-                        let _ = a.apply_record(mut cx, line.trim(), false)
+                        let _ = a.apply_record(mut cx, trim_cr(line), false)
                     }
                 }
             }
             .SimReact => {
                 let ch = a.active_ch.peek()
-                let ids = a.messages.peek_group_ids(ch)
-                let target = if ids.is_empty() { 0u64 } else { ids[ids.len() - 1u64] }
-                let _ = cx.fetch_post("/api/slack/simulate", "react\t${ch}\t${target}", cx.on(Msg.SimRes))
+                let _ = cx.fetch_post("/api/slack/simulate", "react\t${ch}", cx.on(Msg.SimRes))
             }
             .SimMsg => {
                 let ch = a.active_ch.peek()
-                let _ = cx.fetch_post("/api/slack/simulate", "msg\t${ch}\tAino\tLive SSE update pushed from pure Blood server.", cx.on(Msg.SimRes))
+                let _ = cx.fetch_post("/api/slack/simulate", "msg\t${ch}", cx.on(Msg.SimRes))
             }
-            .SimRes => {}
             .FeedScroll => {
                 if ev is .Scroll { top, height, client_height, .. } {
                     a.prev_scroll_top = top
                     a.prev_scroll_height = height
-                    let near_bottom = height - (top + client_height) <= 48.0f32
+                    let gap = height - (top + client_height)
+                    let near_bottom = gap <= 48.0f32
                     if a.at_bottom.peek() != near_bottom {
                         a.at_bottom.set(mut cx, near_bottom)
                     }
@@ -902,23 +1780,19 @@ impl bite.Ui<Node> for SlackApp {
             }
             .OpenThread { id } => {
                 if id >= TEMP_ID_BASE { return }
-                a.thread_parent.set(mut cx, id)
-                a.reply_draft.set(mut cx, "")
                 let ch = a.active_ch.peek()
-                cx.navigate(slack_href(cx.url_peek(), ch, id))
-                let req_id = a.thread_query.stream_get(
-                    mut cx,
-                    id,
-                    "/api/slack/thread?channel=${ch}&parent=${id}",
-                    cx.on(Msg.ThreadRes)
-                )
-                a.thread_framer.reset(req_id)
+                let slug = a.slug_of(ch)
+                cx.navigate(channel_href(slug, id))
+                a.open_thread_fetch(mut cx, ch, id)
+                cx.animate(a.thread_ref, bite.ANIM_SLIDE_IN_RIGHT, 220u32)
             }
             .CloseThread => {
                 a.thread_query.cancel(mut cx)
                 a.thread_parent.set(mut cx, 0u64)
                 let ch = a.active_ch.peek()
-                cx.navigate(slack_href(cx.url_peek(), ch, 0u64))
+                let slug = a.slug_of(ch)
+                cx.navigate(channel_href(slug, 0u64))
+                cx.animate(a.stage_ref, bite.ANIM_SLIDE_IN_LEFT, 190u32)
             }
             .ThreadRes => {
                 if ev is .Net { req_id, kind, data, .. } {
@@ -957,12 +1831,380 @@ impl bite.Ui<Node> for SlackApp {
                 if ev is .Net { kind: .Done, data, .. } {
                     let txt = bite.bytes_to_str(data)
                     for line in txt.split("\n") {
-                        let _ = a.apply_record(mut cx, line.trim(), false)
+                        let _ = a.apply_record(mut cx, trim_cr(line), false)
                     }
                 }
             }
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Stage subviews: Channel Feed, DMs, Activity, Later, Threads
+// ---------------------------------------------------------------------------
+
+priv fn SlackApp.view_channel_stage(a: SlackApp, mut cx: bite.Cx) -> bite.View {
+    let missing = a.missing_slug.get(mut cx)
+    if !missing.is_empty() {
+        return bite.html"""
+        <main class="sl-stage" ${a.stage_ref}>
+          <header class="sl-pane-head">
+            <div class="sl-pane-head-left">
+              <a class="sl-back-btn" href="/slack" aria-label="Back to Home">&lsaquo;</a>
+              <div>
+                <h2 class="sl-pane-title"># ${missing}</h2>
+                <p class="sl-pane-sub">Channel not found</p>
+              </div>
+            </div>
+          </header>
+          <div class="sl-notfound">
+            <div class="sl-nf-icon">#</div>
+            <h3>We couldn't find /channel/${missing}</h3>
+            <p>This channel link doesn't match an active channel in the Bite workspace. Jump back into a channel below:</p>
+            <div class="sl-nf-links">
+              <a class="sl-nf-btn primary" href="/channel/c7k9m2x"># general</a>
+              <a class="sl-nf-btn" href="/channel/c4p8n3q"># engineering</a>
+              <a class="sl-nf-btn" href="/channel/c2r6v5w"># design</a>
+              <a class="sl-nf-btn" href="/slack">Workspace Home</a>
+            </div>
+          </div>
+        </main>
+        """
+    }
+
+    let active = a.active_ch.get(mut cx)
+    let q_state = a.feed_query.state(mut cx)
+    let shown_ch = a.feed_query.shown_key(mut cx) ?? active
+    let shown_ok = if shown_ch == 0u64 { active } else { shown_ch }
+    let pending_ch = a.feed_query.pending_key(mut cx)
+    let is_refreshing = q_state is .Refreshing(_)
+    let cur_ch = a.channels.get(mut cx, shown_ok)
+    let ch_name = match cur_ch { .Some(c) => c.name.clone(), .None => "general" }
+    let ch_topic = match cur_ch { .Some(c) => c.topic.clone(), .None => "Loading channel..." }
+    let is_dm = match cur_ch { .Some(c) => bite.str_eq(c.kind, "dm"), .None => false }
+    let pres = match cur_ch { .Some(c) => c.presence.clone(), .None => "" }
+    let ch_slug = match cur_ch { .Some(c) => c.slug.clone(), .None => "c7k9m2x" }
+    let pending_name = match pending_ch {
+        .Some(pid) => match a.channels.get(mut cx, pid) {
+            .Some(c) => if bite.str_eq(c.kind, "dm") { c.name.clone() } else { "#${c.name}" }
+            .None => "channel"
+        }
+        .None => ""
+    }
+    let has_more = a.has_more.get(mut cx)
+    let loading_older = a.loading_older.get(mut cx)
+    let unread_below = a.unread_below.get(mut cx)
+    let search = a.search_query.get(mut cx).trim().clone()
+    let live = a.sse_live.get(mut cx)
+    let picker_id = a.picker_msg.get(mut cx)
+    let pal = palette_emojis()
+    let palette_indices: Vec<u64> = []
+    for pi in 0..pal.len() { palette_indices.push(pi) }
+
+    bite.html"""
+    <main class="sl-stage" ${a.stage_ref}>
+      <header class="sl-pane-head">
+        <div class="sl-pane-head-left">
+          <a class="sl-back-btn" href="/slack" aria-label="Back to Home">&lsaquo;</a>
+          ${if is_dm {
+              bite.html"""
+              <span class="sl-dm-av-wrap head">
+                <span class=${"sl-avatar sm ${avatar_tone(ch_name)}"}>${initials(ch_name)}</span>
+                <span class=${"sl-presence xs ${pres}"} aria-hidden="true"></span>
+              </span>
+              """
+          } else { bite.none() }}
+          <div class="sl-head-titles">
+            <h2 class="sl-pane-title" data-shown-channel=${"${shown_ok}"} data-shown-slug=${ch_slug}>${if is_dm { ch_name.clone() } else { "# ${ch_name}" }}</h2>
+            <p class="sl-pane-sub">${ch_topic}</p>
+          </div>
+        </div>
+        <div class="sl-head-right">
+          <span class="sl-members-pill" title=${"Channel link: /channel/${ch_slug}"}>6 members</span>
+          <button type="button" class="sl-mob-sim-btn" class:offline=${!live} data-action="sim-msg-mob" title="Push live SSE message" on:click=${cx.on(Msg.SimMsg)}>+ Live</button>
+        </div>
+      </header>
+
+      ${if is_refreshing {
+          bite.html"<div class='sl-banner info'>Switching to ${pending_name} — keeping current view responsive until stream arrives...</div>"
+      } else { bite.none() }}
+      ${match q_state {
+          .Failed { err, .. } => bite.html"<div class='sl-banner err'><span>Failed to load: ${err}</span><a class='sl-banner-link' href=${channel_href(ch_slug, 0u64)}>Retry</a></div>"
+          _ => bite.none()
+      }}
+      ${if !search.is_empty() {
+          bite.html"<div class='sl-banner info'>Filtering messages matching \"${search}\" <button type='button' class='sl-banner-link' on:click=${cx.on(Msg.ClearSearch)}>Clear</button></div>"
+      } else { bite.none() }}
+
+      <div class="sl-feed-scroll" ${a.feed_ref} on:scroll=${cx.on(Msg.FeedScroll)}>
+        <div class="sl-feed-body">
+          ${if has_more && search.is_empty() {
+              bite.html"""
+              <div class="sl-older-wrap">
+                <button type="button" class="sl-older-btn" data-action="load-older" disabled=${loading_older} on:click=${cx.on(Msg.LoadOlder)}>
+                  ${if loading_older { "Loading older messages..." } else { "Load older messages" }}
+                </button>
+              </div>
+              """
+          } else {
+              bite.html"""
+              <div class="sl-ch-intro">
+                <h3>${if is_dm { ch_name.clone() } else { "# ${ch_name}" }}</h3>
+                <p>${ch_topic}</p>
+              </div>
+              """
+          }}
+
+          <div class="sl-date-divider"><span>Today</span></div>
+
+          ${bite.loading(q_state, bite.LoadingOpts { fallback: bite.html"<div class='sl-empty-hint'>Streaming channel history...</div>" }) { ready_ch =>
+              let target = if ready_ch == 0u64 { shown_ok } else { ready_ch }
+              let all_ids = a.messages.group_ids(mut cx, target)
+              let ids: Vec<u64> = if search.is_empty() {
+                  all_ids
+              } else {
+                  let f: Vec<u64> = []
+                  for mid in all_ids {
+                      if a.messages.get(mut cx, mid) is .Some(msg_row) {
+                          if contains_ci(msg_row.text, search) || contains_ci(msg_row.author, search) {
+                              f.push(mid)
+                          }
+                      }
+                  }
+                  f
+              }
+              bite.each(ids, { id => id }, { id => Node.Message { id } })
+          }}
+        </div>
+      </div>
+
+      ${if picker_id != 0u64 {
+          bite.html"""
+          <div class="sl-emoji-picker-dock" role="dialog" aria-label="Add reaction">
+            <div class="sl-emoji-picker">
+              <div class="sl-ep-head">
+                <span>Add reaction</span>
+                <button type="button" class="sl-ep-close" aria-label="Close picker" on:click=${cx.on(Msg.CloseEmojiPicker)}>&times;</button>
+              </div>
+              <div class="sl-ep-grid">
+                ${bite.each_view(palette_indices, { pi =>
+                    let em = pal[pi]
+                    bite.html"<button type='button' class='sl-ep-btn' on:click=${cx.on(Msg.AddPaletteEmoji { id: picker_id, emoji_idx: pi.to_u8() })}>${em}</button>"
+                })}
+              </div>
+            </div>
+          </div>
+          """
+      } else { bite.none() }}
+
+      ${if unread_below > 0u32 {
+          bite.html"<button type='button' class='sl-jump-btn' data-action='jump-bottom' on:click=${cx.on(Msg.JumpBottom)}>${unread_below} new &mdash; Jump to latest &darr;</button>"
+      } else { bite.none() }}
+
+      ${bite.child(Node.Composer)}
+    </main>
+    """
+}
+
+priv fn SlackApp.view_dms(a: SlackApp, mut cx: bite.Cx) -> bite.View {
+    let all_ids = a.channels.ids(mut cx)
+    let dm_ids: Vec<u64> = []
+    for id in all_ids {
+        if a.channels.get(mut cx, id) is .Some(c) && bite.str_eq(c.kind, "dm") {
+            dm_ids.push(id)
+        }
+    }
+    bite.html"""
+    <main class="sl-stage" ${a.stage_ref}>
+      <header class="sl-pane-head">
+        <div class="sl-pane-head-left">
+          <div>
+            <h2 class="sl-pane-title">Direct messages</h2>
+            <p class="sl-pane-sub">Private conversations in Bite</p>
+          </div>
+        </div>
+        <a class="sl-mob-apps-link" href="/">Apps</a>
+      </header>
+      <div class="sl-feed-scroll">
+        <div class="sl-list-body">
+          ${bite.each_view(dm_ids, { id =>
+              let c = a.channels.get(mut cx, id)
+              let name = match c { .Some(v) => v.name.clone(), .None => "User" }
+              let slug = match c { .Some(v) => v.slug.clone(), .None => "d6m4p2k" }
+              let topic = match c { .Some(v) => v.topic.clone(), .None => "" }
+              let unread = match c { .Some(v) => v.unread, .None => 0u32 }
+              let pres = match c { .Some(v) => v.presence.clone(), .None => "" }
+              bite.html"""
+              <a class="sl-list-card" class:unread=${unread > 0u32} href=${"/channel/${slug}"}>
+                <span class="sl-dm-av-wrap lg">
+                  <span class=${"sl-avatar md ${avatar_tone(name)}"}>${initials(name)}</span>
+                  <span class=${"sl-presence ${pres}"} aria-hidden="true"></span>
+                </span>
+                <div class="sl-list-card-body">
+                  <div class="sl-list-card-top">
+                    <strong>${name}</strong>
+                    ${if unread > 0u32 { bite.html"<span class='sl-unread-pill'>${unread}</span>" } else { bite.none() }}
+                  </div>
+                  <p>${topic}</p>
+                </div>
+              </a>
+              """
+          })}
+        </div>
+      </div>
+    </main>
+    """
+}
+
+priv fn SlackApp.view_activity(a: SlackApp, mut cx: bite.Cx) -> bite.View {
+    let ids = a.activity_msg_ids(mut cx)
+    bite.html"""
+    <main class="sl-stage" ${a.stage_ref}>
+      <header class="sl-pane-head">
+        <div class="sl-pane-head-left">
+          <div>
+            <h2 class="sl-pane-title">Activity</h2>
+            <p class="sl-pane-sub">Mentions and active threads across channels</p>
+          </div>
+        </div>
+        <a class="sl-mob-apps-link" href="/">Apps</a>
+      </header>
+      <div class="sl-feed-scroll">
+        <div class="sl-list-body">
+          ${if ids.is_empty() {
+              bite.html"<div class='sl-empty-hint'>All caught up — no recent mentions or thread activity.</div>"
+          } else {
+              bite.html"""
+              <div>
+                ${bite.each_view(ids, { id =>
+                    let m = a.messages.get(mut cx, id)
+                    let author = match m { .Some(v) => v.author.clone(), .None => "" }
+                    let time = match m { .Some(v) => v.time.clone(), .None => "" }
+                    let text = match m { .Some(v) => v.text.clone(), .None => "" }
+                    let ch = match m { .Some(v) => v.channel, .None => 1u64 }
+                    let replies = match m { .Some(v) => v.replies, .None => 0u32 }
+                    let cname = match a.channels.get(mut cx, ch) { .Some(c) => c.name.clone(), .None => "general" }
+                    let slug = a.slug_of(ch)
+                    let href = if replies > 0u32 { channel_href(slug, id) } else { channel_href(slug, 0u64) }
+                    let badge = if replies > 0u32 { "Thread in #${cname}" } else { "Mention in #${cname}" }
+                    bite.html"""
+                    <a class="sl-list-card" href=${href}>
+                      <div class=${"sl-avatar md ${avatar_tone(author)}"} aria-hidden="true">${initials(author)}</div>
+                      <div class="sl-list-card-body">
+                        <div class="sl-list-card-kicker">${badge} &middot; ${time}</div>
+                        <div class="sl-list-card-top"><strong>${author}</strong></div>
+                        <p>${text}</p>
+                      </div>
+                    </a>
+                    """
+                })}
+              </div>
+              """
+          }}
+        </div>
+      </div>
+    </main>
+    """
+}
+
+priv fn SlackApp.view_later(a: SlackApp, mut cx: bite.Cx) -> bite.View {
+    let ids = a.saved_msg_ids(mut cx)
+    bite.html"""
+    <main class="sl-stage" ${a.stage_ref}>
+      <header class="sl-pane-head">
+        <div class="sl-pane-head-left">
+          <div>
+            <h2 class="sl-pane-title">Later</h2>
+            <p class="sl-pane-sub">Messages you saved to follow up on</p>
+          </div>
+        </div>
+        <a class="sl-mob-apps-link" href="/">Apps</a>
+      </header>
+      <div class="sl-feed-scroll">
+        <div class="sl-list-body">
+          ${if ids.is_empty() {
+              bite.html"<div class='sl-empty-hint'>No saved items yet. Bookmark any message to collect it here.</div>"
+          } else {
+              bite.html"""
+              <div>
+                ${bite.each_view(ids, { id =>
+                    let m = a.messages.get(mut cx, id)
+                    let author = match m { .Some(v) => v.author.clone(), .None => "" }
+                    let time = match m { .Some(v) => v.time.clone(), .None => "" }
+                    let text = match m { .Some(v) => v.text.clone(), .None => "" }
+                    let ch = match m { .Some(v) => v.channel, .None => 1u64 }
+                    let cname = match a.channels.get(mut cx, ch) { .Some(c) => c.name.clone(), .None => "general" }
+                    let slug = a.slug_of(ch)
+                    bite.html"""
+                    <div class="sl-saved-row">
+                      <a class="sl-list-card" href=${channel_href(slug, 0u64)}>
+                        <div class=${"sl-avatar md ${avatar_tone(author)}"} aria-hidden="true">${initials(author)}</div>
+                        <div class="sl-list-card-body">
+                          <div class="sl-list-card-kicker">#${cname} &middot; ${time}</div>
+                          <div class="sl-list-card-top"><strong>${author}</strong></div>
+                          <p>${text}</p>
+                        </div>
+                      </a>
+                      <button type="button" class="sl-unsave-btn" on:click=${cx.on(Msg.ToggleSave { id })}>Remove</button>
+                    </div>
+                    """
+                })}
+              </div>
+              """
+          }}
+        </div>
+      </div>
+    </main>
+    """
+}
+
+priv fn SlackApp.view_threads(a: SlackApp, mut cx: bite.Cx) -> bite.View {
+    let ids = a.thread_msg_ids(mut cx)
+    bite.html"""
+    <main class="sl-stage" ${a.stage_ref}>
+      <header class="sl-pane-head">
+        <div class="sl-pane-head-left">
+          <a class="sl-back-btn" href="/slack" aria-label="Back to Home">&lsaquo;</a>
+          <div>
+            <h2 class="sl-pane-title">Threads</h2>
+            <p class="sl-pane-sub">Conversations with replies</p>
+          </div>
+        </div>
+      </header>
+      <div class="sl-feed-scroll">
+        <div class="sl-list-body">
+          ${if ids.is_empty() {
+              bite.html"<div class='sl-empty-hint'>No active threads yet.</div>"
+          } else {
+              bite.html"""
+              <div>
+                ${bite.each_view(ids, { id =>
+                    let m = a.messages.get(mut cx, id)
+                    let author = match m { .Some(v) => v.author.clone(), .None => "" }
+                    let time = match m { .Some(v) => v.time.clone(), .None => "" }
+                    let text = match m { .Some(v) => v.text.clone(), .None => "" }
+                    let ch = match m { .Some(v) => v.channel, .None => 1u64 }
+                    let replies = match m { .Some(v) => v.replies, .None => 0u32 }
+                    let cname = match a.channels.get(mut cx, ch) { .Some(c) => c.name.clone(), .None => "general" }
+                    let slug = a.slug_of(ch)
+                    bite.html"""
+                    <a class="sl-list-card" href=${channel_href(slug, id)}>
+                      <div class=${"sl-avatar md ${avatar_tone(author)}"} aria-hidden="true">${initials(author)}</div>
+                      <div class="sl-list-card-body">
+                        <div class="sl-list-card-kicker">#${cname} &middot; ${replies} replies &middot; ${time}</div>
+                        <div class="sl-list-card-top"><strong>${author}</strong></div>
+                        <p>${text}</p>
+                      </div>
+                    </a>
+                    """
+                })}
+              </div>
+              """
+          }}
+        </div>
+      </div>
+    </main>
+    """
 }
 
 priv fn schema() -> u64 {

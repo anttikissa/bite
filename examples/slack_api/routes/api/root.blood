@@ -13,9 +13,16 @@ pub service SlackApi {
     @http.mount(path: "/thread")
     fn thread(mut r: http.At<slack_api.threads.Thread.Http.Routes>) -> http.Response
 
+    @http.get(path: "/overview")
+    fn overview() -> str
+
     @http.post(path: "/react")
     @http.raw_body(raw)
     fn react(raw: [u8]) -> str fails { SlackErr }
+
+    @http.post(path: "/save")
+    @http.raw_body(raw)
+    fn save(raw: [u8]) -> str fails { SlackErr }
 
     @http.post(path: "/reply")
     @http.raw_body(raw)
@@ -45,7 +52,25 @@ pub layer SlackApi.Live: SlackApi needs {
         slack_api.threads.Thread.Http.handle(mut r)
     }
 
+    fn overview() -> str {
+        SlackStore.list_overview()
+    }
+
     fn react(raw: [u8]) -> str fails { SlackErr } {
+        let body = std.text.from_utf8_lossy(raw)
+        let parts = body.split("\t")
+        if parts.len() < 2u64 {
+            fail SlackErr.BadInput { reason: "Expected channel\\tmsg_id[\\temoji]" }
+        }
+        let ch_id = parse_u64_default(parts[0u64], 1u64)
+        let msg_id = parse_u64_default(parts[1u64], 0u64)
+        let emoji = if parts.len() >= 3u64 { parts[2u64] } else { "👍" }
+        let line = SlackStore.toggle_react(ch_id, msg_id, emoji)?
+        let _ = http.SseHub.publish(sse_topic(ch_id), http.SseFrame.data(line.clone()))
+        "${line}\n"
+    }
+
+    fn save(raw: [u8]) -> str fails { SlackErr } {
         let body = std.text.from_utf8_lossy(raw)
         let parts = body.split("\t")
         if parts.len() < 2u64 {
@@ -53,7 +78,7 @@ pub layer SlackApi.Live: SlackApi needs {
         }
         let ch_id = parse_u64_default(parts[0u64], 1u64)
         let msg_id = parse_u64_default(parts[1u64], 0u64)
-        let line = SlackStore.toggle_react(ch_id, msg_id)?
+        let line = SlackStore.toggle_save(ch_id, msg_id)?
         let _ = http.SseHub.publish(sse_topic(ch_id), http.SseFrame.data(line.clone()))
         "${line}\n"
     }

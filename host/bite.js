@@ -149,6 +149,9 @@ function compileTemplate(rawHtml) {
         slots[p] = { kind: "attr", elem: eIdx, name: fullName };
       }
     } else {
+      if (tagQuote) {
+        throw new Error(`bite: partial interpolation inside quoted attribute — write attr=\${"..."} instead`);
+      }
       // Bare element hole: `<textarea ${ref} ${beh}>`.
       const eIdx = ensureElemMarker();
       slots[p] = { kind: "el", elem: eIdx, name: "" };
@@ -487,6 +490,10 @@ export async function mountModule(url, rootEl, opts = {}) {
       el.animate([{ transform: "scale(0.985)" }, { transform: "scale(1)" }], { duration, easing });
     } else if (kind === 3) { // ANIM_PULSE
       el.animate([{ backgroundColor: "rgba(90, 136, 234, 0.28)" }, { backgroundColor: "transparent" }], { duration, easing });
+    } else if (kind === 4) { // ANIM_SLIDE_IN_RIGHT
+      el.animate([{ opacity: 0.72, transform: "translateX(36px)" }, { opacity: 1, transform: "translateX(0)" }], { duration, easing });
+    } else if (kind === 5) { // ANIM_SLIDE_IN_LEFT
+      el.animate([{ opacity: 0.72, transform: "translateX(-36px)" }, { opacity: 1, transform: "translateX(0)" }], { duration, easing });
     }
   }
 
@@ -1049,8 +1056,11 @@ export async function mountModule(url, rootEl, opts = {}) {
         let dest = null;
         try { dest = new URL(a.getAttribute("href"), location.href); } catch {}
         if (dest && dest.origin === location.origin) {
-          ev.preventDefault();
           const nextUrl = dest.pathname + dest.search + dest.hash;
+          if (typeof opts.shouldHandleLink === "function" && !opts.shouldHandleLink(dest, a)) {
+            return;
+          }
+          ev.preventDefault();
           const curUrl = location.pathname + location.search + location.hash;
           if (nextUrl !== curUrl) history.pushState(null, "", nextUrl);
           deliverNavigate(nextUrl);
