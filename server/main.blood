@@ -31,6 +31,8 @@ pub struct Config {
     pub showcase: bool,
     pub port: u16,
     pub max_conns: u64,
+    pub db_path: str,
+    pub seed_users: u64,
     pub root: str,
     pub app_entry: str,
     pub app_name: str,
@@ -620,6 +622,7 @@ pub layer BiteExchange(cfg: Config): http.Exchange needs {
     std.sys.Clock,
     http.SseHub,
     DevWatch,
+    slack_api.SlackStore,
     slack_api.SlackApi,
 } {
     let slack_table: std.sync.Mutex<Option<slack_api.SlackApi.Http.Routes>> = new_slack_table()
@@ -879,7 +882,7 @@ pub layer BiteExchange(cfg: Config): http.Exchange needs {
     }
 }
 
-priv fn detect_config(prod: bool, port: u16, max_conns: u64, root: str, proxies: Vec<ProxyRule>) -> Config needs { std.sys.Fs, std.sys.Env } {
+priv fn detect_config(prod: bool, port: u16, max_conns: u64, db_path: str, seed_users: u64, root: str, proxies: Vec<ProxyRule>) -> Config needs { std.sys.Fs, std.sys.Env } {
     let showcase = file_exists(join_path(root, "host/index.html")) && file_exists(join_path(root, "examples/todo/package.blood"))
     let app_name: str = ""
     let app_entry: str = ""
@@ -894,11 +897,14 @@ priv fn detect_config(prod: bool, port: u16, max_conns: u64, root: str, proxies:
     }
     let home = std.sys.Env.var("HOME") ?? ""
     let fallback_js = if home.is_empty() { "host/bite.js" } else { "${home}/.blood/share/bite/bite.js" }
+    let resolved_db = if db_path.is_empty() { join_path(root, ".bite/slack.db") } else { db_path.clone() }
     Config {
         prod,
         showcase,
         port,
         max_conns,
+        db_path: resolved_db,
+        seed_users: if seed_users == 0u64 { 1u64 } else { seed_users },
         root: root.clone(),
         app_entry,
         app_name,
@@ -907,9 +913,41 @@ priv fn detect_config(prod: bool, port: u16, max_conns: u64, root: str, proxies:
     }
 }
 
+priv fn serve_with_db(move cfg: Config, move srv_cfg: http.ServerConfig, move pipe_cfg: http.PipeConfig) needs {
+    std.sys.Host,
+    sql.Db,
+} fails { std.sys.IoError, http.RouteConflict, sql.Error } {
+    let sse_cfg = http.SseHubConfig {
+        max_pending_per_conn: 1024u64,
+        max_topics: 1024u64,
+        max_topics_per_conn: 64u64,
+    }
+    let seed_users = cfg.seed_users
+    provide {
+        http.DnsLookup,
+        http.SseHub.Memory(sse_cfg),
+        http.WorkerLane.None,
+        http.PipeLane.Live(pipe_cfg),
+        slack_api.SlackStore.Sqlite(seed_users),
+        slack_api.channels.Channels.Live,
+        slack_api.messages.Messages.Live,
+        slack_api.threads.Thread.Live,
+        slack_api.SlackApi.Live,
+        DevWatch.Live(cfg.clone()),
+        BiteTicker,
+        BiteExchange(cfg),
+    } {
+        let signals = std.sys.Signals.open([.Int, .Term])?
+        defer signals.close() ?? ()
+        let (srv, handle) = http.BoundServer.bind(move srv_cfg)?
+        defer handle.release()
+        srv.run_on_signals(signals)?
+    }
+}
+
 pub fn serve(move cfg: Config) needs {
     std.sys.Host,
-} fails { std.sys.IoError, http.RouteConflict } {
+} fails { std.sys.IoError, http.RouteConflict, sql.Error } {
     if !cfg.showcase && !cfg.prod {
         if cfg.app_entry.is_empty() {
             std.sys.Stdio.eprintln("bite dev: no package.blood found in '${cfg.root}'")
@@ -930,7 +968,7 @@ pub fn serve(move cfg: Config) needs {
 
     let mode_label = if cfg.prod { "prod" } else { "dev" }
     let kind_label = if cfg.showcase { "showcase" } else { "app:${cfg.app_name}" }
-    std.sys.Stdio.eprintln("bite (${mode_label}, ${kind_label}) listening on http://127.0.0.1:${cfg.port}")
+    std.sys.Stdio.eprintln("bite (${mode_label}, ${kind_label}, db=${cfg.db_path}) listening on http://127.0.0.1:${cfg.port}")
 
     let pipe_cfg = http.PipeConfig {
         client: http.ClientReactorConfig {
@@ -946,35 +984,25 @@ pub fn serve(move cfg: Config) needs {
         tick_ms,
     }
 
-    provide {
-        http.DnsLookup,
-        http.SseHub.Memory(http.SseHubConfig {}),
-        http.WorkerLane.None,
-        http.PipeLane.Live(pipe_cfg),
-        slack_api.SlackStore.Memory,
-        slack_api.channels.Channels.Live,
-        slack_api.messages.Messages.Live,
-        slack_api.threads.Thread.Live,
-        slack_api.SlackApi.Live,
-        DevWatch.Live(cfg.clone()),
-        BiteTicker,
-        BiteExchange(cfg),
-    } {
-        let signals = std.sys.Signals.open([.Int, .Term])?
-        defer signals.close() ?? ()
-        let (srv, handle) = http.BoundServer.bind(move srv_cfg)?
-        defer handle.release()
-        srv.run_on_signals(signals)?
+    if cfg.db_path == ":memory:" {
+        provide { sql.sqlite.Memory } {
+            serve_with_db(move cfg, move srv_cfg, move pipe_cfg)?
+        }
+    } else {
+        let path = cfg.db_path.clone()
+        provide { sql.sqlite.Open(path, sql.sqlite.OpenOptions { trusted: true }) } {
+            serve_with_db(move cfg, move srv_cfg, move pipe_cfg)?
+        }
     }
 }
 
 priv fn print_usage() needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("Usage:")
-    std.sys.Stdio.eprintln("  bite dev [--port 4177] [--max-conns 32768] [--root DIR] [--proxy /api=http://127.0.0.1:8080]")
+    std.sys.Stdio.eprintln("  bite dev [--port 4177] [--max-conns 32768] [--db PATH] [--root DIR] [--proxy /api=http://127.0.0.1:8080]")
     std.sys.Stdio.eprintln("  bite build [--root DIR]")
-    std.sys.Stdio.eprintln("  bite serve [--port 4177] [--max-conns 32768] [--root DIR] [--proxy /api=http://127.0.0.1:8080]")
+    std.sys.Stdio.eprintln("  bite serve [--port 4177] [--max-conns 32768] [--db PATH] [--root DIR] [--proxy /api=http://127.0.0.1:8080]")
     std.sys.Stdio.eprintln("  bite --check-wasm FILE.wasm...")
-    std.sys.Stdio.eprintln("  bite-server [--prod] [--port 4177] [--max-conns 32768] [--root DIR]")
+    std.sys.Stdio.eprintln("  bite-server [--prod] [--port 4177] [--max-conns 32768] [--db PATH] [--seed-users N] [--root DIR]")
 }
 
 pub fn main() -> u8 {
@@ -984,6 +1012,8 @@ pub fn main() -> u8 {
         let do_build = false
         let port: u16 = 4177u16
         let max_conns: u64 = DEFAULT_MAX_CONNS
+        let db_path: str = ""
+        let seed_users: u64 = 1u64
         let root: str = "."
         let check_wasm = false
         let wasm_paths: Vec<str> = []
@@ -1005,6 +1035,12 @@ pub fn main() -> u8 {
                 i += 1u64
                 let parsed_conns = slack_api.parse_u64_default(args[i], DEFAULT_MAX_CONNS)
                 max_conns = if parsed_conns == 0u64 { DEFAULT_MAX_CONNS } else { parsed_conns }
+            } else if a == "--db" && i + 1u64 < args.len() {
+                i += 1u64
+                db_path = args[i].clone()
+            } else if a == "--seed-users" && i + 1u64 < args.len() {
+                i += 1u64
+                seed_users = slack_api.parse_u64_default(args[i], 1u64)
             } else if a == "--root" && i + 1u64 < args.len() {
                 i += 1u64
                 root = args[i].clone()
@@ -1032,7 +1068,7 @@ pub fn main() -> u8 {
             return check_wasm_files(wasm_paths)
         }
 
-        let cfg = detect_config(prod, port, max_conns, root, proxies)
+        let cfg = detect_config(prod, port, max_conns, db_path, seed_users, root, proxies)
         if do_build {
             if cfg.app_entry.is_empty() {
                 std.sys.Stdio.eprintln("bite build: no package.blood found in '${cfg.root}'")
@@ -1061,7 +1097,7 @@ pub fn main() -> u8 {
                 1u8
             },
             _ => {
-                std.sys.Stdio.eprintln("bite: server failed to start (route conflict)")
+                std.sys.Stdio.eprintln("bite: server failed to start (route conflict or sqlite error)")
                 1u8
             },
         }
@@ -1108,6 +1144,8 @@ test "BiteExchange serves showcase Slack API, HTML, and SPA fallback over pkg/ht
         showcase: true,
         port: 4177u16,
         max_conns: DEFAULT_MAX_CONNS,
+        db_path: ":memory:",
+        seed_users: 1u64,
         root: ".",
         app_entry: "",
         app_name: "",
@@ -1116,8 +1154,9 @@ test "BiteExchange serves showcase Slack API, HTML, and SPA fallback over pkg/ht
     }
     provide {
         std.sys.Host,
-        http.SseHub.Memory(http.SseHubConfig {}),
-        slack_api.SlackStore.Memory,
+        sql.sqlite.Memory,
+        http.SseHub.Memory(http.SseHubConfig { max_pending_per_conn: 1024u64, max_topics: 1024u64, max_topics_per_conn: 64u64 }),
+        slack_api.SlackStore.Sqlite(1u64),
         slack_api.channels.Channels.Live,
         slack_api.messages.Messages.Live,
         slack_api.threads.Thread.Live,

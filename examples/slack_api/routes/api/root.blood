@@ -1,4 +1,4 @@
-/// Root Slack API service mounting `channels`, `messages`, `thread`, mutations, and `SseHub` events.
+/// Root Slack API service mounting `channels`, `messages`, `thread`, mutations, edit, and `SseHub` events.
 namespace slack_api
 
 @derive(http.Api)
@@ -15,6 +15,10 @@ pub service SlackApi {
 
     @http.get(path: "/overview")
     fn overview() -> str
+
+    @http.post(path: "/edit")
+    @http.raw_body(raw)
+    fn edit(raw: [u8]) -> str fails { SlackErr }
 
     @http.post(path: "/react")
     @http.raw_body(raw)
@@ -54,6 +58,19 @@ pub layer SlackApi.Live: SlackApi needs {
 
     fn overview() -> str {
         SlackStore.list_overview()
+    }
+
+    fn edit(raw: [u8]) -> str fails { SlackErr } {
+        let body = std.text.from_utf8_lossy(raw)
+        let parts = body.split("\t")
+        if parts.len() < 3u64 {
+            fail SlackErr.BadInput { reason: "Expected channel\\tmsg_id\\ttext" }
+        }
+        let ch_id = parse_u64_default(parts[0u64], 1u64)
+        let msg_id = parse_u64_default(parts[1u64], 0u64)
+        let line = SlackStore.edit_message(ch_id, msg_id, parts[2u64])?
+        let _ = http.SseHub.publish(sse_topic(ch_id), http.SseFrame.data(line.clone()))
+        "${line}\n"
     }
 
     fn react(raw: [u8]) -> str fails { SlackErr } {
@@ -112,21 +129,31 @@ pub layer SlackApi.Live: SlackApi needs {
     }
 }
 
-/// Subscribes an incoming `/api/slack/events?channel=<id>` connection to `http.SseHub`
-/// and queues an immediate `hello` event frame.
-pub fn handle_sse_events(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs { http.SseHub } {
+/// Subscribes an incoming `/api/slack/events` connection to `http.SseHub`:
+/// - `?user=<id>` subscribes the connection to all 50 joined channels for that user from SQLite.
+/// - `?channel=<id>` subscribes the connection to a single channel (UI compatibility).
+pub fn handle_sse_events(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs { http.SseHub, SlackStore } {
     let q_str = std.text.from_utf8_lossy(req.query())
-    let ch_id = parse_query_channel(q_str)
+    let uid = parse_query_u64(q_str, "user", 0u64)
+    if uid > 0u64 {
+        let chs = SlackStore.list_user_channel_ids(uid)
+        for i in 0u64..chs.len() {
+            let _ = http.SseHub.subscribe(meta.conn_id, sse_topic(chs[i]))
+        }
+        let _ = http.SseHub.push_to(meta.conn_id, http.SseFrame.data("hello\tuser\t${uid}\t${chs.len()}"))
+        return http.Outcome.Sse { head: http.ResponseHead {} }
+    }
+    let ch_id = parse_query_u64(q_str, "channel", 1u64)
     let _ = http.SseHub.subscribe(meta.conn_id, sse_topic(ch_id))
     let _ = http.SseHub.push_to(meta.conn_id, http.SseFrame.data("hello\t${ch_id}"))
     http.Outcome.Sse { head: http.ResponseHead {} }
 }
 
-priv fn parse_query_channel(q: str) -> u64 {
-    if q.is_empty() { return 1u64 }
+priv fn parse_query_u64(q: str, key: str, def: u64) -> u64 {
+    if q.is_empty() { return def }
     for pair in q.split("&") {
         let kv = try { pair.split_once("=")? } catch { std.NotFound {} => continue }
-        if kv.before == "channel" { return parse_u64_default(kv.after, 1u64) }
+        if kv.before == key { return parse_u64_default(kv.after, def) }
     }
-    1u64
+    def
 }

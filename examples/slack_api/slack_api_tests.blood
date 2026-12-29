@@ -1,12 +1,13 @@
-/// Loopback tests for `ex_slack_api` proving `@derive(http.Api)`, `@derive(http.Query)`,
-/// opaque channel slugs, multi-emoji reactions, saved items, and `http.SseHub`.
+/// Loopback tests for SQLite-backed `ex_slack_api` proving 500 channels, 50 joined channels/user,
+/// persisted messages, edits, thread replies, multi-emoji reactions, save, and `http.SseHub`.
 namespace slack_api
 
-test "SlackApi serves slug channels, validated queries, multi-emoji reactions, save, and SSE frames" {
+test "SlackApi persists channels, messages, edits, replies, reactions, and SSE frames in SQLite" {
     provide {
         std.sys.Host,
-        http.SseHub.Memory(http.SseHubConfig {}),
-        SlackStore.Memory,
+        sql.sqlite.Memory,
+        http.SseHub.Memory(http.SseHubConfig { max_pending_per_conn: 1024u64, max_topics: 1024u64, max_topics_per_conn: 64u64 }),
+        SlackStore.Sqlite(2u64),
         slack_api.channels.Channels.Live,
         slack_api.messages.Messages.Live,
         slack_api.threads.Thread.Live,
@@ -16,12 +17,18 @@ test "SlackApi serves slug channels, validated queries, multi-emoji reactions, s
     } {
         let srv = http.TestServer.new()?
 
+        // Default user 1 has 50 channels + 3 DMs (53 lines) with core slugs preserved
         let r_ch = srv.get("/api/slack/channels")
         assert r_ch.status == 200u16
         let ch_txt = r_ch.body_text()?
         assert ch_txt.contains("ch\t1\tc7k9m2x\tch\tgeneral\t")
         assert ch_txt.contains("ch\t2\tc4p8n3q\tch\tengineering\t")
         assert ch_txt.contains("ch\t5\td6m4p2k\tdm\tAino\t")
+        assert ch_txt.split("\n").len() >= 53u64
+
+        // Test user 2 has exactly 50 joined channels
+        let u2_ids = SlackStore.list_user_channel_ids(2u64)
+        assert u2_ids.len() == 50u64
 
         let r_msgs = srv.get("/api/slack/messages?channel=2&limit=5")
         assert r_msgs.status == 200u16
@@ -36,9 +43,24 @@ test "SlackApi serves slug channels, validated queries, multi-emoji reactions, s
         let conn = http.ConnId { slot: 1u32, gen: 1u32 }
         assert http.SseHub.subscribe(conn, sse_topic(1u64))
 
-        let r_send = srv.call(http.TestReq.post("/api/slack/messages").body_text("1\tn-99\tYou\tHello Blood http"))
+        let r_send = srv.call(http.TestReq.post("/api/slack/messages").body_text("1\tn-99\tYou\tHello SQLite Blood"))
         assert r_send.status == 200u16
-        assert r_send.body_text()?.contains("Hello Blood http")
+        assert r_send.body_text()?.contains("Hello SQLite Blood")
+        assert http.SseHub.drain_pending().len() == 1u64
+
+        // Edit an existing message (id 60 in channel 1) and verify SSE + persistence
+        let r_edit = srv.call(http.TestReq.post("/api/slack/edit").body_text("1\t60\tUpdated text in SQLite"))
+        assert r_edit.status == 200u16
+        assert r_edit.body_text()?.contains("edit\t1\t60\tUpdated text in SQLite")
+        assert http.SseHub.drain_pending().len() == 1u64
+
+        let r_after_edit = srv.get("/api/slack/messages?channel=1&limit=5")
+        assert r_after_edit.body_text()?.contains("Updated text in SQLite")
+
+        // Thread reply persists and increments reply count
+        let r_rep = srv.call(http.TestReq.post("/api/slack/reply").body_text("1\t60\tAino\tPersisted reply"))
+        assert r_rep.status == 200u16
+        assert r_rep.body_text()?.contains("Persisted reply")
         assert http.SseHub.drain_pending().len() == 1u64
 
         // Toggle multi-emoji reaction on message 60 (adds 🔥, then removes it)
