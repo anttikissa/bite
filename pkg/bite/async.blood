@@ -1,5 +1,6 @@
-/// Keyed async resource `Query<K, T>` with stale-response dropping and auto-abort,
-/// plus UTF-8-safe incremental `LineFramer` for streaming HTTP and SSE payloads.
+/// Query tracks a keyed request independently of its last visible result.
+/// LineFramer turns stream chunks into complete UTF-8 lines. Both use the host's
+/// request ID to ignore responses that arrive after a replacement request.
 namespace bite
 
 /// Keyed async resource that keeps prior data visible during refreshes, automatically
@@ -50,19 +51,36 @@ pub fn Query.accepts<K, T>(q: Query<K, T>, req_id: u32) -> bool {
     req_id != 0u32 && req_id == q.in_flight
 }
 
-/// Begins tracking a new request for `key`, automatically aborting any previous in-flight request.
-pub fn Query.start<K: std.Clone, T: std.Clone>(mut q: Query<K, T>, mut cx: Cx, key: K, req_id: u32) {
-    if q.in_flight != 0u32 && q.in_flight != req_id {
-        cx.abort(q.in_flight)
+priv fn Query.previous<K, T: std.Clone>(q: Query<K, T>) -> Option<T> {
+    match q.state {
+        .Ready(v) | .Refreshing(v) => .Some(v.clone())
+        .Failed { old, .. } => old.clone()
+        _ => .None
     }
+}
+
+/// The pending key describes the request, while the shown key still describes
+/// the last successful value. Preserve that value even across consecutive failed
+/// attempts. Only a successful reply advances the shown key.
+pub fn Query.start<K: std.Clone, T: std.Clone>(mut q: Query<K, T>, mut cx: Cx, key: K, req_id: u32) {
+    if q.in_flight != req_id { cx.abort(q.in_flight) }
     q.in_flight = req_id
     q.pending_key = .Some(key.clone())
-    q.state = match q.state {
-        .Ready(v) | .Refreshing(v) => Async.Refreshing(v.clone())
-        .Failed { old: .Some(v), .. } => Async.Refreshing(v.clone())
-        _ => Async.Pending
+    q.state = match q.previous() {
+        .Some(v) => Async.Refreshing(move v)
+        .None => Async.Pending
     }
     cx.wrote(Dep { cell: q.cell, key: 0u64 })
+}
+
+/// Emit the old abort before the replacement fetch. Clearing the ID here keeps
+/// start from queuing a second abort when it installs the replacement.
+priv fn Query.request<K: std.Clone, T: std.Clone>(mut q: Query<K, T>, mut cx: Cx, key: K, method: u8, url: str, on_res: Handler) -> u32 {
+    cx.abort(q.in_flight)
+    q.in_flight = 0u32
+    let req_id = cx.fetch(method, url, "", on_res)
+    q.start(mut cx, key, req_id)
+    req_id
 }
 
 /// Starts a `GET` fetch for `key`, auto-aborting any prior in-flight request.
@@ -73,13 +91,7 @@ pub fn Query.fetch_get<K: std.Clone, T: std.Clone>(
     url: str,
     on_res: Handler
 ) -> u32 {
-    if q.in_flight != 0u32 {
-        cx.abort(q.in_flight)
-        q.in_flight = 0u32
-    }
-    let req_id = cx.fetch_get(url, on_res)
-    q.start(mut cx, key, req_id)
-    req_id
+    q.request(mut cx, key, METHOD_GET, url, on_res)
 }
 
 /// Starts a streaming `GET` (`ReadableStream`) for `key`, auto-aborting any prior in-flight request.
@@ -90,13 +102,7 @@ pub fn Query.stream_get<K: std.Clone, T: std.Clone>(
     url: str,
     on_res: Handler
 ) -> u32 {
-    if q.in_flight != 0u32 {
-        cx.abort(q.in_flight)
-        q.in_flight = 0u32
-    }
-    let req_id = cx.stream_get(url, on_res)
-    q.start(mut cx, key, req_id)
-    req_id
+    q.request(mut cx, key, METHOD_GET_STREAM, url, on_res)
 }
 
 /// Resolves the query if `req_id` matches the active in-flight request; returns `false` for stale responses.
@@ -113,11 +119,7 @@ pub fn Query.resolve<K: std.Clone, T>(mut q: Query<K, T>, mut cx: Cx, req_id: u3
 /// Fails the query if `req_id` matches the active in-flight request, keeping any previously loaded data.
 pub fn Query.fail<K, T: std.Clone>(mut q: Query<K, T>, mut cx: Cx, req_id: u32, err: str) -> bool {
     if !q.accepts(req_id) { return false }
-    let old: Option<T> = match q.state {
-        .Ready(v) | .Refreshing(v) => .Some(v.clone())
-        .Failed { old: .Some(v), .. } => .Some(v.clone())
-        _ => .None
-    }
+    let old = q.previous()
     q.pending_key = .None
     q.in_flight = 0u32
     q.state = Async.Failed { err: err.clone(), old }
@@ -127,10 +129,8 @@ pub fn Query.fail<K, T: std.Clone>(mut q: Query<K, T>, mut cx: Cx, req_id: u32, 
 
 /// Aborts any active request and settles `Pending`/`Refreshing` cleanly without losing prior data.
 pub fn Query.cancel<K, T: std.Clone>(mut q: Query<K, T>, mut cx: Cx) {
-    if q.in_flight != 0u32 {
-        cx.abort(q.in_flight)
-        q.in_flight = 0u32
-    }
+    cx.abort(q.in_flight)
+    q.in_flight = 0u32
     q.pending_key = .None
     q.state = match q.state {
         .Pending => Async.Idle
@@ -140,6 +140,9 @@ pub fn Query.cancel<K, T: std.Clone>(mut q: Query<K, T>, mut cx: Cx) {
     cx.wrote(Dep { cell: q.cell, key: 0u64 })
 }
 
+/// A replacement module has a new request table. Preserve the field layout
+/// and visible result in snapshots, but clear both pending fields so a new
+/// request cannot accidentally match an ID from the old module.
 impl<K: bind.Pack, T: bind.Pack> bind.Pack for Query<K, T> {
     fn pack(x: Self, mut out: buf<u8>) {
         bind.Pack.pack(x.cell, mut out)
@@ -182,36 +185,27 @@ pub fn LineFramer.reset(mut f: LineFramer, req_id: u32) {
     f.buf.clear()
 }
 
+/// Newlines cannot occur inside a UTF-8 scalar. Buffer raw bytes until a line
+/// ends, then strip a single trailing CR and decode once. Scan only the new
+/// chunk so a long line split over many reads still takes linear time. At EOF,
+/// emit an unterminated line but no extra line after a final newline.
 pub fn LineFramer.feed(mut f: LineFramer, req_id: u32, chunk: [u8], done: bool) -> Vec<str> {
     if req_id == 0u32 || req_id != f.active_req { return [] }
-    for i in 0..chunk.len() {
-        f.buf.push(chunk[i])
-    }
     let lines: Vec<str> = []
-    let start: u64 = 0u64
-    let n = f.buf.len()
-    for i in 0..n {
-        if f.buf[i] == 10u8 {
-            let end = if i > start && f.buf[i - 1u64] == 13u8 { i - 1u64 } else { i }
-            let raw = std.bytes.Bytes.with_capacity(end - start)
-            for k in start..end { raw.push_byte(f.buf[k]) }
-            lines.push(std.text.from_utf8_lossy(raw.view_of()))
-            start = i + 1u64
-        }
+    for i in 0..chunk.len() {
+        if chunk[i] == 10u8 { lines.push(f.take_line()) }
+        else { f.buf.push(chunk[i]) }
     }
-    if start > 0u64 {
-        let rem: Vec<u8> = Vec.with_capacity(n - start)
-        for i in start..n { rem.push(f.buf[i]) }
-        f.buf = move rem
-    }
-    if done && !f.buf.is_empty() {
-        let end = if f.buf[f.buf.len() - 1u64] == 13u8 { f.buf.len() - 1u64 } else { f.buf.len() }
-        let raw = std.bytes.Bytes.with_capacity(end)
-        for k in 0..end { raw.push_byte(f.buf[k]) }
-        lines.push(std.text.from_utf8_lossy(raw.view_of()))
-        f.buf.clear()
-    }
+    if done && !f.buf.is_empty() { lines.push(f.take_line()) }
     lines
+}
+
+priv fn LineFramer.take_line(mut f: LineFramer) -> str {
+    let n = f.buf.len()
+    if n > 0u64 && f.buf[n - 1u64] == 13u8 { f.buf.truncate(n - 1u64) }
+    let line = bytes_to_str(f.buf)
+    f.buf.clear()
+    line
 }
 
 impl bind.Pack for LineFramer {

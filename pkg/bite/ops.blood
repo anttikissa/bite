@@ -1,4 +1,6 @@
-/// Compact binary DOM and capability opcode writer ("BTOP") with a single UTF-16 indexed string pool.
+/// Encodes DOM edits and browser commands for host/bite.js. A BTOP frame has
+/// a fixed header, a variable-length instruction stream and one UTF-8 string
+/// pool. The constants and operand order here mirror the host decoder.
 namespace bite
 
 pub const BTOP_MAGIC: u32 = 0x504f_5442u32 // "BTOP" LE
@@ -76,6 +78,9 @@ pub fn OpWriter.clear(mut w: OpWriter) {
     w.utf16_pos = 0u32
 }
 
+/// Most instance IDs and slot numbers are small. Emit seven bits at a time,
+/// least significant first, and set the high bit when another byte follows.
+/// Only the frame header uses fixed-width integers.
 pub fn OpWriter.push_u32(mut w: OpWriter, v: u32) {
     let x = v
     while x >= 128u32 {
@@ -85,37 +90,22 @@ pub fn OpWriter.push_u32(mut w: OpWriter, v: u32) {
     w.ops.push_byte(x.to_u8())
 }
 
-/// Counts UTF-16 code units of a UTF-8 string so JS slices `allStr.slice(off, off + len)`.
 pub fn utf16_len(s: str) -> u32 {
-    let n = s.len()
-    let i: u64 = 0u64
-    let units: u32 = 0u32
-    while i < n {
-        let b = s.byte(i)
-        if b < 0x80u8 {
-            i += 1u64
-            units += 1u32
-        } else if b < 0xe0u8 {
-            i += 2u64
-            units += 1u32
-        } else if b < 0xf0u8 {
-            i += 3u64
-            units += 1u32
-        } else {
-            i += 4u64
-            units += 2u32
-        }
-    }
-    units
+    utf8_to_utf16(s, s.len())
+}
+
+/// The host decodes all strings together, then slices the result by offset and
+/// length. Both operands count UTF-16 units, although the pool and its header
+/// length are in bytes. Integers and ordinary strings share this cursor.
+priv fn OpWriter.span(mut w: OpWriter, len: u32) {
+    w.push_u32(w.utf16_pos)
+    w.push_u32(len)
+    w.utf16_pos += len
 }
 
 pub fn OpWriter.push_str(mut w: OpWriter, s: str) {
-    let off = w.utf16_pos
-    let ulen = utf16_len(s)
     w.strs.push_str(s)
-    w.utf16_pos += ulen
-    w.push_u32(off)
-    w.push_u32(ulen)
+    w.span(utf16_len(s))
 }
 
 pub fn OpWriter.def_tpl(mut w: OpWriter, tid: u32, raw_html: str) {
@@ -157,97 +147,59 @@ pub fn OpWriter.remove_inst(mut w: OpWriter, inst_id: u32) {
     w.push_u32(inst_id)
 }
 
-pub fn OpWriter.clear_slot(mut w: OpWriter, inst_id: u32, slot: u32) {
-    w.ops.push_byte(OP_CLEAR_SLOT)
+priv fn OpWriter.slot(mut w: OpWriter, op: u8, inst_id: u32, slot: u32) {
+    w.ops.push_byte(op)
     w.push_u32(inst_id)
     w.push_u32(slot)
+}
+
+pub fn OpWriter.clear_slot(mut w: OpWriter, inst_id: u32, slot: u32) {
+    w.slot(OP_CLEAR_SLOT, inst_id, slot)
 }
 
 pub fn OpWriter.hole_text(mut w: OpWriter, inst_id: u32, slot: u32, text: str) {
-    w.ops.push_byte(OP_HOLE_TEXT)
-    w.push_u32(inst_id)
-    w.push_u32(slot)
+    w.slot(OP_HOLE_TEXT, inst_id, slot)
     w.push_str(text)
 }
 
-/// Formats a signed 64-bit integer directly into the UTF-16 string pool with zero heap allocation.
+/// Decimal digits and the optional sign are ASCII. Format them directly into
+/// the pool and use the byte difference as the UTF-16 length, avoiding both a
+/// temporary string and a second pass over its digits.
 pub fn OpWriter.hole_i64(mut w: OpWriter, inst_id: u32, slot: u32, n: i64) {
-    w.ops.push_byte(OP_HOLE_TEXT)
-    w.push_u32(inst_id)
-    w.push_u32(slot)
-    let off = w.utf16_pos
-    let start_len = w.strs.len()
-    if n == 0i64 {
-        w.strs.push_byte(48u8)
-    } else {
-        let neg = n < 0i64
-        let v: u64 = if neg {
-            0u64.wrapping_sub(n.to_u64())
-        } else {
-            n.to_u64()
-        }
-        if neg { w.strs.push_byte(45u8) }
-        let digits: [u8; 20] = [
-            0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
-            0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
-        ]
-        let cnt: u64 = 0u64
-        while v > 0u64 {
-            digits[cnt] = (48u64 + (v % 10u64)).to_u8()
-            v = v / 10u64
-            cnt += 1u64
-        }
-        while cnt > 0u64 {
-            cnt -= 1u64
-            w.strs.push_byte(digits[cnt])
-        }
-    }
-    let ulen = (w.strs.len() - start_len).to_u32()
-    w.utf16_pos += ulen
-    w.push_u32(off)
-    w.push_u32(ulen)
+    w.slot(OP_HOLE_TEXT, inst_id, slot)
+    let start = w.strs.len()
+    w.strs.push_i64(n)
+    w.span((w.strs.len() - start).to_u32())
 }
 
 pub fn OpWriter.hole_flag(mut w: OpWriter, inst_id: u32, slot: u32, on: bool) {
-    w.ops.push_byte(OP_HOLE_FLAG)
-    w.push_u32(inst_id)
-    w.push_u32(slot)
+    w.slot(OP_HOLE_FLAG, inst_id, slot)
     w.ops.push_byte(if on { 1u8 } else { 0u8 })
 }
 
 pub fn OpWriter.hole_clear(mut w: OpWriter, inst_id: u32, slot: u32) {
-    w.ops.push_byte(OP_HOLE_CLEAR)
-    w.push_u32(inst_id)
-    w.push_u32(slot)
+    w.slot(OP_HOLE_CLEAR, inst_id, slot)
 }
 
 pub fn OpWriter.hole_raw_html(mut w: OpWriter, inst_id: u32, slot: u32, html: str) {
-    w.ops.push_byte(OP_HOLE_RAW_HTML)
-    w.push_u32(inst_id)
-    w.push_u32(slot)
+    w.slot(OP_HOLE_RAW_HTML, inst_id, slot)
     w.push_str(html)
 }
 
 pub fn OpWriter.hole_event(mut w: OpWriter, inst_id: u32, slot: u32, owner: u32, gen: u32, active: bool) {
-    w.ops.push_byte(OP_HOLE_EVENT)
-    w.push_u32(inst_id)
-    w.push_u32(slot)
+    w.slot(OP_HOLE_EVENT, inst_id, slot)
     w.push_u32(owner)
     w.push_u32(gen)
     w.ops.push_byte(if active { 1u8 } else { 0u8 })
 }
 
 pub fn OpWriter.hole_ref(mut w: OpWriter, inst_id: u32, slot: u32, ref_id: u32) {
-    w.ops.push_byte(OP_HOLE_REF)
-    w.push_u32(inst_id)
-    w.push_u32(slot)
+    w.slot(OP_HOLE_REF, inst_id, slot)
     w.push_u32(ref_id)
 }
 
 pub fn OpWriter.hole_beh(mut w: OpWriter, inst_id: u32, slot: u32, kind: u16, arg: u64) {
-    w.ops.push_byte(OP_HOLE_BEH)
-    w.push_u32(inst_id)
-    w.push_u32(slot)
+    w.slot(OP_HOLE_BEH, inst_id, slot)
     w.push_u32(kind.to_u32())
     w.push_u32((arg & 0xffff_ffffu64).to_u32())
     w.push_u32((arg >> 32u64).to_u32())
@@ -332,13 +284,9 @@ pub fn OpWriter.navigate(mut w: OpWriter, url: str, replace: bool) {
     w.push_str(url)
 }
 
-priv fn write_u32_le_at(mut out: [u8], off: u64, v: u32) {
-    out[off] = (v & 0xffu32).to_u8()
-    out[off + 1u64] = ((v >> 8u32) & 0xffu32).to_u8()
-    out[off + 2u64] = ((v >> 16u32) & 0xffu32).to_u8()
-    out[off + 3u64] = ((v >> 24u32) & 0xffu32).to_u8()
-}
-
+/// Write straight into the host buffer when it fits. If it is too small, save
+/// the complete frame and return the required size. The host can then call
+/// write_last through host_flush without replaying the event or its effects.
 pub fn OpWriter.finish_into(mut w: OpWriter, mut out: [u8]) -> u32 {
     let olen = w.ops.len().to_u32()
     let slen = w.strs.len().to_u32()
@@ -348,10 +296,10 @@ pub fn OpWriter.finish_into(mut w: OpWriter, mut out: [u8]) -> u32 {
     }
     let total = 16u64 + olen.to_u64() + slen.to_u64()
     if total <= out.len() {
-        write_u32_le_at(mut out, 0u64, BTOP_MAGIC)
-        write_u32_le_at(mut out, 4u64, w.flags)
-        write_u32_le_at(mut out, 8u64, olen)
-        write_u32_le_at(mut out, 12u64, slen)
+        std.bytes.store_u32_le_slice(mut out, 0u64, BTOP_MAGIC)
+        std.bytes.store_u32_le_slice(mut out, 4u64, w.flags)
+        std.bytes.store_u32_le_slice(mut out, 8u64, olen)
+        std.bytes.store_u32_le_slice(mut out, 12u64, slen)
         let ov = w.ops.view_of()
         for i in 0..ov.len() { out[16u64 + i] = ov[i] }
         let base = 16u64 + ov.len()

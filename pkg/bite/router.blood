@@ -1,4 +1,6 @@
-/// Client-side URL, route pattern matching (`:param`, `{param}`, `*rest`), and query parsing.
+/// Parse browser locations and match routes in application code. Url retains
+/// the original location alongside normalized path, query and fragment fields.
+/// Params and the query helpers decode captured strings and typed values.
 namespace bite
 
 /// Reactive dependency key reserved for the browser URL (cell 0, never allocated by `Cells`).
@@ -47,7 +49,9 @@ priv fn hex_val(b: u8) -> i32 {
     -1i32
 }
 
-/// Decodes `%XX` escape sequences (and optionally `+` as space for query components).
+/// Decode escapes only after splitting the URL into components. In particular,
+/// an escaped slash inside a capture is data, not a path separator. A literal
+/// plus sign means space only in form-style queries. Leave bad escapes intact.
 pub fn decode_uri_component(s: str) -> str {
     decode_percent(s, false)
 }
@@ -58,38 +62,24 @@ priv fn decode_percent(s: str, plus_space: bool) -> str {
     let i: u64 = 0u64
     while i < n {
         let b = s.byte(i)
-        if plus_space && b == 43u8 { // '+'
-            out.push_byte(32u8)
-            i += 1u64
-        } else if b == 37u8 && i + 2u64 < n { // '%'
+        if b == 37u8 && i + 2u64 < n {
             let hi = hex_val(s.byte(i + 1u64))
             let lo = hex_val(s.byte(i + 2u64))
             if hi >= 0i32 && lo >= 0i32 {
                 out.push_byte(((hi << 4i32) | lo).to_u8())
                 i += 3u64
-            } else {
-                out.push_byte(b)
-                i += 1u64
+                continue
             }
-        } else {
-            out.push_byte(b)
-            i += 1u64
         }
+        out.push_byte(if plus_space && b == 43u8 { 32u8 } else { b })
+        i += 1u64
     }
     std.text.from_utf8_lossy(out.view_of())
 }
 
 priv fn parse_u64_strict(s: str) -> Option<u64> {
-    if s.is_empty() { return .None }
-    let acc: u64 = 0u64
-    for i in 0..s.len() {
-        let b = s.byte(i)
-        if b < 48u8 || b > 57u8 { return .None }
-        let d = (b - 48u8).to_u64()
-        if acc > (std.u64.MAX - d) / 10u64 { return .None }
-        acc = acc * 10u64 + d
-    }
-    .Some(acc)
+    if s.starts_with("+") { return .None }
+    (try std.num.parse_u64(s)).ok()
 }
 
 priv fn parse_bool_strict(s: str) -> Option<bool> {
@@ -100,51 +90,30 @@ priv fn parse_bool_strict(s: str) -> Option<bool> {
 
 priv fn normalize_path(raw: str) -> str {
     if raw.is_empty() { return "/" }
-    let n = raw.len()
-    let end = n
-    while end > 1u64 && raw.byte(end - 1u64) == 47u8 {
-        end -= 1u64
-    }
-    let out = std.bytes.Bytes.with_capacity(end + 1u64)
-    if raw.byte(0u64) != 47u8 { out.push_byte(47u8) }
-    for i in 0..end { out.push_byte(raw.byte(i)) }
-    std.text.from_utf8_lossy(out.view_of())
+    let end = raw.len()
+    while end > 1u64 && raw.byte(end - 1u64) == 47u8 { end -= 1u64 }
+    let path = raw[0..end]
+    if path.starts_with("/") { path.clone() } else { "/${path}" }
 }
 
 priv fn split_segments(path: str) -> Vec<str> {
-    let norm = normalize_path(path)
-    if norm == "/" { return [] }
-    let parts = norm.split("/")
-    let out: Vec<str> = []
-    for seg in parts {
-        if !seg.is_empty() { out.push(seg.clone()) }
-    }
-    out
+    let parts = path.split("/")
+    parts.retain({ seg => !seg.is_empty() })
+    parts
 }
 
+/// Separate the fragment first because it can contain a literal question mark.
+/// Keep the original query bytes until a caller requests a key; an encoded
+/// ampersand or equals sign must not split the query into extra fields.
 pub fn Url.parse(raw: str) -> Url {
     let s = if raw.is_empty() { "/" } else { raw }
-    let hash_idx: i64 = -1i64
-    let q_idx: i64 = -1i64
-    for i in 0..s.len() {
-        let b = s.byte(i)
-        if b == 35u8 && hash_idx < 0i64 { // '#'
-            hash_idx = i.to_i64()
-            break
-        }
-        if b == 63u8 && q_idx < 0i64 { // '?'
-            q_idx = i.to_i64()
-        }
-    }
-    let before_hash = if hash_idx >= 0i64 { s[0..hash_idx.to_u64()] } else { s }
-    let hash = if hash_idx >= 0i64 { s[(hash_idx.to_u64() + 1u64)..s.len()] } else { "" }
-    let path_raw = if q_idx >= 0i64 { before_hash[0..q_idx.to_u64()] } else { before_hash }
-    let query = if q_idx >= 0i64 { before_hash[(q_idx.to_u64() + 1u64)..before_hash.len()] } else { "" }
+    let hash_at = std.text.find_byte_in(s, 0u64, s.len(), 35u8)
+    let query_at = std.text.find_byte_in(s, 0u64, hash_at, 63u8)
     Url {
         raw: s.clone()
-        path: normalize_path(path_raw)
-        query: query.clone()
-        hash: hash.clone()
+        path: normalize_path(s[0..query_at].clone())
+        query: if query_at < hash_at { s[(query_at + 1u64)..hash_at].clone() } else { "" }
+        hash: if hash_at < s.len() { s[(hash_at + 1u64)..s.len()].clone() } else { "" }
     }
 }
 
@@ -153,44 +122,39 @@ pub fn Url.is(u: Url, pattern: str) -> bool {
     u.path == normalize_path(pattern)
 }
 
-/// Matches `u.path` against a pattern supporting static segments, `:param`, `{param}`, and `*wildcard`.
+/// Each literal or named capture consumes one nonempty path segment. A wildcard
+/// takes the rest, including an empty tail. Compare literals as written and
+/// decode captured values only, so encoded delimiters stay inside a capture.
 pub fn Url.match_path(u: Url, pattern: str) -> Option<Params> {
     let p_segs = split_segments(pattern)
     let u_segs = split_segments(u.path)
     let params = Params.new()
 
-    let pi: u64 = 0u64
-    let ui: u64 = 0u64
-    while pi < p_segs.len() {
-        let ps = p_segs[pi]
-        if ps.len() >= 1u64 && ps.byte(0u64) == 42u8 { // '*rest'
+    for i in 0..p_segs.len() {
+        let ps = p_segs[i]
+        if ps.starts_with("*") {
             let name = if ps.len() > 1u64 { ps[1..ps.len()].clone() } else { "rest" }
-            let rest = std.bytes.Bytes.new()
-            let first = true
-            while ui < u_segs.len() {
-                if !first { rest.push_byte(47u8) }
-                rest.push_str(decode_percent(u_segs[ui], false))
-                first = false
-                ui += 1u64
+            let rest: str = ""
+            for k in i..u_segs.len() {
+                if k > i { rest.push("/") }
+                rest.push(decode_uri_component(u_segs[k]))
             }
-            params.entries.push((name, std.text.from_utf8_lossy(rest.view_of())))
+            params.entries.push((name, move rest))
             return .Some(move params)
         }
-        if ui >= u_segs.len() { return .None }
-        let us = u_segs[ui]
-        if ps.len() >= 2u64 && ps.byte(0u64) == 58u8 { // ':name'
-            let name = ps[1..ps.len()].clone()
-            params.entries.push((name, decode_percent(us, false)))
-        } else if ps.len() >= 3u64 && ps.byte(0u64) == 123u8 && ps.byte(ps.len() - 1u64) == 125u8 { // '{name}'
-            let name = ps[1..(ps.len() - 1u64)].clone()
-            params.entries.push((name, decode_percent(us, false)))
-        } else if ps != us {
-            return .None
+        if i >= u_segs.len() { return .None }
+        let us = u_segs[i]
+        let name = if ps.len() >= 2u64 && ps.starts_with(":") {
+            ps[1..ps.len()].clone()
+        } else if ps.len() >= 3u64 && ps.starts_with("{") && ps.ends_with("}") {
+            ps[1..(ps.len() - 1u64)].clone()
+        } else {
+            if ps != us { return .None }
+            continue
         }
-        pi += 1u64
-        ui += 1u64
+        params.entries.push((name, decode_uri_component(us)))
     }
-    if ui != u_segs.len() { return .None }
+    if p_segs.len() != u_segs.len() { return .None }
     .Some(move params)
 }
 
@@ -199,14 +163,10 @@ pub fn Url.query_str(u: Url, key: str) -> Option<str> {
     if u.query.is_empty() { return .None }
     for pair in u.query.split("&") {
         if pair.is_empty() { continue }
-        let eq: i64 = -1i64
-        for i in 0..pair.len() {
-            if pair.byte(i) == 61u8 { eq = i.to_i64(); break }
-        }
-        let k_raw = if eq >= 0i64 { pair[0..eq.to_u64()] } else { pair }
-        if decode_percent(k_raw, true) == key {
-            if eq < 0i64 { return .Some("") }
-            return .Some(decode_percent(pair[(eq.to_u64() + 1u64)..pair.len()], true))
+        if (try pair.split_once("=")).ok() is .Some(kv) {
+            if decode_percent(kv.before, true) == key { return .Some(decode_percent(kv.after, true)) }
+        } else if decode_percent(pair, true) == key {
+            return .Some("")
         }
     }
     .None

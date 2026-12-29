@@ -1,4 +1,6 @@
-/// Contract test suite for Bite core runtime invariants.
+/// Exercise the runtime with small applications and inspect the resulting
+/// owners and command batches. The remaining tests cover state, snapshots,
+/// routing, streaming, text editing and synchronization without a browser.
 namespace bite
 
 @derive(Copy, Eq, bind.Pack, bite.Schema)
@@ -577,6 +579,30 @@ impl Ui<TSelNode> for TSelApp {
         }
     }
     fn on(mut _a: Self, _n: TSelNode, _m: [u8], _e: Event, mut _cx: Cx) {}
+}
+
+test "mixed keyed edits retain the right owners and move only the displaced row" {
+    let cs = Cells.new()
+    let rows: Store<TRow> = cs.store()
+    let cx = Cx.new(0u32, 0u32, LocalStore.new())
+    for i in 1..13u64 { rows.put(mut cx, i, TRow { label: "r-${i}" }) }
+    let app = TSelApp { rows, sel: cs.selector() }
+    let rt = Runtime.new()
+    let _ = rt.mount_root<TSelApp, TSelNode>(app, TSelNode.List)
+    let root = rt.owners[0u64].root_inst.to_u64()
+    let old = rt.insts[root].kid_owners[0u64].1.clone()
+    let changes = Cx.new(0u32, 0u32, LocalStore.new())
+    app.rows.remove(mut changes, 2u64)
+    app.rows.put(mut changes, 13u64, TRow { label: "new" })
+    app.rows.swap_order(mut changes, 1u64, 11u64)
+    rt.wake(changes.writes)
+    rt.flush<TSelApp, TSelNode>(app)
+    let kids = rt.insts[root].kid_owners[0u64].1
+    assert kids[0u64] == old[0u64]
+    assert kids[11u64] == old[2u64]
+    for i in 2u64..11u64 { assert kids[i] == old[i + 1u64] }
+    assert rt.owners[kids[1u64].to_u64()].key == 13u64
+    assert rt.stat_moves == 1u64 && rt.stat_disposes == 1u64
 }
 
 test "selector O(1) wake, store swap/modify/clear, and OP_CLEAR_SLOT" {

@@ -1,4 +1,6 @@
-/// Reactive state primitives: monotonic `Cells`, tracked `Cell<T>`, `Store<T>`, runtime-owned `Local<T>`, and `Cx`.
+/// State shared by views and event handlers. Cx records reads, writes and host
+/// commands for one call. Cells allocates IDs for the scalar, selector, row and
+/// owner-local storage types below. The runtime uses those IDs to wake readers.
 namespace bite
 
 /// Reactive dependency key (`cell` ID + entity/owner `key`).
@@ -36,14 +38,7 @@ pub fn LocalStore.set(mut ls: LocalStore, k: LocalKey, move v: Vec<u8>) {
 }
 
 pub fn LocalStore.drop_owner(mut ls: LocalStore, owner: u32, gen: u32) {
-    if ls.slots.is_empty() { return }
-    let kept: Vec<(LocalKey, Vec<u8>)> = []
-    for entry in ls.slots {
-        if !(entry.0.owner == owner && entry.0.gen == gen) {
-            kept.push((entry.0, entry.1.clone()))
-        }
-    }
-    ls.slots = move kept
+    ls.slots.retain({ entry => entry.0.owner != owner || entry.0.gen != gen })
 }
 
 /// Imperative side-effect command queued during `Ui.on` and flushed with the `BTOP` frame.
@@ -96,24 +91,22 @@ pub fn Cx.new_with_req(owner: u32, gen: u32, next_req_id: u32, move cur_url: str
     }
 }
 
+/// Repeated accesses to the same value should not multiply subscriptions. Check
+/// the most recent dependency first and search only short lists: reading every
+/// row of a large store would otherwise take quadratic time. The runtime also
+/// coalesces repeated registrations and wakeups.
+priv fn record_dep(mut deps: Vec<Dep>, d: Dep) {
+    let n = deps.len()
+    if n > 0u64 && deps[n - 1u64] == d { return }
+    if n > 16u64 || !deps.contains(d) { deps.push(d) }
+}
+
 pub fn Cx.read(mut cx: Cx, d: Dep) {
-    let n = cx.reads.len()
-    if n > 0u64 && cx.reads[n - 1u64] == d { return }
-    if n <= 16u64 {
-        if !cx.reads.contains(d) { cx.reads.push(d) }
-    } else {
-        cx.reads.push(d)
-    }
+    record_dep(mut cx.reads, d)
 }
 
 pub fn Cx.wrote(mut cx: Cx, d: Dep) {
-    let n = cx.writes.len()
-    if n > 0u64 && cx.writes[n - 1u64] == d { return }
-    if n <= 16u64 {
-        if !cx.writes.contains(d) { cx.writes.push(d) }
-    } else {
-        cx.writes.push(d)
-    }
+    record_dep(mut cx.writes, d)
 }
 
 pub fn Cx.on<M: bind.Pack>(cx: Cx, m: M) -> Handler {
@@ -169,6 +162,9 @@ pub fn Cx.alloc_req(mut cx: Cx) -> u32 {
     id
 }
 
+/// Reserve a request ID before queuing the browser command. The runtime binds
+/// the reply handler to that ID and its owner's generation. Streams reuse the ID
+/// for each chunk, and cancellation uses it to retire both sides of the request.
 pub fn Cx.fetch(mut cx: Cx, method: u8, url: str, body: str, on_res: Handler) -> u32 {
     let req_id = cx.alloc_req()
     cx.cmds.push(Cmd.Fetch { req_id, method, url: url.clone(), body: body.clone(), on_res: on_res.clone() })
@@ -222,20 +218,20 @@ pub fn Cx.url_peek(cx: Cx) -> Url {
     Url.parse(cx.cur_url)
 }
 
-/// Navigates via `history.pushState` and notifies reactive `cx.url()` readers.
-pub fn Cx.navigate(mut cx: Cx, url: str) {
-    let next = if url.is_empty() { "/" } else { url }
-    cx.cur_url = next.clone()
+/// Update the route immediately so later reads in the same handler see it. The
+/// command changes browser history when the host applies this event's batch.
+priv fn Cx.set_url(mut cx: Cx, url: str, replace: bool) {
+    cx.cur_url = if url.is_empty() { "/" } else { url.clone() }
     cx.wrote(URL_DEP)
-    cx.cmds.push(Cmd.Navigate { url: next.clone(), replace: false })
+    cx.cmds.push(Cmd.Navigate { url: cx.cur_url.clone(), replace })
 }
 
-/// Replaces the current URL via `history.replaceState` and notifies reactive `cx.url()` readers.
+pub fn Cx.navigate(mut cx: Cx, url: str) {
+    cx.set_url(url, false)
+}
+
 pub fn Cx.replace_url(mut cx: Cx, url: str) {
-    let next = if url.is_empty() { "/" } else { url }
-    cx.cur_url = next.clone()
-    cx.wrote(URL_DEP)
-    cx.cmds.push(Cmd.Navigate { url: next.clone(), replace: true })
+    cx.set_url(url, true)
 }
 
 /// Single-value tracked reactive cell (packable on `App`).
@@ -260,7 +256,9 @@ pub fn Cell.set<T>(mut c: Cell<T>, mut cx: Cx, move v: T) {
     cx.wrote(Dep { cell: c.cell, key: 0u64 })
 }
 
-/// O(1) reactive selection primitive: `is(cx, id)` subscribes only to `id`, so `set` wakes at most 2 owners.
+/// Each row subscribes to its own ID with is_selected. Changing the selection
+/// wakes the old and new IDs plus readers of the selection as a whole; unrelated
+/// rows need no work.
 @derive(Copy, Eq, bind.Pack)
 pub struct Selector { cell: u32, val: Option<u64> }
 
@@ -299,7 +297,9 @@ pub fn Selector.clear(mut s: Selector, mut cx: Cx) {
     s.set(mut cx, .None)
 }
 
-/// Keyed entity store backed by binary-searched parallel arrays (zero `std.Map` WASM bloat).
+/// Keep keys and values in matching sorted positions for binary search. Display
+/// order and group membership are separate lists of IDs, so a reorder never
+/// moves row values. Each row, group and the full order have distinct read keys.
 @derive(bind.Pack)
 pub struct Store<T> {
     cell: u32
@@ -334,47 +334,25 @@ priv fn bsearch_u64(xs: [u64], key: u64) -> u64 {
     lo
 }
 
-priv fn Store.insert_row<T>(mut s: Store<T>, id: u64, move row: T) -> bool {
+/// Append increasing IDs directly. Otherwise use the lower bound for both
+/// columns, replacing a matching value in place. Only a new row changes display
+/// order; callers notify group readers separately before notifying the row.
+priv fn Store.write_row<T>(mut s: Store<T>, mut cx: Cx, id: u64, move row: T) {
     let n = s.keys.len()
     if n == 0u64 || id > s.keys[n - 1u64] {
         s.keys.push(id)
         s.values.push(move row)
-        return true
+    } else {
+        let pos = bsearch_u64(s.keys, id)
+        if s.keys[pos] == id {
+            s.values[pos] = move row
+            return
+        }
+        let _ = try s.keys.insert_copy(pos, id)
+        let _ = try s.values.insert(pos, move row)
     }
-    let pos = bsearch_u64(s.keys, id)
-    if pos < n && s.keys[pos] == id {
-        s.values[pos] = move row
-        return false
-    }
-    s.keys.push(id)
-    s.values.push(move row)
-    let i = s.keys.len() - 1u64
-    while i > pos {
-        s.keys.swap(i, i - 1u64)
-        s.values.swap(i, i - 1u64)
-        i -= 1u64
-    }
-    true
-}
-
-priv fn Store.remove_row<T>(mut s: Store<T>, id: u64) -> bool {
-    let pos = bsearch_u64(s.keys, id)
-    if pos >= s.keys.len() || s.keys[pos] != id { return false }
-    let last = s.keys.len() - 1u64
-    let i = pos
-    while i < last {
-        s.keys.swap(i, i + 1u64)
-        s.values.swap(i, i + 1u64)
-        i += 1u64
-    }
-    let _ = try s.keys.pop()
-    let _ = try s.values.pop()
-    true
-}
-
-priv fn Store.has_row<T>(s: Store<T>, id: u64) -> bool {
-    let pos = bsearch_u64(s.keys, id)
-    pos < s.keys.len() && s.keys[pos] == id
+    s.order.push(id)
+    cx.wrote(Dep { cell: s.cell, key: ORDER_KEY })
 }
 
 priv fn Store.find_row_group<T>(s: Store<T>, id: u64) -> Option<u64> {
@@ -392,50 +370,33 @@ priv fn Store.set_row_group<T>(mut s: Store<T>, id: u64, g: u64) {
 priv fn Store.remove_from_group<T>(mut s: Store<T>, g: u64, id: u64) {
     for i in 0..s.groups.len() {
         if s.groups[i].0 == g {
-            let kept = [x for x in s.groups[i].1 if x != id]
-            s.groups[i] = (g, move kept)
+            s.groups[i].1.retain({ x => x != id })
             return
         }
     }
 }
 
-priv fn Store.push_to_group<T>(mut s: Store<T>, g: u64, id: u64) {
+/// Ordinary puts append, sorted puts use the row's lower bound, and explicit
+/// moves name a successor. A missing successor means append, including when a
+/// row moves before itself after being removed from its old position.
+priv fn Store.insert_group<T>(mut s: Store<T>, group: u64, id: u64, sorted: bool, before: u64) {
     for i in 0..s.groups.len() {
-        if s.groups[i].0 == g {
-            s.groups[i].1.push(id)
-            return
-        }
+        if s.groups[i].0 != group { continue }
+        let n = s.groups[i].1.len()
+        let pos = if sorted {
+            bsearch_u64(s.groups[i].1, id)
+        } else if before != 0u64 {
+            (try s.groups[i].1.index_of(before)).ok() ?? n
+        } else { n }
+        let _ = try s.groups[i].1.insert_copy(pos, id)
+        return
     }
-    s.groups.push((g, [id]))
-}
-
-priv fn Store.insert_into_group_sorted<T>(mut s: Store<T>, g: u64, id: u64) {
-    for i in 0..s.groups.len() {
-        if s.groups[i].0 == g {
-            let pos = bsearch_u64(s.groups[i].1, id)
-            if pos < s.groups[i].1.len() && s.groups[i].1[pos] == id {
-                return
-            }
-            s.groups[i].1.push(id)
-            let k = s.groups[i].1.len() - 1u64
-            while k > pos {
-                s.groups[i].1.swap(k, k - 1u64)
-                k -= 1u64
-            }
-            return
-        }
-    }
-    s.groups.push((g, [id]))
+    s.groups.push((group, [id]))
 }
 
 pub fn Store.get<T>(s: Store<T>, mut cx: Cx, id: u64) -> Option<view T> {
     cx.read(Dep { cell: s.cell, key: id })
-    let pos = bsearch_u64(s.keys, id)
-    if pos < s.keys.len() && s.keys[pos] == id {
-        Option<view T>.Some { value: s.values[pos] }
-    } else {
-        Option<view T>.None
-    }
+    s.peek(id)
 }
 
 pub fn Store.peek<T>(s: Store<T>, id: u64) -> Option<view T> {
@@ -462,70 +423,42 @@ pub fn Store.len<T>(s: Store<T>, mut cx: Cx) -> u64 {
 }
 
 pub fn Store.put<T>(mut s: Store<T>, mut cx: Cx, id: u64, move row: T) {
-    let is_new = s.insert_row(id, move row)
-    if is_new {
-        s.order.push(id)
-        cx.wrote(Dep { cell: s.cell, key: ORDER_KEY })
-    }
+    s.write_row(mut cx, id, move row)
     cx.wrote(Dep { cell: s.cell, key: id })
 }
 
-/// Inserts or updates a row with a group bucket (e.g. Kanban column), waking only the affected group(s).
+/// A content edit in the same group leaves its order alone. Explicit moves
+/// always remove and reinsert, even within a group. Notify both affected lists
+/// so a single flush can adopt the existing owner into its destination.
+priv fn Store.place<T>(mut s: Store<T>, mut cx: Cx, id: u64, group: u64, sorted: bool, before: Option<u64>) {
+    if s.find_row_group(id) is .Some(old) {
+        if old == group && before is .None { return }
+        s.remove_from_group(old, id)
+        cx.wrote(Dep { cell: s.cell, key: GROUP_BASE + old })
+    }
+    s.insert_group(group, id, sorted, before ?? 0u64)
+    s.set_row_group(id, group)
+    cx.wrote(Dep { cell: s.cell, key: GROUP_BASE + group })
+}
+
 pub fn Store.put_grouped<T>(mut s: Store<T>, mut cx: Cx, id: u64, group: u64, move row: T) {
-    let is_new = s.insert_row(id, move row)
-    if is_new {
-        s.order.push(id)
-        cx.wrote(Dep { cell: s.cell, key: ORDER_KEY })
-    }
-    let prev_g = s.find_row_group(id)
-    if prev_g is .Some(old_g) {
-        if old_g != group {
-            s.remove_from_group(old_g, id)
-            cx.wrote(Dep { cell: s.cell, key: GROUP_BASE + old_g })
-            s.push_to_group(group, id)
-            s.set_row_group(id, group)
-            cx.wrote(Dep { cell: s.cell, key: GROUP_BASE + group })
-        }
-    } else {
-        s.push_to_group(group, id)
-        s.set_row_group(id, group)
-        cx.wrote(Dep { cell: s.cell, key: GROUP_BASE + group })
-    }
+    s.write_row(mut cx, id, move row)
+    s.place(mut cx, id, group, false, .None)
     cx.wrote(Dep { cell: s.cell, key: id })
 }
 
 /// Inserts or updates a grouped row keeping IDs in ascending order within the group.
 /// Updating an existing row in the same group writes only its row dependency (never the group list).
 pub fn Store.put_grouped_sorted<T>(mut s: Store<T>, mut cx: Cx, id: u64, group: u64, move row: T) {
-    let is_new = s.insert_row(id, move row)
-    if is_new {
-        s.order.push(id)
-        cx.wrote(Dep { cell: s.cell, key: ORDER_KEY })
-    }
-    let prev_g = s.find_row_group(id)
-    if prev_g is .Some(old_g) {
-        if old_g != group {
-            s.remove_from_group(old_g, id)
-            cx.wrote(Dep { cell: s.cell, key: GROUP_BASE + old_g })
-            s.insert_into_group_sorted(group, id)
-            s.set_row_group(id, group)
-            cx.wrote(Dep { cell: s.cell, key: GROUP_BASE + group })
-        }
-    } else {
-        s.insert_into_group_sorted(group, id)
-        s.set_row_group(id, group)
-        cx.wrote(Dep { cell: s.cell, key: GROUP_BASE + group })
-    }
+    s.write_row(mut cx, id, move row)
+    s.place(mut cx, id, group, true, .None)
     cx.wrote(Dep { cell: s.cell, key: id })
 }
 
 /// Reads the ordered IDs belonging to one group bucket (wakes only when that group's membership/order changes).
 pub fn Store.group_ids<T>(s: Store<T>, mut cx: Cx, group: u64) -> Vec<u64> {
     cx.read(Dep { cell: s.cell, key: GROUP_BASE + group })
-    for g in s.groups {
-        if g.0 == group { return g.1.clone() }
-    }
-    []
+    s.peek_group_ids(group)
 }
 
 /// Reads the ordered IDs belonging to one group bucket without registering a reactive dependency.
@@ -538,41 +471,17 @@ pub fn Store.peek_group_ids<T>(s: Store<T>, group: u64) -> Vec<u64> {
 
 /// Moves an existing grouped row to a target group at `before_id` (`0` appends at end).
 pub fn Store.move_grouped<T>(mut s: Store<T>, mut cx: Cx, id: u64, dest_group: u64, before_id: u64) {
-    if !s.has_row(id) { return }
-    if s.find_row_group(id) is .Some(old_g) {
-        s.remove_from_group(old_g, id)
-        cx.wrote(Dep { cell: s.cell, key: GROUP_BASE + old_g })
-    }
-    let found = false
-    for i in 0..s.groups.len() {
-        if s.groups[i].0 == dest_group {
-            let cur = s.groups[i].1.clone()
-            let next: Vec<u64> = Vec.with_capacity(cur.len() + 1u64)
-            let inserted = false
-            for x in cur {
-                if x == id { continue }
-                if !inserted && before_id != 0u64 && x == before_id {
-                    next.push(id)
-                    inserted = true
-                }
-                next.push(x)
-            }
-            if !inserted { next.push(id) }
-            s.groups[i] = (dest_group, move next)
-            found = true
-            break
-        }
-    }
-    if !found { s.groups.push((dest_group, [id])) }
-    s.set_row_group(id, dest_group)
-    cx.wrote(Dep { cell: s.cell, key: GROUP_BASE + dest_group })
+    if s.peek(id) is .Some(_) { s.place(mut cx, id, dest_group, false, .Some(before_id)) }
 }
 
 pub fn Store.remove<T>(mut s: Store<T>, mut cx: Cx, id: u64) {
-    if !s.remove_row(id) { return }
-    s.order = [x for x in s.order if x != id]
+    let pos = bsearch_u64(s.keys, id)
+    if pos >= s.keys.len() || s.keys[pos] != id { return }
+    let _ = try s.keys.remove_copy(pos)
+    let _ = s.values.try_remove(pos)
+    s.order.retain({ x => x != id })
     if s.find_row_group(id) is .Some(g) {
-        s.row_group = [rg for rg in s.row_group if rg.0 != id]
+        s.row_group.retain({ rg => rg.0 != id })
         s.remove_from_group(g, id)
         cx.wrote(Dep { cell: s.cell, key: GROUP_BASE + g })
     }
@@ -580,7 +489,9 @@ pub fn Store.remove<T>(mut s: Store<T>, mut cx: Cx, id: u64) {
     cx.wrote(Dep { cell: s.cell, key: id })
 }
 
-/// Clears all rows, order, and groups in O(1) while waking order and active group readers.
+/// Dropping a whole list invalidates order and group readers. The runtime
+/// disposes detached row owners during reconciliation, so no per-row write
+/// list is built for a clear.
 pub fn Store.clear<T>(mut s: Store<T>, mut cx: Cx) {
     if s.keys.is_empty() && s.order.is_empty() { return }
     for g in s.groups {
@@ -611,7 +522,9 @@ pub fn Store.modify<T>(mut s: Store<T>, mut cx: Cx, id: u64, f: (mut T) -> ()) {
     }
 }
 
-/// Lightweight handle to runtime-owned per-owner local state (keyed by `(owner, gen, cell)`).
+/// A Local handle can live on the shared app, but its packed value belongs to
+/// one owner generation. Reordering or adoption keeps it. Disposal and a new
+/// runtime after hot reload both drop it, even when an ID is reused.
 @derive(Copy, Eq, bind.Pack)
 pub struct Local<T> { pub cell: u32 }
 
@@ -637,28 +550,26 @@ pub struct Cells { next_cell: u32, next_ref: u32 }
 
 pub fn Cells.new() -> Cells { Cells { next_cell: 1u32, next_ref: 1u32 } }
 
-pub fn Cells.cell<T>(mut c: Cells, move val: T) -> Cell<T> {
+priv fn Cells.alloc(mut c: Cells) -> u32 {
     let id = c.next_cell
     c.next_cell += 1u32
-    Cell.new(id, move val)
+    id
+}
+
+pub fn Cells.cell<T>(mut c: Cells, move val: T) -> Cell<T> {
+    Cell.new(c.alloc(), move val)
 }
 
 pub fn Cells.selector(mut c: Cells) -> Selector {
-    let id = c.next_cell
-    c.next_cell += 1u32
-    Selector.new(id, .None)
+    Selector.new(c.alloc(), .None)
 }
 
 pub fn Cells.store<T>(mut c: Cells) -> Store<T> {
-    let id = c.next_cell
-    c.next_cell += 1u32
-    Store.new(id)
+    Store.new(c.alloc())
 }
 
 pub fn Cells.local<T>(mut c: Cells) -> Local<T> {
-    let id = c.next_cell
-    c.next_cell += 1u32
-    Local.new(id)
+    Local.new(c.alloc())
 }
 
 pub fn Cells.dom_ref(mut c: Cells) -> DomRef {
@@ -668,9 +579,7 @@ pub fn Cells.dom_ref(mut c: Cells) -> DomRef {
 }
 
 pub fn Cells.query<K, T>(mut c: Cells) -> Query<K, T> {
-    let id = c.next_cell
-    c.next_cell += 1u32
-    Query.new<K, T>(id)
+    Query.new<K, T>(c.alloc())
 }
 
 /// Component rendering and event dispatch interface implemented by every Bite app.
