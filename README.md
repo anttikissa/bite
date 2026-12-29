@@ -12,35 +12,59 @@ The text below was AI-written, and you can probably ignore most of it. It contai
 
 ## What is this
 
-A zero-VDOM, zero-dependency reactive DOM framework for [Blood](https://github.com/anomalyco/blood) WebAssembly.
+A reactive DOM framework for [Blood](https://github.com/anomalyco/blood) WebAssembly.
 
-> Version format: `<blood-version>.<bite-release>` (for example `0.0.26.1`), enforced by `build.sh`.
+```blood
+.Row { id } => {
+    let .Some(it) = a.items.get(mut cx, id) else { return bite.none() }
+    let text = it.text.clone()
+    let done = it.done
+    bite.html"""
+    <li class="item" class:done=${done}>
+      <input type="checkbox" prop:checked=${done} on:change=${cx.on(Msg.Toggle { id })}>
+      <span on:click=${cx.on(Msg.Toggle { id })}>${text}</span>
+      <button on:click=${cx.on(Msg.Delete { id })}>x</button>
+    </li>
+    """
+}
+```
 
-## Core architecture
+## Version 0.0.26.1
 
-- **Native HTML templates (`bite.html"""..."""`):** Built on Blood's `@interpolator` with zero preprocessor. Flat non-recursive `View` chunks keep every chunk's hole slice contiguous and diff nested inline views by template ID.
-- **Per-owner reactive updates:** `bite.Cells` allocates tracked `bite.Cell<T>`, `bite.Store<T>` (with row, order, and group buckets), and runtime-owned `bite.Local<T>` under `(owner, gen, cell)`.
-- **Deterministic two-pass flush:** Pass 1 renders shallowest owners first, skipping dropped owners. Pass 2 adopts keyed components across distinct containers in either direction, requeues dirty adopted owners before emitting the `BTOP` binary frame, applies O(N log N) LIS reordering, and disposes unadopted owners last.
-- **Thin generic host (`host/bite.js`):** Pre-parse directive extraction preserves attribute case, compiles integer walk paths once per template, delegates events from `document` (supporting `bite.portal`), uses `moveBefore` with a focus-preserving fallback, supports two-beat synchronous geometry queries (`Q_CARET_RECT`, `Q_RECT`, `Q_VIEWPORT`), and recovers cleanly from WASM traps.
-- **Async queries & streaming (`bite.Query<K, T>`, `bite.LineFramer`):** Keyed async queries keep prior data visible during refreshes, auto-abort superseded requests on key switches or owner disposal, and drop stale responses. `LineFramer` decodes UTF-8-safe incremental streams and SSE over `OP_FETCH`/`OP_ABORT`/`OP_TIMER` and `bite_async` without pulling `std.json` into WASM.
-- **Schema-hashed HMR:** `@derive(bite.Schema)` hashes `App`, `Node`, and `Msg` names and order at compile time; `Async<T>`, `Query<K, T>`, and `LineFramer` sanitize in-flight states during packing.
+Versions follow the Blood compiler version: `0.0.x.y` is tested on Blood `0.0.x` and may work on newer releases too. If Bite falls far behind the latest Blood release, it has either reached perfection — or been abandoned.
+
+See [CHANGELOG.md](CHANGELOG.md) for release history.
+
+## How it works
+
+- **Native HTML templates:** `bite.html"""..."""` runs on Blood's `@interpolator` and patches only changed bindings in the real DOM.
+- **Fine-grained reactive state:** `Cell<T>`, `Store<T>`, `Local<T>`, and `Query<K, T>` track which components read what, rerunning only affected owners.
+- **Keyed lists and portals:** Components can move across containers while keeping their DOM nodes and local state intact; portals render overlays (menus, dialogs) into `document.body`.
+- **Standalone WASM and thin JS host:** Apps compile to freestanding WebAssembly modules driven by a small unminified browser bridge (`host/bite.js`).
+- **State-preserving HMR:** A pure Blood dev server (`bite-server`) recompiles changed targets, hot-swaps CSS, and preserves app state across reloads when the schema matches.
+
+## Client rendering
+
+Bite renders in the browser via WebAssembly instead of server-side rendering and hydration. Skipping hydration keeps the runtime simple and avoids server/client mismatches. Static HTML for search engines and social previews is planned separately for crawler user agents only.
 
 ## Quick start
 
-Zero Node.js, Bun, or npm required — only the Blood compiler (`0.0.26`).
+Requires the Blood compiler (`0.0.26`). `wasm-opt` and `brotli` are optional and used automatically by `build.sh` when installed.
 
 ```sh
 ./build.sh
 ./dist/bite-server
 ```
 
-Run in production mode (serves pre-compressed `.br` assets):
+Open `http://127.0.0.1:4177`.
+
+Production mode (serves pre-compressed `.br` assets when available):
 
 ```sh
 ./dist/bite-server --prod --port 4177
 ```
 
-Run tests:
+Tests:
 
 ```sh
 blood test pkg/bite/ server/
@@ -48,7 +72,7 @@ blood test pkg/bite/ server/
 
 ## Examples
 
-- `examples/todo` — TodoMVC with `bite.html`, `bite.Store`, `bite.each`, and schema-hashed HMR.
-- `examples/kanban` — 4-column board with bidirectional cross-column adoption, `Local<T>` inline editing, nested `CardMenu`, and simultaneous move+rename updates.
-- `examples/editor` — Rich Markdown editor spike with single-writer `<textarea>`, Chromium IME `compositionend` sync, shared UTF-16/UTF-8 conversion, Blood inverse-edit undo/redo, caret-anchored `bite.portal` slash menu, and live block preview.
-- `examples/slack` — Multi-channel Slack slice backed by pure Blood mock HTTP + SSE endpoints: `Query<K, T>` channel switching with auto-abort, `LineFramer` streaming & live SSE reactions updating a single message owner, optimistic sends matched by client mutation nonce, userland scroll-anchor preservation (`EV_SCROLL` + `Q_RECT` + `OP_SET_SCROLL`), and `ThreadDrawer`.
+- `examples/todo` — TodoMVC with `bite.html`, `Store`, keyed lists, and HMR.
+- `examples/kanban` — 4-column board moving cards across columns while preserving inline edit state and menus.
+- `examples/editor` — Markdown editor with undo/redo, IME handling, a caret-anchored slash menu portal, and live preview.
+- `examples/slack` — Multi-channel chat with live HTTP/SSE endpoints, async queries, streaming line decoding, optimistic sends, and threads.
