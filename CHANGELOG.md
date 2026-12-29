@@ -15,7 +15,7 @@
 
 ## 0.0.25.2 — 2026-12-29
 
-- New native HTML template DSL (`bite.html"""..."""`) with no preprocessor.
+- New native HTML template DSL (`bite.html"""..."""`) replacing manual HTML string building.
 - Rebuilt reactive runtime (`Cells`, `Store`, `Local`, cross-parent adoption, schema-hashed HMR).
 - Zero-dependency browser host (`host/bite.js`) with portals, geometry queries, and trap recovery.
 - Replaced Node.js with the pure Blood `bite-server` (Brotli, SSE live reload, zero-import WASM checks).
