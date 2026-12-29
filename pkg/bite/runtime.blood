@@ -9,6 +9,12 @@ pub const EV_CHANGE: u32 = 3u32
 pub const EV_KEY: u32 = 4u32
 pub const EV_POINTER: u32 = 5u32
 pub const EV_MEASURE: u32 = 6u32
+pub const EV_SCROLL: u32 = 7u32
+
+pub const ASYNC_DATA: u32 = 1u32
+pub const ASYNC_DONE: u32 = 2u32
+pub const ASYNC_ERROR: u32 = 3u32
+pub const ASYNC_TIMER: u32 = 4u32
 
 const HMR_MAGIC: u32 = 0x524d_4842u32 // "BHMR" LE
 
@@ -98,6 +104,13 @@ pub fn decode_event(ev_kind: u32, payload: [u8]) -> Event {
             off += 28u64
         }
         return Event.Measure { rects }
+    }
+    if ev_kind == EV_SCROLL && payload.len() >= 16u64 {
+        let top = read_i32_le(payload, 0u64).to_f32() / 10.0f32
+        let height = read_i32_le(payload, 4u64).to_f32() / 10.0f32
+        let client_height = read_i32_le(payload, 8u64).to_f32() / 10.0f32
+        let left = read_i32_le(payload, 12u64).to_f32() / 10.0f32
+        return Event.Scroll { top, height, client_height, left }
     }
     Event.None
 }
@@ -255,6 +268,8 @@ pub struct Runtime {
     pub tpl_list: Vec<(u64, str, u32)>
     pub next_tpl_id: u32
     pub next_mount_seq: u64
+    pub next_req_id: u32
+    pub pending_async: Vec<(u32, Handler)>
     pub subs: Vec<Vec<(u64, Vec<u32>)>>
     pub locals: LocalStore
     pub dirty: Vec<u32>
@@ -290,6 +305,8 @@ pub fn Runtime.new() -> Runtime {
         tpl_list: []
         next_tpl_id: 1u32
         next_mount_seq: 1u64
+        next_req_id: 1u32
+        pending_async: []
         subs: []
         locals: LocalStore.new()
         dirty: []
@@ -526,7 +543,17 @@ priv fn Runtime.dispose_owner(mut rt: Runtime, id: u32) {
     let i = id.to_u64()
     if !rt.owners[i].live { return }
     rt.unlink_deps(id)
-    rt.locals.drop_owner(id, rt.owners[i].gen)
+    let old_gen = rt.owners[i].gen
+    rt.locals.drop_owner(id, old_gen)
+    let kept_async: Vec<(u32, Handler)> = []
+    for entry in rt.pending_async {
+        if entry.1.owner == id && entry.1.gen == old_gen {
+            rt.ops.abort(entry.0)
+        } else {
+            kept_async.push((entry.0, entry.1.clone()))
+        }
+    }
+    rt.pending_async = move kept_async
     let root_inst = rt.owners[i].root_inst
     rt.owners[i].root_inst = 0u32
     rt.owners[i].live = false
@@ -850,8 +877,9 @@ priv fn Runtime.run_owner<S: Ui<N>, N: bind.Pack>(mut rt: Runtime, a: S, id: u32
     let i = id.to_u64()
     let .Some(node) = unpack<N>(rt.owners[i].props) else { return }
     let locals = move rt.locals
-    let cx = Cx.new(id, rt.owners[i].gen, move locals)
+    let cx = Cx.new_with_req(id, rt.owners[i].gen, rt.next_req_id, move locals)
     let v = a.view(node, mut cx)
+    rt.next_req_id = cx.next_req_id
     rt.locals = move cx.locals
     rt.stat_renders += 1u64
 
@@ -917,6 +945,29 @@ pub fn Runtime.wake(mut rt: Runtime, writes: [Dep]) {
     }
 }
 
+priv fn Runtime.remove_pending_async(mut rt: Runtime, req_id: u32) -> Option<Handler> {
+    let found: Option<Handler> = .None
+    let kept: Vec<(u32, Handler)> = []
+    for entry in rt.pending_async {
+        if entry.0 == req_id {
+            found = .Some(entry.1.clone())
+        } else {
+            kept.push((entry.0, entry.1.clone()))
+        }
+    }
+    if found is .Some(_) {
+        rt.pending_async = move kept
+    }
+    found
+}
+
+priv fn Runtime.find_pending_async(rt: Runtime, req_id: u32) -> Option<Handler> {
+    for entry in rt.pending_async {
+        if entry.0 == req_id { return .Some(entry.1.clone()) }
+    }
+    .None
+}
+
 priv fn Runtime.emit_cmds(mut rt: Runtime, cmds: [Cmd], prevent_def: bool, stop_prop: bool) {
     if prevent_def { rt.ops.flags = rt.ops.flags | FLAG_PREVENT_DEFAULT }
     if stop_prop { rt.ops.flags = rt.ops.flags | FLAG_STOP_PROPAGATION }
@@ -927,9 +978,20 @@ priv fn Runtime.emit_cmds(mut rt: Runtime, cmds: [Cmd], prevent_def: bool, stop_
             .SetSelection { ref_id, start_u16, end_u16 } => rt.ops.set_selection(ref_id, start_u16, end_u16)
             .SetScroll { ref_id, top_px, left_px } => rt.ops.set_scroll(ref_id, top_px, left_px)
             .Query { query_id, kind, ref_id } => rt.ops.query(query_id, kind, ref_id)
-            .Fetch { req_id, method, url, body } => rt.ops.fetch(req_id, method, url, body)
-            .Abort { req_id } => rt.ops.abort(req_id)
-            .Timer { req_id, ms } => rt.ops.timer(req_id, ms)
+            .Fetch { req_id, method, url, body, on_res } => {
+                rt.pending_async.push((req_id, on_res.clone()))
+                rt.ops.fetch(req_id, method, url, body)
+            }
+            .Abort { req_id } => {
+                let _ = rt.remove_pending_async(req_id)
+                rt.ops.abort(req_id)
+            }
+            .Timer { req_id, ms, on_fire } => {
+                rt.pending_async.push((req_id, on_fire.clone()))
+                rt.ops.timer(req_id, ms)
+            }
+            .Animate { ref_id, kind, ms } => rt.ops.animate(ref_id, kind, ms)
+            .PostParent { tag, payload } => rt.ops.post_parent(tag, payload)
         }
     }
 }
@@ -1025,8 +1087,9 @@ pub fn Runtime.dispatch_handler<S: Ui<N>, N: bind.Pack>(
         let .Some(node) = unpack<N>(o.props) else { continue }
         rt.last_event_owner = h.owner
         let locals = move rt.locals
-        let cx = Cx.new(h.owner, o.gen, move locals)
+        let cx = Cx.new_with_req(h.owner, o.gen, rt.next_req_id, move locals)
         a.on(node, h.msg, ev, mut cx)
+        rt.next_req_id = cx.next_req_id
         rt.locals = move cx.locals
         rt.wake(cx.writes)
         rt.emit_cmds(cx.cmds, cx.prevent_def, cx.stop_prop)
@@ -1035,6 +1098,37 @@ pub fn Runtime.dispatch_handler<S: Ui<N>, N: bind.Pack>(
         }
     }
     rt.flush<S, N>(a)
+}
+
+/// Delivers an asynchronous fetch/stream/SSE/timer response from `host/bite.js`.
+pub fn Runtime.fire_async<S: Ui<N>, N: bind.Pack>(
+    mut rt: Runtime,
+    mut a: S,
+    req_id: u32,
+    kind: u32,
+    status: u32,
+    payload: [u8]
+) {
+    let handler = if kind == ASYNC_DATA {
+        rt.find_pending_async(req_id)
+    } else {
+        rt.remove_pending_async(req_id)
+    }
+    let .Some(h) = handler else { return }
+    let data: Vec<u8> = Vec.with_capacity(payload.len())
+    for i in 0..payload.len() { data.push(payload[i]) }
+    let ev = if kind == ASYNC_DATA {
+        Event.Net { req_id, kind: NetKind.Data, status: status.to_u16(), data: move data }
+    } else if kind == ASYNC_DONE {
+        Event.Net { req_id, kind: NetKind.Done, status: status.to_u16(), data: move data }
+    } else if kind == ASYNC_ERROR {
+        Event.Net { req_id, kind: NetKind.Error, status: status.to_u16(), data: move data }
+    } else if kind == ASYNC_TIMER {
+        Event.Timer { req_id }
+    } else {
+        return
+    }
+    rt.dispatch_handler<S, N>(mut a, h, move ev)
 }
 
 /// Delivers second-beat synchronous measure query results to the last active owner (or root).
@@ -1048,8 +1142,9 @@ pub fn Runtime.resume_measure<S: Ui<N>, N: bind.Pack>(mut rt: Runtime, mut a: S,
     let o = rt.owners[target.to_u64()]
     let .Some(node) = unpack<N>(o.props) else { return }
     let locals = move rt.locals
-    let cx = Cx.new(target, o.gen, move locals)
+    let cx = Cx.new_with_req(target, o.gen, rt.next_req_id, move locals)
     a.on(node, [], Event.Measure { rects: rects.clone() }, mut cx)
+    rt.next_req_id = cx.next_req_id
     rt.locals = move cx.locals
     rt.wake(cx.writes)
     rt.emit_cmds(cx.cmds, cx.prevent_def, cx.stop_prop)
@@ -1097,6 +1192,7 @@ pub fn import_snapshot<S: bind.Pack>(bytes: [u8], expected_schema: u64) -> Resto
 pub struct Host<S, N> {
     pub app: S
     pub root_node: N
+    pub boot_msg: Vec<u8>
     pub schema_hash: u64
     pub rt: Runtime
     pub last_snap: Vec<u8>
@@ -1107,9 +1203,22 @@ pub fn Host.new<S: Ui<N> + bind.Pack, N: bind.Pack + std.Clone>(
     move root_node: N,
     schema_hash: u64
 ) -> Host<S, N> {
+    Host.new_boot<S, N>(move app, move root_node, [], schema_hash)
+}
+
+pub fn Host.new_boot<S: Ui<N> + bind.Pack, N: bind.Pack + std.Clone>(
+    move app: S,
+    move root_node: N,
+    move boot_msg: Vec<u8>,
+    schema_hash: u64
+) -> Host<S, N> {
     let rt = Runtime.new()
     let _ = rt.mount_root<S, N>(app, root_node.clone())
-    Host { app, root_node, schema_hash, rt, last_snap: [] }
+    if !boot_msg.is_empty() {
+        let h = Handler { owner: 0u32, gen: 1u32, msg: boot_msg.clone() }
+        rt.dispatch_handler<S, N>(mut app, h, Event.None)
+    }
+    Host { app, root_node, boot_msg, schema_hash, rt, last_snap: [] }
 }
 
 pub fn host_open<S: Ui<N> + bind.Pack + std.Storable, N: bind.Pack + std.Clone + std.Storable>(
@@ -1118,6 +1227,15 @@ pub fn host_open<S: Ui<N> + bind.Pack + std.Storable, N: bind.Pack + std.Clone +
     schema_hash: u64
 ) -> u64 {
     std.hot.box_new(Host.new<S, N>(move app, move root_node, schema_hash))
+}
+
+pub fn host_open_boot<S: Ui<N> + bind.Pack + std.Storable, N: bind.Pack + std.Clone + std.Storable, M: bind.Pack>(
+    move app: S,
+    move root_node: N,
+    boot_msg: M,
+    schema_hash: u64
+) -> u64 {
+    std.hot.box_new(Host.new_boot<S, N>(move app, move root_node, pack(boot_msg), schema_hash))
 }
 
 pub fn host_init<S: std.Storable, N: std.Storable>(handle: u64, mut out: [u8]) -> u32 {
@@ -1164,6 +1282,22 @@ pub fn host_resume<S: Ui<N> + std.Storable, N: bind.Pack + std.Storable>(handle:
     n
 }
 
+pub fn host_async<S: Ui<N> + std.Storable, N: bind.Pack + std.Storable>(
+    handle: u64,
+    req_id: u32,
+    kind: u32,
+    status: u32,
+    payload: [u8],
+    mut out: [u8]
+) -> u32 {
+    let .Some(h) = std.hot.try_box_take<Host<S, N>>(handle) else { return 0u32 }
+    h.rt.ops.clear()
+    h.rt.fire_async<S, N>(mut h.app, req_id, kind, status, payload)
+    let n = h.rt.ops.finish_into(mut out)
+    let _ = std.hot.try_box_put<Host<S, N>>(handle, move h)
+    n
+}
+
 pub fn host_export_state<S: bind.Pack + std.Storable, N: std.Storable>(handle: u64, mut out: [u8]) -> u32 {
     let .Some(h) = std.hot.try_box_take<Host<S, N>>(handle) else { return 0u32 }
     let snap = export_snapshot(h.app, h.schema_hash)
@@ -1188,6 +1322,10 @@ pub fn host_import_state<S: Ui<N> + bind.Pack + std.Storable, N: bind.Pack + std
             // Rebuild runtime cleanly (resets Local<T> ephemera, rebinds refs/handlers/DOM).
             let next_rt = Runtime.new()
             let _ = next_rt.mount_root<S, N>(h.app, h.root_node.clone())
+            if !h.boot_msg.is_empty() {
+                let bh = Handler { owner: 0u32, gen: 1u32, msg: h.boot_msg.clone() }
+                next_rt.dispatch_handler<S, N>(mut h.app, bh, Event.None)
+            }
             h.rt = move next_rt
         }
         .SchemaMismatch => {

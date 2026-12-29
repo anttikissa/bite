@@ -24,6 +24,8 @@ pub struct Conn {
     inbox: std.bytes.Bytes,
     outbox: std.bytes.Bytes,
     is_sse: bool,
+    sse_channel: u64,
+    delay_until_ns: u64,
     close_after_flush: bool,
     handled: bool,
 }
@@ -33,6 +35,8 @@ pub fn Conn.new() -> Conn {
         inbox: std.bytes.Bytes.with_capacity(2048),
         outbox: std.bytes.Bytes.with_capacity(4096),
         is_sse: false,
+        sse_channel: 0,
+        delay_until_ns: 0,
         close_after_flush: false,
         handled: false,
     }
@@ -41,7 +45,46 @@ pub fn Conn.new() -> Conn {
 pub struct HttpReq {
     method: str,
     path: str,
+    query: str,
     accept_br: bool,
+    content_length: u64,
+    body: str,
+}
+
+pub struct SlackChannel {
+    id: u64,
+    name: str,
+    topic: str,
+    unread: u32,
+}
+
+pub struct SlackMsg {
+    id: u64,
+    channel: u64,
+    author: str,
+    time: str,
+    likes: u32,
+    liked: bool,
+    replies: u32,
+    nonce: str,
+    text: str,
+}
+
+pub struct SlackReply {
+    id: u64,
+    channel: u64,
+    parent_id: u64,
+    author: str,
+    time: str,
+    text: str,
+}
+
+pub struct SlackState {
+    channels: Vec<SlackChannel>,
+    messages: Vec<SlackMsg>,
+    replies: Vec<SlackReply>,
+    next_msg_id: u64,
+    next_reply_id: u64,
 }
 
 pub struct Server {
@@ -51,6 +94,7 @@ pub struct Server {
     hmr_version: u64,
     snapshots: Map<str, u64>,
     last_scan_ns: u64,
+    slack: SlackState,
 }
 
 pub enum Step {
@@ -80,7 +124,174 @@ pub fn default_targets() -> Vec<WasmTarget> {
         entry: "ex_editor.root:dist/examples/editor",
         dir: "examples/editor",
     })
+    out.push(WasmTarget {
+        route: "/wasm/examples/slack.wasm",
+        file: "dist/examples/slack.wasm",
+        entry: "ex_slack.root:dist/examples/slack",
+        dir: "examples/slack",
+    })
     out
+}
+
+// ---------------------------------------------------------------------------
+// Seeded in-memory mock Slack backend (pure Blood, tab-delimited wire records)
+// ---------------------------------------------------------------------------
+
+pub fn clean_wire_field(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 9u8 || b == 10u8 || b == 13u8 {
+            out.push_byte(32u8)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+pub fn parse_u64_default(s: str, def: u64) -> u64 {
+    try {
+        std.num.parse_u64(s.trim())?
+    } catch {
+        std.Malformed { .. } => def,
+        std.Overflow {} => def,
+    }
+}
+
+pub fn query_param(query: str, key: str) -> Option<str> {
+    if query.is_empty() { return .None }
+    let parts = query.split("&")
+    for i in 0..parts.len() {
+        let p = parts[i]
+        let kv = try { p.split_once("=")? } catch { std.NotFound {} => continue }
+        if kv.before == key {
+            return .Some(kv.after.clone())
+        }
+    }
+    .None
+}
+
+pub fn format_slack_msg(m: SlackMsg) -> str {
+    let liked = if m.liked { "1" } else { "0" }
+    "msg\t${m.id}\t${m.channel}\t${m.author}\t${m.time}\t${m.likes}\t${liked}\t${m.replies}\t${m.nonce}\t${m.text}"
+}
+
+pub fn format_slack_reply(r: SlackReply, total: u32) -> str {
+    "reply\t${r.channel}\t${r.parent_id}\t${r.id}\t${r.author}\t${r.time}\t${total}\t${r.text}"
+}
+
+pub fn format_time_hm(idx: u64) -> str {
+    let total_min = 9u64 * 60u64 + idx * 3u64
+    let h = (total_min / 60u64) % 24u64
+    let m = total_min % 60u64
+    let hs = if h < 10u64 { "0${h}" } else { "${h}" }
+    let ms = if m < 10u64 { "0${m}" } else { "${m}" }
+    "${hs}:${ms}"
+}
+
+pub fn SlackState.seeded() -> SlackState {
+    let channels: Vec<SlackChannel> = [
+        SlackChannel { id: 1u64, name: "general", topic: "Release coordination and daily shipping", unread: 0u32 },
+        SlackChannel { id: 2u64, name: "engineering", topic: "WASM runtime, zero-import builds, and benchmarks", unread: 3u32 },
+        SlackChannel { id: 3u64, name: "design", topic: "Optical sizes, dark surfaces, and touch targets", unread: 1u32 },
+        SlackChannel { id: 4u64, name: "random", topic: "Coffee, saunas, and weekend builds", unread: 0u32 },
+    ]
+    let authors: Vec<str> = ["Aino", "Mika", "Linnea", "Olli", "Sami", "Kerttu"]
+    let general_lines: Vec<str> = [
+        "Bite 0.0.25.3 build passed with zero WASM imports.",
+        "Pinned the new Query<K, T> spec to the top of the repo.",
+        "Checked mobile touch targets at 390px — zero crowding.",
+        "Pure Blood server serves Brotli static assets straight from disk.",
+        "Who is testing the SSE reaction stream on a second tab?",
+        "Scroll position stayed rock solid while loading older history.",
+        "LineFramer handled 1-byte split emoji chunks without a hiccup.",
+        "Switching channels aborts the slow in-flight query immediately.",
+    ]
+    let eng_lines: Vec<str> = [
+        "Measured single SSE reaction: 1 owner rerun, 1 text op emitted.",
+        "binary-searched parallel arrays beat std.Map by 14 KB Brotli.",
+        "Two-pass flush adopted the moved card in both directions.",
+        "Checked BTOP header overhead: 16 bytes plus LEB128 varints.",
+        "Owner disposal automatically emits OP_ABORT for pending fetches.",
+        "No Node.js anywhere in the build or server path now.",
+    ]
+    let design_lines: Vec<str> = [
+        "Updated dark surface contrast between sidebar, feed, and composer.",
+        "Uniform 1px borders on rounded cards — zero curved crescent accents.",
+        "Base-select picker padding is 0 and checkmarks stay centered.",
+        "Reaction pills keep an 8px gap so fat-finger taps never collide.",
+    ]
+    let random_lines: Vec<str> = [
+        "Morning espresso dialed in at 18g in, 36g out.",
+        "Wood-fired sauna is heating up for 19:00.",
+        "Päivä 😀 — testing UTF-8 emoji framing over the wire.",
+        "Clean desk, zero npm warnings, peaceful Tuesday.",
+    ]
+
+    let messages: Vec<SlackMsg> = []
+    let replies: Vec<SlackReply> = []
+    let next_id: u64 = 1u64
+    let next_reply: u64 = 1u64
+
+    for ch in 1u64..5u64 {
+        for n in 0u64..60u64 {
+            let author = authors[(n + ch) % authors.len()].clone()
+            let base_text = if ch == 1u64 {
+                general_lines[n % general_lines.len()].clone()
+            } else if ch == 2u64 {
+                eng_lines[n % eng_lines.len()].clone()
+            } else if ch == 3u64 {
+                design_lines[n % design_lines.len()].clone()
+            } else {
+                random_lines[n % random_lines.len()].clone()
+            }
+            let text = "#${n + 1u64} — ${base_text}"
+            let likes = ((n * 3u64 + ch) % 5u64).to_u32()
+            let has_thread = n == 57u64 || n == 59u64
+            let rep_count = if has_thread { 2u32 } else { 0u32 }
+            let mid = next_id
+            next_id += 1u64
+            messages.push(SlackMsg {
+                id: mid,
+                channel: ch,
+                author: move author,
+                time: format_time_hm(n),
+                likes,
+                liked: false,
+                replies: rep_count,
+                nonce: "",
+                text: move text,
+            })
+            if has_thread {
+                replies.push(SlackReply {
+                    id: next_reply,
+                    channel: ch,
+                    parent_id: mid,
+                    author: "Linnea",
+                    time: format_time_hm(n + 1u64),
+                    text: "Confirmed locally — zero extra DOM mutations.",
+                })
+                next_reply += 1u64
+                replies.push(SlackReply {
+                    id: next_reply,
+                    channel: ch,
+                    parent_id: mid,
+                    author: "Olli",
+                    time: format_time_hm(n + 2u64),
+                    text: "Shipping this in 0.0.25.3.",
+                })
+                next_reply += 1u64
+            }
+        }
+    }
+    SlackState {
+        channels,
+        messages,
+        replies,
+        next_msg_id: next_id,
+        next_reply_id: next_reply,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -230,24 +441,41 @@ pub fn parse_http_request(head: str) -> Option<HttpReq> {
     let p1 = try { first.split_once(" ")? } catch { std.NotFound {} => return .None }
     let p2 = try { p1.after.split_once(" ")? } catch { std.NotFound {} => return .None }
     let target = p2.before
-    let path = try {
+    let path = target.clone()
+    let query = ""
+    let split_q: Option<(str, str)> = try {
         let q = target.split_once("?")?
-        q.before.clone()
+        .Some((q.before.clone(), q.after.clone()))
     } catch {
-        std.NotFound {} => target.clone(),
+        std.NotFound {} => .None,
+    }
+    if split_q is .Some(pair) {
+        path = pair.0
+        query = pair.1
     }
     let accept_br = false
+    let content_length: u64 = 0
     for i in 1..lines.len() {
         let line = lines[i]
         if line.is_empty() { continue }
         let kv = try { line.split_once(":")? } catch { std.NotFound {} => continue }
-        if ascii_eq_ignore_case(kv.before.trim(), "accept-encoding") {
+        let hname = kv.before.trim()
+        if ascii_eq_ignore_case(hname, "accept-encoding") {
             if has_br_encoding(kv.after) {
                 accept_br = true
             }
+        } else if ascii_eq_ignore_case(hname, "content-length") {
+            content_length = parse_u64_default(kv.after, 0u64)
         }
     }
-    .Some(HttpReq { method: p1.before.clone(), path: move path, accept_br })
+    .Some(HttpReq {
+        method: p1.before.clone(),
+        path: move path,
+        query: move query,
+        accept_br,
+        content_length,
+        body: "",
+    })
 }
 
 pub fn is_safe_css_leaf(leaf: str) -> bool {
@@ -386,12 +614,286 @@ pub fn resolve_path(root: str, rel: str) -> str {
     }
 }
 
-pub fn handle_request(s: Server, mut c: Conn, req: HttpReq) needs { std.sys.Fs } {
+pub fn handle_request(mut s: Server, mut c: Conn, req: HttpReq) -> Option<(u64, str)> needs { std.sys.Fs, std.sys.Clock } {
     let head_only = req.method == "HEAD"
+
+    // Slack mock API endpoints (tab-delimited UTF-8 records + live SSE)
+    if req.path == "/api/slack/channels" && (req.method == "GET" || head_only) {
+        c.close_after_flush = true
+        let body = std.bytes.Bytes.with_capacity(256)
+        for i in 0..s.slack.channels.len() {
+            let ch = s.slack.channels[i]
+            body.push_str("ch\t${ch.id}\t${ch.name}\t${ch.topic}\t${ch.unread}\n")
+        }
+        let txt = try { body.to_str()? } catch { std.Malformed { .. } => "" }
+        write_status_text(mut c.outbox, "200 OK", txt, head_only)
+        return .None
+    }
+
+    if req.path == "/api/slack/messages" && (req.method == "GET" || head_only) {
+        c.close_after_flush = true
+        let ch_id = match query_param(req.query, "channel") {
+            .Some(v) => parse_u64_default(v, 1u64),
+            .None => 1u64,
+        }
+        let before_id = match query_param(req.query, "before") {
+            .Some(v) => parse_u64_default(v, 0u64),
+            .None => 0u64,
+        }
+        let raw_limit = match query_param(req.query, "limit") {
+            .Some(v) => parse_u64_default(v, 25u64),
+            .None => 25u64,
+        }
+        let limit = if raw_limit == 0u64 { 25u64 } else if raw_limit > 100u64 { 100u64 } else { raw_limit }
+        let raw_delay = match query_param(req.query, "delay") {
+            .Some(v) => parse_u64_default(v, 0u64),
+            .None => 0u64,
+        }
+        let delay_ms = if raw_delay > 2000u64 { 2000u64 } else { raw_delay }
+
+        let matching: Vec<u64> = []
+        for i in 0..s.slack.messages.len() {
+            let m = s.slack.messages[i]
+            if m.channel == ch_id && (before_id == 0u64 || m.id < before_id) {
+                matching.push(i)
+            }
+        }
+        let total = matching.len()
+        let start = if total > limit { total - limit } else { 0u64 }
+        let has_more = if start > 0u64 { "1" } else { "0" }
+        let oldest_id = if start < total { s.slack.messages[matching[start]].id } else { 0u64 }
+        let body = std.bytes.Bytes.with_capacity(2048)
+        body.push_str("meta\t${ch_id}\t${has_more}\t${oldest_id}\n")
+        for k in start..total {
+            body.push_str(format_slack_msg(s.slack.messages[matching[k]]))
+            body.push_byte(10u8)
+        }
+        let txt = try { body.to_str()? } catch { std.Malformed { .. } => "" }
+        write_status_text(mut c.outbox, "200 OK", txt, head_only)
+        if delay_ms > 0u64 {
+            c.delay_until_ns = std.sys.Clock.now() + delay_ms * 1000000u64
+        }
+        return .None
+    }
+
+    if req.path == "/api/slack/thread" && (req.method == "GET" || head_only) {
+        c.close_after_flush = true
+        let ch_id = match query_param(req.query, "channel") {
+            .Some(v) => parse_u64_default(v, 1u64),
+            .None => 1u64,
+        }
+        let parent_id = match query_param(req.query, "parent") {
+            .Some(v) => parse_u64_default(v, 0u64),
+            .None => 0u64,
+        }
+        let total: u32 = 0u32
+        for i in 0..s.slack.replies.len() {
+            if s.slack.replies[i].channel == ch_id && s.slack.replies[i].parent_id == parent_id {
+                total += 1u32
+            }
+        }
+        let body = std.bytes.Bytes.with_capacity(512)
+        for i in 0..s.slack.replies.len() {
+            let r = s.slack.replies[i]
+            if r.channel == ch_id && r.parent_id == parent_id {
+                body.push_str(format_slack_reply(r, total))
+                body.push_byte(10u8)
+            }
+        }
+        let txt = try { body.to_str()? } catch { std.Malformed { .. } => "" }
+        write_status_text(mut c.outbox, "200 OK", txt, head_only)
+        return .None
+    }
+
+    if req.path == "/api/slack/events" && (req.method == "GET" || head_only) {
+        let ch_id = match query_param(req.query, "channel") {
+            .Some(v) => parse_u64_default(v, 1u64),
+            .None => 1u64,
+        }
+        c.outbox.push_str("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: keep-alive\r\n\r\n")
+        if !head_only {
+            c.outbox.push_str("data: hello\t${ch_id}\n\n")
+            c.is_sse = true
+            c.sse_channel = ch_id
+            c.close_after_flush = false
+        } else {
+            c.close_after_flush = true
+        }
+        return .None
+    }
+
+    if req.path == "/api/slack/messages" && req.method == "POST" {
+        c.close_after_flush = true
+        let parts = req.body.split("\t")
+        if parts.len() < 4 {
+            write_status_text(mut c.outbox, "400 Bad Request", "Expected channel\\tnonce\\tauthor\\ttext", false)
+            return .None
+        }
+        let ch_id = parse_u64_default(parts[0], 1u64)
+        let nonce = clean_wire_field(parts[1])
+        let author = clean_wire_field(parts[2])
+        let text = clean_wire_field(parts[3])
+        if text.trim().is_empty() {
+            write_status_text(mut c.outbox, "400 Bad Request", "Empty message", false)
+            return .None
+        }
+        let mid = s.slack.next_msg_id
+        s.slack.next_msg_id += 1u64
+        let msg = SlackMsg {
+            id: mid,
+            channel: ch_id,
+            author: if author.is_empty() { "You" } else { author },
+            time: "now",
+            likes: 0u32,
+            liked: false,
+            replies: 0u32,
+            nonce: move nonce,
+            text: move text,
+        }
+        let line = format_slack_msg(msg)
+        s.slack.messages.push(move msg)
+        write_status_text(mut c.outbox, "200 OK", "${line}\n", false)
+        return .Some((ch_id, "data: ${line}\n\n"))
+    }
+
+    if req.path == "/api/slack/react" && req.method == "POST" {
+        c.close_after_flush = true
+        let parts = req.body.split("\t")
+        if parts.len() < 2 {
+            write_status_text(mut c.outbox, "400 Bad Request", "Expected channel\\tmsg_id", false)
+            return .None
+        }
+        let ch_id = parse_u64_default(parts[0], 1u64)
+        let msg_id = parse_u64_default(parts[1], 0u64)
+        for i in 0..s.slack.messages.len() {
+            if s.slack.messages[i].channel == ch_id && s.slack.messages[i].id == msg_id {
+                let was = s.slack.messages[i].liked
+                s.slack.messages[i].liked = !was
+                if was {
+                    if s.slack.messages[i].likes > 0u32 { s.slack.messages[i].likes -= 1u32 }
+                } else {
+                    s.slack.messages[i].likes += 1u32
+                }
+                let liked_s = if s.slack.messages[i].liked { "1" } else { "0" }
+                let line = "react\t${ch_id}\t${msg_id}\t${s.slack.messages[i].likes}\t${liked_s}"
+                write_status_text(mut c.outbox, "200 OK", "${line}\n", false)
+                return .Some((ch_id, "data: ${line}\n\n"))
+            }
+        }
+        write_status_text(mut c.outbox, "404 Not Found", "Message not found", false)
+        return .None
+    }
+
+    if req.path == "/api/slack/reply" && req.method == "POST" {
+        c.close_after_flush = true
+        let parts = req.body.split("\t")
+        if parts.len() < 4 {
+            write_status_text(mut c.outbox, "400 Bad Request", "Expected channel\\tparent_id\\tauthor\\ttext", false)
+            return .None
+        }
+        let ch_id = parse_u64_default(parts[0], 1u64)
+        let parent_id = parse_u64_default(parts[1], 0u64)
+        let author = clean_wire_field(parts[2])
+        let text = clean_wire_field(parts[3])
+        if text.trim().is_empty() {
+            write_status_text(mut c.outbox, "400 Bad Request", "Empty reply", false)
+            return .None
+        }
+        let total: u32 = 0u32
+        let found = false
+        for i in 0..s.slack.messages.len() {
+            if s.slack.messages[i].channel == ch_id && s.slack.messages[i].id == parent_id {
+                s.slack.messages[i].replies += 1u32
+                total = s.slack.messages[i].replies
+                found = true
+                break
+            }
+        }
+        if !found {
+            write_status_text(mut c.outbox, "404 Not Found", "Parent message not found", false)
+            return .None
+        }
+        let rid = s.slack.next_reply_id
+        s.slack.next_reply_id += 1u64
+        let rep = SlackReply {
+            id: rid,
+            channel: ch_id,
+            parent_id,
+            author: if author.is_empty() { "You" } else { author },
+            time: "now",
+            text: move text,
+        }
+        let line = format_slack_reply(rep, total)
+        s.slack.replies.push(move rep)
+        write_status_text(mut c.outbox, "200 OK", "${line}\n", false)
+        return .Some((ch_id, "data: ${line}\n\n"))
+    }
+
+    if req.path == "/api/slack/simulate" && req.method == "POST" {
+        c.close_after_flush = true
+        let parts = req.body.split("\t")
+        if parts.len() < 2 {
+            write_status_text(mut c.outbox, "400 Bad Request", "Expected kind\\tchannel...", false)
+            return .None
+        }
+        let kind = parts[0].trim()
+        let ch_id = parse_u64_default(parts[1], 1u64)
+        if kind == "react" {
+            let target_id = if parts.len() >= 3 { parse_u64_default(parts[2], 0u64) } else { 0u64 }
+            let picked: Option<u64> = .None
+            for i in 0..s.slack.messages.len() {
+                if s.slack.messages[i].channel == ch_id {
+                    if target_id == 0u64 || s.slack.messages[i].id == target_id {
+                        picked = .Some(i)
+                        if target_id != 0u64 { break }
+                    }
+                }
+            }
+            if picked is .Some(idx) {
+                s.slack.messages[idx].likes += 1u32
+                let mid = s.slack.messages[idx].id
+                let likes = s.slack.messages[idx].likes
+                let liked_s = if s.slack.messages[idx].liked { "1" } else { "0" }
+                let line = "react\t${ch_id}\t${mid}\t${likes}\t${liked_s}"
+                write_status_text(mut c.outbox, "200 OK", "${line}\n", false)
+                return .Some((ch_id, "data: ${line}\n\n"))
+            }
+            write_status_text(mut c.outbox, "404 Not Found", "No message in channel", false)
+            return .None
+        }
+        if kind == "msg" {
+            let author = if parts.len() >= 3 && !parts[2].is_empty() { clean_wire_field(parts[2]) } else { "Aino" }
+            let text = if parts.len() >= 4 && !parts[3].is_empty() {
+                clean_wire_field(parts[3])
+            } else {
+                "Live SSE message pushed from pure Blood server."
+            }
+            let mid = s.slack.next_msg_id
+            s.slack.next_msg_id += 1u64
+            let msg = SlackMsg {
+                id: mid,
+                channel: ch_id,
+                author: move author,
+                time: "live",
+                likes: 0u32,
+                liked: false,
+                replies: 0u32,
+                nonce: "",
+                text: move text,
+            }
+            let line = format_slack_msg(msg)
+            s.slack.messages.push(move msg)
+            write_status_text(mut c.outbox, "200 OK", "${line}\n", false)
+            return .Some((ch_id, "data: ${line}\n\n"))
+        }
+        write_status_text(mut c.outbox, "400 Bad Request", "Unknown simulate kind", false)
+        return .None
+    }
+
     if req.method != "GET" && !head_only {
         write_status_text(mut c.outbox, "405 Method Not Allowed", "Method not allowed", head_only)
         c.close_after_flush = true
-        return
+        return .None
     }
 
     if req.path == "/__hmr" {
@@ -399,18 +901,19 @@ pub fn handle_request(s: Server, mut c: Conn, req: HttpReq) needs { std.sys.Fs }
         if !head_only {
             c.outbox.push_str(sse_hello_frame(s.hmr_version))
             c.is_sse = true
+            c.sse_channel = 0u64
             c.close_after_flush = false
         } else {
             c.close_after_flush = true
         }
-        return
+        return .None
     }
 
     c.close_after_flush = true
     if req.path == "/" {
         let p = resolve_path(s.cfg.root, "host/index.html")
         write_static(mut c.outbox, p, "text/html; charset=utf-8", s.cfg.prod, req.accept_br, head_only)
-        return
+        return .None
     }
     if req.path == "/bite.js" {
         let dist_p = resolve_path(s.cfg.root, "dist/bite.js")
@@ -421,24 +924,25 @@ pub fn handle_request(s: Server, mut c: Conn, req: HttpReq) needs { std.sys.Fs }
         }
         let p = if use_dist { dist_p } else { resolve_path(s.cfg.root, "host/bite.js") }
         write_static(mut c.outbox, p, "text/javascript; charset=utf-8", s.cfg.prod, req.accept_br, head_only)
-        return
+        return .None
     }
     if req.path.starts_with("/styles/") {
         let leaf = req.path[8..req.path.len()]
         if is_safe_css_leaf(leaf) {
             let p = resolve_path(s.cfg.root, "host/styles/${leaf}")
             write_static(mut c.outbox, p, "text/css; charset=utf-8", s.cfg.prod, req.accept_br, head_only)
-            return
+            return .None
         }
     }
     for i in 0..s.targets.len() {
         if req.path == s.targets[i].route {
             let p = resolve_path(s.cfg.root, s.targets[i].file)
             write_static(mut c.outbox, p, "application/wasm", s.cfg.prod, req.accept_br, head_only)
-            return
+            return .None
         }
     }
     write_status_text(mut c.outbox, "404 Not Found", "Not found", head_only)
+    .None
 }
 
 // ---------------------------------------------------------------------------
@@ -554,7 +1058,7 @@ pub fn accept_all(mut s: Server, mut poll: std.sys.Poller, listener: i32) needs 
     }
 }
 
-pub fn broadcast_sse(mut s: Server, mut poll: std.sys.Poller, frame: str) needs { std.sys.Poll, std.sys.Net } {
+pub fn broadcast_sse_channel(mut s: Server, mut poll: std.sys.Poller, channel: u64, frame: str) needs { std.sys.Poll, std.sys.Net } {
     let fds: Vec<i32> = []
     let keys = s.conns.keys_view()
     for i in 0..keys.len() {
@@ -563,7 +1067,7 @@ pub fn broadcast_sse(mut s: Server, mut poll: std.sys.Poller, frame: str) needs 
     for i in 0..fds.len() {
         let fd = fds[i]
         let .Some(c) = s.conns.remove(fd) else { continue }
-        if !c.is_sse {
+        if !c.is_sse || c.sse_channel != channel {
             s.conns.insert(fd, move c)
             continue
         }
@@ -577,7 +1081,40 @@ pub fn broadcast_sse(mut s: Server, mut poll: std.sys.Poller, frame: str) needs 
     }
 }
 
-pub fn on_client(mut s: Server, mut poll: std.sys.Poller, fd: i32, writable: bool, dead: bool) needs { std.sys.Poll, std.sys.Net, std.sys.Fs } {
+pub fn broadcast_sse(mut s: Server, mut poll: std.sys.Poller, frame: str) needs { std.sys.Poll, std.sys.Net } {
+    broadcast_sse_channel(mut s, mut poll, 0u64, frame)
+}
+
+pub fn flush_delayed(mut s: Server, mut poll: std.sys.Poller) -> bool needs { std.sys.Poll, std.sys.Net, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let has_more = false
+    let fds: Vec<i32> = []
+    let keys = s.conns.keys_view()
+    for i in 0..keys.len() { fds.push(keys[i]) }
+    for i in 0..fds.len() {
+        let fd = fds[i]
+        let .Some(c) = s.conns.remove(fd) else { continue }
+        if c.delay_until_ns == 0u64 {
+            s.conns.insert(fd, move c)
+            continue
+        }
+        if now >= c.delay_until_ns {
+            c.delay_until_ns = 0u64
+            if flush(mut poll, fd, mut c) {
+                s.conns.insert(fd, move c)
+            } else {
+                std.sys.Poll.deregister(mut poll, fd) ?? ()
+                close_fd(fd)
+            }
+        } else {
+            has_more = true
+            s.conns.insert(fd, move c)
+        }
+    }
+    has_more
+}
+
+pub fn on_client(mut s: Server, mut poll: std.sys.Poller, fd: i32, writable: bool, dead: bool) needs { std.sys.Poll, std.sys.Net, std.sys.Fs, std.sys.Clock } {
     if !s.conns.contains(fd) {
         return
     }
@@ -586,6 +1123,7 @@ pub fn on_client(mut s: Server, mut poll: std.sys.Poller, fd: i32, writable: boo
         return
     }
     let .Some(c) = s.conns.remove(fd) else { return }
+    let pending_broadcast: Option<(u64, str)> = .None
     let open = if writable {
         flush(mut poll, fd, mut c)
     } else {
@@ -595,7 +1133,11 @@ pub fn on_client(mut s: Server, mut poll: std.sys.Poller, fd: i32, writable: boo
                     c.inbox.clear()
                     watch(mut poll, fd, std.sys.Interest.of(.Readable))
                 } else if c.handled {
-                    flush(mut poll, fd, mut c)
+                    if c.delay_until_ns > 0u64 {
+                        watch(mut poll, fd, std.sys.Interest.of(.Readable))
+                    } else {
+                        flush(mut poll, fd, mut c)
+                    }
                 } else if c.inbox.len() > MAX_REQ_BYTES {
                     write_status_text(mut c.outbox, "431 Request Header Fields Too Large", "Headers too large", false)
                     c.close_after_flush = true
@@ -611,15 +1153,41 @@ pub fn on_client(mut s: Server, mut poll: std.sys.Poller, fd: i32, writable: boo
                             } catch {
                                 std.Malformed { .. } => "",
                             }
-                            c.handled = true
                             match parse_http_request(head) {
-                                .Some(req) => handle_request(s, mut c, req),
+                                .Some(req) => {
+                                    let need_total = end_pos + req.content_length
+                                    if req.content_length > MAX_REQ_BYTES {
+                                        write_status_text(mut c.outbox, "413 Payload Too Large", "Body too large", false)
+                                        c.close_after_flush = true
+                                        c.handled = true
+                                        flush(mut poll, fd, mut c)
+                                    } else if c.inbox.len() < need_total {
+                                        watch(mut poll, fd, std.sys.Interest.of(.Readable))
+                                    } else {
+                                        if req.content_length > 0u64 {
+                                            let bspan = std.bytes.Span { off: end_pos.to_u32(), len: req.content_length.to_u32() }
+                                            req.body = try {
+                                                std.bytes.to_str(c.inbox.view_span(bspan))?
+                                            } catch {
+                                                std.Malformed { .. } => "",
+                                            }
+                                        }
+                                        c.handled = true
+                                        pending_broadcast = handle_request(mut s, mut c, req)
+                                        if c.delay_until_ns > 0u64 {
+                                            watch(mut poll, fd, std.sys.Interest.of(.Readable))
+                                        } else {
+                                            flush(mut poll, fd, mut c)
+                                        }
+                                    }
+                                },
                                 .None => {
+                                    c.handled = true
                                     write_status_text(mut c.outbox, "400 Bad Request", "Bad request", false)
                                     c.close_after_flush = true
+                                    flush(mut poll, fd, mut c)
                                 },
                             }
-                            flush(mut poll, fd, mut c)
                         },
                     }
                 }
@@ -633,6 +1201,9 @@ pub fn on_client(mut s: Server, mut poll: std.sys.Poller, fd: i32, writable: boo
     } else {
         std.sys.Poll.deregister(mut poll, fd) ?? ()
         close_fd(fd)
+    }
+    if pending_broadcast is .Some(ev) {
+        broadcast_sse_channel(mut s, mut poll, ev.0, ev.1)
     }
 }
 
@@ -777,6 +1348,7 @@ pub fn run(move cfg: Config, listener: i32, mut poll: std.sys.Poller) -> std.sys
         hmr_version: 1,
         snapshots: Map.new(),
         last_scan_ns: std.sys.Clock.now(),
+        slack: SlackState.seeded(),
     }
     if !s.cfg.prod {
         init_snapshots(mut s)
@@ -785,9 +1357,16 @@ pub fn run(move cfg: Config, listener: i32, mut poll: std.sys.Poller) -> std.sys
     if !watched {
         return std.sys.io(std.sys.IoKind.Invalid, "listener")
     }
-    let timeout: Option<u64> = if s.cfg.prod { .None } else { .Some(SCAN_INTERVAL_NS) }
+    let has_delayed = false
     let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(std.sys.POLL_BATCH)
     loop {
+        let timeout: Option<u64> = if has_delayed {
+            .Some(30000000u64)
+        } else if s.cfg.prod {
+            .None
+        } else {
+            .Some(SCAN_INTERVAL_NS)
+        }
         let failed: Option<std.sys.IoError> = try {
             let _ = std.sys.Poll.wait(mut poll, mut ready, timeout)?
             for i in 0..ready.len() {
@@ -798,6 +1377,7 @@ pub fn run(move cfg: Config, listener: i32, mut poll: std.sys.Poller) -> std.sys
                     on_client(mut s, mut poll, (ev.token.raw - 1).to_i32(), ev.writable, ev.hangup || ev.error)
                 }
             }
+            has_delayed = flush_delayed(mut s, mut poll)
             if !s.cfg.prod {
                 poll_dev_watch(mut s, mut poll)
             }
@@ -949,4 +1529,21 @@ test "sse json frames escape quotes and newlines" {
     assert err == "data: {\"type\":\"error\",\"message\":\"line 1\\n\\\"bad\\\" \\\\ path\"}\n\n"
     let hello = sse_hello_frame(3)
     assert hello == "data: {\"type\":\"hello\",\"version\":3}\n\n"
+}
+
+test "parse_http_request parses query string and content-length and slack seed" {
+    let raw = "POST /api/slack/messages?channel=2&delay=250 HTTP/1.1\r\nHost: 127.0.0.1:4177\r\nContent-Length: 18\r\n\r\n"
+    let .Some(req) = parse_http_request(raw) else { assert false; return }
+    assert req.method == "POST"
+    assert req.path == "/api/slack/messages"
+    assert req.query == "channel=2&delay=250"
+    assert req.content_length == 18u64
+    assert query_param(req.query, "channel") == .Some("2")
+    assert query_param(req.query, "delay") == .Some("250")
+    assert query_param(req.query, "missing") is .None
+
+    let st = SlackState.seeded()
+    assert st.channels.len() == 4u64
+    assert st.messages.len() == 240u64
+    assert clean_wire_field("a\tb\nc") == "a b c"
 }

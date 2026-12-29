@@ -302,3 +302,123 @@ test "recycle stability 1000 cycles" {
     assert(rt.owners.len() < 32u64)
     assert(rt.insts.len() < 32u64)
 }
+
+test "query auto-aborts on key switch, drops stale responses, and sanitizes on pack" {
+    let cs = Cells.new()
+    let q: Query<u32, str> = cs.query()
+    let cx = Cx.new(0u32, 1u32, LocalStore.new())
+    let h = cx.on(TMsg.Bump)
+
+    // Start query for channel 1 -> req_id 1
+    let r1 = q.fetch_get(mut cx, 1u32, "/api/ch/1", h)
+    assert(r1 == 1u32)
+    assert(q.active_req() == 1u32)
+    assert(q.state(mut cx) is .Pending)
+
+    // Switch to channel 2 before r1 finishes -> emits Abort(1) and starts req_id 2
+    let r2 = q.fetch_get(mut cx, 2u32, "/api/ch/2", h)
+    assert(r2 == 2u32)
+    assert(q.active_req() == 2u32)
+    let saw_abort_1 = false
+    for cmd in cx.cmds {
+        if cmd is .Abort { req_id } && req_id == 1u32 { saw_abort_1 = true }
+    }
+    assert(saw_abort_1)
+
+    // Stale r1 response arrives late -> must be dropped
+    assert(!q.resolve(mut cx, r1, "stale-ch1"))
+    assert(q.active_req() == 2u32)
+
+    // Active r2 resolves -> shown_key becomes 2, state Ready("ch2")
+    assert(q.resolve(mut cx, r2, "ch2"))
+    assert(q.shown_key(mut cx) == .Some(2u32))
+    assert(q.state(mut cx) == Async.Ready("ch2"))
+    assert(q.active_req() == 0u32)
+
+    // Start channel 3 -> keeps Ready("ch2") as Refreshing("ch2")
+    let r3 = q.fetch_get(mut cx, 3u32, "/api/ch/3", h)
+    assert(r3 == 3u32)
+    assert(q.state(mut cx) == Async.Refreshing("ch2"))
+
+    // HMR pack must sanitize in_flight -> 0, pending_key -> None, Refreshing -> Ready
+    let packed = pack(q)
+    let .Some(restored) = unpack<Query<u32, str>>(packed) else { assert(false); return }
+    assert(restored.active_req() == 0u32)
+    assert(restored.pending_key(mut cx) is .None)
+    assert(restored.shown_key(mut cx) == .Some(2u32))
+    assert(restored.state(mut cx) == Async.Ready("ch2"))
+}
+
+test "line framer handles 1-byte split utf8 emoji chunks and drops stale req_id" {
+    let f = LineFramer.new()
+    f.reset(10u32)
+    let raw = "msg\t1\tPäivä 😀!\r\nmsg\t2\tFinal without newline"
+    let bytes = std.bytes.of_str(raw).view_of()
+    let got: Vec<str> = []
+
+    // Stale req_id must be ignored completely
+    let stale = f.feed(9u32, bytes, true)
+    assert(stale.is_empty())
+
+    // Feed 1 byte at a time to split every multi-byte UTF-8 character and CRLF
+    for i in 0..bytes.len() {
+        let one: [u8; 1] = [bytes[i]]
+        let is_done = i + 1u64 == bytes.len()
+        for line in f.feed(10u32, one, is_done) {
+            got.push(line.clone())
+        }
+    }
+    assert(got.len() == 2u64)
+    assert(got[0u64] == "msg\t1\tPäivä 😀!")
+    assert(got[1u64] == "msg\t2\tFinal without newline")
+}
+
+test "store put_grouped_sorted inserts in order and single row update avoids group wake" {
+    let cs = Cells.new()
+    let store: Store<TCard> = cs.store()
+    let cx = Cx.new(0u32, 1u32, LocalStore.new())
+    store.put_grouped_sorted(mut cx, 30u64, 1u64, TCard { title: "c", col: 1u32 })
+    store.put_grouped_sorted(mut cx, 10u64, 1u64, TCard { title: "a", col: 1u32 })
+    store.put_grouped_sorted(mut cx, 20u64, 1u64, TCard { title: "b", col: 1u32 })
+    let ids = store.group_ids(mut cx, 1u64)
+    assert(ids.len() == 3u64 && ids[0u64] == 10u64 && ids[1u64] == 20u64 && ids[2u64] == 30u64)
+
+    // Updating an existing row in the same group must write ONLY the row dep (key 20), not the group dep!
+    let cx2 = Cx.new(0u32, 1u32, LocalStore.new())
+    store.put_grouped_sorted(mut cx2, 20u64, 1u64, TCard { title: "b-liked", col: 1u32 })
+    assert(cx2.writes.len() == 1u64)
+    assert(cx2.writes[0u64].key == 20u64)
+}
+
+test "owner disposal auto-aborts pending async requests" {
+    let app = TApp.new()
+    let rt = Runtime.new()
+    let root_id = rt.mount_root<TApp, TNode>(app, TNode.Board)
+    let .Some(card10) = find_owner(rt, TNode.Card { id: 10u64 }) else { assert(false); return }
+    let gen10 = rt.owners[card10.to_u64()].gen
+
+    // Register a pending fetch owned by card10
+    let req_id = rt.next_req_id
+    rt.next_req_id += 1u32
+    rt.pending_async.push((req_id, Handler { owner: card10, gen: gen10, msg: pack(TMsg.Bump) }))
+    assert(rt.pending_async.len() == 1u64)
+
+    // Remove card10 -> flush disposes card10 -> pending_async must empty and emit OP_ABORT
+    rt.ops.clear()
+    let cx = Cx.new(root_id, rt.owners[root_id.to_u64()].gen, move rt.locals)
+    app.cards.remove(mut cx, 10u64)
+    rt.locals = move cx.locals
+    rt.wake(cx.writes)
+    rt.flush<TApp, TNode>(app)
+
+    assert(rt.pending_async.is_empty())
+    // Verify OP_ABORT (20) was written into ops stream
+    let ops_v = rt.ops.ops.view_of()
+    let found_abort = false
+    for i in 0..ops_v.len() {
+        if ops_v[i] == OP_ABORT && i + 1u64 < ops_v.len() && ops_v[i + 1u64] == req_id.to_u8() {
+            found_abort = true
+        }
+    }
+    assert(found_abort)
+}

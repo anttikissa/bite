@@ -52,15 +52,18 @@ pub enum Cmd {
     SetSelection { ref_id: u32, start_u16: u32, end_u16: u32 }
     SetScroll { ref_id: u32, top_px: u32, left_px: u32 }
     Query { query_id: u32, kind: u8, ref_id: u32 }
-    Fetch { req_id: u32, method: u8, url: str, body: str }
+    Fetch { req_id: u32, method: u8, url: str, body: str, on_res: Handler }
     Abort { req_id: u32 }
-    Timer { req_id: u32, ms: u32 }
+    Timer { req_id: u32, ms: u32, on_fire: Handler }
+    Animate { ref_id: u32, kind: u8, ms: u32 }
+    PostParent { tag: str, payload: str }
 }
 
 /// Execution context passed into `Ui.view` and `Ui.on`.
 pub struct Cx {
     pub owner: u32
     pub gen: u32
+    pub next_req_id: u32
     pub reads: Vec<Dep>
     pub writes: Vec<Dep>
     pub sends: Vec<Handler>
@@ -71,9 +74,14 @@ pub struct Cx {
 }
 
 pub fn Cx.new(owner: u32, gen: u32, move locals: LocalStore) -> Cx {
+    Cx.new_with_req(owner, gen, 1u32, move locals)
+}
+
+pub fn Cx.new_with_req(owner: u32, gen: u32, next_req_id: u32, move locals: LocalStore) -> Cx {
     Cx {
         owner
         gen
+        next_req_id
         reads: []
         writes: []
         sends: []
@@ -133,6 +141,54 @@ pub fn Cx.query_caret_rect(mut cx: Cx, query_id: u32, r: DomRef) {
 
 pub fn Cx.query_viewport(mut cx: Cx, query_id: u32) {
     cx.cmds.push(Cmd.Query { query_id, kind: Q_VIEWPORT, ref_id: 0u32 })
+}
+
+pub fn Cx.alloc_req(mut cx: Cx) -> u32 {
+    let id = cx.next_req_id
+    cx.next_req_id += 1u32
+    id
+}
+
+pub fn Cx.fetch(mut cx: Cx, method: u8, url: str, body: str, on_res: Handler) -> u32 {
+    let req_id = cx.alloc_req()
+    cx.cmds.push(Cmd.Fetch { req_id, method, url: url.clone(), body: body.clone(), on_res: on_res.clone() })
+    req_id
+}
+
+pub fn Cx.fetch_get(mut cx: Cx, url: str, on_res: Handler) -> u32 {
+    cx.fetch(METHOD_GET, url, "", on_res)
+}
+
+pub fn Cx.fetch_post(mut cx: Cx, url: str, body: str, on_res: Handler) -> u32 {
+    cx.fetch(METHOD_POST, url, body, on_res)
+}
+
+pub fn Cx.stream_get(mut cx: Cx, url: str, on_res: Handler) -> u32 {
+    cx.fetch(METHOD_GET_STREAM, url, "", on_res)
+}
+
+pub fn Cx.sse(mut cx: Cx, url: str, on_res: Handler) -> u32 {
+    cx.fetch(METHOD_SSE, url, "", on_res)
+}
+
+pub fn Cx.abort(mut cx: Cx, req_id: u32) {
+    if req_id != 0u32 {
+        cx.cmds.push(Cmd.Abort { req_id })
+    }
+}
+
+pub fn Cx.timer(mut cx: Cx, ms: u32, on_fire: Handler) -> u32 {
+    let req_id = cx.alloc_req()
+    cx.cmds.push(Cmd.Timer { req_id, ms, on_fire: on_fire.clone() })
+    req_id
+}
+
+pub fn Cx.animate(mut cx: Cx, r: DomRef, kind: u8, ms: u32) {
+    cx.cmds.push(Cmd.Animate { ref_id: r.id, kind, ms })
+}
+
+pub fn Cx.post_parent(mut cx: Cx, tag: str, payload: str) {
+    cx.cmds.push(Cmd.PostParent { tag: tag.clone(), payload: payload.clone() })
 }
 
 /// Single-value tracked reactive cell (packable on `App`).
@@ -261,6 +317,25 @@ priv fn Store.push_to_group<T>(mut s: Store<T>, g: u64, id: u64) {
     s.groups.push((g, [id]))
 }
 
+priv fn Store.insert_into_group_sorted<T>(mut s: Store<T>, g: u64, id: u64) {
+    for i in 0..s.groups.len() {
+        if s.groups[i].0 == g {
+            let pos = bsearch_u64(s.groups[i].1, id)
+            if pos < s.groups[i].1.len() && s.groups[i].1[pos] == id {
+                return
+            }
+            s.groups[i].1.push(id)
+            let k = s.groups[i].1.len() - 1u64
+            while k > pos {
+                s.groups[i].1.swap(k, k - 1u64)
+                k -= 1u64
+            }
+            return
+        }
+    }
+    s.groups.push((g, [id]))
+}
+
 pub fn Store.get<T>(s: Store<T>, mut cx: Cx, id: u64) -> Option<view T> {
     cx.read(Dep { cell: s.cell, key: id })
     let pos = bsearch_u64(s.keys, id)
@@ -327,9 +402,42 @@ pub fn Store.put_grouped<T>(mut s: Store<T>, mut cx: Cx, id: u64, group: u64, mo
     cx.wrote(Dep { cell: s.cell, key: id })
 }
 
+/// Inserts or updates a grouped row keeping IDs in ascending order within the group.
+/// Updating an existing row in the same group writes only its row dependency (never the group list).
+pub fn Store.put_grouped_sorted<T>(mut s: Store<T>, mut cx: Cx, id: u64, group: u64, move row: T) {
+    let is_new = s.insert_row(id, move row)
+    if is_new {
+        s.order.push(id)
+        cx.wrote(Dep { cell: s.cell, key: ORDER_KEY })
+    }
+    let prev_g = s.find_row_group(id)
+    if prev_g is .Some(old_g) {
+        if old_g != group {
+            s.remove_from_group(old_g, id)
+            cx.wrote(Dep { cell: s.cell, key: GROUP_BASE + old_g })
+            s.insert_into_group_sorted(group, id)
+            s.set_row_group(id, group)
+            cx.wrote(Dep { cell: s.cell, key: GROUP_BASE + group })
+        }
+    } else {
+        s.insert_into_group_sorted(group, id)
+        s.set_row_group(id, group)
+        cx.wrote(Dep { cell: s.cell, key: GROUP_BASE + group })
+    }
+    cx.wrote(Dep { cell: s.cell, key: id })
+}
+
 /// Reads the ordered IDs belonging to one group bucket (wakes only when that group's membership/order changes).
 pub fn Store.group_ids<T>(s: Store<T>, mut cx: Cx, group: u64) -> Vec<u64> {
     cx.read(Dep { cell: s.cell, key: GROUP_BASE + group })
+    for g in s.groups {
+        if g.0 == group { return g.1.clone() }
+    }
+    []
+}
+
+/// Reads the ordered IDs belonging to one group bucket without registering a reactive dependency.
+pub fn Store.peek_group_ids<T>(s: Store<T>, group: u64) -> Vec<u64> {
     for g in s.groups {
         if g.0 == group { return g.1.clone() }
     }
@@ -428,6 +536,12 @@ pub fn Cells.dom_ref(mut c: Cells) -> DomRef {
     let id = c.next_ref
     c.next_ref += 1u32
     DomRef { id }
+}
+
+pub fn Cells.query<K, T>(mut c: Cells) -> Query<K, T> {
+    let id = c.next_cell
+    c.next_cell += 1u32
+    Query.new<K, T>(id)
 }
 
 /// Component rendering and event dispatch interface implemented by every Bite app.

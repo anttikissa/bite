@@ -12,6 +12,14 @@ const EV_COMPOSITION_END = 2;
 const EV_CHANGE = 3;
 const EV_KEY = 4;
 const EV_POINTER = 5;
+const EV_SCROLL = 7;
+
+const ASYNC_DATA = 1;
+const ASYNC_DONE = 2;
+const ASYNC_ERROR = 3;
+const ASYNC_TIMER = 4;
+
+const EMPTY_BYTES = new Uint8Array(0);
 
 const RAW_TAGS = new Set(["textarea", "title", "style", "script"]);
 const TD = new TextDecoder("utf-8", { ignoreBOM: true });
@@ -274,7 +282,10 @@ export async function mountModule(url, rootEl, opts = {}) {
     refs: new Map(),
     evMap: new WeakMap(), // Element -> Map<evName, { instId, slot, owner, gen }>
     aborts: new Map(),
+    sources: new Map(),
     timers: new Map(),
+    scrollPending: new Set(),
+    scrollRaf: 0,
     lastGoodSnap: null,
     destroyed: false,
     reloading: false,
@@ -381,6 +392,100 @@ export async function mountModule(url, rootEl, opts = {}) {
       }
     } catch (err) {
       showCrashBanner(err);
+    }
+  }
+
+  function deliverAsync(reqId, kind, status, bytes) {
+    if (state.destroyed || state.reloading || state.crashed || !state.ex || !state.handle) return;
+    if (typeof state.ex.bite_async !== "function") return;
+    const payload = bytes || EMPTY_BYTES;
+    runBatch((op, oc) => withIn(payload, (ip, il) =>
+      state.ex.bite_async(state.handle, reqId >>> 0, kind >>> 0, status >>> 0, ip, il, op, oc)
+    ), null, 0);
+  }
+
+  function startFetch(rid, methodCode, url, body) {
+    if (methodCode === 5) { // METHOD_SSE
+      const prevEs = state.sources.get(rid);
+      if (prevEs) prevEs.close();
+      const es = new EventSource(url);
+      state.sources.set(rid, es);
+      es.onmessage = (ev) => {
+        if (state.sources.get(rid) !== es) return;
+        deliverAsync(rid, ASYNC_DATA, 200, TE.encode((ev.data || "") + "\n"));
+      };
+      es.onerror = () => {
+        if (state.sources.get(rid) !== es) return;
+        if (es.readyState === EventSource.CLOSED) {
+          state.sources.delete(rid);
+          deliverAsync(rid, ASYNC_ERROR, 0, TE.encode("SSE closed"));
+        }
+      };
+      return;
+    }
+
+    const prevAc = state.aborts.get(rid);
+    if (prevAc) prevAc.abort();
+    const ac = new AbortController();
+    state.aborts.set(rid, ac);
+    const methods = ["GET", "POST", "PUT", "DELETE", "GET"];
+    const httpMethod = methods[methodCode] || "GET";
+    const init = { method: httpMethod, signal: ac.signal };
+    if (methodCode >= 1 && methodCode <= 3 && body) {
+      init.body = body;
+      init.headers = { "Content-Type": "text/plain; charset=utf-8" };
+    }
+
+    fetch(url, init).then(async (res) => {
+      if (state.aborts.get(rid) !== ac) return;
+      if (!res.ok) {
+        const errBuf = new Uint8Array(await res.arrayBuffer());
+        if (state.aborts.get(rid) !== ac) return;
+        state.aborts.delete(rid);
+        deliverAsync(rid, ASYNC_ERROR, res.status, errBuf);
+        return;
+      }
+      if (methodCode === 4 && res.body && typeof res.body.getReader === "function") { // METHOD_GET_STREAM
+        const reader = res.body.getReader();
+        while (true) {
+          const { value, done } = await reader.read();
+          if (state.aborts.get(rid) !== ac) {
+            try { await reader.cancel(); } catch {}
+            return;
+          }
+          if (value && value.byteLength) {
+            deliverAsync(rid, ASYNC_DATA, res.status, value);
+          }
+          if (done) break;
+        }
+        if (state.aborts.get(rid) !== ac) return;
+        state.aborts.delete(rid);
+        deliverAsync(rid, ASYNC_DONE, res.status, EMPTY_BYTES);
+        return;
+      }
+      const buf = new Uint8Array(await res.arrayBuffer());
+      if (state.aborts.get(rid) !== ac) return;
+      state.aborts.delete(rid);
+      deliverAsync(rid, ASYNC_DONE, res.status, buf);
+    }).catch((err) => {
+      if (state.aborts.get(rid) !== ac) return;
+      state.aborts.delete(rid);
+      if (ac.signal.aborted) return;
+      deliverAsync(rid, ASYNC_ERROR, 0, TE.encode(String(err && err.message || err)));
+    });
+  }
+
+  function runAnimation(el, kind, ms) {
+    if (!el || typeof el.animate !== "function") return;
+    if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const duration = Math.max(60, Math.min(1200, ms || 240));
+    const easing = "cubic-bezier(0.2, 0.8, 0.2, 1)";
+    if (kind === 1) { // ANIM_ENTER
+      el.animate([{ opacity: 0, transform: "translateY(4px)" }, { opacity: 1, transform: "translateY(0)" }], { duration, easing });
+    } else if (kind === 2) { // ANIM_FLIP
+      el.animate([{ transform: "scale(0.985)" }, { transform: "scale(1)" }], { duration, easing });
+    } else if (kind === 3) { // ANIM_PULSE
+      el.animate([{ backgroundColor: "rgba(90, 136, 234, 0.28)" }, { backgroundColor: "transparent" }], { duration, easing });
     }
   }
 
@@ -756,13 +861,16 @@ export async function mountModule(url, rootEl, opts = {}) {
           break;
         }
         case 19: { // OP_FETCH
-          const _rid = u(), _method = bytes[p++], _url = str(), _body = str();
+          const rid = u(), method = bytes[p++], url = str(), body = str();
+          startFetch(rid, method, url, body);
           break;
         }
         case 20: { // OP_ABORT
           const rid = u();
           const ac = state.aborts.get(rid);
           if (ac) { state.aborts.delete(rid); ac.abort(); }
+          const es = state.sources.get(rid);
+          if (es) { state.sources.delete(rid); es.close(); }
           const tid = state.timers.get(rid);
           if (tid !== undefined) { state.timers.delete(rid); clearTimeout(tid); }
           break;
@@ -771,8 +879,21 @@ export async function mountModule(url, rootEl, opts = {}) {
           const rid = u(), ms = u();
           const prev = state.timers.get(rid);
           if (prev !== undefined) clearTimeout(prev);
-          const tid = setTimeout(() => { state.timers.delete(rid); }, ms);
+          const tid = setTimeout(() => {
+            state.timers.delete(rid);
+            deliverAsync(rid, ASYNC_TIMER, 0, EMPTY_BYTES);
+          }, ms);
           state.timers.set(rid, tid);
+          break;
+        }
+        case 22: { // OP_ANIMATE
+          const refId = u(), kind = bytes[p++], ms = u();
+          runAnimation(state.refs.get(refId), kind, ms);
+          break;
+        }
+        case 23: { // OP_POST_PARENT
+          const tag = str(), payload = str();
+          if (typeof opts.onParentMessage === "function") opts.onParentMessage(tag, payload);
           break;
         }
       }
@@ -896,6 +1017,52 @@ export async function mountModule(url, rootEl, opts = {}) {
     }
   }
 
+  function encodeScrollPayload(el) {
+    const out = new Uint8Array(16);
+    const dv = new DataView(out.buffer);
+    dv.setInt32(0, Math.round((el.scrollTop || 0) * 10), true);
+    dv.setInt32(4, Math.round((el.scrollHeight || 0) * 10), true);
+    dv.setInt32(8, Math.round((el.clientHeight || 0) * 10), true);
+    dv.setInt32(12, Math.round((el.scrollLeft || 0) * 10), true);
+    return out;
+  }
+
+  // Generic capture-phase scroll sensor throttled to 1 delivery per frame per scrolling element.
+  function onScrollCapture(ev) {
+    if (state.destroyed || state.reloading || state.crashed || !state.ex || !state.handle) return;
+    const el = ev.target;
+    if (!el || el === document) return;
+    const m = state.evMap.get(el);
+    if (!m || !m.has("scroll")) return;
+    state.scrollPending.add(el);
+    if (!state.scrollRaf) {
+      state.scrollRaf = requestAnimationFrame(() => {
+        state.scrollRaf = 0;
+        const els = Array.from(state.scrollPending);
+        state.scrollPending.clear();
+        for (const target of els) {
+          if (state.destroyed || state.reloading || state.crashed) break;
+          const map = state.evMap.get(target);
+          const entry = map && map.get("scroll");
+          if (!entry) continue;
+          const payload = encodeScrollPayload(target);
+          runBatch((op, oc) => withIn(payload, (ip, il) =>
+            state.ex.bite_event(
+              state.handle,
+              entry.owner >>> 0,
+              entry.gen >>> 0,
+              entry.instId >>> 0,
+              entry.slot >>> 0,
+              EV_SCROLL,
+              ip, il, op, oc
+            )
+          ), null, 0);
+        }
+      });
+    }
+  }
+  document.addEventListener("scroll", onScrollCapture, { capture: true, passive: true });
+
   for (const name of EVENT_NAMES) {
     const fn = (e) => handleDomEvent(name, e);
     listeners.set(name, fn);
@@ -962,8 +1129,12 @@ export async function mountModule(url, rootEl, opts = {}) {
       state.reloading = true;
       for (const ac of state.aborts.values()) ac.abort();
       state.aborts.clear();
+      for (const es of state.sources.values()) es.close();
+      state.sources.clear();
       for (const tid of state.timers.values()) clearTimeout(tid);
       state.timers.clear();
+      if (state.scrollRaf) { cancelAnimationFrame(state.scrollRaf); state.scrollRaf = 0; }
+      state.scrollPending.clear();
       clearPortals();
       if (state.ex && state.handle) state.ex.bite_close(state.handle);
       state.handle = 0n;
@@ -984,8 +1155,13 @@ export async function mountModule(url, rootEl, opts = {}) {
       state.reloading = false;
       for (const [name, fn] of listeners.entries()) document.removeEventListener(name, fn);
       listeners.clear();
+      document.removeEventListener("scroll", onScrollCapture, { capture: true });
+      if (state.scrollRaf) { cancelAnimationFrame(state.scrollRaf); state.scrollRaf = 0; }
+      state.scrollPending.clear();
       for (const ac of state.aborts.values()) ac.abort();
       state.aborts.clear();
+      for (const es of state.sources.values()) es.close();
+      state.sources.clear();
       for (const tid of state.timers.values()) clearTimeout(tid);
       state.timers.clear();
       clearPortals();

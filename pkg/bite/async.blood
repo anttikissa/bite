@@ -1,0 +1,226 @@
+/// Keyed async resource `Query<K, T>` with stale-response dropping and auto-abort,
+/// plus UTF-8-safe incremental `LineFramer` for streaming HTTP and SSE payloads.
+namespace bite
+
+/// Keyed async resource that keeps prior data visible during refreshes, automatically
+/// aborts superseded requests on key changes, and sanitizes in-flight state on HMR pack.
+pub struct Query<K, T> {
+    cell: u32
+    shown_key: Option<K>
+    pending_key: Option<K>
+    state: Async<T>
+    in_flight: u32
+}
+
+pub fn Query.new<K, T>(cell: u32) -> Query<K, T> {
+    Query {
+        cell
+        shown_key: .None
+        pending_key: .None
+        state: Async.Idle
+        in_flight: 0u32
+    }
+}
+
+pub fn Query.state<K, T: std.Clone>(q: Query<K, T>, mut cx: Cx) -> Async<T> {
+    cx.read(Dep { cell: q.cell, key: 0u64 })
+    q.state.clone()
+}
+
+pub fn Query.shown_key<K: std.Clone, T>(q: Query<K, T>, mut cx: Cx) -> Option<K> {
+    cx.read(Dep { cell: q.cell, key: 0u64 })
+    q.shown_key.clone()
+}
+
+pub fn Query.pending_key<K: std.Clone, T>(q: Query<K, T>, mut cx: Cx) -> Option<K> {
+    cx.read(Dep { cell: q.cell, key: 0u64 })
+    q.pending_key.clone()
+}
+
+pub fn Query.is_loading<K, T>(q: Query<K, T>, mut cx: Cx) -> bool {
+    cx.read(Dep { cell: q.cell, key: 0u64 })
+    q.in_flight != 0u32
+}
+
+pub fn Query.active_req<K, T>(q: Query<K, T>) -> u32 {
+    q.in_flight
+}
+
+pub fn Query.accepts<K, T>(q: Query<K, T>, req_id: u32) -> bool {
+    req_id != 0u32 && req_id == q.in_flight
+}
+
+/// Begins tracking a new request for `key`, automatically aborting any previous in-flight request.
+pub fn Query.start<K: std.Clone, T: std.Clone>(mut q: Query<K, T>, mut cx: Cx, key: K, req_id: u32) {
+    if q.in_flight != 0u32 && q.in_flight != req_id {
+        cx.abort(q.in_flight)
+    }
+    q.in_flight = req_id
+    q.pending_key = .Some(key.clone())
+    q.state = match q.state {
+        .Ready(v) | .Refreshing(v) => Async.Refreshing(v.clone())
+        .Failed { old: .Some(v), .. } => Async.Refreshing(v.clone())
+        _ => Async.Pending
+    }
+    cx.wrote(Dep { cell: q.cell, key: 0u64 })
+}
+
+/// Starts a `GET` fetch for `key`, auto-aborting any prior in-flight request.
+pub fn Query.fetch_get<K: std.Clone, T: std.Clone>(
+    mut q: Query<K, T>,
+    mut cx: Cx,
+    key: K,
+    url: str,
+    on_res: Handler
+) -> u32 {
+    if q.in_flight != 0u32 {
+        cx.abort(q.in_flight)
+        q.in_flight = 0u32
+    }
+    let req_id = cx.fetch_get(url, on_res)
+    q.start(mut cx, key, req_id)
+    req_id
+}
+
+/// Starts a streaming `GET` (`ReadableStream`) for `key`, auto-aborting any prior in-flight request.
+pub fn Query.stream_get<K: std.Clone, T: std.Clone>(
+    mut q: Query<K, T>,
+    mut cx: Cx,
+    key: K,
+    url: str,
+    on_res: Handler
+) -> u32 {
+    if q.in_flight != 0u32 {
+        cx.abort(q.in_flight)
+        q.in_flight = 0u32
+    }
+    let req_id = cx.stream_get(url, on_res)
+    q.start(mut cx, key, req_id)
+    req_id
+}
+
+/// Resolves the query if `req_id` matches the active in-flight request; returns `false` for stale responses.
+pub fn Query.resolve<K: std.Clone, T>(mut q: Query<K, T>, mut cx: Cx, req_id: u32, move val: T) -> bool {
+    if !q.accepts(req_id) { return false }
+    q.shown_key = q.pending_key.clone()
+    q.pending_key = .None
+    q.in_flight = 0u32
+    q.state = Async.Ready(move val)
+    cx.wrote(Dep { cell: q.cell, key: 0u64 })
+    true
+}
+
+/// Fails the query if `req_id` matches the active in-flight request, keeping any previously loaded data.
+pub fn Query.fail<K, T: std.Clone>(mut q: Query<K, T>, mut cx: Cx, req_id: u32, err: str) -> bool {
+    if !q.accepts(req_id) { return false }
+    let old: Option<T> = match q.state {
+        .Ready(v) | .Refreshing(v) => .Some(v.clone())
+        .Failed { old: .Some(v), .. } => .Some(v.clone())
+        _ => .None
+    }
+    q.pending_key = .None
+    q.in_flight = 0u32
+    q.state = Async.Failed { err: err.clone(), old }
+    cx.wrote(Dep { cell: q.cell, key: 0u64 })
+    true
+}
+
+/// Aborts any active request and settles `Pending`/`Refreshing` cleanly without losing prior data.
+pub fn Query.cancel<K, T: std.Clone>(mut q: Query<K, T>, mut cx: Cx) {
+    if q.in_flight != 0u32 {
+        cx.abort(q.in_flight)
+        q.in_flight = 0u32
+    }
+    q.pending_key = .None
+    q.state = match q.state {
+        .Pending => Async.Idle
+        .Refreshing(v) => Async.Ready(v.clone())
+        _ => q.state.clone()
+    }
+    cx.wrote(Dep { cell: q.cell, key: 0u64 })
+}
+
+impl<K: bind.Pack, T: bind.Pack> bind.Pack for Query<K, T> {
+    fn pack(x: Self, mut out: buf<u8>) {
+        bind.Pack.pack(x.cell, mut out)
+        bind.Pack.pack(x.shown_key, mut out)
+        let no_pending: Option<K> = .None
+        bind.Pack.pack(no_pending, mut out)
+        bind.Pack.pack(x.state, mut out)
+        bind.Pack.pack(0u32, mut out)
+    }
+
+    fn unpack(bytes: [u8], mut r: bind.Reader) -> Self fails { std.Malformed } {
+        let cell = bind.Pack.unpack<u32>(bytes, mut r)?
+        let shown_key = bind.Pack.unpack<Option<K>>(bytes, mut r)?
+        let _ = bind.Pack.unpack<Option<K>>(bytes, mut r)?
+        let state = bind.Pack.unpack<Async<T>>(bytes, mut r)?
+        let _ = bind.Pack.unpack<u32>(bytes, mut r)?
+        Query {
+            cell
+            shown_key
+            pending_key: .None
+            state
+            in_flight: 0u32
+        }
+    }
+}
+
+/// Incremental UTF-8-safe line framer that preserves partial multi-byte characters and
+/// incomplete lines across arbitrary network chunk boundaries, dropping stale `req_id`s.
+pub struct LineFramer {
+    pub active_req: u32
+    buf: Vec<u8>
+}
+
+pub fn LineFramer.new() -> LineFramer {
+    LineFramer { active_req: 0u32, buf: [] }
+}
+
+pub fn LineFramer.reset(mut f: LineFramer, req_id: u32) {
+    f.active_req = req_id
+    f.buf.clear()
+}
+
+pub fn LineFramer.feed(mut f: LineFramer, req_id: u32, chunk: [u8], done: bool) -> Vec<str> {
+    if req_id == 0u32 || req_id != f.active_req { return [] }
+    for i in 0..chunk.len() {
+        f.buf.push(chunk[i])
+    }
+    let lines: Vec<str> = []
+    let start: u64 = 0u64
+    let n = f.buf.len()
+    for i in 0..n {
+        if f.buf[i] == 10u8 {
+            let end = if i > start && f.buf[i - 1u64] == 13u8 { i - 1u64 } else { i }
+            let raw = std.bytes.Bytes.with_capacity(end - start)
+            for k in start..end { raw.push_byte(f.buf[k]) }
+            lines.push(std.text.from_utf8_lossy(raw.view_of()))
+            start = i + 1u64
+        }
+    }
+    if start > 0u64 {
+        let rem: Vec<u8> = Vec.with_capacity(n - start)
+        for i in start..n { rem.push(f.buf[i]) }
+        f.buf = move rem
+    }
+    if done && !f.buf.is_empty() {
+        let end = if f.buf[f.buf.len() - 1u64] == 13u8 { f.buf.len() - 1u64 } else { f.buf.len() }
+        let raw = std.bytes.Bytes.with_capacity(end)
+        for k in 0..end { raw.push_byte(f.buf[k]) }
+        lines.push(std.text.from_utf8_lossy(raw.view_of()))
+        f.buf.clear()
+    }
+    lines
+}
+
+impl bind.Pack for LineFramer {
+    fn pack(_x: Self, mut out: buf<u8>) {
+        bind.Pack.pack(0u32, mut out)
+    }
+
+    fn unpack(bytes: [u8], mut r: bind.Reader) -> Self fails { std.Malformed } {
+        let _ = bind.Pack.unpack<u32>(bytes, mut r)?
+        LineFramer.new()
+    }
+}

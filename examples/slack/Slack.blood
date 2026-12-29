@@ -1,0 +1,970 @@
+/// Slack vertical slice proving Bite 0.0.25.3 async transport:
+/// `Query<K, T>` auto-abort on channel switch, `LineFramer` streaming & SSE,
+/// single-owner reaction updates, optimistic sends by client mutation nonce,
+/// userland scroll-anchor preservation (`EV_SCROLL` + `Q_RECT` + `OP_SET_SCROLL`),
+/// and `ThreadDrawer`.
+namespace ex_slack
+
+const Q_BEFORE_PREPEND: u32 = 1u32
+const Q_AFTER_PREPEND: u32 = 2u32
+const Q_SCROLL_BOTTOM: u32 = 3u32
+const TEMP_ID_BASE: u64 = 1000000000u64
+
+@derive(Copy, Eq, bind.Pack, bite.Schema)
+pub enum Node {
+    Workspace
+    ChannelList
+    Feed
+    Message { id: u64 }
+    Composer
+    ThreadDrawer { parent_id: u64 }
+}
+
+@derive(Copy, Eq, bind.Pack, bite.Schema)
+pub enum Msg {
+    Boot
+    ChannelsRes
+    SelectChannel { ch: u64 }
+    SelectChannelMobile
+    FeedRes
+    SseEvent
+    LoadOlder
+    OlderRes
+    ToggleSlow
+    DraftInput
+    SendMessage
+    SendRes { temp_id: u64 }
+    ToggleReact { id: u64 }
+    ReactRes
+    SimReact
+    SimMsg
+    SimRes
+    FeedScroll
+    JumpBottom
+    OpenThread { id: u64 }
+    CloseThread
+    ThreadRes
+    ReplyInput
+    SendReply
+    ReplyRes
+}
+
+@derive(Eq, bind.Pack, bite.Schema)
+pub struct Channel {
+    pub id: u64
+    pub name: str
+    pub topic: str
+    pub unread: u32
+}
+
+@derive(Eq, bind.Pack, bite.Schema)
+pub struct ChatMsg {
+    pub id: u64
+    pub channel: u64
+    pub author: str
+    pub time: str
+    pub likes: u32
+    pub liked: bool
+    pub replies: u32
+    pub nonce: str
+    pub pending: bool
+    pub text: str
+}
+
+@derive(Eq, bind.Pack, bite.Schema)
+pub struct Reply {
+    pub id: u64
+    pub channel: u64
+    pub parent_id: u64
+    pub author: str
+    pub time: str
+    pub text: str
+}
+
+@derive(bind.Pack, bite.Schema)
+pub struct SlackApp {
+    pub channels: bite.Store<Channel>
+    pub messages: bite.Store<ChatMsg>
+    pub replies: bite.Store<Reply>
+    pub active_ch: bite.Cell<u64>
+    pub feed_query: bite.Query<u64, u64>
+    pub thread_query: bite.Query<u64, u64>
+    pub sse_live: bite.Cell<bool>
+    pub slow_mode: bite.Cell<bool>
+    pub loading_older: bite.Cell<bool>
+    pub has_more: bite.Cell<bool>
+    pub oldest_id: bite.Cell<u64>
+    pub at_bottom: bite.Cell<bool>
+    pub unread_below: bite.Cell<u32>
+    pub draft: bite.Cell<str>
+    pub thread_parent: bite.Cell<u64>
+    pub reply_draft: bite.Cell<str>
+    pub feed_ref: bite.DomRef
+    pub composer_ref: bite.DomRef
+    pub reply_ref: bite.DomRef
+    pub sse_badge_ref: bite.DomRef
+    pub feed_framer: bite.LineFramer
+    pub sse_framer: bite.LineFramer
+    pub older_framer: bite.LineFramer
+    pub thread_framer: bite.LineFramer
+    pub sse_req: u32
+    pub older_req: u32
+    pub nonce_seq: u64
+    pub pending_nonces: Vec<(str, u64)>
+    pub prev_scroll_top: f32
+    pub prev_scroll_height: f32
+    pub ch_cursors: Vec<(u64, u64, bool)>
+}
+
+pub fn SlackApp.new() -> SlackApp {
+    let cs = bite.Cells.new()
+    let channels: bite.Store<Channel> = cs.store()
+    let messages: bite.Store<ChatMsg> = cs.store()
+    let replies: bite.Store<Reply> = cs.store()
+    let active_ch = cs.cell(1u64)
+    let feed_query: bite.Query<u64, u64> = cs.query()
+    let thread_query: bite.Query<u64, u64> = cs.query()
+    let sse_live = cs.cell(false)
+    let slow_mode = cs.cell(false)
+    let loading_older = cs.cell(false)
+    let has_more = cs.cell(true)
+    let oldest_id = cs.cell(0u64)
+    let at_bottom = cs.cell(true)
+    let unread_below = cs.cell(0u32)
+    let draft = cs.cell("")
+    let thread_parent = cs.cell(0u64)
+    let reply_draft = cs.cell("")
+    let feed_ref = cs.dom_ref()
+    let composer_ref = cs.dom_ref()
+    let reply_ref = cs.dom_ref()
+    let sse_badge_ref = cs.dom_ref()
+
+    SlackApp {
+        channels
+        messages
+        replies
+        active_ch
+        feed_query
+        thread_query
+        sse_live
+        slow_mode
+        loading_older
+        has_more
+        oldest_id
+        at_bottom
+        unread_below
+        draft
+        thread_parent
+        reply_draft
+        feed_ref
+        composer_ref
+        reply_ref
+        sse_badge_ref
+        feed_framer: bite.LineFramer.new()
+        sse_framer: bite.LineFramer.new()
+        older_framer: bite.LineFramer.new()
+        thread_framer: bite.LineFramer.new()
+        sse_req: 0u32
+        older_req: 0u32
+        nonce_seq: 1u64
+        pending_nonces: []
+        prev_scroll_top: 0.0f32
+        prev_scroll_height: 0.0f32
+        ch_cursors: []
+    }
+}
+
+priv fn parse_u64_or(s: str, def: u64) -> u64 {
+    try {
+        std.num.parse_u64(s.trim())?
+    } catch {
+        std.Malformed { .. } => def
+        std.Overflow {} => def
+    }
+}
+
+priv fn parse_u32_or(s: str, def: u32) -> u32 {
+    parse_u64_or(s, def.to_u64()).to_u32()
+}
+
+priv fn initials(name: str) -> str {
+    if name.is_empty() { return "?" }
+    let out = std.bytes.Bytes.with_capacity(4u64)
+    let b0 = name.byte(0u64)
+    out.push_byte(if b0 >= 97u8 && b0 <= 122u8 { b0 - 32u8 } else { b0 })
+    if name.len() >= 2u64 {
+        let b1 = name.byte(1u64)
+        if b1 < 0x80u8 {
+            out.push_byte(if b1 >= 97u8 && b1 <= 122u8 { b1 - 32u8 } else { b1 })
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn msg_dom_ref(id: u64) -> bite.DomRef {
+    bite.DomRef { id: 10000u32 + (id & 0xffffu64).to_u32() }
+}
+
+priv fn SlackApp.save_cursor(mut a: SlackApp, ch: u64, oldest: u64, more: bool) {
+    for i in 0..a.ch_cursors.len() {
+        if a.ch_cursors[i].0 == ch {
+            let cur_old = a.ch_cursors[i].1
+            let next_old = if cur_old == 0u64 || (oldest != 0u64 && oldest < cur_old) { oldest } else { cur_old }
+            a.ch_cursors[i] = (ch, next_old, more)
+            return
+        }
+    }
+    a.ch_cursors.push((ch, oldest, more))
+}
+
+priv fn SlackApp.get_cursor(a: SlackApp, ch: u64) -> (u64, bool) {
+    for c in a.ch_cursors {
+        if c.0 == ch { return (c.1, c.2) }
+    }
+    (0u64, true)
+}
+
+priv fn SlackApp.remove_pending_nonce(mut a: SlackApp, nonce: str) -> Option<u64> {
+    if nonce.is_empty() { return .None }
+    let found: Option<u64> = .None
+    let kept: Vec<(str, u64)> = []
+    for entry in a.pending_nonces {
+        if found is .None && bite.str_eq(entry.0, nonce) {
+            found = .Some(entry.1)
+        } else {
+            kept.push((entry.0.clone(), entry.1))
+        }
+    }
+    if found is .Some(_) {
+        a.pending_nonces = move kept
+    }
+    found
+}
+
+priv fn SlackApp.apply_record(mut a: SlackApp, mut cx: bite.Cx, line: str, from_sse: bool) -> bool {
+    if line.is_empty() { return false }
+    let parts = line.split("\t")
+    if parts.is_empty() { return false }
+    let kind = parts[0u64]
+
+    if bite.str_eq(kind, "ch") && parts.len() >= 5u64 {
+        let id = parse_u64_or(parts[1u64], 0u64)
+        if id == 0u64 { return false }
+        let unread = if id == a.active_ch.peek() { 0u32 } else { parse_u32_or(parts[4u64], 0u32) }
+        a.channels.put(mut cx, id, Channel {
+            id
+            name: parts[2u64].clone()
+            topic: parts[3u64].clone()
+            unread
+        })
+        return false
+    }
+
+    if bite.str_eq(kind, "meta") && parts.len() >= 4u64 {
+        let ch = parse_u64_or(parts[1u64], 0u64)
+        let more = bite.str_eq(parts[2u64], "1")
+        let oldest = parse_u64_or(parts[3u64], 0u64)
+        a.save_cursor(ch, oldest, more)
+        if ch == a.active_ch.peek() {
+            let cur = a.get_cursor(ch)
+            a.oldest_id.set(mut cx, cur.0)
+            a.has_more.set(mut cx, cur.1)
+        }
+        return false
+    }
+
+    if bite.str_eq(kind, "msg") && parts.len() >= 10u64 {
+        let id = parse_u64_or(parts[1u64], 0u64)
+        let ch = parse_u64_or(parts[2u64], 0u64)
+        if id == 0u64 || ch == 0u64 { return false }
+        let nonce = parts[8u64].clone()
+        // Match optimistic send strictly by client mutation nonce (never message text).
+        if a.remove_pending_nonce(nonce) is .Some(temp_id) {
+            a.messages.remove(mut cx, temp_id)
+        }
+        let is_new = a.messages.peek(id) is .None
+        a.messages.put_grouped_sorted(mut cx, id, ch, ChatMsg {
+            id
+            channel: ch
+            author: parts[3u64].clone()
+            time: parts[4u64].clone()
+            likes: parse_u32_or(parts[5u64], 0u32)
+            liked: bite.str_eq(parts[6u64], "1")
+            replies: parse_u32_or(parts[7u64], 0u32)
+            nonce
+            pending: false
+            text: parts[9u64].clone()
+        })
+        if from_sse && is_new && ch == a.active_ch.peek() {
+            cx.animate(a.sse_badge_ref, bite.ANIM_PULSE, 260u32)
+            return true
+        }
+        return false
+    }
+
+    if bite.str_eq(kind, "react") && parts.len() >= 5u64 {
+        let ch = parse_u64_or(parts[1u64], 0u64)
+        let mid = parse_u64_or(parts[2u64], 0u64)
+        let likes = parse_u32_or(parts[3u64], 0u32)
+        let liked = bite.str_eq(parts[4u64], "1")
+        if a.messages.peek(mid) is .Some(m) {
+            // Updating an existing row in the same group writes ONLY dep (messages, mid).
+            a.messages.put_grouped_sorted(mut cx, mid, ch, ChatMsg {
+                id: m.id
+                channel: m.channel
+                author: m.author.clone()
+                time: m.time.clone()
+                likes
+                liked
+                replies: m.replies
+                nonce: m.nonce.clone()
+                pending: m.pending
+                text: m.text.clone()
+            })
+            if from_sse {
+                cx.animate(msg_dom_ref(mid), bite.ANIM_PULSE, 320u32)
+                cx.animate(a.sse_badge_ref, bite.ANIM_PULSE, 260u32)
+            }
+        }
+        return false
+    }
+
+    if bite.str_eq(kind, "reply") && parts.len() >= 8u64 {
+        let ch = parse_u64_or(parts[1u64], 0u64)
+        let parent_id = parse_u64_or(parts[2u64], 0u64)
+        let rid = parse_u64_or(parts[3u64], 0u64)
+        let total = parse_u32_or(parts[6u64], 0u32)
+        if rid != 0u64 {
+            a.replies.put_grouped_sorted(mut cx, rid, parent_id, Reply {
+                id: rid
+                channel: ch
+                parent_id
+                author: parts[4u64].clone()
+                time: parts[5u64].clone()
+                text: parts[7u64].clone()
+            })
+        }
+        if a.messages.peek(parent_id) is .Some(m) && m.replies != total {
+            a.messages.put_grouped_sorted(mut cx, parent_id, ch, ChatMsg {
+                id: m.id
+                channel: m.channel
+                author: m.author.clone()
+                time: m.time.clone()
+                likes: m.likes
+                liked: m.liked
+                replies: total
+                nonce: m.nonce.clone()
+                pending: m.pending
+                text: m.text.clone()
+            })
+        }
+        return false
+    }
+
+    if bite.str_eq(kind, "hello") {
+        a.sse_live.set(mut cx, true)
+    }
+    false
+}
+
+priv fn SlackApp.open_channel(mut a: SlackApp, mut cx: bite.Cx, ch: u64) {
+    a.active_ch.set(mut cx, ch)
+    a.unread_below.set(mut cx, 0u32)
+    a.at_bottom.set(mut cx, true)
+    a.loading_older.set(mut cx, false)
+    if a.older_req != 0u32 {
+        cx.abort(a.older_req)
+        a.older_req = 0u32
+    }
+    if a.channels.peek(ch) is .Some(c) && c.unread > 0u32 {
+        a.channels.put(mut cx, ch, Channel { id: c.id, name: c.name.clone(), topic: c.topic.clone(), unread: 0u32 })
+    }
+    let cur = a.get_cursor(ch)
+    a.oldest_id.set(mut cx, cur.0)
+    a.has_more.set(mut cx, cur.1)
+
+    // Switch SSE subscription cleanly: abort previous EventSource, open new channel stream.
+    if a.sse_req != 0u32 {
+        cx.abort(a.sse_req)
+    }
+    a.sse_live.set(mut cx, false)
+    let sse_id = cx.sse("/api/slack/events?channel=${ch}", cx.on(Msg.SseEvent))
+    a.sse_req = sse_id
+    a.sse_framer.reset(sse_id)
+
+    // Keyed Query.stream_get automatically aborts any previous channel's in-flight request!
+    let delay = if a.slow_mode.peek() { "&delay=650" } else { "" }
+    let req_id = a.feed_query.stream_get(
+        mut cx,
+        ch,
+        "/api/slack/messages?channel=${ch}&limit=25${delay}",
+        cx.on(Msg.FeedRes)
+    )
+    a.feed_framer.reset(req_id)
+}
+
+impl bite.Ui<Node> for SlackApp {
+    fn view(a: Self, node: Node, mut cx: bite.Cx) -> bite.View {
+        match node {
+            .Workspace => {
+                let thread_id = a.thread_parent.get(mut cx)
+                let has_thread = thread_id != 0u64
+                let active = a.active_ch.get(mut cx)
+                let ch_ids = a.channels.ids(mut cx)
+                bite.html"""
+                <section class="Slack" class:with-thread=${has_thread}>
+                  <div class="mobile-bar">
+                    <select aria-label="Channel" prop:value=${"${active}"} on:change=${cx.on(Msg.SelectChannelMobile)}>
+                      ${bite.each_view(ch_ids, { id =>
+                          let name = match a.channels.get(mut cx, id) {
+                              .Some(c) => "#${c.name}"
+                              .None => "#channel"
+                          }
+                          bite.html"<option value=${"${id}"}>${name}</option>"
+                      })}
+                    </select>
+                  </div>
+                  ${bite.child(Node.ChannelList)}
+                  ${bite.child(Node.Feed)}
+                  ${if has_thread { bite.child(Node.ThreadDrawer { parent_id: thread_id }) } else { bite.empty() }}
+                </section>
+                """
+            }
+            .ChannelList => {
+                let ch_ids = a.channels.ids(mut cx)
+                let active = a.active_ch.get(mut cx)
+                let live = a.sse_live.get(mut cx)
+                let slow = a.slow_mode.get(mut cx)
+                bite.html"""
+                <aside class="sidebar" aria-label="Channels">
+                  <div class="sidebar-head">
+                    <h2>Channels</h2>
+                    <span class="sse-pill" class:offline=${!live} ${a.sse_badge_ref}>${if live { "SSE live" } else { "Connecting" }}</span>
+                  </div>
+                  <ul class="channel-list">
+                    ${bite.each_view(ch_ids, { id =>
+                        let name = match a.channels.get(mut cx, id) {
+                            .Some(c) => c.name.clone()
+                            .None => "channel"
+                        }
+                        let unread = match a.channels.get(mut cx, id) {
+                            .Some(c) => c.unread
+                            .None => 0u32
+                        }
+                        bite.html"""
+                        <li>
+                          <button type="button" class="channel-btn" class:active=${id == active} data-ch=${"${id}"} on:click=${cx.on(Msg.SelectChannel { ch: id })}>
+                            <span># ${name}</span>
+                            ${if unread > 0u32 { bite.html"<span class='unread-badge'>${unread}</span>" } else { bite.none() }}
+                          </button>
+                        </li>
+                        """
+                    })}
+                  </ul>
+                  <div class="sidebar-tools">
+                    <label class="tool-toggle">
+                      <input type="checkbox" prop:checked=${slow} on:change=${cx.on(Msg.ToggleSlow)}>
+                      <span>Slow channel fetch (650 ms)</span>
+                    </label>
+                  </div>
+                </aside>
+                """
+            }
+            .Feed => {
+                let active = a.active_ch.get(mut cx)
+                let q_state = a.feed_query.state(mut cx)
+                let shown_ch = a.feed_query.shown_key(mut cx) ?? active
+                let pending_ch = a.feed_query.pending_key(mut cx)
+                let is_refreshing = q_state is .Refreshing(_)
+                let ch_name = match a.channels.get(mut cx, shown_ch) {
+                    .Some(c) => c.name.clone()
+                    .None => "general"
+                }
+                let ch_topic = match a.channels.get(mut cx, shown_ch) {
+                    .Some(c) => c.topic.clone()
+                    .None => "Loading channel..."
+                }
+                let pending_name = match pending_ch {
+                    .Some(pid) => match a.channels.get(mut cx, pid) {
+                        .Some(c) => "#${c.name}"
+                        .None => "channel"
+                    }
+                    .None => ""
+                }
+                let has_more = a.has_more.get(mut cx)
+                let loading_older = a.loading_older.get(mut cx)
+                let unread_below = a.unread_below.get(mut cx)
+                bite.html"""
+                <div class="main-pane">
+                  <header class="feed-head">
+                    <div class="title-wrap">
+                      <h2 data-shown-channel=${"${shown_ch}"}># ${ch_name}</h2>
+                      <p class="topic">${ch_topic}</p>
+                    </div>
+                    <div class="head-actions">
+                      <button type="button" class="Button ghost small" data-action="sim-react" on:click=${cx.on(Msg.SimReact)}>Live +1</button>
+                      <button type="button" class="Button ghost small" data-action="sim-msg" on:click=${cx.on(Msg.SimMsg)}>Live message</button>
+                    </div>
+                  </header>
+                  ${if is_refreshing {
+                      bite.html"<div class='refresh-bar'>Switching to ${pending_name} — keeping #${ch_name} visible until stream arrives...</div>"
+                  } else { bite.none() }}
+                  ${match q_state {
+                      .Failed { err, .. } => bite.html"<div class='err-bar'><span>Failed to load: ${err}</span><button type='button' class='Button ghost small' on:click=${cx.on(Msg.SelectChannel { ch: active })}>Retry</button></div>"
+                      _ => bite.none()
+                  }}
+                  <div class="feed-scroll" ${a.feed_ref} on:scroll=${cx.on(Msg.FeedScroll)}>
+                    ${if has_more {
+                        bite.html"""
+                        <div class="older-wrap">
+                          <button type="button" class="Button ghost small" data-action="load-older" disabled=${loading_older} on:click=${cx.on(Msg.LoadOlder)}>
+                            ${if loading_older { "Loading older..." } else { "Load older messages" }}
+                          </button>
+                        </div>
+                        """
+                    } else { bite.none() }}
+                    ${bite.loading(q_state, bite.LoadingOpts { fallback: bite.html"<div class='loading-box'>Streaming channel history...</div>" }) { ready_ch =>
+                        let ids = a.messages.group_ids(mut cx, ready_ch)
+                        bite.each(ids, { id => id }, { id => Node.Message { id } })
+                    }}
+                  </div>
+                  ${if unread_below > 0u32 {
+                      bite.html"<button type='button' class='unread-jump' data-action='jump-bottom' on:click=${cx.on(Msg.JumpBottom)}>${unread_below} new — Jump to latest</button>"
+                  } else { bite.none() }}
+                  ${bite.child(Node.Composer)}
+                </div>
+                """
+            }
+            .Message { id } => {
+                let m = a.messages.get(mut cx, id)
+                let author = match m { .Some(v) => v.author.clone(), .None => "" }
+                let time = match m { .Some(v) => v.time.clone(), .None => "" }
+                let text = match m { .Some(v) => v.text.clone(), .None => "" }
+                let likes = match m { .Some(v) => v.likes, .None => 0u32 }
+                let liked = match m { .Some(v) => v.liked, .None => false }
+                let replies = match m { .Some(v) => v.replies, .None => 0u32 }
+                let pending = match m { .Some(v) => v.pending, .None => false }
+                let like_label = if likes == 0u32 { "+1" } else { "+1 ${likes}" }
+                let reply_label = if replies == 0u32 { "Reply" } else if replies == 1u32 { "1 reply" } else { "${replies} replies" }
+                bite.html"""
+                <article class="Message" class:pending=${pending} data-msg-id=${"${id}"} ${msg_dom_ref(id)}>
+                  <div class="avatar" aria-hidden="true">${initials(author)}</div>
+                  <div class="body">
+                    <div class="meta">
+                      <strong>${author}</strong>
+                      <time>${time}</time>
+                      ${if pending { bite.html"<span class='sending-tag'>Sending...</span>" } else { bite.none() }}
+                    </div>
+                    <div class="text">${text}</div>
+                    <div class="actions">
+                      <button type="button" class="react-btn" class:mine=${liked} aria-pressed=${if liked { "true" } else { "false" }} on:click=${cx.on(Msg.ToggleReact { id })}>${like_label}</button>
+                      <button type="button" class="thread-btn" on:click=${cx.on(Msg.OpenThread { id })}>${reply_label}</button>
+                    </div>
+                  </div>
+                </article>
+                """
+            }
+            .Composer => {
+                let active = a.active_ch.get(mut cx)
+                let ch_name = match a.channels.get(mut cx, active) {
+                    .Some(c) => c.name.clone()
+                    .None => "general"
+                }
+                let draft = a.draft.get(mut cx)
+                bite.html"""
+                <form class="composer" on:submit=${cx.on(Msg.SendMessage)}>
+                  <input type="text" placeholder=${"Message #${ch_name}"} aria-label="Message" ${a.composer_ref} prop:value=${draft} on:input=${cx.on(Msg.DraftInput)}>
+                  <button type="submit" class="Button">Send</button>
+                </form>
+                """
+            }
+            .ThreadDrawer { parent_id } => {
+                let p = a.messages.get(mut cx, parent_id)
+                let p_author = match p { .Some(v) => v.author.clone(), .None => "" }
+                let p_text = match p { .Some(v) => v.text.clone(), .None => "" }
+                let tq = a.thread_query.state(mut cx)
+                let rdraft = a.reply_draft.get(mut cx)
+                bite.html"""
+                <aside class="thread-drawer" aria-label="Thread">
+                  <div class="thread-head">
+                    <h3>Thread</h3>
+                    <button type="button" class="Button ghost small" on:click=${cx.on(Msg.CloseThread)}>Close</button>
+                  </div>
+                  <div class="thread-parent">
+                    <strong>${p_author}</strong>
+                    <div>${p_text}</div>
+                  </div>
+                  <div class="thread-scroll">
+                    ${bite.loading(tq, bite.LoadingOpts { fallback: bite.html"<div class='loading-box'>Loading replies...</div>" }) { pid =>
+                        let rids = a.replies.group_ids(mut cx, pid)
+                        if rids.is_empty() {
+                            bite.html"<div class='loading-box'>No replies yet.</div>"
+                        } else {
+                            bite.html"""
+                            <div class="msg-list">
+                              ${bite.each_view(rids, { rid =>
+                                  let r = a.replies.get(mut cx, rid)
+                                  let ra = match r { .Some(v) => v.author.clone(), .None => "" }
+                                  let rt = match r { .Some(v) => v.time.clone(), .None => "" }
+                                  let rx = match r { .Some(v) => v.text.clone(), .None => "" }
+                                  bite.html"<div class='reply-card'><div class='meta'><strong>${ra}</strong><span>${rt}</span></div><div>${rx}</div></div>"
+                              })}
+                            </div>
+                            """
+                        }
+                    }}
+                  </div>
+                  <form class="composer" on:submit=${cx.on(Msg.SendReply)}>
+                    <input type="text" placeholder="Reply in thread..." aria-label="Thread reply" ${a.reply_ref} prop:value=${rdraft} on:input=${cx.on(Msg.ReplyInput)}>
+                    <button type="submit" class="Button small">Reply</button>
+                  </form>
+                </aside>
+                """
+            }
+        }
+    }
+
+    fn on(mut a: Self, _node: Node, msg: [u8], ev: bite.Event, mut cx: bite.Cx) {
+        if ev is .Measure { rects } {
+            for r in rects {
+                if r.query_id == Q_BEFORE_PREPEND {
+                    a.prev_scroll_top = r.extra0
+                    a.prev_scroll_height = r.extra1
+                    let ch = a.active_ch.peek()
+                    let oldest = a.oldest_id.peek()
+                    if oldest > 0u64 {
+                        a.loading_older.set(mut cx, true)
+                        let req_id = cx.stream_get(
+                            "/api/slack/messages?channel=${ch}&before=${oldest}&limit=25",
+                            cx.on(Msg.OlderRes)
+                        )
+                        a.older_req = req_id
+                        a.older_framer.reset(req_id)
+                    }
+                } else if r.query_id == Q_AFTER_PREPEND {
+                    let delta = r.extra1 - a.prev_scroll_height
+                    let next_top = if delta > 0.0f32 { a.prev_scroll_top + delta } else { a.prev_scroll_top }
+                    let top_u = if next_top < 0.0f32 { 0u32 } else { next_top.to_u32() }
+                    cx.set_scroll(a.feed_ref, top_u, 0u32)
+                } else if r.query_id == Q_SCROLL_BOTTOM {
+                    let top_u = if r.extra1 < 0.0f32 { 0u32 } else { r.extra1.to_u32() }
+                    cx.set_scroll(a.feed_ref, top_u, 0u32)
+                }
+            }
+            return
+        }
+
+        let .Some(m) = bite.unpack<Msg>(msg) else { return }
+        match m {
+            .Boot => {
+                let _ = cx.fetch_get("/api/slack/channels", cx.on(Msg.ChannelsRes))
+                let ch = a.active_ch.peek()
+                a.open_channel(mut cx, ch)
+            }
+            .ChannelsRes => {
+                if ev is .Net { kind: .Done, data, .. } {
+                    let txt = bite.bytes_to_str(data)
+                    for line in txt.split("\n") {
+                        let _ = a.apply_record(mut cx, line.trim(), false)
+                    }
+                }
+            }
+            .SelectChannel { ch } => {
+                a.thread_parent.set(mut cx, 0u64)
+                a.open_channel(mut cx, ch)
+            }
+            .SelectChannelMobile => {
+                if ev is .Change { text, .. } {
+                    let ch = parse_u64_or(text, 1u64)
+                    a.thread_parent.set(mut cx, 0u64)
+                    a.open_channel(mut cx, ch)
+                }
+            }
+            .FeedRes => {
+                if ev is .Net { req_id, kind, data, .. } {
+                    if !a.feed_query.accepts(req_id) { return }
+                    match kind {
+                        .Data => {
+                            let lines = a.feed_framer.feed(req_id, data, false)
+                            for line in lines { let _ = a.apply_record(mut cx, line, false) }
+                        }
+                        .Done => {
+                            let lines = a.feed_framer.feed(req_id, data, true)
+                            for line in lines { let _ = a.apply_record(mut cx, line, false) }
+                            let ch = a.active_ch.peek()
+                            if a.feed_query.resolve(mut cx, req_id, ch) {
+                                cx.query_rect(Q_SCROLL_BOTTOM, a.feed_ref)
+                            }
+                        }
+                        .Error => {
+                            let err = bite.bytes_to_str(data)
+                            let _ = a.feed_query.fail(mut cx, req_id, if err.is_empty() { "Network error" } else { err })
+                        }
+                    }
+                }
+            }
+            .SseEvent => {
+                if ev is .Net { req_id, kind, data, .. } {
+                    if req_id != a.sse_req { return }
+                    match kind {
+                        .Data => {
+                            let lines = a.sse_framer.feed(req_id, data, false)
+                            let got_new_msg = false
+                            for line in lines {
+                                if a.apply_record(mut cx, line, true) { got_new_msg = true }
+                            }
+                            if got_new_msg {
+                                if a.at_bottom.peek() {
+                                    cx.query_rect(Q_SCROLL_BOTTOM, a.feed_ref)
+                                } else {
+                                    a.unread_below.set(mut cx, a.unread_below.peek() + 1u32)
+                                }
+                            }
+                        }
+                        .Error | .Done => {
+                            a.sse_live.set(mut cx, false)
+                        }
+                    }
+                }
+            }
+            .LoadOlder => {
+                if a.loading_older.peek() || !a.has_more.peek() { return }
+                cx.query_rect(Q_BEFORE_PREPEND, a.feed_ref)
+            }
+            .OlderRes => {
+                if ev is .Net { req_id, kind, data, .. } {
+                    if req_id != a.older_req { return }
+                    match kind {
+                        .Data => {
+                            let lines = a.older_framer.feed(req_id, data, false)
+                            for line in lines { let _ = a.apply_record(mut cx, line, false) }
+                        }
+                        .Done => {
+                            let lines = a.older_framer.feed(req_id, data, true)
+                            for line in lines { let _ = a.apply_record(mut cx, line, false) }
+                            a.older_req = 0u32
+                            a.loading_older.set(mut cx, false)
+                            cx.query_rect(Q_AFTER_PREPEND, a.feed_ref)
+                        }
+                        .Error => {
+                            a.older_req = 0u32
+                            a.loading_older.set(mut cx, false)
+                        }
+                    }
+                }
+            }
+            .ToggleSlow => {
+                if ev is .Change { checked, .. } {
+                    a.slow_mode.set(mut cx, checked)
+                }
+            }
+            .DraftInput => {
+                if ev is .Input { text, .. } {
+                    a.draft.set(mut cx, text.clone())
+                }
+            }
+            .SendMessage => {
+                let body_txt = a.draft.peek().trim().clone()
+                if body_txt.is_empty() { return }
+                let ch = a.active_ch.peek()
+                let seq = a.nonce_seq
+                a.nonce_seq += 1u64
+                let nonce = "n-${seq}"
+                let temp_id = TEMP_ID_BASE + seq
+                a.pending_nonces.push((nonce.clone(), temp_id))
+                a.messages.put_grouped_sorted(mut cx, temp_id, ch, ChatMsg {
+                    id: temp_id
+                    channel: ch
+                    author: "You"
+                    time: "now"
+                    likes: 0u32
+                    liked: false
+                    replies: 0u32
+                    nonce: nonce.clone()
+                    pending: true
+                    text: body_txt.clone()
+                })
+                a.draft.set(mut cx, "")
+                a.at_bottom.set(mut cx, true)
+                a.unread_below.set(mut cx, 0u32)
+                cx.query_rect(Q_SCROLL_BOTTOM, a.feed_ref)
+                let _ = cx.fetch_post("/api/slack/messages", "${ch}\t${nonce}\tYou\t${body_txt}", cx.on(Msg.SendRes { temp_id }))
+            }
+            .SendRes { temp_id } => {
+                if ev is .Net { kind, data, .. } {
+                    match kind {
+                        .Done => {
+                            let txt = bite.bytes_to_str(data)
+                            for line in txt.split("\n") {
+                                let _ = a.apply_record(mut cx, line.trim(), false)
+                            }
+                        }
+                        .Error => {
+                            a.messages.remove(mut cx, temp_id)
+                        }
+                        .Data => {}
+                    }
+                }
+            }
+            .ToggleReact { id } => {
+                if id >= TEMP_ID_BASE { return }
+                let ch = a.active_ch.peek()
+                let _ = cx.fetch_post("/api/slack/react", "${ch}\t${id}", cx.on(Msg.ReactRes))
+            }
+            .ReactRes => {
+                if ev is .Net { kind: .Done, data, .. } {
+                    let txt = bite.bytes_to_str(data)
+                    for line in txt.split("\n") {
+                        let _ = a.apply_record(mut cx, line.trim(), false)
+                    }
+                }
+            }
+            .SimReact => {
+                let ch = a.active_ch.peek()
+                let ids = a.messages.peek_group_ids(ch)
+                let target = if ids.is_empty() { 0u64 } else { ids[ids.len() - 1u64] }
+                let _ = cx.fetch_post("/api/slack/simulate", "react\t${ch}\t${target}", cx.on(Msg.SimRes))
+            }
+            .SimMsg => {
+                let ch = a.active_ch.peek()
+                let _ = cx.fetch_post("/api/slack/simulate", "msg\t${ch}\tAino\tLive SSE update pushed from pure Blood server.", cx.on(Msg.SimRes))
+            }
+            .SimRes => {}
+            .FeedScroll => {
+                if ev is .Scroll { top, height, client_height, .. } {
+                    a.prev_scroll_top = top
+                    a.prev_scroll_height = height
+                    let near_bottom = height - (top + client_height) <= 48.0f32
+                    if a.at_bottom.peek() != near_bottom {
+                        a.at_bottom.set(mut cx, near_bottom)
+                    }
+                    if near_bottom && a.unread_below.peek() > 0u32 {
+                        a.unread_below.set(mut cx, 0u32)
+                    }
+                }
+            }
+            .JumpBottom => {
+                a.at_bottom.set(mut cx, true)
+                a.unread_below.set(mut cx, 0u32)
+                cx.query_rect(Q_SCROLL_BOTTOM, a.feed_ref)
+            }
+            .OpenThread { id } => {
+                if id >= TEMP_ID_BASE { return }
+                a.thread_parent.set(mut cx, id)
+                a.reply_draft.set(mut cx, "")
+                let ch = a.active_ch.peek()
+                let req_id = a.thread_query.stream_get(
+                    mut cx,
+                    id,
+                    "/api/slack/thread?channel=${ch}&parent=${id}",
+                    cx.on(Msg.ThreadRes)
+                )
+                a.thread_framer.reset(req_id)
+            }
+            .CloseThread => {
+                a.thread_query.cancel(mut cx)
+                a.thread_parent.set(mut cx, 0u64)
+            }
+            .ThreadRes => {
+                if ev is .Net { req_id, kind, data, .. } {
+                    if !a.thread_query.accepts(req_id) { return }
+                    match kind {
+                        .Data => {
+                            let lines = a.thread_framer.feed(req_id, data, false)
+                            for line in lines { let _ = a.apply_record(mut cx, line, false) }
+                        }
+                        .Done => {
+                            let lines = a.thread_framer.feed(req_id, data, true)
+                            for line in lines { let _ = a.apply_record(mut cx, line, false) }
+                            let pid = a.thread_parent.peek()
+                            let _ = a.thread_query.resolve(mut cx, req_id, pid)
+                        }
+                        .Error => {
+                            let _ = a.thread_query.fail(mut cx, req_id, "Failed to load thread")
+                        }
+                    }
+                }
+            }
+            .ReplyInput => {
+                if ev is .Input { text, .. } {
+                    a.reply_draft.set(mut cx, text.clone())
+                }
+            }
+            .SendReply => {
+                let txt = a.reply_draft.peek().trim().clone()
+                let pid = a.thread_parent.peek()
+                if txt.is_empty() || pid == 0u64 { return }
+                let ch = a.active_ch.peek()
+                a.reply_draft.set(mut cx, "")
+                let _ = cx.fetch_post("/api/slack/reply", "${ch}\t${pid}\tYou\t${txt}", cx.on(Msg.ReplyRes))
+            }
+            .ReplyRes => {
+                if ev is .Net { kind: .Done, data, .. } {
+                    let txt = bite.bytes_to_str(data)
+                    for line in txt.split("\n") {
+                        let _ = a.apply_record(mut cx, line.trim(), false)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn schema() -> u64 {
+    bite.combine_schema(SlackApp.schema_hash(), bite.combine_schema(Node.schema_hash(), Msg.schema_hash()))
+}
+
+@export("bite_open")
+pub fn bite_open() -> u64 { bite.host_open_boot<SlackApp, Node, Msg>(SlackApp.new(), Node.Workspace, Msg.Boot, schema()) }
+
+@export("bite_init")
+pub fn bite_init(handle: u64, mut out: [u8]) -> u32 { bite.host_init<SlackApp, Node>(handle, mut out) }
+
+@export("bite_flush")
+pub fn bite_flush(handle: u64, mut out: [u8]) -> u32 { bite.host_flush<SlackApp, Node>(handle, mut out) }
+
+@export("bite_event")
+pub fn bite_event(handle: u64, owner: u32, gen: u32, inst: u32, slot: u32, kind: u32, payload: [u8], mut out: [u8]) -> u32 {
+    bite.host_event<SlackApp, Node>(handle, owner, gen, inst, slot, kind, payload, mut out)
+}
+
+@export("bite_resume")
+pub fn bite_resume(handle: u64, payload: [u8], mut out: [u8]) -> u32 {
+    bite.host_resume<SlackApp, Node>(handle, payload, mut out)
+}
+
+@export("bite_async")
+pub fn bite_async(handle: u64, req_id: u32, kind: u32, status: u32, payload: [u8], mut out: [u8]) -> u32 {
+    bite.host_async<SlackApp, Node>(handle, req_id, kind, status, payload, mut out)
+}
+
+@export("bite_export_state")
+pub fn bite_export_state(handle: u64, mut out: [u8]) -> u32 {
+    bite.host_export_state<SlackApp, Node>(handle, mut out)
+}
+
+@export("bite_import_state")
+pub fn bite_import_state(handle: u64, data: [u8], mut out: [u8]) -> u32 {
+    bite.host_import_state<SlackApp, Node>(handle, data, mut out)
+}
+
+@export("bite_close")
+pub fn bite_close(handle: u64) -> u32 { bite.host_close<SlackApp, Node>(handle) }
+
+@export("bite_root")
+pub fn root(flag: u32) -> u32 {
+    if flag == 0x534c_4b33u32 {
+        let h = bite_open()
+        let inp: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+        let out: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+        let _ = bite_init(h, mut out)
+        let _ = bite_flush(h, mut out)
+        let _ = bite_event(h, 0u32, 0u32, 0u32, 0u32, 0u32, inp, mut out)
+        let _ = bite_resume(h, inp, mut out)
+        let _ = bite_async(h, 0u32, 0u32, 0u32, inp, mut out)
+        let _ = bite_export_state(h, mut out)
+        let _ = bite_import_state(h, inp, mut out)
+        let _ = bite_close(h)
+    }
+    0x534c_4b33u32
+}

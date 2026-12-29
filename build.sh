@@ -30,7 +30,7 @@ if [ "${1:-}" = "--minify" ]; then
   MINIFY=1
 fi
 
-blood check pkg/bite/ server/ examples/todo/ examples/kanban/ examples/editor/
+blood check pkg/bite/ server/ examples/todo/ examples/kanban/ examples/editor/ examples/slack/
 
 # Pure native Blood server + freestanding WASM verifier (zero JS runtime required).
 blood build bite_server.main -o dist/bite-server
@@ -39,6 +39,7 @@ TARGETS="
 ex_todo.root:dist/examples/todo
 ex_kanban.root:dist/examples/kanban
 ex_editor.root:dist/examples/editor
+ex_slack.root:dist/examples/slack
 "
 
 ALL_FILES="dist/bite.js"
