@@ -1,0 +1,50 @@
+/// Loopback tests for `ex_slack_api` proving `@derive(http.Api)`, `@derive(http.Query)`, and `SseHub`.
+namespace slack_api
+
+test "SlackApi serves channels, validated queries, mutations, and publishes SSE frames" {
+    provide {
+        std.sys.Host,
+        http.SseHub.Memory(http.SseHubConfig {}),
+        SlackStore.Memory,
+        slack_api.channels.Channels.Live,
+        slack_api.messages.Messages.Live,
+        slack_api.threads.Thread.Live,
+        SlackApi.Live,
+        SlackApi.Http.App,
+        http.Exchange.FromApp,
+    } {
+        let srv = http.TestServer.new()?
+
+        let r_ch = srv.get("/api/slack/channels")
+        assert r_ch.status == 200u16
+        let ch_txt = r_ch.body_text()?
+        assert ch_txt.contains("ch\t1\tgeneral\t")
+        assert ch_txt.contains("ch\t2\tengineering\t")
+
+        let r_msgs = srv.get("/api/slack/messages?channel=2&limit=5")
+        assert r_msgs.status == 200u16
+        let msg_txt = r_msgs.body_text()?
+        assert msg_txt.contains("meta\t2\t1\t")
+
+        // Invalid query type is rejected automatically by `@derive(http.Query)`
+        let r_bad_q = srv.get("/api/slack/messages?channel=notanumber")
+        assert r_bad_q.status == 400u16
+
+        // Subscribe a dummy connection and verify POST publishes live SSE frames via `http.SseHub`
+        let conn = http.ConnId { slot: 1u32, gen: 1u32 }
+        assert http.SseHub.subscribe(conn, sse_topic(1u64))
+
+        let r_send = srv.call(http.TestReq.post("/api/slack/messages").body_text("1\tn-99\tYou\tHello Blood http"))
+        assert r_send.status == 200u16
+        assert r_send.body_text()?.contains("Hello Blood http")
+
+        let delivered = http.SseHub.drain_pending()
+        assert delivered.len() == 1u64
+        assert delivered[0u64].frame.data.contains("Hello Blood http")
+
+        let r_sim = srv.call(http.TestReq.post("/api/slack/simulate").body_text("react\t1"))
+        assert r_sim.status == 200u16
+        assert r_sim.body_text()?.contains("react\t1\t")
+        assert http.SseHub.drain_pending().len() == 1u64
+    }
+}

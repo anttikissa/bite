@@ -1,0 +1,39 @@
+/// Slack `/api/slack/messages` routes using `@derive(http.Query)`, `@derive(http.Api)`, and `http.SseHub`.
+namespace slack_api.messages
+
+@derive(http.Query)
+pub struct FeedQuery {
+    pub channel: u64 = 1u64,
+    pub before: u64 = 0u64,
+    pub limit: u64 = 25u64,
+    pub delay: u64 = 0u64,
+}
+
+@derive(http.Api)
+pub service Messages {
+    @http.get(path: "/")
+    @http.query_struct(q)
+    fn list(q: FeedQuery) -> str
+
+    @http.post(path: "/")
+    @http.raw_body(raw)
+    fn send(raw: [u8]) -> str fails { slack_api.SlackErr }
+}
+
+pub layer Messages.Live: Messages needs { slack_api.SlackStore, http.SseHub } {
+    fn list(q: FeedQuery) -> str {
+        slack_api.SlackStore.list_messages(q.channel, q.before, q.limit)
+    }
+
+    fn send(raw: [u8]) -> str fails { slack_api.SlackErr } {
+        let body = std.text.from_utf8_lossy(raw)
+        let parts = body.split("\t")
+        if parts.len() < 4u64 {
+            fail slack_api.SlackErr.BadInput { reason: "Expected channel\\tnonce\\tauthor\\ttext" }
+        }
+        let ch_id = slack_api.parse_u64_default(parts[0u64], 1u64)
+        let line = slack_api.SlackStore.add_message(ch_id, parts[1u64], parts[2u64], parts[3u64])?
+        let _ = http.SseHub.publish(slack_api.sse_topic(ch_id), http.SseFrame.data(line.clone()))
+        "${line}\n"
+    }
+}

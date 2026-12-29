@@ -899,6 +899,17 @@ export async function mountModule(url, rootEl, opts = {}) {
           if (typeof opts.onParentMessage === "function") opts.onParentMessage(tag, payload);
           break;
         }
+        case 24: { // OP_NAVIGATE
+          const replace = !!bytes[p++], nextUrl = str();
+          if (nextUrl) {
+            const cur = location.pathname + location.search + location.hash;
+            if (cur !== nextUrl) {
+              if (replace) history.replaceState(null, "", nextUrl);
+              else history.pushState(null, "", nextUrl);
+            }
+          }
+          break;
+        }
       }
     }
 
@@ -1018,7 +1029,57 @@ export async function mountModule(url, rootEl, opts = {}) {
       }
       cur = cur.parentNode;
     }
+    // Same-origin <a href> navigation inside rootEl when the module exports bite_navigate.
+    if (
+      evName === "click" &&
+      opts.router !== false &&
+      typeof state.ex.bite_navigate === "function" &&
+      !ev.defaultPrevented &&
+      ev.button === 0 &&
+      !ev.metaKey && !ev.ctrlKey && !ev.shiftKey && !ev.altKey
+    ) {
+      const a = ev.target && typeof ev.target.closest === "function" ? ev.target.closest("a[href]") : null;
+      if (
+        a &&
+        rootEl.contains(a) &&
+        !a.target &&
+        !a.hasAttribute("download") &&
+        !a.hasAttribute("data-native")
+      ) {
+        let dest = null;
+        try { dest = new URL(a.getAttribute("href"), location.href); } catch {}
+        if (dest && dest.origin === location.origin) {
+          ev.preventDefault();
+          const nextUrl = dest.pathname + dest.search + dest.hash;
+          const curUrl = location.pathname + location.search + location.hash;
+          if (nextUrl !== curUrl) history.pushState(null, "", nextUrl);
+          deliverNavigate(nextUrl);
+        }
+      }
+    }
   }
+
+  function deliverNavigate(nextUrl) {
+    if (state.destroyed || state.reloading || state.crashed || !state.ex || !state.handle) return;
+    if (typeof state.ex.bite_navigate !== "function") return;
+    const bytes = TE.encode(nextUrl || "/");
+    runBatch((op, oc) => withIn(bytes, (ip, il) =>
+      state.ex.bite_navigate(state.handle, ip, il, op, oc)
+    ), null, 0);
+  }
+
+  function onPopState() {
+    if (opts.router === false) return;
+    deliverNavigate(location.pathname + location.search + location.hash);
+  }
+  function onPageHide() {
+    for (const ac of state.aborts.values()) ac.abort();
+    state.aborts.clear();
+    for (const es of state.sources.values()) es.close();
+    state.sources.clear();
+  }
+  window.addEventListener("popstate", onPopState);
+  window.addEventListener("pagehide", onPageHide);
 
   function encodeScrollPayload(el) {
     const out = new Uint8Array(16);
@@ -1124,6 +1185,9 @@ export async function mountModule(url, rootEl, opts = {}) {
     } else {
       runBatch((op, oc) => ex.bite_init(state.handle, op, oc));
     }
+    if (opts.router !== false && typeof ex.bite_navigate === "function") {
+      deliverNavigate(location.pathname + location.search + location.hash);
+    }
     state.bootMs = performance.now() - t0;
     state.version++;
   }
@@ -1183,6 +1247,8 @@ export async function mountModule(url, rootEl, opts = {}) {
       state.reloading = false;
       for (const [name, fn] of listeners.entries()) document.removeEventListener(name, fn);
       listeners.clear();
+      window.removeEventListener("popstate", onPopState);
+      window.removeEventListener("pagehide", onPageHide);
       for (const se of SEL_EVENTS) document.removeEventListener(se, onSelectionChange, { capture: true });
       document.removeEventListener("scroll", onScrollCapture, { capture: true });
       if (state.scrollRaf) { cancelAnimationFrame(state.scrollRaf); state.scrollRaf = 0; }
@@ -1212,5 +1278,6 @@ export function connectHmr(onMessage) {
   es.onmessage = (ev) => {
     try { onMessage(JSON.parse(ev.data)); } catch {}
   };
+  window.addEventListener("pagehide", () => es.close(), { once: true });
   return es;
 }

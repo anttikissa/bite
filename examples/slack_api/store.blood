@@ -1,0 +1,404 @@
+/// In-memory Slack store service (`SlackStore`) shared across `routes/api/*` handlers.
+namespace slack_api
+
+pub struct SlackChannel {
+    pub id: u64,
+    pub name: str,
+    pub topic: str,
+    pub unread: u32,
+}
+
+pub struct SlackMsg {
+    pub id: u64,
+    pub channel: u64,
+    pub author: str,
+    pub time: str,
+    pub likes: u32,
+    pub liked: bool,
+    pub replies: u32,
+    pub nonce: str,
+    pub text: str,
+}
+
+pub struct SlackReply {
+    pub id: u64,
+    pub channel: u64,
+    pub parent_id: u64,
+    pub author: str,
+    pub time: str,
+    pub text: str,
+}
+
+pub struct SlackData {
+    pub channels: Vec<SlackChannel>,
+    pub messages: Vec<SlackMsg>,
+    pub replies: Vec<SlackReply>,
+    pub next_msg_id: u64,
+    pub next_reply_id: u64,
+}
+
+/// Domain errors mapped to HTTP status codes via `http.Status`.
+@derive(Eq, Show)
+pub enum SlackErr {
+    BadInput { reason: str },
+    NotFound { reason: str },
+}
+
+impl http.Status for SlackErr {
+    fn status(e: Self) -> u16 {
+        match e {
+            .BadInput { .. } => 400u16,
+            .NotFound { .. } => 404u16,
+        }
+    }
+}
+
+pub fn clean_wire_field(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 9u8 || b == 10u8 || b == 13u8 {
+            out.push_byte(32u8)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn parse_u64_default(s: str, def: u64) -> u64 {
+    try { std.num.parse_u64(s.trim())? } catch { std.Malformed { .. } => def, std.Overflow {} => def }
+}
+
+pub fn format_slack_msg(m: SlackMsg) -> str {
+    let liked = if m.liked { "1" } else { "0" }
+    "msg\t${m.id}\t${m.channel}\t${m.author}\t${m.time}\t${m.likes}\t${liked}\t${m.replies}\t${m.nonce}\t${m.text}"
+}
+
+pub fn format_slack_reply(r: SlackReply, total: u32) -> str {
+    "reply\t${r.channel}\t${r.parent_id}\t${r.id}\t${r.author}\t${r.time}\t${total}\t${r.text}"
+}
+
+priv fn format_time_hm(idx: u64) -> str {
+    let total_min = 9u64 * 60u64 + idx * 3u64
+    let h = (total_min / 60u64) % 24u64
+    let m = total_min % 60u64
+    let hs = if h < 10u64 { "0${h}" } else { "${h}" }
+    let ms = if m < 10u64 { "0${m}" } else { "${m}" }
+    "${hs}:${ms}"
+}
+
+pub fn SlackData.seeded() -> SlackData {
+    let channels: Vec<SlackChannel> = [
+        SlackChannel { id: 1u64, name: "general", topic: "Release coordination and daily shipping", unread: 0u32 },
+        SlackChannel { id: 2u64, name: "engineering", topic: "WASM runtime, zero-import builds, and benchmarks", unread: 3u32 },
+        SlackChannel { id: 3u64, name: "design", topic: "Optical sizes, dark surfaces, and touch targets", unread: 1u32 },
+        SlackChannel { id: 4u64, name: "random", topic: "Coffee, saunas, and weekend builds", unread: 0u32 },
+    ]
+    let authors: Vec<str> = ["Aino", "Mika", "Linnea", "Olli", "Sami", "Kerttu"]
+    let general_lines: Vec<str> = [
+        "Bite 0.0.26.2 build passed with zero WASM imports.",
+        "Pinned the new Query<K, T> spec to the top of the repo.",
+        "Checked mobile touch targets at 390px — zero crowding.",
+        "Blood pkg/http server serves Brotli static assets and SSE natively.",
+        "Who is testing the SSE reaction stream on a second tab?",
+        "Scroll position stayed rock solid while loading older history.",
+        "LineFramer handled 1-byte split emoji chunks without a hiccup.",
+        "Switching channels aborts the slow in-flight query immediately.",
+    ]
+    let eng_lines: Vec<str> = [
+        "Measured single SSE reaction: 1 owner rerun, 1 text op emitted.",
+        "binary-searched parallel arrays beat std.Map by 14 KB Brotli.",
+        "Two-pass flush adopted the moved card in both directions.",
+        "Checked BTOP header overhead: 16 bytes plus LEB128 varints.",
+        "Owner disposal automatically emits OP_ABORT for pending fetches.",
+        "No Node.js anywhere in the build or server path now.",
+    ]
+    let design_lines: Vec<str> = [
+        "Updated dark surface contrast between sidebar, feed, and composer.",
+        "Uniform 1px borders on rounded cards — zero curved crescent accents.",
+        "Base-select picker padding is 0 and checkmarks stay centered.",
+        "Reaction pills keep an 8px gap so fat-finger taps never collide.",
+    ]
+    let random_lines: Vec<str> = [
+        "Morning espresso dialed in at 18g in, 36g out.",
+        "Wood-fired sauna is heating up for 19:00.",
+        "Päivä 😀 — testing UTF-8 emoji framing over the wire.",
+        "Clean desk, zero npm warnings, peaceful Tuesday.",
+    ]
+
+    let messages: Vec<SlackMsg> = []
+    let replies: Vec<SlackReply> = []
+    let next_id: u64 = 1u64
+    let next_reply: u64 = 1u64
+
+    for ch in 1u64..5u64 {
+        for n in 0u64..60u64 {
+            let author = authors[(n + ch) % authors.len()].clone()
+            let base_text = if ch == 1u64 {
+                general_lines[n % general_lines.len()].clone()
+            } else if ch == 2u64 {
+                eng_lines[n % eng_lines.len()].clone()
+            } else if ch == 3u64 {
+                design_lines[n % design_lines.len()].clone()
+            } else {
+                random_lines[n % random_lines.len()].clone()
+            }
+            let text = "#${n + 1u64} — ${base_text}"
+            let likes = ((n * 3u64 + ch) % 5u64).to_u32()
+            let has_thread = n == 57u64 || n == 59u64
+            let rep_count = if has_thread { 2u32 } else { 0u32 }
+            let mid = next_id
+            next_id += 1u64
+            messages.push(SlackMsg {
+                id: mid,
+                channel: ch,
+                author: move author,
+                time: format_time_hm(n),
+                likes,
+                liked: false,
+                replies: rep_count,
+                nonce: "",
+                text: move text,
+            })
+            if has_thread {
+                replies.push(SlackReply {
+                    id: next_reply,
+                    channel: ch,
+                    parent_id: mid,
+                    author: "Linnea",
+                    time: format_time_hm(n + 1u64),
+                    text: "Confirmed locally — zero extra DOM mutations.",
+                })
+                next_reply += 1u64
+                replies.push(SlackReply {
+                    id: next_reply,
+                    channel: ch,
+                    parent_id: mid,
+                    author: "Olli",
+                    time: format_time_hm(n + 2u64),
+                    text: "Shipping this in 0.0.26.2.",
+                })
+                next_reply += 1u64
+            }
+        }
+    }
+    SlackData {
+        channels,
+        messages,
+        replies,
+        next_msg_id: next_id,
+        next_reply_id: next_reply,
+    }
+}
+
+pub fn sse_topic(ch_id: u64) -> str {
+    "slack:ch:${ch_id}"
+}
+
+pub shareable service SlackStore {
+    fn list_channels() -> str
+    fn list_messages(ch_id: u64, before_id: u64, limit: u64) -> str
+    fn list_thread(ch_id: u64, parent_id: u64) -> str
+    fn add_message(ch_id: u64, nonce: str, author: str, text: str) -> str fails { SlackErr }
+    fn toggle_react(ch_id: u64, msg_id: u64) -> str fails { SlackErr }
+    fn add_reply(ch_id: u64, parent_id: u64, author: str, text: str) -> str fails { SlackErr }
+    fn simulate(kind: str, ch_id: u64, arg2: str, arg3: str) -> str fails { SlackErr }
+}
+
+pub layer SlackStore.Memory: SlackStore {
+    let data: std.sync.Shared<std.sync.Mutex<SlackData>> = std.sync.Shared.new_mutex<SlackData>(SlackData.seeded())
+
+    fn list_channels() -> str {
+        std.sync.Shared.with_mutex(data, { d =>
+            let body = std.bytes.Bytes.with_capacity(256u64)
+            for i in 0..d.channels.len() {
+                let ch = d.channels[i]
+                body.push_str("ch\t${ch.id}\t${ch.name}\t${ch.topic}\t${ch.unread}\n")
+            }
+            std.text.from_utf8_lossy(body.view_of())
+        })
+    }
+
+    fn list_messages(ch_id: u64, before_id: u64, raw_limit: u64) -> str {
+        let limit = if raw_limit == 0u64 { 25u64 } else if raw_limit > 100u64 { 100u64 } else { raw_limit }
+        std.sync.Shared.with_mutex(data, { d =>
+            let matching: Vec<u64> = []
+            for i in 0..d.messages.len() {
+                let m = d.messages[i]
+                if m.channel == ch_id && (before_id == 0u64 || m.id < before_id) {
+                    matching.push(i)
+                }
+            }
+            let total = matching.len()
+            let start = if total > limit { total - limit } else { 0u64 }
+            let has_more = if start > 0u64 { "1" } else { "0" }
+            let oldest_id = if start < total { d.messages[matching[start]].id } else { 0u64 }
+            let body = std.bytes.Bytes.with_capacity(2048u64)
+            body.push_str("meta\t${ch_id}\t${has_more}\t${oldest_id}\n")
+            for k in start..total {
+                body.push_str(format_slack_msg(d.messages[matching[k]]))
+                body.push_byte(10u8)
+            }
+            std.text.from_utf8_lossy(body.view_of())
+        })
+    }
+
+    fn list_thread(ch_id: u64, parent_id: u64) -> str {
+        std.sync.Shared.with_mutex(data, { d =>
+            let total: u32 = 0u32
+            for i in 0..d.replies.len() {
+                if d.replies[i].channel == ch_id && d.replies[i].parent_id == parent_id {
+                    total += 1u32
+                }
+            }
+            let body = std.bytes.Bytes.with_capacity(512u64)
+            for i in 0..d.replies.len() {
+                let r = d.replies[i]
+                if r.channel == ch_id && r.parent_id == parent_id {
+                    body.push_str(format_slack_reply(r, total))
+                    body.push_byte(10u8)
+                }
+            }
+            std.text.from_utf8_lossy(body.view_of())
+        })
+    }
+
+    fn add_message(ch_id: u64, nonce: str, author: str, text: str) -> str fails { SlackErr } {
+        let clean_text = clean_wire_field(text)
+        if clean_text.trim().is_empty() {
+            fail SlackErr.BadInput { reason: "Empty message" }
+        }
+        let clean_nonce = clean_wire_field(nonce)
+        let clean_author = clean_wire_field(author)
+        std.sync.Shared.with_mutex(data, { mut d =>
+            let mid = d.next_msg_id
+            d.next_msg_id += 1u64
+            let msg = SlackMsg {
+                id: mid,
+                channel: ch_id,
+                author: if clean_author.is_empty() { "You" } else { clean_author },
+                time: "now",
+                likes: 0u32,
+                liked: false,
+                replies: 0u32,
+                nonce: move clean_nonce,
+                text: move clean_text,
+            }
+            let line = format_slack_msg(msg)
+            d.messages.push(move msg)
+            line
+        })
+    }
+
+    fn toggle_react(ch_id: u64, msg_id: u64) -> str fails { SlackErr } {
+        let res: Option<str> = std.sync.Shared.with_mutex(data, { mut d =>
+            let out: Option<str> = .None
+            for i in 0..d.messages.len() {
+                if d.messages[i].channel == ch_id && d.messages[i].id == msg_id {
+                    let was = d.messages[i].liked
+                    d.messages[i].liked = !was
+                    if was {
+                        if d.messages[i].likes > 0u32 { d.messages[i].likes -= 1u32 }
+                    } else {
+                        d.messages[i].likes += 1u32
+                    }
+                    let liked_s = if d.messages[i].liked { "1" } else { "0" }
+                    out = .Some("react\t${ch_id}\t${msg_id}\t${d.messages[i].likes}\t${liked_s}")
+                    break
+                }
+            }
+            out
+        })
+        res ?? fail SlackErr.NotFound { reason: "Message not found" }
+    }
+
+    fn add_reply(ch_id: u64, parent_id: u64, author: str, text: str) -> str fails { SlackErr } {
+        let clean_text = clean_wire_field(text)
+        if clean_text.trim().is_empty() {
+            fail SlackErr.BadInput { reason: "Empty reply" }
+        }
+        let clean_author = clean_wire_field(author)
+        let res: Option<str> = std.sync.Shared.with_mutex(data, { mut d =>
+            let total: u32 = 0u32
+            let found = false
+            for i in 0..d.messages.len() {
+                if d.messages[i].channel == ch_id && d.messages[i].id == parent_id {
+                    d.messages[i].replies += 1u32
+                    total = d.messages[i].replies
+                    found = true
+                    break
+                }
+            }
+            if !found { return .None }
+            let rid = d.next_reply_id
+            d.next_reply_id += 1u64
+            let rep = SlackReply {
+                id: rid,
+                channel: ch_id,
+                parent_id,
+                author: if clean_author.is_empty() { "You" } else { clean_author },
+                time: "now",
+                text: move clean_text,
+            }
+            let line = format_slack_reply(rep, total)
+            d.replies.push(move rep)
+            .Some(line)
+        })
+        res ?? fail SlackErr.NotFound { reason: "Parent message not found" }
+    }
+
+    fn simulate(kind: str, ch_id: u64, arg2: str, arg3: str) -> str fails { SlackErr } {
+        if kind == "react" {
+            let target_id = parse_u64_default(arg2, 0u64)
+            let res: Option<str> = std.sync.Shared.with_mutex(data, { mut d =>
+                let picked: Option<u64> = .None
+                for i in 0..d.messages.len() {
+                    if d.messages[i].channel == ch_id {
+                        if target_id == 0u64 || d.messages[i].id == target_id {
+                            picked = .Some(i)
+                            if target_id != 0u64 { break }
+                        }
+                    }
+                }
+                if picked is .Some(idx) {
+                    d.messages[idx].likes += 1u32
+                    let mid = d.messages[idx].id
+                    let likes = d.messages[idx].likes
+                    let liked_s = if d.messages[idx].liked { "1" } else { "0" }
+                    .Some("react\t${ch_id}\t${mid}\t${likes}\t${liked_s}")
+                } else {
+                    .None
+                }
+            })
+            return res ?? fail SlackErr.NotFound { reason: "No message in channel" }
+        }
+        if kind == "msg" {
+            let author = if !arg2.is_empty() { clean_wire_field(arg2) } else { "Aino" }
+            let text = if !arg3.is_empty() {
+                clean_wire_field(arg3)
+            } else {
+                "Live SSE message pushed from Blood pkg/http server."
+            }
+            return std.sync.Shared.with_mutex(data, { mut d =>
+                let mid = d.next_msg_id
+                d.next_msg_id += 1u64
+                let msg = SlackMsg {
+                    id: mid,
+                    channel: ch_id,
+                    author: move author,
+                    time: "live",
+                    likes: 0u32,
+                    liked: false,
+                    replies: 0u32,
+                    nonce: "",
+                    text: move text,
+                }
+                let line = format_slack_msg(msg)
+                d.messages.push(move msg)
+                line
+            })
+        }
+        fail SlackErr.BadInput { reason: "Unknown simulate kind" }
+    }
+}

@@ -1,1491 +1,1061 @@
-/// Pure Blood HTTP/1.1 + Brotli + fast single-target Blood & CSS HMR server
-/// and freestanding WASM import verifier for Bite.
+/// Bite CLI and HTTP/SSE dev/prod server built on Blood's first-party `http` package.
+/// Supports standalone Bite apps (`bite dev`, `bite build`, `bite serve`, `--proxy`),
+/// the workspace showcase (mounting `ex_slack_api`), Brotli assets, HMR via `http.SseHub`,
+/// and freestanding zero-import WASM verification (`--check-wasm`).
 namespace bite_server
 
-pub const LOOPBACK: u32 = 2130706433
-pub const LISTENER: u64 = 9223372036854775808
-pub const SCAN_INTERVAL_NS: u64 = 120000000
-pub const MAX_REQ_BYTES: u64 = 16384
+pub const HMR_TOPIC: str = "bite:__hmr"
+pub const WATCH_INTERVAL_MS: u64 = 150u64
+
+pub const ROUTE_INDEX: u32 = 1u32
+pub const ROUTE_BITE_JS: u32 = 2u32
+pub const ROUTE_HMR: u32 = 3u32
+pub const ROUTE_STYLES_FILE: u32 = 4u32
+pub const ROUTE_WASM_EXAMPLE: u32 = 5u32
+pub const ROUTE_APP_WASM: u32 = 6u32
+pub const ROUTE_SLACK_SSE: u32 = 7u32
+pub const ROUTE_STATIC_CSS: u32 = 8u32
+pub const ROUTE_SPA_FALLBACK: u32 = 9u32
+pub const ROUTE_LOGO: u32 = 10u32
+pub const ROUTE_PROXY_BASE: u32 = 20u32
+pub const ROUTE_SLACK_API_BASE: u32 = 100u32
+
+pub struct ProxyRule {
+    pub prefix: str,
+    pub upstream: str,
+}
 
 pub struct Config {
-    prod: bool,
-    port: u16,
-    root: str,
+    pub prod: bool,
+    pub showcase: bool,
+    pub port: u16,
+    pub root: str,
+    pub app_entry: str,
+    pub app_name: str,
+    pub bite_js_fallback: str,
+    pub proxies: Vec<ProxyRule>,
 }
 
 pub struct WasmTarget {
-    route: str,
-    file: str,
-    entry: str,
-    dir: str,
+    pub route: str,
+    pub file: str,
+    pub entry: str,
+    pub dir: str,
+    pub build_out: str,
 }
 
-pub struct Conn {
-    inbox: std.bytes.Bytes,
-    outbox: std.bytes.Bytes,
-    is_sse: bool,
-    sse_channel: u64,
-    delay_until_ns: u64,
-    close_after_flush: bool,
-    handled: bool,
+pub struct DelayedReply {
+    pub flight: http.FlightId,
+    pub ready_ns: u64,
+    pub body: Vec<u8>,
 }
 
-pub fn Conn.new() -> Conn {
-    Conn {
-        inbox: std.bytes.Bytes.with_capacity(2048),
-        outbox: std.bytes.Bytes.with_capacity(4096),
-        is_sse: false,
-        sse_channel: 0,
-        delay_until_ns: 0,
-        close_after_flush: false,
-        handled: false,
-    }
-}
-
-pub struct HttpReq {
-    method: str,
-    path: str,
-    query: str,
-    accept_br: bool,
-    content_length: u64,
-    body: str,
-}
-
-pub struct SlackChannel {
-    id: u64,
-    name: str,
-    topic: str,
-    unread: u32,
-}
-
-pub struct SlackMsg {
-    id: u64,
-    channel: u64,
-    author: str,
-    time: str,
-    likes: u32,
-    liked: bool,
-    replies: u32,
-    nonce: str,
-    text: str,
-}
-
-pub struct SlackReply {
-    id: u64,
-    channel: u64,
-    parent_id: u64,
-    author: str,
-    time: str,
-    text: str,
-}
-
-pub struct SlackState {
-    channels: Vec<SlackChannel>,
-    messages: Vec<SlackMsg>,
-    replies: Vec<SlackReply>,
-    next_msg_id: u64,
-    next_reply_id: u64,
-}
-
-pub struct Server {
-    cfg: Config,
-    targets: Vec<WasmTarget>,
-    conns: Map<i32, Conn>,
-    hmr_version: u64,
-    snapshots: Map<str, u64>,
-    last_scan_ns: u64,
-    slack: SlackState,
-}
-
-pub enum Step {
-    Moved { n: u64 }
-    Blocked
-    Ended
-    Failed
-}
-
-pub fn default_targets() -> Vec<WasmTarget> {
-    let out: Vec<WasmTarget> = []
-    out.push(WasmTarget {
-        route: "/wasm/examples/todo.wasm",
-        file: "dist/examples/todo.wasm",
-        entry: "ex_todo.root:dist/examples/todo",
-        dir: "examples/todo",
-    })
-    out.push(WasmTarget {
-        route: "/wasm/examples/kanban.wasm",
-        file: "dist/examples/kanban.wasm",
-        entry: "ex_kanban.root:dist/examples/kanban",
-        dir: "examples/kanban",
-    })
-    out.push(WasmTarget {
-        route: "/wasm/examples/editor.wasm",
-        file: "dist/examples/editor.wasm",
-        entry: "ex_editor.root:dist/examples/editor",
-        dir: "examples/editor",
-    })
-    out.push(WasmTarget {
-        route: "/wasm/examples/slack.wasm",
-        file: "dist/examples/slack.wasm",
-        entry: "ex_slack.root:dist/examples/slack",
-        dir: "examples/slack",
-    })
-    out
-}
-
-// ---------------------------------------------------------------------------
-// Seeded in-memory mock Slack backend (pure Blood, tab-delimited wire records)
-// ---------------------------------------------------------------------------
-
-pub fn clean_wire_field(s: str) -> str {
-    let out = std.bytes.Bytes.with_capacity(s.len())
-    for i in 0..s.len() {
-        let b = s.byte(i)
-        if b == 9u8 || b == 10u8 || b == 13u8 {
-            out.push_byte(32u8)
-        } else {
-            out.push_byte(b)
-        }
-    }
-    try { out.to_str()? } catch { std.Malformed { .. } => "" }
-}
-
-pub fn parse_u64_default(s: str, def: u64) -> u64 {
-    try {
-        std.num.parse_u64(s.trim())?
-    } catch {
-        std.Malformed { .. } => def,
-        std.Overflow {} => def,
-    }
-}
-
-pub fn query_param(query: str, key: str) -> Option<str> {
-    if query.is_empty() { return .None }
-    let parts = query.split("&")
-    for i in 0..parts.len() {
-        let p = parts[i]
-        let kv = try { p.split_once("=")? } catch { std.NotFound {} => continue }
-        if kv.before == key {
-            return .Some(kv.after.clone())
-        }
-    }
-    .None
-}
-
-pub fn format_slack_msg(m: SlackMsg) -> str {
-    let liked = if m.liked { "1" } else { "0" }
-    "msg\t${m.id}\t${m.channel}\t${m.author}\t${m.time}\t${m.likes}\t${liked}\t${m.replies}\t${m.nonce}\t${m.text}"
-}
-
-pub fn format_slack_reply(r: SlackReply, total: u32) -> str {
-    "reply\t${r.channel}\t${r.parent_id}\t${r.id}\t${r.author}\t${r.time}\t${total}\t${r.text}"
-}
-
-pub fn format_time_hm(idx: u64) -> str {
-    let total_min = 9u64 * 60u64 + idx * 3u64
-    let h = (total_min / 60u64) % 24u64
-    let m = total_min % 60u64
-    let hs = if h < 10u64 { "0${h}" } else { "${h}" }
-    let ms = if m < 10u64 { "0${m}" } else { "${m}" }
-    "${hs}:${ms}"
-}
-
-pub fn SlackState.seeded() -> SlackState {
-    let channels: Vec<SlackChannel> = [
-        SlackChannel { id: 1u64, name: "general", topic: "Release coordination and daily shipping", unread: 0u32 },
-        SlackChannel { id: 2u64, name: "engineering", topic: "WASM runtime, zero-import builds, and benchmarks", unread: 3u32 },
-        SlackChannel { id: 3u64, name: "design", topic: "Optical sizes, dark surfaces, and touch targets", unread: 1u32 },
-        SlackChannel { id: 4u64, name: "random", topic: "Coffee, saunas, and weekend builds", unread: 0u32 },
-    ]
-    let authors: Vec<str> = ["Aino", "Mika", "Linnea", "Olli", "Sami", "Kerttu"]
-    let general_lines: Vec<str> = [
-        "Bite 0.0.26.1 build passed with zero WASM imports.",
-        "Pinned the new Query<K, T> spec to the top of the repo.",
-        "Checked mobile touch targets at 390px — zero crowding.",
-        "Pure Blood server serves Brotli static assets straight from disk.",
-        "Who is testing the SSE reaction stream on a second tab?",
-        "Scroll position stayed rock solid while loading older history.",
-        "LineFramer handled 1-byte split emoji chunks without a hiccup.",
-        "Switching channels aborts the slow in-flight query immediately.",
-    ]
-    let eng_lines: Vec<str> = [
-        "Measured single SSE reaction: 1 owner rerun, 1 text op emitted.",
-        "binary-searched parallel arrays beat std.Map by 14 KB Brotli.",
-        "Two-pass flush adopted the moved card in both directions.",
-        "Checked BTOP header overhead: 16 bytes plus LEB128 varints.",
-        "Owner disposal automatically emits OP_ABORT for pending fetches.",
-        "No Node.js anywhere in the build or server path now.",
-    ]
-    let design_lines: Vec<str> = [
-        "Updated dark surface contrast between sidebar, feed, and composer.",
-        "Uniform 1px borders on rounded cards — zero curved crescent accents.",
-        "Base-select picker padding is 0 and checkmarks stay centered.",
-        "Reaction pills keep an 8px gap so fat-finger taps never collide.",
-    ]
-    let random_lines: Vec<str> = [
-        "Morning espresso dialed in at 18g in, 36g out.",
-        "Wood-fired sauna is heating up for 19:00.",
-        "Päivä 😀 — testing UTF-8 emoji framing over the wire.",
-        "Clean desk, zero npm warnings, peaceful Tuesday.",
-    ]
-
-    let messages: Vec<SlackMsg> = []
-    let replies: Vec<SlackReply> = []
-    let next_id: u64 = 1u64
-    let next_reply: u64 = 1u64
-
-    for ch in 1u64..5u64 {
-        for n in 0u64..60u64 {
-            let author = authors[(n + ch) % authors.len()].clone()
-            let base_text = if ch == 1u64 {
-                general_lines[n % general_lines.len()].clone()
-            } else if ch == 2u64 {
-                eng_lines[n % eng_lines.len()].clone()
-            } else if ch == 3u64 {
-                design_lines[n % design_lines.len()].clone()
-            } else {
-                random_lines[n % random_lines.len()].clone()
-            }
-            let text = "#${n + 1u64} — ${base_text}"
-            let likes = ((n * 3u64 + ch) % 5u64).to_u32()
-            let has_thread = n == 57u64 || n == 59u64
-            let rep_count = if has_thread { 2u32 } else { 0u32 }
-            let mid = next_id
-            next_id += 1u64
-            messages.push(SlackMsg {
-                id: mid,
-                channel: ch,
-                author: move author,
-                time: format_time_hm(n),
-                likes,
-                liked: false,
-                replies: rep_count,
-                nonce: "",
-                text: move text,
-            })
-            if has_thread {
-                replies.push(SlackReply {
-                    id: next_reply,
-                    channel: ch,
-                    parent_id: mid,
-                    author: "Linnea",
-                    time: format_time_hm(n + 1u64),
-                    text: "Confirmed locally — zero extra DOM mutations.",
-                })
-                next_reply += 1u64
-                replies.push(SlackReply {
-                    id: next_reply,
-                    channel: ch,
-                    parent_id: mid,
-                    author: "Olli",
-                    time: format_time_hm(n + 2u64),
-                    text: "Shipping this in 0.0.26.1.",
-                })
-                next_reply += 1u64
-            }
-        }
-    }
-    SlackState {
-        channels,
-        messages,
-        replies,
-        next_msg_id: next_id,
-        next_reply_id: next_reply,
-    }
+pub struct WatchState {
+    pub hmr_version: u64,
+    pub last_scan_ms: u64,
+    pub css_mtimes: Vec<(str, i64)>,
+    pub blood_mtimes: Vec<(str, i64)>,
 }
 
 // ---------------------------------------------------------------------------
 // Freestanding WASM zero-import verifier (section ID 2 scanner)
 // ---------------------------------------------------------------------------
 
-pub fn read_uleb128(bytes: [u8], mut pos: u64) -> Option<u64> {
-    let val: u64 = 0
-    let shift: u64 = 0
+priv fn read_leb_u32(b: [u8], mut pos: u64) -> Option<u32> {
+    let res: u32 = 0u32
+    let shift: u32 = 0u32
     loop {
-        if pos >= bytes.len() || shift >= 64 {
-            return .None
-        }
-        let b = bytes[pos]
-        pos += 1
-        val = val | ((b & 0x7fu8).to_u64() << shift)
-        if (b & 0x80u8) == 0u8 {
-            return .Some(val)
-        }
-        shift += 7
+        if pos >= b.len() || shift >= 35u32 { return .None }
+        let byte = b[pos]
+        pos += 1u64
+        res = res | ((byte & 0x7fu8).to_u32() << shift)
+        if (byte & 0x80u8) == 0u8 { return .Some(res) }
+        shift += 7u32
     }
 }
 
-/// Validates a WASM binary header and verifies it declares zero imports
-/// (freestanding WASM invariant). Returns `Option.None` on success, or an
-/// error message describing the violation.
-pub fn check_wasm_bytes(bytes: [u8]) -> Option<str> {
-    if bytes.len() < 8 {
-        return .Some("not a WASM binary (fewer than 8 bytes)")
+/// Validates a WASM binary header and verifies it declares zero imports.
+pub fn check_wasm_bytes(b: [u8]) -> Option<str> {
+    if b.len() < 8u64 { return .Some("file too small to be a WASM module") }
+    if b[0u64] != 0x00u8 || b[1u64] != 0x61u8 || b[2u64] != 0x73u8 || b[3u64] != 0x6du8 {
+        return .Some("bad WASM magic header")
     }
-    if bytes[0] != 0x00u8 || bytes[1] != 0x61u8 || bytes[2] != 0x73u8 || bytes[3] != 0x6du8 {
-        return .Some("invalid WASM magic bytes")
+    if b[4u64] != 0x01u8 || b[5u64] != 0x00u8 || b[6u64] != 0x00u8 || b[7u64] != 0x00u8 {
+        return .Some("unsupported WASM version")
     }
-    if bytes[4] != 0x01u8 || bytes[5] != 0x00u8 || bytes[6] != 0x00u8 || bytes[7] != 0x00u8 {
-        return .Some("unsupported WASM binary version")
-    }
-    let pos: u64 = 8
-    while pos < bytes.len() {
-        let sec_id = bytes[pos]
-        pos += 1
-        let .Some(sec_len) = read_uleb128(bytes, mut pos) else {
+    let pos: u64 = 8u64
+    while pos < b.len() {
+        let sec_id = b[pos]
+        pos += 1u64
+        let .Some(sec_len_u32) = read_leb_u32(b, mut pos) else {
             return .Some("truncated WASM section length")
         }
-        if sec_len > bytes.len() - pos {
-            return .Some("WASM section extends past end of file")
-        }
+        let sec_len = sec_len_u32.to_u64()
+        let sec_end = pos + sec_len
+        if sec_end > b.len() { return .Some("WASM section extends past EOF") }
         if sec_id == 2u8 {
-            let p = pos
-            let .Some(count) = read_uleb128(bytes, mut p) else {
-                return .Some("truncated WASM import section")
+            let imp_pos = pos
+            let .Some(count) = read_leb_u32(b, mut imp_pos) else {
+                return .Some("truncated WASM import count")
             }
-            if count > 0 {
-                return .Some("freestanding WASM violated: ${count} import(s) found")
+            if count > 0u32 {
+                return .Some("WASM module declares ${count} import(s); freestanding zero-import required")
             }
         }
-        pos += sec_len
+        pos = sec_end
     }
     .None
 }
 
 pub fn check_wasm_files(paths: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     if paths.is_empty() {
-        std.sys.Stdio.eprintln("error: --check-wasm requires at least one .wasm path")
-        return 1u8
+        std.sys.Stdio.eprintln("bite --check-wasm: expected at least one .wasm path")
+        return 2u8
     }
-    let failed = false
     for i in 0..paths.len() {
         let p = paths[i]
-        let raw: Option<Vec<u8>> = try {
-            .Some(std.sys.Fs.read(p)?)
+        let bytes = try {
+            std.sys.Fs.read(p)?
         } catch {
-            std.sys.IoError { .. } => .None,
-        }
-        match raw {
-            .None => {
-                std.sys.Stdio.eprintln("error: cannot read ${p}")
-                failed = true
+            err => {
+                std.sys.Stdio.eprintln("check-wasm: failed to read ${p}: ${std.text.show(err)}")
+                return 1u8
             },
-            .Some(buf) => {
-                if check_wasm_bytes(buf.view_of()) is .Some(reason) {
-                    std.sys.Stdio.eprintln("error: ${p}: ${reason}")
-                    failed = true
-                }
+        }
+        match check_wasm_bytes(bytes.view_of()) {
+            .None => {}
+            .Some(reason) => {
+                std.sys.Stdio.eprintln("FAIL ${p}: ${reason}")
+                return 1u8
             },
         }
     }
-    if failed { 1u8 } else { 0u8 }
+    0u8
 }
 
 // ---------------------------------------------------------------------------
-// HTTP/1.1 parsing & response helpers
+// Path, manifest, proxy, and HMR JSON helpers
 // ---------------------------------------------------------------------------
 
-pub fn ascii_lower_byte(b: u8) -> u8 {
-    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+pub fn join_path(a: str, b: str) -> str {
+    if a.is_empty() || a == "." { return b.clone() }
+    if a.ends_with("/") { return "${a}${b}" }
+    "${a}/${b}"
 }
 
-pub fn ascii_eq_ignore_case(a: str, b: str) -> bool {
-    if a.len() != b.len() {
-        return false
-    }
-    for i in 0..a.len() {
-        if ascii_lower_byte(a.byte(i)) != ascii_lower_byte(b.byte(i)) {
-            return false
-        }
-    }
+pub fn is_safe_leaf(name: str, suffix: str) -> bool {
+    if name.is_empty() || !name.ends_with(suffix) { return false }
+    if name.contains("/") || name.contains("\\") || name.contains("..") { return false }
     true
 }
 
-pub fn has_br_encoding(val: str) -> bool {
-    let parts = val.split(",")
-    for i in 0..parts.len() {
-        let raw = parts[i].trim()
-        let tok = try {
-            let pair = raw.split_once(";")?
-            pair.before.trim()
-        } catch {
-            std.NotFound {} => raw.clone(),
-        }
-        if ascii_eq_ignore_case(tok, "br") {
-            return true
-        }
+pub fn parse_proxy_rule(spec: str) -> Option<ProxyRule> {
+    let kv = try { spec.split_once("=")? } catch { std.NotFound {} => return .None }
+    let prefix = kv.before.trim()
+    let upstream = kv.after.trim()
+    if prefix.is_empty() || !prefix.starts_with("/") || upstream.is_empty() { return .None }
+    let clean_prefix = if prefix.len() > 1u64 && prefix.ends_with("/") {
+        prefix[0..(prefix.len() - 1u64)].clone()
+    } else {
+        prefix.clone()
     }
-    false
+    let clean_up = if upstream.ends_with("/") {
+        upstream[0..(upstream.len() - 1u64)].clone()
+    } else {
+        upstream.clone()
+    }
+    .Some(ProxyRule { prefix: clean_prefix, upstream: clean_up })
 }
 
-pub fn find_header_end(buf: std.bytes.Bytes) -> Option<u64> {
-    let n = buf.len()
-    if n < 4 {
-        return .None
+/// Extracts quoted `name` and `entry` fields from a Blood `package.blood` file.
+pub fn parse_package_manifest(text: str) -> (str, str) {
+    let name: str = ""
+    let entry: str = ""
+    if (try text.split_once("name:")).ok() is .Some(kv) {
+        name = extract_quoted(kv.after)
     }
-    let slice = buf.view_of()
-    for i in 0..(n - 3) {
-        if slice[i] == 13u8 && slice[i + 1] == 10u8 && slice[i + 2] == 13u8 && slice[i + 3] == 10u8 {
-            return .Some(i + 4)
-        }
+    if (try text.split_once("entry:")).ok() is .Some(kv) {
+        entry = extract_quoted(kv.after)
     }
-    .None
+    if entry.is_empty() && !name.is_empty() {
+        entry = "${name}.root"
+    }
+    (name, entry)
 }
 
-pub fn parse_http_request(head: str) -> Option<HttpReq> {
-    let lines = head.split("\r\n")
-    if lines.is_empty() {
-        return .None
-    }
-    let first = lines[0]
-    let p1 = try { first.split_once(" ")? } catch { std.NotFound {} => return .None }
-    let p2 = try { p1.after.split_once(" ")? } catch { std.NotFound {} => return .None }
-    let target = p2.before
-    let path = target.clone()
-    let query = ""
-    let split_q: Option<(str, str)> = try {
-        let q = target.split_once("?")?
-        .Some((q.before.clone(), q.after.clone()))
-    } catch {
-        std.NotFound {} => .None,
-    }
-    if split_q is .Some(pair) {
-        path = pair.0
-        query = pair.1
-    }
-    let accept_br = false
-    let content_length: u64 = 0
-    for i in 1..lines.len() {
-        let line = lines[i]
-        if line.is_empty() { continue }
-        let kv = try { line.split_once(":")? } catch { std.NotFound {} => continue }
-        let hname = kv.before.trim()
-        if ascii_eq_ignore_case(hname, "accept-encoding") {
-            if has_br_encoding(kv.after) {
-                accept_br = true
+priv fn extract_quoted(s: str) -> str {
+    let first: i64 = -1i64
+    for i in 0..s.len() {
+        if s.byte(i) == 34u8 {
+            if first < 0i64 {
+                first = i.to_i64()
+            } else {
+                return s[(first.to_u64() + 1u64)..i].clone()
             }
-        } else if ascii_eq_ignore_case(hname, "content-length") {
-            content_length = parse_u64_default(kv.after, 0u64)
         }
     }
-    .Some(HttpReq {
-        method: p1.before.clone(),
-        path: move path,
-        query: move query,
-        accept_br,
-        content_length,
-        body: "",
-    })
+    ""
 }
 
-pub fn is_safe_css_leaf(leaf: str) -> bool {
-    if leaf.len() < 5 || !leaf.ends_with(".css") {
-        return false
-    }
-    if leaf.contains("/") || leaf.contains("\\") || leaf.contains("..") {
-        return false
-    }
-    true
-}
-
-pub fn push_json_str(mut out: std.bytes.Bytes, s: str) {
-    out.push_byte('"')
+pub fn json_escape(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 16u64)
     for i in 0..s.len() {
         let b = s.byte(i)
-        if b == 34u8 {
-            out.push_str("\\\"")
-        } else if b == 92u8 {
-            out.push_str("\\\\")
-        } else if b == 10u8 {
-            out.push_str("\\n")
-        } else if b == 13u8 {
-            out.push_str("\\r")
-        } else if b == 9u8 {
-            out.push_str("\\t")
-        } else if b < 32u8 {
-            out.push_str("\\u00")
-            let hex = "0123456789abcdef"
-            out.push_byte(hex.byte((b >> 4u8).to_u64()))
-            out.push_byte(hex.byte((b & 0xfu8).to_u64()))
-        } else {
-            out.push_byte(b)
-        }
+        if b == 34u8 { out.push_str("\\\"") }
+        else if b == 92u8 { out.push_str("\\\\") }
+        else if b == 10u8 { out.push_str("\\n") }
+        else if b == 13u8 { out.push_str("\\r") }
+        else if b == 9u8 { out.push_str("\\t") }
+        else { out.push_byte(b) }
     }
-    out.push_byte('"')
+    std.text.from_utf8_lossy(out.view_of())
 }
 
-pub fn sse_hello_frame(version: u64) -> str {
-    let out = std.bytes.Bytes.with_capacity(64)
-    out.push_str("data: {\"type\":\"hello\",\"version\":")
-    out.push_u64(version)
-    out.push_str("}\n\n")
-    try { out.to_str()? } catch { std.Malformed { .. } => "" }
+pub fn sse_hello_json(ver: u64) -> str {
+    "{\"type\":\"hello\",\"version\":${ver}}"
 }
 
-pub fn sse_css_frame(files: Vec<str>, ts_ms: u64) -> str {
-    let out = std.bytes.Bytes.with_capacity(128)
-    out.push_str("data: {\"type\":\"css\",\"files\":[")
+pub fn sse_css_json(files: Vec<str>, ts_ms: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(128u64)
+    out.push_str("{\"type\":\"css\",\"files\":[")
     for i in 0..files.len() {
-        if i > 0 { out.push_byte(',') }
-        push_json_str(mut out, files[i])
+        if i > 0u64 { out.push_byte(44u8) }
+        out.push_byte(34u8)
+        out.push_str(json_escape(files[i]))
+        out.push_byte(34u8)
     }
-    out.push_str("],\"ts\":")
-    out.push_u64(ts_ms)
-    out.push_str("}\n\n")
-    try { out.to_str()? } catch { std.Malformed { .. } => "" }
+    out.push_str("],\"ts\":${ts_ms}}")
+    std.text.from_utf8_lossy(out.view_of())
 }
 
-pub fn sse_wasm_frame(version: u64, targets: Vec<str>, ms: u64) -> str {
-    let out = std.bytes.Bytes.with_capacity(160)
-    out.push_str("data: {\"type\":\"wasm\",\"version\":")
-    out.push_u64(version)
-    out.push_str(",\"targets\":[")
+pub fn sse_wasm_json(ver: u64, targets: Vec<str>, ms: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(128u64)
+    out.push_str("{\"type\":\"wasm\",\"version\":${ver},\"targets\":[")
     for i in 0..targets.len() {
-        if i > 0 { out.push_byte(',') }
-        push_json_str(mut out, targets[i])
+        if i > 0u64 { out.push_byte(44u8) }
+        out.push_byte(34u8)
+        out.push_str(json_escape(targets[i]))
+        out.push_byte(34u8)
     }
-    out.push_str("],\"ms\":")
-    out.push_u64(ms)
-    out.push_str("}\n\n")
-    try { out.to_str()? } catch { std.Malformed { .. } => "" }
+    out.push_str("],\"ms\":${ms}}")
+    std.text.from_utf8_lossy(out.view_of())
 }
 
-pub fn sse_error_frame(msg: str) -> str {
-    let out = std.bytes.Bytes.with_capacity(msg.len() + 64)
-    out.push_str("data: {\"type\":\"error\",\"message\":")
-    push_json_str(mut out, msg)
-    out.push_str("}\n\n")
-    try { out.to_str()? } catch { std.Malformed { .. } => "" }
+pub fn sse_error_json(msg: str) -> str {
+    "{\"type\":\"error\",\"message\":\"${json_escape(msg)}\"}"
 }
 
-pub fn write_status_text(mut out: std.bytes.Bytes, status: str, body: str, head_only: bool) {
-    out.push_str("HTTP/1.1 ")
-    out.push_str(status)
-    out.push_str("\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: ")
-    out.push_u64(body.len())
-    out.push_str("\r\nConnection: close\r\n\r\n")
-    if !head_only {
-        out.push_str(body)
-    }
+priv fn default_app_html(title: str, has_styles_css: bool) -> str {
+    let css_tag = if has_styles_css { "\n  <link rel=\"stylesheet\" href=\"/styles.css\">" } else { "" }
+    "<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\">\n  <title>${title}</title>${css_tag}\n</head>\n<body>\n  <main id=\"root\"></main>\n  <div id=\"err-overlay\" hidden style=\"position:fixed;inset:16px;z-index:9999;padding:16px;border-radius:10px;background:#261217;color:#fda4af;border:1px solid #692e3f;font:13px/1.5 ui-monospace,monospace;white-space:pre-wrap;overflow:auto;\"></div>\n  <script type=\"module\">\n    import { mountModule, connectHmr } from \"/bite.js\";\n    const root = document.getElementById(\"root\");\n    const err = document.getElementById(\"err-overlay\");\n    const showErr = (m) => { err.hidden = !m; err.textContent = m || \"\"; };\n    let handle = await mountModule(\"/app.wasm?v=\" + Date.now(), root);\n    window.__bite = handle;\n    connectHmr(async (msg) => {\n      if (msg.type === \"error\") { showErr(msg.message); return; }\n      if (msg.type === \"css\") {\n        showErr(\"\");\n        for (const href of msg.files) {\n          const link = document.querySelector('link[rel=\"stylesheet\"][href^=\"' + href + '\"]');\n          if (link) link.href = href + \"?t=\" + msg.ts;\n        }\n        return;\n      }\n      if (msg.type === \"wasm\" && handle) {\n        showErr(\"\");\n        await handle.hotReload(\"/app.wasm?v=\" + msg.version);\n      }\n    });\n  </script>\n</body>\n</html>\n"
 }
 
-pub fn write_static(
-    mut out: std.bytes.Bytes,
-    file_path: str,
-    content_type: str,
-    prod: bool,
-    accept_br: bool,
-    head_only: bool,
-) needs { std.sys.Fs } {
-    let br_path = "${file_path}.br"
-    let use_br = if prod && accept_br {
-        try { std.sys.Fs.exists(br_path)? } catch { std.sys.IoError { .. } => false }
+priv fn showcase_targets(root: str) -> Vec<WasmTarget> {
+    [
+        WasmTarget {
+            route: "/wasm/examples/todo.wasm",
+            file: join_path(root, "dist/examples/todo.wasm"),
+            entry: "ex_todo.root",
+            dir: join_path(root, "examples/todo"),
+            build_out: join_path(root, "dist/examples/todo.wasm"),
+        },
+        WasmTarget {
+            route: "/wasm/examples/kanban.wasm",
+            file: join_path(root, "dist/examples/kanban.wasm"),
+            entry: "ex_kanban.root",
+            dir: join_path(root, "examples/kanban"),
+            build_out: join_path(root, "dist/examples/kanban.wasm"),
+        },
+        WasmTarget {
+            route: "/wasm/examples/editor.wasm",
+            file: join_path(root, "dist/examples/editor.wasm"),
+            entry: "ex_editor.root",
+            dir: join_path(root, "examples/editor"),
+            build_out: join_path(root, "dist/examples/editor.wasm"),
+        },
+        WasmTarget {
+            route: "/wasm/examples/slack.wasm",
+            file: join_path(root, "dist/examples/slack.wasm"),
+            entry: "ex_slack.root",
+            dir: join_path(root, "examples/slack"),
+            build_out: join_path(root, "dist/examples/slack.wasm"),
+        },
+    ]
+}
+
+priv fn standalone_targets(cfg: Config) -> Vec<WasmTarget> {
+    let out = if cfg.prod {
+        join_path(cfg.root, "dist/app.wasm")
     } else {
-        false
+        join_path(cfg.root, ".bite/app.wasm")
     }
-    let chosen = if use_br { br_path } else { file_path.clone() }
-    let body: Option<Vec<u8>> = try {
-        .Some(std.sys.Fs.read(chosen)?)
-    } catch {
-        std.sys.IoError { .. } => .None,
-    }
-    let .Some(bytes) = body else {
-        write_status_text(mut out, "404 Not Found", "Not found", head_only)
-        return
-    }
-    out.push_str("HTTP/1.1 200 OK\r\nContent-Type: ")
-    out.push_str(content_type)
-    if use_br {
-        out.push_str("\r\nContent-Encoding: br\r\nVary: Accept-Encoding")
-    }
-    out.push_str("\r\nCache-Control: no-store\r\nContent-Length: ")
-    out.push_u64(bytes.len())
-    out.push_str("\r\nConnection: close\r\n\r\n")
-    if !head_only {
-        out.push_bytes(bytes.view_of())
-    }
+    [
+        WasmTarget {
+            route: "/app.wasm",
+            file: out.clone(),
+            entry: cfg.app_entry.clone(),
+            dir: cfg.root.clone(),
+            build_out: out,
+        },
+    ]
 }
 
-pub fn resolve_path(root: str, rel: str) -> str {
-    if root == "." || root.is_empty() {
-        rel.clone()
-    } else {
-        std.path.join(root, rel)
+priv fn find_mtime(list: Vec<(str, i64)>, key: str) -> Option<i64> {
+    for i in 0..list.len() {
+        if list[i].0 == key { return .Some(list[i].1) }
     }
-}
-
-pub fn handle_request(mut s: Server, mut c: Conn, req: HttpReq) -> Option<(u64, str)> needs { std.sys.Fs, std.sys.Clock } {
-    let head_only = req.method == "HEAD"
-
-    // Slack mock API endpoints (tab-delimited UTF-8 records + live SSE)
-    if req.path == "/api/slack/channels" && (req.method == "GET" || head_only) {
-        c.close_after_flush = true
-        let body = std.bytes.Bytes.with_capacity(256)
-        for i in 0..s.slack.channels.len() {
-            let ch = s.slack.channels[i]
-            body.push_str("ch\t${ch.id}\t${ch.name}\t${ch.topic}\t${ch.unread}\n")
-        }
-        let txt = try { body.to_str()? } catch { std.Malformed { .. } => "" }
-        write_status_text(mut c.outbox, "200 OK", txt, head_only)
-        return .None
-    }
-
-    if req.path == "/api/slack/messages" && (req.method == "GET" || head_only) {
-        c.close_after_flush = true
-        let ch_id = match query_param(req.query, "channel") {
-            .Some(v) => parse_u64_default(v, 1u64),
-            .None => 1u64,
-        }
-        let before_id = match query_param(req.query, "before") {
-            .Some(v) => parse_u64_default(v, 0u64),
-            .None => 0u64,
-        }
-        let raw_limit = match query_param(req.query, "limit") {
-            .Some(v) => parse_u64_default(v, 25u64),
-            .None => 25u64,
-        }
-        let limit = if raw_limit == 0u64 { 25u64 } else if raw_limit > 100u64 { 100u64 } else { raw_limit }
-        let raw_delay = match query_param(req.query, "delay") {
-            .Some(v) => parse_u64_default(v, 0u64),
-            .None => 0u64,
-        }
-        let delay_ms = if raw_delay > 2000u64 { 2000u64 } else { raw_delay }
-
-        let matching: Vec<u64> = []
-        for i in 0..s.slack.messages.len() {
-            let m = s.slack.messages[i]
-            if m.channel == ch_id && (before_id == 0u64 || m.id < before_id) {
-                matching.push(i)
-            }
-        }
-        let total = matching.len()
-        let start = if total > limit { total - limit } else { 0u64 }
-        let has_more = if start > 0u64 { "1" } else { "0" }
-        let oldest_id = if start < total { s.slack.messages[matching[start]].id } else { 0u64 }
-        let body = std.bytes.Bytes.with_capacity(2048)
-        body.push_str("meta\t${ch_id}\t${has_more}\t${oldest_id}\n")
-        for k in start..total {
-            body.push_str(format_slack_msg(s.slack.messages[matching[k]]))
-            body.push_byte(10u8)
-        }
-        let txt = try { body.to_str()? } catch { std.Malformed { .. } => "" }
-        write_status_text(mut c.outbox, "200 OK", txt, head_only)
-        if delay_ms > 0u64 {
-            c.delay_until_ns = std.sys.Clock.now() + delay_ms * 1000000u64
-        }
-        return .None
-    }
-
-    if req.path == "/api/slack/thread" && (req.method == "GET" || head_only) {
-        c.close_after_flush = true
-        let ch_id = match query_param(req.query, "channel") {
-            .Some(v) => parse_u64_default(v, 1u64),
-            .None => 1u64,
-        }
-        let parent_id = match query_param(req.query, "parent") {
-            .Some(v) => parse_u64_default(v, 0u64),
-            .None => 0u64,
-        }
-        let total: u32 = 0u32
-        for i in 0..s.slack.replies.len() {
-            if s.slack.replies[i].channel == ch_id && s.slack.replies[i].parent_id == parent_id {
-                total += 1u32
-            }
-        }
-        let body = std.bytes.Bytes.with_capacity(512)
-        for i in 0..s.slack.replies.len() {
-            let r = s.slack.replies[i]
-            if r.channel == ch_id && r.parent_id == parent_id {
-                body.push_str(format_slack_reply(r, total))
-                body.push_byte(10u8)
-            }
-        }
-        let txt = try { body.to_str()? } catch { std.Malformed { .. } => "" }
-        write_status_text(mut c.outbox, "200 OK", txt, head_only)
-        return .None
-    }
-
-    if req.path == "/api/slack/events" && (req.method == "GET" || head_only) {
-        let ch_id = match query_param(req.query, "channel") {
-            .Some(v) => parse_u64_default(v, 1u64),
-            .None => 1u64,
-        }
-        c.outbox.push_str("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: keep-alive\r\n\r\n")
-        if !head_only {
-            c.outbox.push_str("data: hello\t${ch_id}\n\n")
-            c.is_sse = true
-            c.sse_channel = ch_id
-            c.close_after_flush = false
-        } else {
-            c.close_after_flush = true
-        }
-        return .None
-    }
-
-    if req.path == "/api/slack/messages" && req.method == "POST" {
-        c.close_after_flush = true
-        let parts = req.body.split("\t")
-        if parts.len() < 4 {
-            write_status_text(mut c.outbox, "400 Bad Request", "Expected channel\\tnonce\\tauthor\\ttext", false)
-            return .None
-        }
-        let ch_id = parse_u64_default(parts[0], 1u64)
-        let nonce = clean_wire_field(parts[1])
-        let author = clean_wire_field(parts[2])
-        let text = clean_wire_field(parts[3])
-        if text.trim().is_empty() {
-            write_status_text(mut c.outbox, "400 Bad Request", "Empty message", false)
-            return .None
-        }
-        let mid = s.slack.next_msg_id
-        s.slack.next_msg_id += 1u64
-        let msg = SlackMsg {
-            id: mid,
-            channel: ch_id,
-            author: if author.is_empty() { "You" } else { author },
-            time: "now",
-            likes: 0u32,
-            liked: false,
-            replies: 0u32,
-            nonce: move nonce,
-            text: move text,
-        }
-        let line = format_slack_msg(msg)
-        s.slack.messages.push(move msg)
-        write_status_text(mut c.outbox, "200 OK", "${line}\n", false)
-        return .Some((ch_id, "data: ${line}\n\n"))
-    }
-
-    if req.path == "/api/slack/react" && req.method == "POST" {
-        c.close_after_flush = true
-        let parts = req.body.split("\t")
-        if parts.len() < 2 {
-            write_status_text(mut c.outbox, "400 Bad Request", "Expected channel\\tmsg_id", false)
-            return .None
-        }
-        let ch_id = parse_u64_default(parts[0], 1u64)
-        let msg_id = parse_u64_default(parts[1], 0u64)
-        for i in 0..s.slack.messages.len() {
-            if s.slack.messages[i].channel == ch_id && s.slack.messages[i].id == msg_id {
-                let was = s.slack.messages[i].liked
-                s.slack.messages[i].liked = !was
-                if was {
-                    if s.slack.messages[i].likes > 0u32 { s.slack.messages[i].likes -= 1u32 }
-                } else {
-                    s.slack.messages[i].likes += 1u32
-                }
-                let liked_s = if s.slack.messages[i].liked { "1" } else { "0" }
-                let line = "react\t${ch_id}\t${msg_id}\t${s.slack.messages[i].likes}\t${liked_s}"
-                write_status_text(mut c.outbox, "200 OK", "${line}\n", false)
-                return .Some((ch_id, "data: ${line}\n\n"))
-            }
-        }
-        write_status_text(mut c.outbox, "404 Not Found", "Message not found", false)
-        return .None
-    }
-
-    if req.path == "/api/slack/reply" && req.method == "POST" {
-        c.close_after_flush = true
-        let parts = req.body.split("\t")
-        if parts.len() < 4 {
-            write_status_text(mut c.outbox, "400 Bad Request", "Expected channel\\tparent_id\\tauthor\\ttext", false)
-            return .None
-        }
-        let ch_id = parse_u64_default(parts[0], 1u64)
-        let parent_id = parse_u64_default(parts[1], 0u64)
-        let author = clean_wire_field(parts[2])
-        let text = clean_wire_field(parts[3])
-        if text.trim().is_empty() {
-            write_status_text(mut c.outbox, "400 Bad Request", "Empty reply", false)
-            return .None
-        }
-        let total: u32 = 0u32
-        let found = false
-        for i in 0..s.slack.messages.len() {
-            if s.slack.messages[i].channel == ch_id && s.slack.messages[i].id == parent_id {
-                s.slack.messages[i].replies += 1u32
-                total = s.slack.messages[i].replies
-                found = true
-                break
-            }
-        }
-        if !found {
-            write_status_text(mut c.outbox, "404 Not Found", "Parent message not found", false)
-            return .None
-        }
-        let rid = s.slack.next_reply_id
-        s.slack.next_reply_id += 1u64
-        let rep = SlackReply {
-            id: rid,
-            channel: ch_id,
-            parent_id,
-            author: if author.is_empty() { "You" } else { author },
-            time: "now",
-            text: move text,
-        }
-        let line = format_slack_reply(rep, total)
-        s.slack.replies.push(move rep)
-        write_status_text(mut c.outbox, "200 OK", "${line}\n", false)
-        return .Some((ch_id, "data: ${line}\n\n"))
-    }
-
-    if req.path == "/api/slack/simulate" && req.method == "POST" {
-        c.close_after_flush = true
-        let parts = req.body.split("\t")
-        if parts.len() < 2 {
-            write_status_text(mut c.outbox, "400 Bad Request", "Expected kind\\tchannel...", false)
-            return .None
-        }
-        let kind = parts[0].trim()
-        let ch_id = parse_u64_default(parts[1], 1u64)
-        if kind == "react" {
-            let target_id = if parts.len() >= 3 { parse_u64_default(parts[2], 0u64) } else { 0u64 }
-            let picked: Option<u64> = .None
-            for i in 0..s.slack.messages.len() {
-                if s.slack.messages[i].channel == ch_id {
-                    if target_id == 0u64 || s.slack.messages[i].id == target_id {
-                        picked = .Some(i)
-                        if target_id != 0u64 { break }
-                    }
-                }
-            }
-            if picked is .Some(idx) {
-                s.slack.messages[idx].likes += 1u32
-                let mid = s.slack.messages[idx].id
-                let likes = s.slack.messages[idx].likes
-                let liked_s = if s.slack.messages[idx].liked { "1" } else { "0" }
-                let line = "react\t${ch_id}\t${mid}\t${likes}\t${liked_s}"
-                write_status_text(mut c.outbox, "200 OK", "${line}\n", false)
-                return .Some((ch_id, "data: ${line}\n\n"))
-            }
-            write_status_text(mut c.outbox, "404 Not Found", "No message in channel", false)
-            return .None
-        }
-        if kind == "msg" {
-            let author = if parts.len() >= 3 && !parts[2].is_empty() { clean_wire_field(parts[2]) } else { "Aino" }
-            let text = if parts.len() >= 4 && !parts[3].is_empty() {
-                clean_wire_field(parts[3])
-            } else {
-                "Live SSE message pushed from pure Blood server."
-            }
-            let mid = s.slack.next_msg_id
-            s.slack.next_msg_id += 1u64
-            let msg = SlackMsg {
-                id: mid,
-                channel: ch_id,
-                author: move author,
-                time: "live",
-                likes: 0u32,
-                liked: false,
-                replies: 0u32,
-                nonce: "",
-                text: move text,
-            }
-            let line = format_slack_msg(msg)
-            s.slack.messages.push(move msg)
-            write_status_text(mut c.outbox, "200 OK", "${line}\n", false)
-            return .Some((ch_id, "data: ${line}\n\n"))
-        }
-        write_status_text(mut c.outbox, "400 Bad Request", "Unknown simulate kind", false)
-        return .None
-    }
-
-    if req.method != "GET" && !head_only {
-        write_status_text(mut c.outbox, "405 Method Not Allowed", "Method not allowed", head_only)
-        c.close_after_flush = true
-        return .None
-    }
-
-    if req.path == "/__hmr" {
-        c.outbox.push_str("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: keep-alive\r\n\r\n")
-        if !head_only {
-            c.outbox.push_str(sse_hello_frame(s.hmr_version))
-            c.is_sse = true
-            c.sse_channel = 0u64
-            c.close_after_flush = false
-        } else {
-            c.close_after_flush = true
-        }
-        return .None
-    }
-
-    c.close_after_flush = true
-    if req.path == "/" {
-        let p = resolve_path(s.cfg.root, "host/index.html")
-        write_static(mut c.outbox, p, "text/html; charset=utf-8", s.cfg.prod, req.accept_br, head_only)
-        return .None
-    }
-    if req.path == "/bite.js" {
-        let dist_p = resolve_path(s.cfg.root, "dist/bite.js")
-        let use_dist = if s.cfg.prod {
-            try { std.sys.Fs.exists(dist_p)? } catch { std.sys.IoError { .. } => false }
-        } else {
-            false
-        }
-        let p = if use_dist { dist_p } else { resolve_path(s.cfg.root, "host/bite.js") }
-        write_static(mut c.outbox, p, "text/javascript; charset=utf-8", s.cfg.prod, req.accept_br, head_only)
-        return .None
-    }
-    if req.path.starts_with("/styles/") {
-        let leaf = req.path[8..req.path.len()]
-        if is_safe_css_leaf(leaf) {
-            let p = resolve_path(s.cfg.root, "host/styles/${leaf}")
-            write_static(mut c.outbox, p, "text/css; charset=utf-8", s.cfg.prod, req.accept_br, head_only)
-            return .None
-        }
-    }
-    for i in 0..s.targets.len() {
-        if req.path == s.targets[i].route {
-            let p = resolve_path(s.cfg.root, s.targets[i].file)
-            write_static(mut c.outbox, p, "application/wasm", s.cfg.prod, req.accept_br, head_only)
-            return .None
-        }
-    }
-    write_status_text(mut c.outbox, "404 Not Found", "Not found", head_only)
     .None
 }
 
-// ---------------------------------------------------------------------------
-// Non-blocking poll + socket engine
-// ---------------------------------------------------------------------------
-
-pub fn step_of(err: std.sys.IoError) -> Step {
-    match err.kind {
-        .WouldBlock => .Blocked,
-        .Other(code) => if code == std.os.EINTR { .Blocked } else { .Failed },
-        _ => .Failed,
+priv fn scan_dir_mtimes(dir: str, suffix: str) -> Vec<(str, i64)> needs { std.sys.Fs } {
+    let out: Vec<(str, i64)> = []
+    let entries = try { std.sys.Fs.list(dir)? } catch { _ => return out }
+    for i in 0..entries.len() {
+        let name = entries[i].name
+        if name.starts_with(".") || name == "dist" || name == "target" { continue }
+        let full = join_path(dir, name)
+        if entries[i].kind == std.sys.FileKind.Dir {
+            let sub = scan_dir_mtimes(full, suffix)
+            for j in 0..sub.len() { out.push((sub[j].0.clone(), sub[j].1)) }
+        } else if name.ends_with(suffix) {
+            let st = try { std.sys.Fs.stat(full)? } catch { _ => continue }
+            out.push((full, st.modified.ns))
+        }
     }
+    out
 }
 
-pub fn watch_token(mut poll: std.sys.Poller, fd: i32, raw: u64, interest: std.sys.Interest) -> bool needs { std.sys.Poll } {
-    let token = std.sys.Token { raw }
-    try {
-        std.sys.Poll.modify(mut poll, fd, token, interest)?
-        true
+priv fn run_wasm_build(root: str, entry: str, out_wasm: str, prod: bool) -> Result<(), str> needs { std.sys.Fs, std.sys.Process } {
+    let parent_dir = if prod { join_path(root, "dist") } else { join_path(root, ".bite") }
+    let _ = try { std.sys.Fs.make_dir_all(parent_dir)? } catch { _ => () }
+    let args: Vec<str> = if prod {
+        ["build", entry.clone(), "-o", out_wasm.clone(), "--emit", "cdylib", "--target", "wasm32-unknown-unknown", "--opt", "z", "--lto", "full"]
+    } else {
+        ["build", entry.clone(), "-o", out_wasm.clone(), "--emit", "cdylib", "--target", "wasm32-unknown-unknown", "--dev"]
+    }
+    let _out = try {
+        std.sys.Process.run(std.sys.Command {
+            program: "blood",
+            args,
+            cwd: root.clone(),
+            stdout: .Capture,
+            stderr: .Capture,
+            timeout_ns: 0u64,
+        })?
     } catch {
-        std.sys.IoError { .. } => {
-            try {
-                std.sys.Poll.register(mut poll, fd, token, interest)?
-                true
-            } catch {
-                std.sys.IoError { .. } => false,
-            }
-        },
-    }
-}
-
-pub fn watch(mut poll: std.sys.Poller, fd: i32, interest: std.sys.Interest) -> bool needs { std.sys.Poll } {
-    watch_token(mut poll, fd, fd.to_u64() + 1, interest)
-}
-
-pub fn close_fd(fd: i32) needs { std.sys.Net } {
-    let f = std.os.from_raw(fd)
-    std.sys.Net.close_quiet(move f)
-}
-
-pub fn read_some(fd: i32, mut into: std.bytes.Bytes) -> Step needs { std.sys.Net } {
-    let f = std.os.from_raw(fd)
-    let got: Step = try {
-        let n = std.sys.Net.recv_upto(f, mut into, 4096)?
-        if n == 0 { .Ended } else { .Moved(n) }
-    } catch { err => step_of(err) }
-    let _ = std.os.into_raw(move f)
-    got
-}
-
-pub fn write_some(fd: i32, tx: std.bytes.Bytes, from: u64) -> Step needs { std.sys.Net } {
-    let f = std.os.from_raw(fd)
-    let put: Step = try {
-        .Moved(std.sys.Net.send_from(f, tx, from)?)
-    } catch { err => step_of(err) }
-    let _ = std.os.into_raw(move f)
-    put
-}
-
-pub fn flush(mut poll: std.sys.Poller, fd: i32, mut c: Conn) -> bool needs { std.sys.Poll, std.sys.Net } {
-    let sent: Step = loop (at: u64 = 0) {
-        if at == c.outbox.len() {
-            break .Moved(at)
-        }
-        match write_some(fd, c.outbox, at) {
-            .Moved(n) => continue(at + n),
-            .Blocked => break .Moved(at),
-            _ => break .Failed,
-        }
-    }
-    match sent {
-        .Moved(n) => {
-            c.outbox.consume(n)
-            if c.outbox.len() > 0 {
-                watch(mut poll, fd, std.sys.Interest.of(.Writable))
-            } else if c.close_after_flush {
-                false
+        std.sys.Nonzero { output } => {
+            let detail = if !output.stderr.trim().is_empty() {
+                output.stderr.clone()
             } else {
-                watch(mut poll, fd, std.sys.Interest.of(.Readable))
+                output.stdout.clone()
             }
+            return .Err { error: detail }
         },
+        std.sys.IoError { kind, .. } => return .Err { error: "failed to launch blood: ${std.text.show(kind)}" },
+    }
+    let bytes = try {
+        std.sys.Fs.read(out_wasm)?
+    } catch {
+        err => return .Err { error: "built wasm unreadable: ${std.text.show(err)}" },
+    }
+    if check_wasm_bytes(bytes.view_of()) is .Some(reason) {
+        return .Err { error: reason }
+    }
+    .Ok { value: () }
+}
+
+priv fn file_exists(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        let st = std.sys.Fs.stat(path)?
+        st.kind != std.sys.FileKind.Dir
+    } catch {
         _ => false,
     }
 }
 
-pub fn hang_up(mut s: Server, mut poll: std.sys.Poller, fd: i32) needs { std.sys.Poll, std.sys.Net } {
-    let _ = s.conns.remove(fd)
-    std.sys.Poll.deregister(mut poll, fd) ?? ()
-    close_fd(fd)
-}
-
-pub fn accept_all(mut s: Server, mut poll: std.sys.Poller, listener: i32) needs { std.sys.Poll, std.sys.Net } {
-    loop {
-        let l = std.os.from_raw(listener)
-        let next: Option<std.os.Fd> = try {
-            .Some(std.sys.Net.accept_nonblocking(l)?)
-        } catch {
-            std.sys.IoError { .. } => .None,
-        }
-        let _ = std.os.into_raw(move l)
-        match next {
-            .None => break,
-            .Some(client) => {
-                let fd = std.os.into_raw(move client)
-                if watch(mut poll, fd, std.sys.Interest.of(.Readable)) {
-                    s.conns.insert(fd, Conn.new())
-                } else {
-                    close_fd(fd)
-                }
-                continue
-            },
-        }
+priv fn accepts_brotli(req: http.Request) -> bool {
+    match req.header("accept-encoding") {
+        .Some(v) => v.lower().contains("br"),
+        .None => false,
     }
 }
 
-pub fn broadcast_sse_channel(mut s: Server, mut poll: std.sys.Poller, channel: u64, frame: str) needs { std.sys.Poll, std.sys.Net } {
-    let fds: Vec<i32> = []
-    let keys = s.conns.keys_view()
-    for i in 0..keys.len() {
-        fds.push(keys[i])
+priv fn serve_file_response(
+    req: http.Request,
+    path: str,
+    content_type: str,
+    cache_control: str,
+    prod: bool,
+) -> http.Response needs { std.sys.Fs } {
+    let use_br = prod && accepts_brotli(req) && file_exists("${path}.br")
+    let actual_path = if use_br { "${path}.br" } else { path }
+    let raw = try {
+        std.sys.Fs.read(actual_path)?
+    } catch {
+        _ => return http.Response.text(404u16, "Not found"),
     }
-    for i in 0..fds.len() {
-        let fd = fds[i]
-        let .Some(c) = s.conns.remove(fd) else { continue }
-        if !c.is_sse || c.sse_channel != channel {
-            s.conns.insert(fd, move c)
-            continue
-        }
-        c.outbox.push_str(frame)
-        if flush(mut poll, fd, mut c) {
-            s.conns.insert(fd, move c)
-        } else {
-            std.sys.Poll.deregister(mut poll, fd) ?? ()
-            close_fd(fd)
-        }
+    let hdrs = if use_br {
+        "Cache-Control: ${cache_control}\r\nContent-Encoding: br\r\nVary: Accept-Encoding\r\n"
+    } else {
+        "Cache-Control: ${cache_control}\r\n"
+    }
+    http.Response {
+        status: 200u16,
+        content_type: content_type.clone(),
+        headers: move hdrs,
+        body: http.Body.Bytes(move raw),
     }
 }
 
-pub fn broadcast_sse(mut s: Server, mut poll: std.sys.Poller, frame: str) needs { std.sys.Poll, std.sys.Net } {
-    broadcast_sse_channel(mut s, mut poll, 0u64, frame)
+priv fn resolve_bite_js_path(cfg: Config) -> str needs { std.sys.Fs } {
+    let p_dist = join_path(cfg.root, "dist/bite.js")
+    if cfg.prod && file_exists(p_dist) { return p_dist }
+    let p_host = join_path(cfg.root, "host/bite.js")
+    if file_exists(p_host) { return p_host }
+    let p_local = join_path(cfg.root, "bite.js")
+    if file_exists(p_local) { return p_local }
+    cfg.bite_js_fallback.clone()
 }
 
-pub fn flush_delayed(mut s: Server, mut poll: std.sys.Poller) -> bool needs { std.sys.Poll, std.sys.Net, std.sys.Clock } {
-    let now = std.sys.Clock.now()
-    let has_more = false
-    let fds: Vec<i32> = []
-    let keys = s.conns.keys_view()
-    for i in 0..keys.len() { fds.push(keys[i]) }
-    for i in 0..fds.len() {
-        let fd = fds[i]
-        let .Some(c) = s.conns.remove(fd) else { continue }
-        if c.delay_until_ns == 0u64 {
-            s.conns.insert(fd, move c)
-            continue
+priv fn query_u64_param(req: http.Request, key: str) -> u64 {
+    let q = std.text.from_utf8_lossy(req.query())
+    if q.is_empty() { return 0u64 }
+    for pair in q.split("&") {
+        let kv = try { pair.split_once("=")? } catch { std.NotFound {} => continue }
+        if kv.before == key {
+            return slack_api.parse_u64_default(kv.after, 0u64)
         }
-        if now >= c.delay_until_ns {
-            c.delay_until_ns = 0u64
-            if flush(mut poll, fd, mut c) {
-                s.conns.insert(fd, move c)
+    }
+    0u64
+}
+
+// ---------------------------------------------------------------------------
+// Dev watcher (driven by `http.Ticker`, publishes HMR events over `http.SseHub`)
+// ---------------------------------------------------------------------------
+
+pub shareable service DevWatch {
+    fn current_version() -> u64
+    fn tick(now_ms: u64)
+}
+
+priv fn watch_state_init(cfg: Config) -> std.sync.Shared<std.sync.Mutex<WatchState>> needs { std.sys.Fs } {
+    let init_css: Vec<(str, i64)> = if cfg.prod {
+        []
+    } else if cfg.showcase {
+        scan_dir_mtimes(join_path(cfg.root, "host/styles"), ".css")
+    } else {
+        scan_dir_mtimes(cfg.root, ".css")
+    }
+    let init_blood: Vec<(str, i64)> = if cfg.prod {
+        []
+    } else if cfg.showcase {
+        let all = scan_dir_mtimes(join_path(cfg.root, "pkg/bite"), ".blood")
+        let exs = scan_dir_mtimes(join_path(cfg.root, "examples"), ".blood")
+        for i in 0..exs.len() { all.push((exs[i].0.clone(), exs[i].1)) }
+        all
+    } else {
+        scan_dir_mtimes(cfg.root, ".blood")
+    }
+    std.sync.Shared.new_mutex<WatchState>(WatchState {
+        hmr_version: 1u64,
+        last_scan_ms: 0u64,
+        css_mtimes: init_css,
+        blood_mtimes: init_blood,
+    })
+}
+
+pub layer DevWatch.Live(cfg: Config): DevWatch needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, http.SseHub } {
+    let st: std.sync.Shared<std.sync.Mutex<WatchState>> = watch_state_init(cfg)
+
+    fn current_version() -> u64 {
+        std.sync.Shared.with_mutex(st, { w => w.hmr_version })
+    }
+
+    fn tick(now_ms: u64) {
+        if cfg.prod { return }
+        let should_scan = std.sync.Shared.with_mutex(st, { mut w =>
+            if now_ms >= w.last_scan_ms && (now_ms - w.last_scan_ms) < WATCH_INTERVAL_MS {
+                false
             } else {
-                std.sys.Poll.deregister(mut poll, fd) ?? ()
-                close_fd(fd)
+                w.last_scan_ms = now_ms
+                true
             }
+        })
+        if !should_scan { return }
+
+        // 1. Check CSS changes
+        let next_css = if cfg.showcase {
+            scan_dir_mtimes(join_path(cfg.root, "host/styles"), ".css")
         } else {
-            has_more = true
-            s.conns.insert(fd, move c)
+            scan_dir_mtimes(cfg.root, ".css")
         }
-    }
-    has_more
-}
-
-pub fn on_client(mut s: Server, mut poll: std.sys.Poller, fd: i32, writable: bool, dead: bool) needs { std.sys.Poll, std.sys.Net, std.sys.Fs, std.sys.Clock } {
-    if !s.conns.contains(fd) {
-        return
-    }
-    if dead {
-        hang_up(mut s, mut poll, fd)
-        return
-    }
-    let .Some(c) = s.conns.remove(fd) else { return }
-    let pending_broadcast: Option<(u64, str)> = .None
-    let open = if writable {
-        flush(mut poll, fd, mut c)
-    } else {
-        match read_some(fd, mut c.inbox) {
-            .Moved(_) => {
-                if c.is_sse {
-                    c.inbox.clear()
-                    watch(mut poll, fd, std.sys.Interest.of(.Readable))
-                } else if c.handled {
-                    if c.delay_until_ns > 0u64 {
-                        watch(mut poll, fd, std.sys.Interest.of(.Readable))
+        let changed_css: Vec<str> = std.sync.Shared.with_mutex(st, { mut w =>
+            let out: Vec<str> = []
+            for i in 0..next_css.len() {
+                let path = next_css[i].0
+                let mt = next_css[i].1
+                let dirty = match find_mtime(w.css_mtimes, path) {
+                    .Some(prev) => prev != mt,
+                    .None => true,
+                }
+                if dirty {
+                    let href = if cfg.showcase {
+                        let base = join_path(cfg.root, "host")
+                        if path.starts_with(base) { path[base.len()..path.len()].clone() } else { "/styles.css" }
+                    } else if path.starts_with(cfg.root) {
+                        let rel = path[cfg.root.len()..path.len()]
+                        if rel.starts_with("/") { rel.clone() } else { "/${rel}" }
                     } else {
-                        flush(mut poll, fd, mut c)
+                        "/styles.css"
                     }
-                } else if c.inbox.len() > MAX_REQ_BYTES {
-                    write_status_text(mut c.outbox, "431 Request Header Fields Too Large", "Headers too large", false)
-                    c.close_after_flush = true
-                    c.handled = true
-                    flush(mut poll, fd, mut c)
-                } else {
-                    match find_header_end(c.inbox) {
-                        .None => watch(mut poll, fd, std.sys.Interest.of(.Readable)),
-                        .Some(end_pos) => {
-                            let span = std.bytes.Span { off: 0u32, len: end_pos.to_u32() }
-                            let head = try {
-                                std.bytes.to_str(c.inbox.view_span(span))?
-                            } catch {
-                                std.Malformed { .. } => "",
-                            }
-                            match parse_http_request(head) {
-                                .Some(req) => {
-                                    let need_total = end_pos + req.content_length
-                                    if req.content_length > MAX_REQ_BYTES {
-                                        write_status_text(mut c.outbox, "413 Payload Too Large", "Body too large", false)
-                                        c.close_after_flush = true
-                                        c.handled = true
-                                        flush(mut poll, fd, mut c)
-                                    } else if c.inbox.len() < need_total {
-                                        watch(mut poll, fd, std.sys.Interest.of(.Readable))
-                                    } else {
-                                        if req.content_length > 0u64 {
-                                            let bspan = std.bytes.Span { off: end_pos.to_u32(), len: req.content_length.to_u32() }
-                                            req.body = try {
-                                                std.bytes.to_str(c.inbox.view_span(bspan))?
-                                            } catch {
-                                                std.Malformed { .. } => "",
-                                            }
-                                        }
-                                        c.handled = true
-                                        pending_broadcast = handle_request(mut s, mut c, req)
-                                        if c.delay_until_ns > 0u64 {
-                                            watch(mut poll, fd, std.sys.Interest.of(.Readable))
-                                        } else {
-                                            flush(mut poll, fd, mut c)
-                                        }
-                                    }
-                                },
-                                .None => {
-                                    c.handled = true
-                                    write_status_text(mut c.outbox, "400 Bad Request", "Bad request", false)
-                                    c.close_after_flush = true
-                                    flush(mut poll, fd, mut c)
-                                },
-                            }
-                        },
+                    out.push(href)
+                }
+            }
+            w.css_mtimes = next_css.clone()
+            out
+        })
+        if !changed_css.is_empty() {
+            let _ = http.SseHub.publish(HMR_TOPIC, http.SseFrame.data(sse_css_json(changed_css, now_ms)))
+        }
+
+        // 2. Check Blood source changes
+        let next_blood = if cfg.showcase {
+            let all = scan_dir_mtimes(join_path(cfg.root, "pkg/bite"), ".blood")
+            let exs = scan_dir_mtimes(join_path(cfg.root, "examples"), ".blood")
+            for i in 0..exs.len() { all.push((exs[i].0.clone(), exs[i].1)) }
+            all
+        } else {
+            scan_dir_mtimes(cfg.root, ".blood")
+        }
+        let changed_blood: Vec<str> = std.sync.Shared.with_mutex(st, { mut w =>
+            let out: Vec<str> = []
+            for i in 0..next_blood.len() {
+                let path = next_blood[i].0
+                let mt = next_blood[i].1
+                let dirty = match find_mtime(w.blood_mtimes, path) {
+                    .Some(prev) => prev != mt,
+                    .None => true,
+                }
+                if dirty { out.push(path.clone()) }
+            }
+            w.blood_mtimes = next_blood.clone()
+            out
+        })
+        if changed_blood.is_empty() { return }
+
+        let targets = if cfg.showcase { showcase_targets(cfg.root) } else { standalone_targets(cfg) }
+        let to_build: Vec<WasmTarget> = []
+        if !cfg.showcase {
+            to_build = targets
+        } else {
+            let pkg_dir = join_path(cfg.root, "pkg/bite")
+            let rebuild_all = false
+            for i in 0..changed_blood.len() {
+                if changed_blood[i].starts_with(pkg_dir) { rebuild_all = true; break }
+            }
+            if rebuild_all {
+                to_build = targets
+            } else {
+                for t in targets {
+                    for c in changed_blood {
+                        if c.starts_with(t.dir) {
+                            to_build.push(t.clone())
+                            break
+                        }
                     }
                 }
-            },
-            .Blocked => watch(mut poll, fd, std.sys.Interest.of(.Readable)),
-            _ => false,
+            }
         }
+        if to_build.is_empty() { return }
+
+        let t0 = std.sys.Clock.now()
+        let rebuilt: Vec<str> = []
+        for t in to_build {
+            match run_wasm_build(cfg.root, t.entry, t.build_out, false) {
+                .Ok { .. } => rebuilt.push(t.route.clone()),
+                .Err { error } => {
+                    std.sys.Stdio.eprintln("[hmr] build failed (${t.entry}): ${error}")
+                    let _ = http.SseHub.publish(HMR_TOPIC, http.SseFrame.data(sse_error_json(error)))
+                    return
+                },
+            }
+        }
+        let elapsed_ms = (std.sys.Clock.now() - t0) / 1000000u64
+        let next_ver = std.sync.Shared.with_mutex(st, { mut w =>
+            w.hmr_version += 1u64
+            w.hmr_version
+        })
+        std.sys.Stdio.eprintln("[hmr] v${next_ver} rebuilt ${rebuilt.len()} target(s) in ${elapsed_ms} ms")
+        let _ = http.SseHub.publish(HMR_TOPIC, http.SseFrame.data(sse_wasm_json(next_ver, rebuilt, elapsed_ms)))
     }
-    if open {
-        s.conns.insert(fd, move c)
-    } else {
-        std.sys.Poll.deregister(mut poll, fd) ?? ()
-        close_fd(fd)
-    }
-    if pending_broadcast is .Some(ev) {
-        broadcast_sse_channel(mut s, mut poll, ev.0, ev.1)
+}
+
+pub layer BiteTicker: http.Ticker needs { DevWatch } {
+    fn on_tick(now_ms: u64) -> http.TickAction {
+        DevWatch.tick(now_ms)
+        http.TickAction.Continue
     }
 }
 
 // ---------------------------------------------------------------------------
-// Dev mode file watcher & single-target Blood HMR
+// Unified `http.Exchange` serving Bite apps, showcase, Slack API, HMR, and proxies
 // ---------------------------------------------------------------------------
 
-pub fn stat_fingerprint(path: str) -> Option<u64> needs { std.sys.Fs } {
-    try {
-        let st = std.sys.Fs.stat(path)?
-        let ns = st.modified.ns.to_u64()
-        .Some(ns ^ (st.len << 17))
-    } catch {
-        std.sys.IoError { .. } => .None,
-    }
+priv fn new_slack_table() -> std.sync.Mutex<Option<slack_api.SlackApi.Http.Routes>> {
+    std.sync.Mutex.new(.None)
 }
 
-pub fn scan_dir(
-    root: str,
-    rel_dir: str,
-    ext: str,
-    mut snapshots: Map<str, u64>,
-    record_changes: bool,
-) -> Vec<str> needs { std.sys.Fs } {
-    let changed: Vec<str> = []
-    let full_dir = resolve_path(root, rel_dir)
-    let entries: Vec<std.sys.DirEntry> = try {
-        std.sys.Fs.list(full_dir)?
-    } catch {
-        std.sys.IoError { .. } => [],
+priv fn new_delayed_list() -> std.sync.Mutex<Vec<DelayedReply>> {
+    std.sync.Mutex.new([])
+}
+
+priv fn new_flight_counter() -> std.sync.Atomic<u64> {
+    std.sync.Atomic.new<u64>(1u64)
+}
+
+pub layer BiteExchange(cfg: Config): http.Exchange needs {
+    std.sys.Fs,
+    std.sys.Clock,
+    http.SseHub,
+    DevWatch,
+    slack_api.SlackApi,
+} {
+    let slack_table: std.sync.Mutex<Option<slack_api.SlackApi.Http.Routes>> = new_slack_table()
+    let delayed: std.sync.Mutex<Vec<DelayedReply>> = new_delayed_list()
+    let next_flight: std.sync.Atomic<u64> = new_flight_counter()
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/", ROUTE_INDEX)?
+        b.add(.Get, "/bite.js", ROUTE_BITE_JS)?
+        b.add(.Get, "/logo.png", ROUTE_LOGO)?
+        b.add(.Get, "/__hmr", ROUTE_HMR, http.RoutePolicy { route_kind: .Sse })?
+        if cfg.showcase {
+            b.add(.Get, "/styles/{file}", ROUTE_STYLES_FILE)?
+            b.add(.Get, "/wasm/examples/{file}", ROUTE_WASM_EXAMPLE)?
+            b.add(.Get, "/api/slack/events", ROUTE_SLACK_SSE, http.RoutePolicy { route_kind: .Sse })?
+            let (tbl, _) = slack_api.SlackApi.Http.Routes.register(mut b, ROUTE_SLACK_API_BASE)?
+            slack_table.with({ mut slot => slot = .Some(move tbl) })
+        } else {
+            b.add(.Get, "/app.wasm", ROUTE_APP_WASM)?
+            b.add(.Get, "/styles.css", ROUTE_STATIC_CSS)?
+        }
+        // Register optional `--proxy prefix=upstream` rules for all common HTTP methods.
+        for i in 0..cfg.proxies.len() {
+            let rid = ROUTE_PROXY_BASE + i.to_u32()
+            let pfx = cfg.proxies[i].prefix
+            let pat = "${pfx}/*rest"
+            b.add(.Get, pfx, rid)?
+            b.add(.Post, pfx, rid)?
+            b.add(.Put, pfx, rid)?
+            b.add(.Patch, pfx, rid)?
+            b.add(.Delete, pfx, rid)?
+            b.add(.Get, pat, rid)?
+            b.add(.Post, pat, rid)?
+            b.add(.Put, pat, rid)?
+            b.add(.Patch, pat, rid)?
+            b.add(.Delete, pat, rid)?
+        }
+        // SPA fallback so deep links like `/channels/2` work on page reload.
+        b.add(.Get, "/*path", ROUTE_SPA_FALLBACK)?
     }
-    for i in 0..entries.len() {
-        let name = entries[i].name
-        if !name.ends_with(ext) {
-            continue
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let rid = meta.route_id
+        if rid == http.NO_ROUTE {
+            let ans = http.unmatched_response(req) ?? http.Response.text(404u16, "Not found")
+            return http.Outcome.Reply(move ans)
         }
-        let key = "${rel_dir}/${name}"
-        let full = resolve_path(root, key)
-        let .Some(fp) = stat_fingerprint(full) else { continue }
-        let prev = snapshots.lookup(key)
-        let is_diff = match prev {
-            .None => true,
-            .Some(old_fp) => old_fp != fp,
+
+        if rid == ROUTE_HMR {
+            if cfg.prod {
+                return http.Outcome.Reply(http.Response.empty(204u16))
+            }
+            let _ = http.SseHub.subscribe(meta.conn_id, HMR_TOPIC)
+            let _ = http.SseHub.push_to(meta.conn_id, http.SseFrame.data(sse_hello_json(DevWatch.current_version())))
+            return http.Outcome.Sse { head: http.ResponseHead {} }
         }
-        if is_diff {
-            snapshots.insert(key, fp)
-            if record_changes {
-                changed.push(name.clone())
+
+        if rid == ROUTE_SLACK_SSE && cfg.showcase {
+            return slack_api.handle_sse_events(meta, req)
+        }
+
+        if rid == ROUTE_BITE_JS {
+            let js_path = resolve_bite_js_path(cfg)
+            let cc = if cfg.prod { "public, max-age=300" } else { "no-store" }
+            return http.Outcome.Reply(serve_file_response(req, js_path, "text/javascript; charset=utf-8", cc, cfg.prod))
+        }
+
+        if rid == ROUTE_LOGO {
+            let p_host = join_path(cfg.root, "host/logo.png")
+            let p_local = join_path(cfg.root, "logo.png")
+            let logo_path = if file_exists(p_host) { p_host } else { p_local }
+            let cc = if cfg.prod { "public, max-age=3600" } else { "no-store" }
+            return http.Outcome.Reply(serve_file_response(req, logo_path, "image/png", cc, false))
+        }
+
+        if rid == ROUTE_INDEX {
+            if cfg.showcase {
+                let p = join_path(cfg.root, "host/index.html")
+                return http.Outcome.Reply(serve_file_response(req, p, "text/html; charset=utf-8", "no-store", false))
+            }
+            let local_html = join_path(cfg.root, "index.html")
+            if file_exists(local_html) {
+                return http.Outcome.Reply(serve_file_response(req, local_html, "text/html; charset=utf-8", "no-store", false))
+            }
+            let has_css = file_exists(join_path(cfg.root, "styles.css"))
+            let title = if cfg.app_name.is_empty() { "Bite App" } else { cfg.app_name }
+            return http.Outcome.Reply(http.Response {
+                status: 200u16,
+                content_type: "text/html; charset=utf-8",
+                headers: "Cache-Control: no-store\r\n",
+                body: http.Body.Text(default_app_html(title, has_css)),
+            })
+        }
+
+        if rid == ROUTE_STYLES_FILE && cfg.showcase {
+            let file = req.param(0u64) ?? ""
+            if !is_safe_leaf(file, ".css") {
+                return http.Outcome.Reply(http.Response.text(404u16, "Not found"))
+            }
+            let p = join_path(cfg.root, "host/styles/${file}")
+            return http.Outcome.Reply(serve_file_response(req, p, "text/css; charset=utf-8", "no-store", false))
+        }
+
+        if rid == ROUTE_WASM_EXAMPLE && cfg.showcase {
+            let file = req.param(0u64) ?? ""
+            if !is_safe_leaf(file, ".wasm") {
+                return http.Outcome.Reply(http.Response.text(404u16, "Not found"))
+            }
+            let p = join_path(cfg.root, "dist/examples/${file}")
+            let cc = if cfg.prod { "public, max-age=300" } else { "no-store" }
+            return http.Outcome.Reply(serve_file_response(req, p, "application/wasm", cc, cfg.prod))
+        }
+
+        if rid == ROUTE_APP_WASM && !cfg.showcase {
+            let p = if cfg.prod { join_path(cfg.root, "dist/app.wasm") } else { join_path(cfg.root, ".bite/app.wasm") }
+            let cc = if cfg.prod { "public, max-age=300" } else { "no-store" }
+            return http.Outcome.Reply(serve_file_response(req, p, "application/wasm", cc, cfg.prod))
+        }
+
+        if rid == ROUTE_STATIC_CSS && !cfg.showcase {
+            let p = join_path(cfg.root, "styles.css")
+            return http.Outcome.Reply(serve_file_response(req, p, "text/css; charset=utf-8", "no-store", false))
+        }
+
+        // Reverse proxy rule via `http.Outcome.Pipe` + `http.PipeLane.Live`
+        if rid >= ROUTE_PROXY_BASE && rid < ROUTE_SLACK_API_BASE {
+            let idx = (rid - ROUTE_PROXY_BASE).to_u64()
+            if idx < cfg.proxies.len() {
+                let rule = cfg.proxies[idx]
+                let path_s = std.text.from_utf8_lossy(req.path())
+                let q_s = std.text.from_utf8_lossy(req.query())
+                let target_url = if q_s.is_empty() {
+                    "${rule.upstream}${path_s}"
+                } else {
+                    "${rule.upstream}${path_s}?${q_s}"
+                }
+                let creq = http.ClientRequest.new(req.method(), target_url)
+                let body_b = req.body_bytes()
+                if !body_b.is_empty() {
+                    let bv: Vec<u8> = Vec.with_capacity(body_b.len())
+                    for bi in 0..body_b.len() { bv.push(body_b[bi]) }
+                    creq = creq.with_bytes_body(move bv)
+                }
+                let fid = http.FlightId.new(next_flight.fetch_add(1u64, std.sync.Ordering.AcqRel))
+                return http.Outcome.Pipe { upstream: move creq, flight: fid }
+            }
+        }
+
+        // Mounted Slack `@derive(http.Api)` routes
+        if rid >= ROUTE_SLACK_API_BASE && cfg.showcase {
+            let tbl_opt: Option<slack_api.SlackApi.Http.Routes> = slack_table.with({ slot =>
+                match slot {
+                    .Some(t) => Option<slack_api.SlackApi.Http.Routes>.Some(t.clone()),
+                    .None => Option<slack_api.SlackApi.Http.Routes>.None,
+                }
+            })
+            let .Some(tbl) = tbl_opt else {
+                return http.Outcome.Reply(http.Response.text(500u16, "Slack API table not registered"))
+            }
+            let delay_ms = if req.method() == .Get { query_u64_param(req, "delay") } else { 0u64 }
+            let clamped_delay = if delay_ms > 2000u64 { 2000u64 } else { delay_ms }
+            let at = http.At.new(move req, move tbl)
+            let res = slack_api.SlackApi.Http.handle(mut at)
+            req = http.At.into_request(move at)
+            if clamped_delay > 0u64 && res.status == 200u16 {
+                let raw = res.body.as_bytes()
+                let bv: Vec<u8> = Vec.with_capacity(raw.len())
+                for i in 0..raw.len() { bv.push(raw[i]) }
+                let fid = http.FlightId.new(next_flight.fetch_add(1u64, std.sync.Ordering.AcqRel))
+                let ready_ns = std.sys.Clock.now() + clamped_delay * 1000000u64
+                delayed.with({ mut list =>
+                    list.push(DelayedReply { flight: fid, ready_ns, body: move bv })
+                })
+                let hdrs = http.ClientHeaders.new()
+                let _ = try hdrs.set("Content-Type", "text/plain; charset=utf-8")
+                let _ = try hdrs.set("Cache-Control", "no-store")
+                return http.Outcome.Pull { head: http.ResponseHead { status: 200u16, headers: move hdrs }, flight: fid }
+            }
+            return http.Outcome.Reply(move res)
+        }
+
+        // SPA fallback for client-side routes (never mask `/api/*` or `/wasm/*` 404s)
+        if rid == ROUTE_SPA_FALLBACK {
+            let path_s = std.text.from_utf8_lossy(req.path())
+            if path_s.starts_with("/api/") || path_s.starts_with("/wasm/") || path_s.starts_with("/styles/") {
+                return http.Outcome.Reply(http.Response.text(404u16, "Not found"))
+            }
+            if cfg.showcase {
+                let p = join_path(cfg.root, "host/index.html")
+                return http.Outcome.Reply(serve_file_response(req, p, "text/html; charset=utf-8", "no-store", false))
+            }
+            let local_html = join_path(cfg.root, "index.html")
+            if file_exists(local_html) {
+                return http.Outcome.Reply(serve_file_response(req, local_html, "text/html; charset=utf-8", "no-store", false))
+            }
+            let has_css = file_exists(join_path(cfg.root, "styles.css"))
+            let title = if cfg.app_name.is_empty() { "Bite App" } else { cfg.app_name }
+            return http.Outcome.Reply(http.Response {
+                status: 200u16,
+                content_type: "text/html; charset=utf-8",
+                headers: "Cache-Control: no-store\r\n",
+                body: http.Body.Text(default_app_html(title, has_css)),
+            })
+        }
+
+        http.Outcome.Reply(http.Response.text(404u16, "Not found"))
+    }
+
+    fn pull(_meta: http.RequestMeta, flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep {
+        let now = std.sys.Clock.now()
+        let found: Option<Vec<u8>> = delayed.with({ mut list =>
+            let res: Option<Vec<u8>> = .None
+            let keep: Vec<DelayedReply> = []
+            for i in 0..list.len() {
+                if list[i].flight == flight {
+                    if now >= list[i].ready_ns {
+                        res = .Some(list[i].body.clone())
+                    } else {
+                        keep.push(DelayedReply {
+                            flight: list[i].flight,
+                            ready_ns: list[i].ready_ns,
+                            body: list[i].body.clone(),
+                        })
+                    }
+                } else {
+                    keep.push(DelayedReply {
+                        flight: list[i].flight,
+                        ready_ns: list[i].ready_ns,
+                        body: list[i].body.clone(),
+                    })
+                }
+            }
+            list = move keep
+            res
+        })
+        match found {
+            .Some(bytes) => {
+                out.push_bytes(bytes.view_of())
+                http.PullStep.Done
+            }
+            .None => {
+                // Check if the flight is still waiting or already gone.
+                let still_pending = delayed.with({ list =>
+                    let p = false
+                    for i in 0..list.len() {
+                        if list[i].flight == flight { p = true; break }
+                    }
+                    p
+                })
+                if still_pending { http.PullStep.Wait } else { http.PullStep.Done }
             }
         }
     }
-    changed
-}
 
-pub fn init_snapshots(mut s: Server) needs { std.sys.Fs } {
-    let _ = scan_dir(s.cfg.root, "host/styles", ".css", mut s.snapshots, false)
-    let _ = scan_dir(s.cfg.root, "pkg/bite", ".blood", mut s.snapshots, false)
-    for i in 0..s.targets.len() {
-        let _ = scan_dir(s.cfg.root, s.targets[i].dir, ".blood", mut s.snapshots, false)
+    fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) {
+        http.SseHub.unsubscribe_all(meta.conn_id)
     }
 }
 
-pub fn run_dev_rebuilds(mut s: Server, mut poll: std.sys.Poller, idxs: Vec<u64>) needs { std.sys.Poll, std.sys.Net, std.sys.Process, std.sys.Clock } {
-    if idxs.is_empty() {
-        return
-    }
-    let timer = std.time.Timer.start()
-    let rebuilt_routes: Vec<str> = []
-    for i in 0..idxs.len() {
-        let t = s.targets[idxs[i]]
-        let cmd = std.sys.command("./build.sh")
-        std.sys.arg(mut cmd, "--dev")
-        std.sys.arg(mut cmd, t.entry)
-        std.sys.in_dir(mut cmd, s.cfg.root)
-        let err_msg: Option<str> = try {
-            let _ = std.sys.Process.run(cmd)?
-            .None
-        } catch {
-            std.sys.Nonzero { output } => {
-                let combined = "${output.stdout}${output.stderr}".trim()
-                if combined.is_empty() {
-                    .Some("Build failed for ${t.entry}")
-                } else {
-                    .Some(move combined)
-                }
-            },
-            std.sys.IoError { .. } => .Some("Failed to run ./build.sh --dev ${t.entry}"),
+priv fn detect_config(prod: bool, port: u16, root: str, proxies: Vec<ProxyRule>) -> Config needs { std.sys.Fs, std.sys.Env } {
+    let showcase = file_exists(join_path(root, "host/index.html")) && file_exists(join_path(root, "examples/todo/package.blood"))
+    let app_name: str = ""
+    let app_entry: str = ""
+    if !showcase {
+        let pkg_path = join_path(root, "package.blood")
+        let pkg_bytes: Vec<u8> = try { std.sys.Fs.read(pkg_path)? } catch { _ => [] }
+        if !pkg_bytes.is_empty() {
+            let parsed = parse_package_manifest(std.text.from_utf8_lossy(pkg_bytes.view_of()))
+            app_name = parsed.0
+            app_entry = parsed.1
         }
-        if err_msg is .Some(msg) {
-            broadcast_sse(mut s, mut poll, sse_error_frame(msg))
+    }
+    let home = std.sys.Env.var("HOME") ?? ""
+    let fallback_js = if home.is_empty() { "host/bite.js" } else { "${home}/.blood/share/bite/bite.js" }
+    Config {
+        prod,
+        showcase,
+        port,
+        root: root.clone(),
+        app_entry,
+        app_name,
+        bite_js_fallback: fallback_js,
+        proxies: proxies.clone(),
+    }
+}
+
+pub fn serve(move cfg: Config) needs {
+    std.sys.Host,
+} fails { std.sys.IoError, http.RouteConflict } {
+    if !cfg.showcase && !cfg.prod {
+        if cfg.app_entry.is_empty() {
+            std.sys.Stdio.eprintln("bite dev: no package.blood found in '${cfg.root}'")
             return
         }
-        rebuilt_routes.push(t.route.clone())
-    }
-    s.hmr_version += 1
-    let ms = timer.elapsed_ms()
-    broadcast_sse(mut s, mut poll, sse_wasm_frame(s.hmr_version, rebuilt_routes, ms))
-}
-
-pub fn poll_dev_watch(mut s: Server, mut poll: std.sys.Poller) needs { std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Net, std.sys.Process } {
-    let now = std.sys.Clock.now()
-    if now < s.last_scan_ns + SCAN_INTERVAL_NS {
-        return
-    }
-    s.last_scan_ns = now
-
-    let css_changed = scan_dir(s.cfg.root, "host/styles", ".css", mut s.snapshots, true)
-    if !css_changed.is_empty() {
-        let hrefs: Vec<str> = []
-        for i in 0..css_changed.len() {
-            hrefs.push("/styles/${css_changed[i]}")
-        }
-        let wall_ms = (std.sys.Clock.wall().ns / 1000000).to_u64()
-        broadcast_sse(mut s, mut poll, sse_css_frame(hrefs, wall_ms))
-    }
-
-    let core_changed = scan_dir(s.cfg.root, "pkg/bite", ".blood", mut s.snapshots, true)
-    let dirty: Vec<u64> = []
-    if !core_changed.is_empty() {
-        for i in 0..s.targets.len() {
-            let _ = scan_dir(s.cfg.root, s.targets[i].dir, ".blood", mut s.snapshots, false)
-            dirty.push(i)
-        }
-    } else {
-        for i in 0..s.targets.len() {
-            let ex_changed = scan_dir(s.cfg.root, s.targets[i].dir, ".blood", mut s.snapshots, true)
-            if !ex_changed.is_empty() {
-                dirty.push(i)
+        std.sys.Stdio.eprintln("bite dev: building ${cfg.app_entry} -> .bite/app.wasm ...")
+        let t0 = std.sys.Clock.now()
+        match run_wasm_build(cfg.root, cfg.app_entry, join_path(cfg.root, ".bite/app.wasm"), false) {
+            .Ok { .. } => {
+                let ms = (std.sys.Clock.now() - t0) / 1000000u64
+                std.sys.Stdio.eprintln("bite dev: ready in ${ms} ms")
+            }
+            .Err { error } => {
+                std.sys.Stdio.eprintln("bite dev: initial build failed (watching for fixes):\n${error}")
             }
         }
     }
-    if !dirty.is_empty() {
-        run_dev_rebuilds(mut s, mut poll, dirty)
-    }
-}
 
-pub fn run(move cfg: Config, listener: i32, mut poll: std.sys.Poller) -> std.sys.IoError needs { std.sys.Poll, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Process } {
-    let s = Server {
-        cfg: move cfg,
-        targets: default_targets(),
-        conns: Map.new(),
-        hmr_version: 1,
-        snapshots: Map.new(),
-        last_scan_ns: std.sys.Clock.now(),
-        slack: SlackState.seeded(),
-    }
-    if !s.cfg.prod {
-        init_snapshots(mut s)
-    }
-    let watched = watch_token(mut poll, listener, LISTENER, std.sys.Interest.of(.Readable))
-    if !watched {
-        return std.sys.io(std.sys.IoKind.Invalid, "listener")
-    }
-    let has_delayed = false
-    let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(std.sys.POLL_BATCH)
-    loop {
-        let timeout: Option<u64> = if has_delayed {
-            .Some(30000000u64)
-        } else if s.cfg.prod {
-            .None
-        } else {
-            .Some(SCAN_INTERVAL_NS)
-        }
-        let failed: Option<std.sys.IoError> = try {
-            let _ = std.sys.Poll.wait(mut poll, mut ready, timeout)?
-            for i in 0..ready.len() {
-                let ev = ready[i]
-                if ev.token.raw == LISTENER {
-                    accept_all(mut s, mut poll, listener)
-                } else {
-                    on_client(mut s, mut poll, (ev.token.raw - 1).to_i32(), ev.writable, ev.hangup || ev.error)
-                }
-            }
-            has_delayed = flush_delayed(mut s, mut poll)
-            if !s.cfg.prod {
-                poll_dev_watch(mut s, mut poll)
-            }
-            .None
-        } catch {
-            err => .Some(err),
-        }
-        match failed {
-            .Some(value) => break value,
-            .None => continue,
-        }
-    }
-}
+    let mode_label = if cfg.prod { "prod" } else { "dev" }
+    let kind_label = if cfg.showcase { "showcase" } else { "app:${cfg.app_name}" }
+    std.sys.Stdio.eprintln("bite (${mode_label}, ${kind_label}) listening on http://127.0.0.1:${cfg.port}")
 
-pub fn serve(move cfg: Config) needs { std.sys.Poll, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
-    let addr = std.sys.SocketAddr.V4 {
-        ip: std.sys.Ipv4Addr { addr: LOOPBACK },
+    let pipe_cfg = http.PipeConfig {
+        client: http.ClientReactorConfig {
+            allow_http: true,
+            allow_private_ips: true,
+        },
+    }
+    let tick_ms: Option<u64> = if cfg.prod && !cfg.showcase { .None } else { .Some(50u64) }
+    let srv_cfg = http.ServerConfig {
+        addr: http.LOOPBACK,
         port: cfg.port,
+        tick_ms,
     }
-    let listener = std.sys.Net.listen(addr, std.sys.ListenOptions {})?
-    let blocked: Option<std.sys.IoError> = try {
-        std.sys.Net.set_nonblocking(listener, true)?
-        .None
-    } catch {
-        err => .Some(err),
-    }
-    let raw = std.os.into_raw(move listener)
-    if blocked is .Some(value) {
-        close_fd(raw)
-        fail value
-    }
-    let poll: Option<std.sys.Poller> = try {
-        .Some(std.sys.Poll.open()?)
-    } catch {
-        std.sys.IoError { .. } => .None,
-    }
-    match poll {
-        .None => {
-            close_fd(raw)
-            fail std.sys.io(std.sys.IoKind.Invalid, "poll")
-        },
-        .Some(queue) => {
-            let mode = if cfg.prod { "prod" } else { "dev" }
-            let msg = "Bite ${mode} server listening on http://127.0.0.1:${cfg.port}\n"
-            let _ = try { std.sys.Stdio.write_out(std.bytes.of_str(msg).view_of())? } catch { std.sys.IoError { .. } => () }
-            let q = queue
-            let stopped = run(move cfg, raw, mut q)
-            std.sys.Poll.close(mut q) ?? ()
-            close_fd(raw)
-            fail stopped
-        },
+
+    provide {
+        http.DnsLookup,
+        http.SseHub.Memory(http.SseHubConfig {}),
+        http.WorkerLane.None,
+        http.PipeLane.Live(pipe_cfg),
+        slack_api.SlackStore.Memory,
+        slack_api.channels.Channels.Live,
+        slack_api.messages.Messages.Live,
+        slack_api.threads.Thread.Live,
+        slack_api.SlackApi.Live,
+        DevWatch.Live(cfg.clone()),
+        BiteTicker,
+        BiteExchange(cfg),
+    } {
+        let signals = std.sys.Signals.open([.Int, .Term])?
+        defer signals.close() ?? ()
+        let (srv, handle) = http.BoundServer.bind(move srv_cfg)?
+        defer handle.release()
+        srv.run_on_signals(signals)?
     }
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } {
-    let args = std.os.args()
-    let prod = false
-    let port: u16 = 4177u16
-    let root = "."
-    let check_wasm = false
-    let wasm_paths: Vec<str> = []
+priv fn print_usage() needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("Usage:")
+    std.sys.Stdio.eprintln("  bite dev [--port 4177] [--root DIR] [--proxy /api=http://127.0.0.1:8080]")
+    std.sys.Stdio.eprintln("  bite build [--root DIR]")
+    std.sys.Stdio.eprintln("  bite serve [--port 4177] [--root DIR] [--proxy /api=http://127.0.0.1:8080]")
+    std.sys.Stdio.eprintln("  bite --check-wasm FILE.wasm...")
+    std.sys.Stdio.eprintln("  bite-server [--prod] [--port 4177] [--root DIR]")
+}
 
-    let i: u64 = 0
-    while i < args.len() {
-        let a = args[i]
-        if check_wasm {
-            wasm_paths.push(a.clone())
-        } else if a == "--check-wasm" {
-            check_wasm = true
-        } else if a == "--prod" {
-            prod = true
-        } else if a == "--port" && i + 1 < args.len() {
-            i += 1
-            let n = try {
-                std.num.parse_u64(args[i])?
-            } catch {
-                std.Malformed { .. } => 0,
-                std.Overflow {} => 0,
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let prod = false
+        let do_build = false
+        let port: u16 = 4177u16
+        let root: str = "."
+        let check_wasm = false
+        let wasm_paths: Vec<str> = []
+        let proxies: Vec<ProxyRule> = []
+
+        let i: u64 = 0u64
+        while i < args.len() {
+            let a = args[i]
+            if a == "dev" {
+                prod = false
+            } else if a == "serve" || a == "--prod" {
+                prod = true
+            } else if a == "build" {
+                do_build = true
+            } else if a == "--port" && i + 1u64 < args.len() {
+                i += 1u64
+                port = slack_api.parse_u64_default(args[i], 4177u64).to_u16()
+            } else if a == "--root" && i + 1u64 < args.len() {
+                i += 1u64
+                root = args[i].clone()
+            } else if a == "--proxy" && i + 1u64 < args.len() {
+                i += 1u64
+                match parse_proxy_rule(args[i]) {
+                    .Some(r) => proxies.push(move r),
+                    .None => {
+                        std.sys.Stdio.eprintln("bite: invalid --proxy '${args[i]}' (expected /prefix=http://host:port)")
+                        return 2u8
+                    },
+                }
+            } else if a == "--check-wasm" {
+                check_wasm = true
+            } else if check_wasm {
+                wasm_paths.push(a.clone())
+            } else if a == "-h" || a == "--help" {
+                print_usage()
+                return 0u8
             }
-            if n == 0 || n > 65535 {
-                std.sys.Stdio.eprintln("bite-server: --port must be 1 to 65535")
+            i += 1u64
+        }
+
+        if check_wasm {
+            return check_wasm_files(wasm_paths)
+        }
+
+        let cfg = detect_config(prod, port, root, proxies)
+        if do_build {
+            if cfg.app_entry.is_empty() {
+                std.sys.Stdio.eprintln("bite build: no package.blood found in '${cfg.root}'")
                 return 1u8
             }
-            port = n.to_u16()
-        } else if a == "--root" && i + 1 < args.len() {
-            i += 1
-            root = args[i].clone()
-        } else if a == "--help" || a == "-h" {
-            std.sys.Stdio.eprintln("usage: bite-server [--prod] [--port 4177] [--root DIR]")
-            std.sys.Stdio.eprintln("       bite-server --check-wasm FILE.wasm...")
-            return 0u8
+            let out_wasm = join_path(cfg.root, "dist/app.wasm")
+            std.sys.Stdio.eprintln("bite build: ${cfg.app_entry} -> ${out_wasm}")
+            match run_wasm_build(cfg.root, cfg.app_entry, out_wasm, true) {
+                .Ok { .. } => {
+                    std.sys.Stdio.eprintln("bite build: ok (zero WASM imports verified)")
+                    return 0u8
+                }
+                .Err { error } => {
+                    std.sys.Stdio.eprintln("bite build failed:\n${error}")
+                    return 1u8
+                }
+            }
         }
-        i += 1
-    }
 
-    if check_wasm {
-        return check_wasm_files(wasm_paths)
-    }
-
-    let cfg = Config { prod, port, root }
-    try {
-        serve(move cfg)?
-        0u8
-    } catch {
-        err => {
-            std.sys.Stdio.eprintln("bite-server: stopped (${std.text.show(err)})")
-            1u8
-        },
+        try {
+            serve(move cfg)?
+            0u8
+        } catch {
+            std.sys.IoError { kind, .. } => {
+                std.sys.Stdio.eprintln("bite: io error (${std.text.show(kind)})")
+                1u8
+            },
+            _ => {
+                std.sys.Stdio.eprintln("bite: server failed to start (route conflict)")
+                1u8
+            },
+        }
     }
 }
 
@@ -1494,56 +1064,68 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Net,
 // ---------------------------------------------------------------------------
 
 test "check_wasm_bytes accepts zero-import module and rejects imports" {
-    // Minimal valid empty WASM module (\0asm\1\0\0\0 + empty custom section)
     let ok_mod: Vec<u8> = [0x00u8, 0x61u8, 0x73u8, 0x6du8, 0x01u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x02u8, 0x01u8, 0x61u8]
     assert check_wasm_bytes(ok_mod.view_of()) is .None
 
-    // Module with import section (id=2, len=1, count=0) is still freestanding
     let zero_imp: Vec<u8> = [0x00u8, 0x61u8, 0x73u8, 0x6du8, 0x01u8, 0x00u8, 0x00u8, 0x00u8, 0x02u8, 0x01u8, 0x00u8]
     assert check_wasm_bytes(zero_imp.view_of()) is .None
 
-    // Module with import section declaring 1 import must fail
     let bad_imp: Vec<u8> = [0x00u8, 0x61u8, 0x73u8, 0x6du8, 0x01u8, 0x00u8, 0x00u8, 0x00u8, 0x02u8, 0x05u8, 0x01u8, 0x01u8, 0x61u8, 0x01u8, 0x62u8]
     assert check_wasm_bytes(bad_imp.view_of()) is .Some(_)
 
-    // Non-WASM bytes must fail
     let garbage: Vec<u8> = [0x41u8, 0x42u8, 0x43u8]
     assert check_wasm_bytes(garbage.view_of()) is .Some(_)
 }
 
-test "parse_http_request strips query strings and detects brotli" {
-    let raw = "GET /wasm/examples/kanban.wasm?v=123 HTTP/1.1\r\nHost: 127.0.0.1:4177\r\nAccept-Encoding: gzip, deflate, br;q=1.0\r\n\r\n"
-    let .Some(req) = parse_http_request(raw) else { assert false; return }
-    assert req.method == "GET"
-    assert req.path == "/wasm/examples/kanban.wasm"
-    assert req.accept_br
+test "manifest, proxy, and HMR JSON helpers" {
+    let m = parse_package_manifest("Package {\n  name: \"demo\"\n  entry: \"demo.app\"\n}\n")
+    assert m.0 == "demo" && m.1 == "demo.app"
 
-    assert is_safe_css_leaf("Kanban.css")
-    assert !is_safe_css_leaf("../secret.css")
-    assert !is_safe_css_leaf("a/b.css")
-    assert !is_safe_css_leaf("note.txt")
+    let m2 = parse_package_manifest("Package { name: \"plain\" }")
+    assert m2.0 == "plain" && m2.1 == "plain.root"
+
+    let .Some(r) = parse_proxy_rule("/api/=http://127.0.0.1:8080/") else { assert false; return }
+    assert r.prefix == "/api" && r.upstream == "http://127.0.0.1:8080"
+    assert parse_proxy_rule("bad") is .None
+
+    assert is_safe_leaf("Kanban.css", ".css")
+    assert !is_safe_leaf("../secret.css", ".css")
+    assert sse_error_json("a\n\"b\"") == "{\"type\":\"error\",\"message\":\"a\\n\\\"b\\\"\"}"
 }
 
-test "sse json frames escape quotes and newlines" {
-    let err = sse_error_frame("line 1\n\"bad\" \\ path")
-    assert err == "data: {\"type\":\"error\",\"message\":\"line 1\\n\\\"bad\\\" \\\\ path\"}\n\n"
-    let hello = sse_hello_frame(3)
-    assert hello == "data: {\"type\":\"hello\",\"version\":3}\n\n"
-}
+test "BiteExchange serves showcase Slack API, HTML, and SPA fallback over pkg/http TestServer" {
+    let cfg = Config {
+        prod: false,
+        showcase: true,
+        port: 4177u16,
+        root: ".",
+        app_entry: "",
+        app_name: "",
+        bite_js_fallback: "host/bite.js",
+        proxies: [],
+    }
+    provide {
+        std.sys.Host,
+        http.SseHub.Memory(http.SseHubConfig {}),
+        slack_api.SlackStore.Memory,
+        slack_api.channels.Channels.Live,
+        slack_api.messages.Messages.Live,
+        slack_api.threads.Thread.Live,
+        slack_api.SlackApi.Live,
+        DevWatch.Live(cfg.clone()),
+        BiteExchange(cfg),
+    } {
+        let srv = http.TestServer.new()?
+        let r_ch = srv.get("/api/slack/channels")
+        assert r_ch.status == 200u16
+        assert r_ch.body_text()?.contains("ch\t1\tgeneral\t")
 
-test "parse_http_request parses query string and content-length and slack seed" {
-    let raw = "POST /api/slack/messages?channel=2&delay=250 HTTP/1.1\r\nHost: 127.0.0.1:4177\r\nContent-Length: 18\r\n\r\n"
-    let .Some(req) = parse_http_request(raw) else { assert false; return }
-    assert req.method == "POST"
-    assert req.path == "/api/slack/messages"
-    assert req.query == "channel=2&delay=250"
-    assert req.content_length == 18u64
-    assert query_param(req.query, "channel") == .Some("2")
-    assert query_param(req.query, "delay") == .Some("250")
-    assert query_param(req.query, "missing") is .None
+        let r_msgs = srv.get("/api/slack/messages?channel=2&limit=5")
+        assert r_msgs.status == 200u16
+        assert r_msgs.body_text()?.contains("meta\t2\t1\t")
 
-    let st = SlackState.seeded()
-    assert st.channels.len() == 4u64
-    assert st.messages.len() == 240u64
-    assert clean_wire_field("a\tb\nc") == "a b c"
+        // Unknown /api/* stays 404 (not swallowed by SPA fallback)
+        let r_404 = srv.get("/api/missing")
+        assert r_404.status == 404u16
+    }
 }

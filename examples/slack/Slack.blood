@@ -1,5 +1,5 @@
-/// Slack vertical slice proving Bite 0.0.26.1 async transport:
-/// `Query<K, T>` auto-abort on channel switch, `LineFramer` streaming & SSE,
+/// Slack vertical slice proving Bite 0.0.26.2 client routing and async transport:
+/// `bite.Url` History API routing, `Query<K, T>` auto-abort on channel switch, `LineFramer` streaming & SSE,
 /// single-owner reaction updates, optimistic sends by client mutation nonce,
 /// userland scroll-anchor preservation (`EV_SCROLL` + `Q_RECT` + `OP_SET_SCROLL`),
 /// and `ThreadDrawer`.
@@ -23,6 +23,7 @@ pub enum Node {
 @derive(Copy, Eq, bind.Pack, bite.Schema)
 pub enum Msg {
     Boot
+    Navigate
     ChannelsRes
     SelectChannel { ch: u64 }
     SelectChannelMobile
@@ -185,6 +186,25 @@ priv fn parse_u64_or(s: str, def: u64) -> u64 {
 
 priv fn parse_u32_or(s: str, def: u32) -> u32 {
     parse_u64_or(s, def.to_u64()).to_u32()
+}
+
+priv fn parse_slack_route(u: bite.Url) -> (u64, u64) {
+    let ch = match u.match_path("/channels/:id") {
+        .Some(p) => p.u64("id") ?? 1u64
+        .None => u.query_u64("ch") ?? 1u64
+    }
+    let ch_ok = if ch >= 1u64 && ch <= 4u64 { ch } else { 1u64 }
+    let thread = u.query_u64("thread") ?? 0u64
+    (ch_ok, thread)
+}
+
+priv fn slack_href(cur: bite.Url, ch: u64, thread: u64) -> str {
+    let in_showcase = cur.query_str("ex") is .Some(_)
+    if in_showcase {
+        if thread != 0u64 { "/?ex=slack&ch=${ch}&thread=${thread}" } else { "/?ex=slack&ch=${ch}" }
+    } else {
+        if thread != 0u64 { "/channels/${ch}?thread=${thread}" } else { "/channels/${ch}" }
+    }
 }
 
 priv fn initials(name: str) -> str {
@@ -420,6 +440,7 @@ impl bite.Ui<Node> for SlackApp {
             .ChannelList => {
                 let ch_ids = a.channels.ids(mut cx)
                 let active = a.active_ch.get(mut cx)
+                let cur_url = cx.url()
                 let live = a.sse_live.get(mut cx)
                 let slow = a.slow_mode.get(mut cx)
                 bite.html"""
@@ -438,12 +459,13 @@ impl bite.Ui<Node> for SlackApp {
                             .Some(c) => c.unread
                             .None => 0u32
                         }
+                        let href = slack_href(cur_url, id, 0u64)
                         bite.html"""
                         <li>
-                          <button type="button" class="channel-btn" class:active=${id == active} data-ch=${"${id}"} on:click=${cx.on(Msg.SelectChannel { ch: id })}>
+                          <a class="channel-btn" class:active=${id == active} href=${href} data-ch=${"${id}"}>
                             <span># ${name}</span>
                             ${if unread > 0u32 { bite.html"<span class='unread-badge'>${unread}</span>" } else { bite.none() }}
-                          </button>
+                          </a>
                         </li>
                         """
                     })}
@@ -662,6 +684,33 @@ impl bite.Ui<Node> for SlackApp {
                 let ch = a.active_ch.peek()
                 a.open_channel(mut cx, ch)
             }
+            .Navigate => {
+                if ev is .Navigate { url } {
+                    let parsed = parse_slack_route(url)
+                    let next_ch = parsed.0
+                    let next_thread = parsed.1
+                    if next_ch != a.active_ch.peek() {
+                        a.thread_parent.set(mut cx, 0u64)
+                        a.open_channel(mut cx, next_ch)
+                    }
+                    if next_thread != a.thread_parent.peek() {
+                        if next_thread == 0u64 {
+                            a.thread_query.cancel(mut cx)
+                            a.thread_parent.set(mut cx, 0u64)
+                        } else if next_thread < TEMP_ID_BASE {
+                            a.thread_parent.set(mut cx, next_thread)
+                            a.reply_draft.set(mut cx, "")
+                            let req_id = a.thread_query.stream_get(
+                                mut cx,
+                                next_thread,
+                                "/api/slack/thread?channel=${next_ch}&parent=${next_thread}",
+                                cx.on(Msg.ThreadRes)
+                            )
+                            a.thread_framer.reset(req_id)
+                        }
+                    }
+                }
+            }
             .ChannelsRes => {
                 if ev is .Net { kind: .Done, data, .. } {
                     let txt = bite.bytes_to_str(data)
@@ -672,12 +721,14 @@ impl bite.Ui<Node> for SlackApp {
             }
             .SelectChannel { ch } => {
                 a.thread_parent.set(mut cx, 0u64)
+                cx.navigate(slack_href(cx.url_peek(), ch, 0u64))
                 a.open_channel(mut cx, ch)
             }
             .SelectChannelMobile => {
                 if ev is .Change { text, .. } {
                     let ch = parse_u64_or(text, 1u64)
                     a.thread_parent.set(mut cx, 0u64)
+                    cx.navigate(slack_href(cx.url_peek(), ch, 0u64))
                     a.open_channel(mut cx, ch)
                 }
             }
@@ -854,6 +905,7 @@ impl bite.Ui<Node> for SlackApp {
                 a.thread_parent.set(mut cx, id)
                 a.reply_draft.set(mut cx, "")
                 let ch = a.active_ch.peek()
+                cx.navigate(slack_href(cx.url_peek(), ch, id))
                 let req_id = a.thread_query.stream_get(
                     mut cx,
                     id,
@@ -865,6 +917,8 @@ impl bite.Ui<Node> for SlackApp {
             .CloseThread => {
                 a.thread_query.cancel(mut cx)
                 a.thread_parent.set(mut cx, 0u64)
+                let ch = a.active_ch.peek()
+                cx.navigate(slack_href(cx.url_peek(), ch, 0u64))
             }
             .ThreadRes => {
                 if ev is .Net { req_id, kind, data, .. } {
@@ -916,7 +970,9 @@ priv fn schema() -> u64 {
 }
 
 @export("bite_open")
-pub fn bite_open() -> u64 { bite.host_open_boot<SlackApp, Node, Msg>(SlackApp.new(), Node.Workspace, Msg.Boot, schema()) }
+pub fn bite_open() -> u64 {
+    bite.host_open_routed<SlackApp, Node, Msg>(SlackApp.new(), Node.Workspace, Msg.Boot, Msg.Navigate, schema())
+}
 
 @export("bite_init")
 pub fn bite_init(handle: u64, mut out: [u8]) -> u32 { bite.host_init<SlackApp, Node>(handle, mut out) }
@@ -937,6 +993,11 @@ pub fn bite_resume(handle: u64, payload: [u8], mut out: [u8]) -> u32 {
 @export("bite_async")
 pub fn bite_async(handle: u64, req_id: u32, kind: u32, status: u32, payload: [u8], mut out: [u8]) -> u32 {
     bite.host_async<SlackApp, Node>(handle, req_id, kind, status, payload, mut out)
+}
+
+@export("bite_navigate")
+pub fn bite_navigate(handle: u64, raw_url: [u8], mut out: [u8]) -> u32 {
+    bite.host_navigate<SlackApp, Node>(handle, raw_url, mut out)
 }
 
 @export("bite_export_state")
@@ -963,6 +1024,7 @@ pub fn root(flag: u32) -> u32 {
         let _ = bite_event(h, 0u32, 0u32, 0u32, 0u32, 0u32, inp, mut out)
         let _ = bite_resume(h, inp, mut out)
         let _ = bite_async(h, 0u32, 0u32, 0u32, inp, mut out)
+        let _ = bite_navigate(h, inp, mut out)
         let _ = bite_export_state(h, mut out)
         let _ = bite_import_state(h, inp, mut out)
         let _ = bite_close(h)

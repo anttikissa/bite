@@ -487,3 +487,64 @@ test "owner root template swap mounts before next sibling, preserving list order
     }
     assert(mounted_before_item2)
 }
+
+@derive(Copy, Eq, bind.Pack)
+priv enum TRouterNode { Root }
+
+@derive(Eq, bind.Pack)
+priv enum TRouterMsg { Go { path: str }, OnNav }
+
+@derive(bind.Pack)
+priv struct TRouterApp {
+    last_nav: Cell<str>
+}
+
+impl Ui<TRouterNode> for TRouterApp {
+    fn view(a: Self, _node: TRouterNode, mut cx: Cx) -> View {
+        let u = cx.url()
+        let last = a.last_nav.get(mut cx)
+        html"<main data-path=${u.path}>${last}</main>"
+    }
+
+    fn on(mut a: Self, _node: TRouterNode, msg: [u8], ev: Event, mut cx: Cx) {
+        if ev is .Navigate { url } {
+            a.last_nav.set(mut cx, url.raw.clone())
+            return
+        }
+        let .Some(m) = unpack<TRouterMsg>(msg) else { return }
+        match m {
+            .Go { path } => cx.navigate(path)
+            .OnNav => {}
+        }
+    }
+}
+
+test "router parses paths, params, wildcards, query strings, and wakes cx.url subscribers" {
+    let u = Url.parse("/channels/42/threads/99?limit=25&q=hello+world%21&slow=true#top")
+    assert u.path == "/channels/42/threads/99"
+    assert u.hash == "top"
+    assert u.query_u64("limit") == .Some(25u64)
+    assert u.query_str("q") == .Some("hello world!")
+    assert u.query_bool("slow") == .Some(true)
+    assert u.query_u64("missing") is .None
+
+    let .Some(p) = u.match_path("/channels/:id/threads/{tid}") else { assert false; return }
+    assert p.u64("id") == .Some(42u64)
+    assert p.u64("tid") == .Some(99u64)
+
+    let .Some(w) = Url.parse("/files/a/b/c.txt").match_path("/files/*rest") else { assert false; return }
+    assert w.get("rest") == .Some("a/b/c.txt")
+    assert Url.parse("/foo/").is("/foo")
+    assert Url.parse("/foo").match_path("/bar") is .None
+
+    let cs = Cells.new()
+    let app = TRouterApp { last_nav: cs.cell("") }
+    let rt = Runtime.new()
+    let _ = rt.mount_root<TRouterApp, TRouterNode>(app, TRouterNode.Root)
+    let renders_before = rt.stat_renders
+    rt.ops.clear()
+    rt.navigate<TRouterApp, TRouterNode>(mut app, "/channels/2?thread=7", pack(TRouterMsg.OnNav))
+    assert rt.url == "/channels/2?thread=7"
+    assert app.last_nav.peek() == "/channels/2?thread=7"
+    assert rt.stat_renders > renders_before
+}

@@ -1,0 +1,107 @@
+/// Root Slack API service mounting `channels`, `messages`, `thread`, mutations, and `SseHub` events.
+namespace slack_api
+
+@derive(http.Api)
+@http.Api(prefix: "/api/slack")
+pub service SlackApi {
+    @http.mount(path: "/channels")
+    fn channels(mut r: http.At<slack_api.channels.Channels.Http.Routes>) -> http.Response
+
+    @http.mount(path: "/messages")
+    fn messages(mut r: http.At<slack_api.messages.Messages.Http.Routes>) -> http.Response
+
+    @http.mount(path: "/thread")
+    fn thread(mut r: http.At<slack_api.threads.Thread.Http.Routes>) -> http.Response
+
+    @http.post(path: "/react")
+    @http.raw_body(raw)
+    fn react(raw: [u8]) -> str fails { SlackErr }
+
+    @http.post(path: "/reply")
+    @http.raw_body(raw)
+    fn reply(raw: [u8]) -> str fails { SlackErr }
+
+    @http.post(path: "/simulate")
+    @http.raw_body(raw)
+    fn simulate(raw: [u8]) -> str fails { SlackErr }
+}
+
+pub layer SlackApi.Live: SlackApi needs {
+    SlackStore,
+    http.SseHub,
+    slack_api.channels.Channels,
+    slack_api.messages.Messages,
+    slack_api.threads.Thread,
+} {
+    fn channels(mut r: http.At<slack_api.channels.Channels.Http.Routes>) -> http.Response {
+        slack_api.channels.Channels.Http.handle(mut r)
+    }
+
+    fn messages(mut r: http.At<slack_api.messages.Messages.Http.Routes>) -> http.Response {
+        slack_api.messages.Messages.Http.handle(mut r)
+    }
+
+    fn thread(mut r: http.At<slack_api.threads.Thread.Http.Routes>) -> http.Response {
+        slack_api.threads.Thread.Http.handle(mut r)
+    }
+
+    fn react(raw: [u8]) -> str fails { SlackErr } {
+        let body = std.text.from_utf8_lossy(raw)
+        let parts = body.split("\t")
+        if parts.len() < 2u64 {
+            fail SlackErr.BadInput { reason: "Expected channel\\tmsg_id" }
+        }
+        let ch_id = parse_u64_default(parts[0u64], 1u64)
+        let msg_id = parse_u64_default(parts[1u64], 0u64)
+        let line = SlackStore.toggle_react(ch_id, msg_id)?
+        let _ = http.SseHub.publish(sse_topic(ch_id), http.SseFrame.data(line.clone()))
+        "${line}\n"
+    }
+
+    fn reply(raw: [u8]) -> str fails { SlackErr } {
+        let body = std.text.from_utf8_lossy(raw)
+        let parts = body.split("\t")
+        if parts.len() < 4u64 {
+            fail SlackErr.BadInput { reason: "Expected channel\\tparent_id\\tauthor\\ttext" }
+        }
+        let ch_id = parse_u64_default(parts[0u64], 1u64)
+        let parent_id = parse_u64_default(parts[1u64], 0u64)
+        let line = SlackStore.add_reply(ch_id, parent_id, parts[2u64], parts[3u64])?
+        let _ = http.SseHub.publish(sse_topic(ch_id), http.SseFrame.data(line.clone()))
+        "${line}\n"
+    }
+
+    fn simulate(raw: [u8]) -> str fails { SlackErr } {
+        let body = std.text.from_utf8_lossy(raw)
+        let parts = body.split("\t")
+        if parts.len() < 2u64 {
+            fail SlackErr.BadInput { reason: "Expected kind\\tchannel..." }
+        }
+        let kind = parts[0u64].trim()
+        let ch_id = parse_u64_default(parts[1u64], 1u64)
+        let arg2 = if parts.len() >= 3u64 { parts[2u64] } else { "" }
+        let arg3 = if parts.len() >= 4u64 { parts[3u64] } else { "" }
+        let line = SlackStore.simulate(kind, ch_id, arg2, arg3)?
+        let _ = http.SseHub.publish(sse_topic(ch_id), http.SseFrame.data(line.clone()))
+        "${line}\n"
+    }
+}
+
+/// Subscribes an incoming `/api/slack/events?channel=<id>` connection to `http.SseHub`
+/// and queues an immediate `hello` event frame.
+pub fn handle_sse_events(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs { http.SseHub } {
+    let q_str = std.text.from_utf8_lossy(req.query())
+    let ch_id = parse_query_channel(q_str)
+    let _ = http.SseHub.subscribe(meta.conn_id, sse_topic(ch_id))
+    let _ = http.SseHub.push_to(meta.conn_id, http.SseFrame.data("hello\t${ch_id}"))
+    http.Outcome.Sse { head: http.ResponseHead {} }
+}
+
+priv fn parse_query_channel(q: str) -> u64 {
+    if q.is_empty() { return 1u64 }
+    for pair in q.split("&") {
+        let kv = try { pair.split_once("=")? } catch { std.NotFound {} => continue }
+        if kv.before == "channel" { return parse_u64_default(kv.after, 1u64) }
+    }
+    1u64
+}
