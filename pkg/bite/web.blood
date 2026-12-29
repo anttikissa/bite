@@ -1,68 +1,58 @@
-/// Typed Blood helpers for Bite's optional browser adapters (`host/bite-web.js`).
-/// Apps pay zero bundle cost unless they call these helpers; the host lazily
-/// imports `bite-web.js` only on the first `web.*` call (or preloads via `bridge.js`).
+/// Encodes calls to host/bite-web.js and decodes its binary replies. Storage,
+/// location and element helpers use the JS request channel. Canvas draws batch
+/// commands into a single buffer, and audio updates address a running worklet.
 namespace bite
 
-// ---------------------------------------------------------------------------
-// localStorage (`web.storage.*`)
-// ---------------------------------------------------------------------------
+/// The adapter reads a little-endian byte length followed by UTF-8. Frame each
+/// field that has more data after it. A trailing value can use all remaining
+/// bytes, including embedded separators and, for IndexedDB, arbitrary binary.
+priv fn push_field(mut b: std.bytes.Bytes, s: str) {
+    b.push_u32_le(s.len().to_u32())
+    b.push_str(s)
+}
 
 pub fn storage_get(mut cx: Cx, key: str, reply: Handler) -> u32 {
     cx.js("web.storage.get", key, reply)
 }
 
 pub fn storage_set(mut cx: Cx, key: str, val: str) {
-    let payload = std.bytes.Bytes.with_capacity(4u64 + key.len() + val.len())
-    payload.push_u32_le(key.len().to_u32())
-    payload.push_str(key)
-    payload.push_str(val)
-    cx.post_js(.None, "web.storage.set", payload.view_of())
+    let b = std.bytes.Bytes.with_capacity(4u64 + key.len() + val.len())
+    push_field(mut b, key)
+    b.push_str(val)
+    let _ = queue_js(mut cx, 0u32, "web.storage.set", std.bytes.Bytes.into_vec(move b), .None)
 }
 
 pub fn storage_remove(mut cx: Cx, key: str) {
     cx.post_js(.None, "web.storage.remove", key)
 }
 
-// ---------------------------------------------------------------------------
-// IndexedDB key-value / binary blob store (`web.idb.*`)
-// ---------------------------------------------------------------------------
-
-priv fn encode_idb_key(db: str, key: str) -> Vec<u8> {
-    let b = std.bytes.Bytes.with_capacity(8u64 + db.len() + key.len())
-    b.push_u32_le(db.len().to_u32())
-    b.push_str(db)
-    b.push_u32_le(key.len().to_u32())
-    b.push_str(key)
-    std.bytes.Bytes.into_vec(move b)
+priv fn idb_request(mut cx: Cx, name: str, db: str, key: str, data: [u8], reply: Handler) -> u32 {
+    let b = std.bytes.Bytes.with_capacity(8u64 + db.len() + key.len() + data.len())
+    push_field(mut b, db)
+    push_field(mut b, key)
+    b.push_bytes(data)
+    queue_js(mut cx, 0u32, name, std.bytes.Bytes.into_vec(move b), .Some(reply.clone()))
 }
 
 pub fn idb_get(mut cx: Cx, db: str, key: str, reply: Handler) -> u32 {
-    let payload = encode_idb_key(db, key)
-    cx.js("web.idb.get", payload, reply)
+    idb_request(mut cx, "web.idb.get", db, key, [], reply)
 }
 
 pub fn idb_set(mut cx: Cx, db: str, key: str, data: [u8], reply: Handler) -> u32 {
-    let b = std.bytes.Bytes.with_capacity(8u64 + db.len() + key.len() + data.len())
-    b.push_u32_le(db.len().to_u32())
-    b.push_str(db)
-    b.push_u32_le(key.len().to_u32())
-    b.push_str(key)
-    b.push_bytes(data)
-    cx.js("web.idb.set", b.view_of(), reply)
+    idb_request(mut cx, "web.idb.set", db, key, data, reply)
 }
 
 pub fn idb_delete(mut cx: Cx, db: str, key: str, reply: Handler) -> u32 {
-    let payload = encode_idb_key(db, key)
-    cx.js("web.idb.delete", payload, reply)
+    idb_request(mut cx, "web.idb.delete", db, key, [], reply)
 }
 
 pub fn idb_keys(mut cx: Cx, db: str, reply: Handler) -> u32 {
     cx.js("web.idb.keys", db, reply)
 }
 
-// ---------------------------------------------------------------------------
-// Geolocation (`web.geo.*`)
-// ---------------------------------------------------------------------------
+priv fn read_f32(data: [u8], off: u64) -> f32 {
+    std.f32.from_bits(std.bytes.load_u32_le(data, off))
+}
 
 @derive(Copy, Eq)
 pub struct GeoPos {
@@ -78,25 +68,26 @@ pub fn geo_current(mut cx: Cx, high_accuracy: bool, reply: Handler) -> u32 {
     cx.js("web.geo.current", flags, reply)
 }
 
+/// Each position arrives as a data event on the same request. Abort the ID
+/// when the consumer no longer needs it. Disposing the callback's owner also
+/// aborts the request and runs the adapter's geolocation cleanup.
 pub fn geo_watch(mut cx: Cx, high_accuracy: bool, reply: Handler) -> u32 {
     let flags: [u8; 1] = [if high_accuracy { 1u8 } else { 0u8 }]
     cx.js("web.geo.watch", flags, reply)
 }
 
-/// Decodes the 28-byte binary payload emitted by `web.geo.current` / `web.geo.watch`.
+/// A current position and a watch update have the same layout. Coordinates use
+/// double precision; accuracy, heading and speed use single precision. The adapter
+/// reports missing heading or speed as -1. Reject a short record before reading.
 pub fn decode_geo_pos(data: [u8]) -> Option<GeoPos> {
     if data.len() < 28u64 { return .None }
     let lat = std.f64.from_bits(std.bytes.load_u64_le(data, 0u64))
     let lng = std.f64.from_bits(std.bytes.load_u64_le(data, 8u64))
-    let accuracy_m = std.f32.from_bits(std.bytes.load_u32_le(data, 16u64))
-    let heading = std.f32.from_bits(std.bytes.load_u32_le(data, 20u64))
-    let speed = std.f32.from_bits(std.bytes.load_u32_le(data, 24u64))
+    let accuracy_m = read_f32(data, 16u64)
+    let heading = read_f32(data, 20u64)
+    let speed = read_f32(data, 24u64)
     .Some(GeoPos { lat, lng, accuracy_m, heading, speed })
 }
-
-// ---------------------------------------------------------------------------
-// DOM observers & safe element calls (`web.dom.*`)
-// ---------------------------------------------------------------------------
 
 @derive(Copy, Eq)
 pub struct ResizeInfo {
@@ -114,9 +105,9 @@ pub fn DomRef.observe_resize(r: DomRef, reply: Handler) -> Hole {
 pub fn decode_resize(data: [u8]) -> Option<ResizeInfo> {
     if data.len() < 12u64 { return .None }
     .Some(ResizeInfo {
-        width: std.f32.from_bits(std.bytes.load_u32_le(data, 0u64))
-        height: std.f32.from_bits(std.bytes.load_u32_le(data, 4u64))
-        dpr: std.f32.from_bits(std.bytes.load_u32_le(data, 8u64))
+        width: read_f32(data, 0u64)
+        height: read_f32(data, 4u64)
+        dpr: read_f32(data, 8u64)
     })
 }
 
@@ -136,23 +127,19 @@ pub fn decode_intersect(data: [u8]) -> Option<IntersectInfo> {
     if data.len() < 5u64 { return .None }
     .Some(IntersectInfo {
         intersecting: data[0u64] != 0u8
-        ratio: std.f32.from_bits(std.bytes.load_u32_le(data, 1u64))
+        ratio: read_f32(data, 1u64)
     })
 }
 
-/// Invokes a safe allowlisted DOM element method (`scrollIntoView`, `play`, `pause`,
-/// `requestFullscreen`, `setPointerCapture`, `releasePointerCapture`, `click`, `select`, `blur`).
+/// The adapter accepts only selected element methods. It interprets the argument
+/// as block alignment for scrollIntoView or a numeric ID for pointer capture and
+/// release. Other methods take no argument. There is no reply for these commands.
 pub fn Cx.dom_call(mut cx: Cx, r: DomRef, method: str, arg: str) {
     let b = std.bytes.Bytes.with_capacity(4u64 + method.len() + arg.len())
-    b.push_u32_le(method.len().to_u32())
-    b.push_str(method)
+    push_field(mut b, method)
     b.push_str(arg)
-    cx.post_js(.Some(r), "web.dom.call", b.view_of())
+    let _ = queue_js(mut cx, r.id, "web.dom.call", std.bytes.Bytes.into_vec(move b), .None)
 }
-
-// ---------------------------------------------------------------------------
-// Compact binary Canvas 2D command stream (`web.canvas.draw`)
-// ---------------------------------------------------------------------------
 
 pub const CV_RESIZE: u8 = 1u8
 pub const CV_CLEAR: u8 = 2u8
@@ -169,7 +156,9 @@ pub const CV_RESTORE: u8 = 12u8
 pub const CV_TRANSLATE: u8 = 13u8
 pub const CV_SCALE: u8 = 14u8
 
-/// Compact binary Canvas 2D command buffer (zero JSON overhead per frame).
+/// Canvas commands start with a byte opcode. The adapter knows how many f32
+/// operands follow from the opcode. Unlike storage fields, fonts, text and colors
+/// use 16-bit UTF-8 byte lengths. Commands execute in order in one draw call.
 pub struct CanvasCmds {
     buf: std.bytes.Bytes
 }
@@ -187,19 +176,25 @@ priv fn CanvasCmds.push_str(mut c: CanvasCmds, s: str) {
     c.buf.push_str(s)
 }
 
+priv fn CanvasCmds.pair(mut c: CanvasCmds, op: u8, x: f32, y: f32) {
+    c.buf.push_byte(op)
+    c.push_f32(x)
+    c.push_f32(y)
+}
+
+priv fn CanvasCmds.quad(mut c: CanvasCmds, op: u8, x: f32, y: f32, a: f32, b: f32) {
+    c.pair(op, x, y)
+    c.push_f32(a)
+    c.push_f32(b)
+}
+
 /// Resizes backing canvas buffer to `(w * dpr, h * dpr)` and resets transform to `dpr`.
 pub fn CanvasCmds.resize(mut c: CanvasCmds, w: f32, h: f32) {
-    c.buf.push_byte(CV_RESIZE)
-    c.push_f32(w)
-    c.push_f32(h)
+    c.pair(CV_RESIZE, w, h)
 }
 
 pub fn CanvasCmds.clear(mut c: CanvasCmds, x: f32, y: f32, w: f32, h: f32) {
-    c.buf.push_byte(CV_CLEAR)
-    c.push_f32(x)
-    c.push_f32(y)
-    c.push_f32(w)
-    c.push_f32(h)
+    c.quad(CV_CLEAR, x, y, w, h)
 }
 
 pub fn CanvasCmds.fill_style(mut c: CanvasCmds, color: str) {
@@ -218,41 +213,25 @@ pub fn CanvasCmds.line_width(mut c: CanvasCmds, width: f32) {
 }
 
 pub fn CanvasCmds.fill_rect(mut c: CanvasCmds, x: f32, y: f32, w: f32, h: f32) {
-    c.buf.push_byte(CV_FILL_RECT)
-    c.push_f32(x)
-    c.push_f32(y)
-    c.push_f32(w)
-    c.push_f32(h)
+    c.quad(CV_FILL_RECT, x, y, w, h)
 }
 
 pub fn CanvasCmds.stroke_rect(mut c: CanvasCmds, x: f32, y: f32, w: f32, h: f32) {
-    c.buf.push_byte(CV_STROKE_RECT)
-    c.push_f32(x)
-    c.push_f32(y)
-    c.push_f32(w)
-    c.push_f32(h)
+    c.quad(CV_STROKE_RECT, x, y, w, h)
 }
 
 pub fn CanvasCmds.line(mut c: CanvasCmds, x1: f32, y1: f32, x2: f32, y2: f32) {
-    c.buf.push_byte(CV_LINE)
-    c.push_f32(x1)
-    c.push_f32(y1)
-    c.push_f32(x2)
-    c.push_f32(y2)
+    c.quad(CV_LINE, x1, y1, x2, y2)
 }
 
 pub fn CanvasCmds.circle(mut c: CanvasCmds, cx_p: f32, cy_p: f32, radius: f32, fill: bool) {
-    c.buf.push_byte(CV_CIRCLE)
-    c.push_f32(cx_p)
-    c.push_f32(cy_p)
+    c.pair(CV_CIRCLE, cx_p, cy_p)
     c.push_f32(radius)
     c.buf.push_byte(if fill { 1u8 } else { 0u8 })
 }
 
 pub fn CanvasCmds.text(mut c: CanvasCmds, x: f32, y: f32, font: str, text: str) {
-    c.buf.push_byte(CV_TEXT)
-    c.push_f32(x)
-    c.push_f32(y)
+    c.pair(CV_TEXT, x, y)
     c.push_str(font)
     c.push_str(text)
 }
@@ -261,15 +240,11 @@ pub fn CanvasCmds.save(mut c: CanvasCmds) { c.buf.push_byte(CV_SAVE) }
 pub fn CanvasCmds.restore(mut c: CanvasCmds) { c.buf.push_byte(CV_RESTORE) }
 
 pub fn CanvasCmds.translate(mut c: CanvasCmds, x: f32, y: f32) {
-    c.buf.push_byte(CV_TRANSLATE)
-    c.push_f32(x)
-    c.push_f32(y)
+    c.pair(CV_TRANSLATE, x, y)
 }
 
 pub fn CanvasCmds.scale(mut c: CanvasCmds, sx: f32, sy: f32) {
-    c.buf.push_byte(CV_SCALE)
-    c.push_f32(sx)
-    c.push_f32(sy)
+    c.pair(CV_SCALE, sx, sy)
 }
 
 pub fn CanvasCmds.bytes(c: CanvasCmds) -> [u8] {
@@ -281,16 +256,10 @@ pub fn Cx.canvas_draw(mut cx: Cx, r: DomRef, cmds: CanvasCmds) {
     cx.post_js(.Some(r), "web.canvas.draw", cmds.bytes())
 }
 
-// ---------------------------------------------------------------------------
-// Low-latency AudioWorklet DSP (`web.audio.*`)
-// ---------------------------------------------------------------------------
-
-/// Starts a low-latency `AudioContext` + `AudioWorkletNode` pipeline.
-/// - `worklet_url`: JS AudioWorkletProcessor module URL (e.g. `"/client/synth-worklet.js"` or `"/bite-audio-worklet.js"`).
-/// - `processor_name`: registered processor name (e.g. `"bite-dsp"`).
-/// - `wasm_url`: optional zero-import Blood DSP `.wasm` module URL passed to the worklet.
-/// - `use_mic`: if `true`, captures microphone (`getUserMedia({ audio })`) and feeds it into the worklet before destination.
-/// Cancel via `cx.abort(req_id)` (or component unmount) to close the `AudioContext` and stop mic tracks cleanly.
+/// Start an audio session and keep its request ID for parameter updates. The
+/// adapter creates the context during the user gesture, then loads the named
+/// worklet, optionally supplies a WASM module and connects the microphone when
+/// requested. Aborting the ID or disposing its owner stops the tracks and context.
 pub fn audio_start(
     mut cx: Cx,
     worklet_url: str,
@@ -301,13 +270,10 @@ pub fn audio_start(
 ) -> u32 {
     let b = std.bytes.Bytes.with_capacity(13u64 + worklet_url.len() + processor_name.len() + wasm_url.len())
     b.push_byte(if use_mic { 1u8 } else { 0u8 })
-    b.push_u32_le(worklet_url.len().to_u32())
-    b.push_str(worklet_url)
-    b.push_u32_le(processor_name.len().to_u32())
-    b.push_str(processor_name)
-    b.push_u32_le(wasm_url.len().to_u32())
-    b.push_str(wasm_url)
-    cx.js("web.audio.start", b.view_of(), reply)
+    push_field(mut b, worklet_url)
+    push_field(mut b, processor_name)
+    push_field(mut b, wasm_url)
+    queue_js(mut cx, 0u32, "web.audio.start", std.bytes.Bytes.into_vec(move b), .Some(reply.clone()))
 }
 
 /// Sends a parameter update `(name, value)` to an active AudioWorklet session by its `session_req_id`.
@@ -315,7 +281,6 @@ pub fn audio_param(mut cx: Cx, session_req_id: u32, param_name: str, value: f32)
     let b = std.bytes.Bytes.with_capacity(12u64 + param_name.len())
     b.push_u32_le(session_req_id)
     b.push_u32_le(std.f32.to_bits(value))
-    b.push_u32_le(param_name.len().to_u32())
-    b.push_str(param_name)
-    cx.post_js(.None, "web.audio.param", b.view_of())
+    push_field(mut b, param_name)
+    let _ = queue_js(mut cx, 0u32, "web.audio.param", std.bytes.Bytes.into_vec(move b), .None)
 }

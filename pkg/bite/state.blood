@@ -40,26 +40,21 @@ pub fn LocalStore.set(mut ls: LocalStore, k: LocalKey, move v: Vec<u8>) {
 
 pub fn LocalStore.drop_owner(mut ls: LocalStore, owner: u32, gen: u32) {
     ls.slots.retain({ entry => entry.0.owner != owner || entry.0.gen != gen })
-    if !ls.bounds.is_empty() {
-        ls.bounds.retain({ entry => entry.0.owner != owner || entry.0.gen != gen })
-    }
+    ls.bounds.retain({ entry => entry.0.owner != owner || entry.0.gen != gen })
+}
+
+priv fn bound_index(ls: LocalStore, k: LocalKey) -> Option<u64> {
+    ls.bounds.find_index({ e => e.0 == k })
 }
 
 pub fn LocalStore.get_bound(ls: LocalStore, k: LocalKey) -> (u8, str) {
-    for entry in ls.bounds {
-        if entry.0 == k { return (entry.1, entry.2.clone()) }
-    }
-    (0u8, "")
+    let .Some(i) = bound_index(ls, k) else { return (BOUNDARY_READY, "") }
+    (ls.bounds[i].1, ls.bounds[i].2.clone())
 }
 
 pub fn LocalStore.set_bound(mut ls: LocalStore, k: LocalKey, status: u8, move err: str) {
-    for i in 0..ls.bounds.len() {
-        if ls.bounds[i].0 == k {
-            ls.bounds[i] = (k, status, move err)
-            return
-        }
-    }
-    ls.bounds.push((k, status, move err))
+    if bound_index(ls, k) is .Some(i) { ls.bounds[i] = (k, status, move err) }
+    else { ls.bounds.push((k, status, move err)) }
 }
 
 /// Imperative side-effect command queued during `Ui.on` and flushed with the `BTOP` frame.
@@ -229,27 +224,26 @@ pub fn Cx.post_parent(mut cx: Cx, tag: str, payload: str) {
     cx.cmds.push(Cmd.PostParent { tag: tag.clone(), payload: payload.clone() })
 }
 
-/// Invokes a JS bridge handler by `name` with raw `data` bytes and routes replies to `reply` as `Event.Js`.
+/// A reply needs an ID so the runtime can keep a callback until completion or
+/// cancellation. A post uses ID zero. Adapter helpers that already built a binary
+/// payload move it here directly; public calls first copy their borrowed input.
+priv fn queue_js(mut cx: Cx, ref_id: u32, name: str, move data: Vec<u8>, move reply: Option<Handler>) -> u32 {
+    let req_id = if reply is .Some(_) { cx.alloc_req() } else { 0u32 }
+    cx.cmds.push(Cmd.Js { req_id, ref_id, name: name.clone(), data, reply })
+    req_id
+}
+
 pub fn Cx.js(mut cx: Cx, name: str, data: [u8], reply: Handler) -> u32 {
-    let req_id = cx.alloc_req()
-    let copy = slice_copy_range(data, 0u64, data.len())
-    cx.cmds.push(Cmd.Js { req_id, ref_id: 0u32, name: name.clone(), data: move copy, reply: .Some(reply.clone()) })
-    req_id
+    cx.js_at(DomRef { id: 0u32 }, name, data, reply)
 }
 
-/// Invokes a JS bridge handler bound to a mounted `DomRef` element and routes replies to `reply`.
 pub fn Cx.js_at(mut cx: Cx, r: DomRef, name: str, data: [u8], reply: Handler) -> u32 {
-    let req_id = cx.alloc_req()
-    let copy = slice_copy_range(data, 0u64, data.len())
-    cx.cmds.push(Cmd.Js { req_id, ref_id: r.id, name: name.clone(), data: move copy, reply: .Some(reply.clone()) })
-    req_id
+    queue_js(mut cx, r.id, name, slice_copy_range(data, 0u64, data.len()), .Some(reply.clone()))
 }
 
-/// Fire-and-forget JS bridge command with an optional `DomRef` target (no reply handler allocated).
 pub fn Cx.post_js(mut cx: Cx, r: Option<DomRef>, name: str, data: [u8]) {
     let ref_id = match r { .Some(dr) => dr.id, .None => 0u32 }
-    let copy = slice_copy_range(data, 0u64, data.len())
-    cx.cmds.push(Cmd.Js { req_id: 0u32, ref_id, name: name.clone(), data: move copy, reply: .None })
+    let _ = queue_js(mut cx, ref_id, name, slice_copy_range(data, 0u64, data.len()), .None)
 }
 
 /// Reads the current browser URL and subscribes this owner to route changes.
@@ -632,25 +626,16 @@ pub fn Boundary.error(b: Boundary, mut cx: Cx) -> Option<str> {
     if status == BOUNDARY_ERROR { .Some(err) } else { .None }
 }
 
-/// Clears latched error state on this boundary and schedules a re-render.
-/// Works whether invoked from the boundary's own owner or from a child/parent retry handler.
+/// A retry from the boundary's own owner resets just that occurrence. A retry
+/// from another owner has no local occurrence, so reset every owner using the
+/// same handle. Wake each subscriber without rebuilding the local store.
 pub fn Boundary.reset(b: Boundary, mut cx: Cx) {
-    let self_key = LocalKey { owner: cx.owner, gen: cx.gen, cell: b.cell }
-    let matched_self = false
-    for entry in cx.locals.bounds {
-        if entry.0 == self_key { matched_self = true; break }
-    }
-    if matched_self {
-        cx.locals.set_bound(self_key, BOUNDARY_READY, "")
-        cx.wrote(Dep { cell: b.cell, key: cx.owner.to_u64() })
-        return
-    }
-    let matched: Vec<LocalKey> = []
-    for entry in cx.locals.bounds {
-        if entry.0.cell == b.cell { matched.push(entry.0) }
-    }
-    for k in matched {
-        cx.locals.set_bound(k, BOUNDARY_READY, "")
+    let key = LocalKey { owner: cx.owner, gen: cx.gen, cell: b.cell }
+    let local = bound_index(cx.locals, key)
+    for i in 0..cx.locals.bounds.len() {
+        let k = cx.locals.bounds[i].0
+        if k.cell != b.cell || (local is .Some(pos) && i != pos) { continue }
+        cx.locals.bounds[i] = (k, BOUNDARY_READY, "")
         cx.wrote(Dep { cell: b.cell, key: k.owner.to_u64() })
     }
 }

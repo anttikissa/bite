@@ -117,9 +117,7 @@ pub fn OpWriter.def_tpl(mut w: OpWriter, tid: u32, raw_html: str) {
 }
 
 pub fn OpWriter.mount_inst(mut w: OpWriter, inst_id: u32, tid: u32, parent_inst: u32, parent_slot: u32, before_inst: u32, owner: u32, gen: u32) {
-    w.ops.push_byte(OP_MOUNT_INST)
-    w.push_u32(inst_id)
-    w.push_u32(tid)
+    w.pair(OP_MOUNT_INST, inst_id, tid)
     w.push_u32(parent_inst)
     w.push_u32(parent_slot)
     w.push_u32(before_inst)
@@ -128,18 +126,14 @@ pub fn OpWriter.mount_inst(mut w: OpWriter, inst_id: u32, tid: u32, parent_inst:
 }
 
 pub fn OpWriter.mount_portal(mut w: OpWriter, inst_id: u32, tid: u32, target: str, owner: u32, gen: u32) {
-    w.ops.push_byte(OP_MOUNT_PORTAL)
-    w.push_u32(inst_id)
-    w.push_u32(tid)
+    w.pair(OP_MOUNT_PORTAL, inst_id, tid)
     w.push_str(target)
     w.push_u32(owner)
     w.push_u32(gen)
 }
 
 pub fn OpWriter.move_inst(mut w: OpWriter, inst_id: u32, parent_inst: u32, parent_slot: u32, before_inst: u32) {
-    w.ops.push_byte(OP_MOVE_INST)
-    w.push_u32(inst_id)
-    w.push_u32(parent_inst)
+    w.pair(OP_MOVE_INST, inst_id, parent_inst)
     w.push_u32(parent_slot)
     w.push_u32(before_inst)
 }
@@ -149,18 +143,18 @@ pub fn OpWriter.remove_inst(mut w: OpWriter, inst_id: u32) {
     w.push_u32(inst_id)
 }
 
-priv fn OpWriter.slot(mut w: OpWriter, op: u8, inst_id: u32, slot: u32) {
+priv fn OpWriter.pair(mut w: OpWriter, op: u8, first: u32, second: u32) {
     w.ops.push_byte(op)
-    w.push_u32(inst_id)
-    w.push_u32(slot)
+    w.push_u32(first)
+    w.push_u32(second)
 }
 
 pub fn OpWriter.clear_slot(mut w: OpWriter, inst_id: u32, slot: u32) {
-    w.slot(OP_CLEAR_SLOT, inst_id, slot)
+    w.pair(OP_CLEAR_SLOT, inst_id, slot)
 }
 
 pub fn OpWriter.hole_text(mut w: OpWriter, inst_id: u32, slot: u32, text: str) {
-    w.slot(OP_HOLE_TEXT, inst_id, slot)
+    w.pair(OP_HOLE_TEXT, inst_id, slot)
     w.push_str(text)
 }
 
@@ -168,40 +162,40 @@ pub fn OpWriter.hole_text(mut w: OpWriter, inst_id: u32, slot: u32, text: str) {
 /// the pool and use the byte difference as the UTF-16 length, avoiding both a
 /// temporary string and a second pass over its digits.
 pub fn OpWriter.hole_i64(mut w: OpWriter, inst_id: u32, slot: u32, n: i64) {
-    w.slot(OP_HOLE_TEXT, inst_id, slot)
+    w.pair(OP_HOLE_TEXT, inst_id, slot)
     let start = w.strs.len()
     w.strs.push_i64(n)
     w.span((w.strs.len() - start).to_u32())
 }
 
 pub fn OpWriter.hole_flag(mut w: OpWriter, inst_id: u32, slot: u32, on: bool) {
-    w.slot(OP_HOLE_FLAG, inst_id, slot)
+    w.pair(OP_HOLE_FLAG, inst_id, slot)
     w.ops.push_byte(if on { 1u8 } else { 0u8 })
 }
 
 pub fn OpWriter.hole_clear(mut w: OpWriter, inst_id: u32, slot: u32) {
-    w.slot(OP_HOLE_CLEAR, inst_id, slot)
+    w.pair(OP_HOLE_CLEAR, inst_id, slot)
 }
 
 pub fn OpWriter.hole_raw_html(mut w: OpWriter, inst_id: u32, slot: u32, html: str) {
-    w.slot(OP_HOLE_RAW_HTML, inst_id, slot)
+    w.pair(OP_HOLE_RAW_HTML, inst_id, slot)
     w.push_str(html)
 }
 
 pub fn OpWriter.hole_event(mut w: OpWriter, inst_id: u32, slot: u32, owner: u32, gen: u32, active: bool) {
-    w.slot(OP_HOLE_EVENT, inst_id, slot)
+    w.pair(OP_HOLE_EVENT, inst_id, slot)
     w.push_u32(owner)
     w.push_u32(gen)
     w.ops.push_byte(if active { 1u8 } else { 0u8 })
 }
 
 pub fn OpWriter.hole_ref(mut w: OpWriter, inst_id: u32, slot: u32, ref_id: u32) {
-    w.slot(OP_HOLE_REF, inst_id, slot)
+    w.pair(OP_HOLE_REF, inst_id, slot)
     w.push_u32(ref_id)
 }
 
 pub fn OpWriter.hole_beh(mut w: OpWriter, inst_id: u32, slot: u32, kind: u16, arg: u64) {
-    w.slot(OP_HOLE_BEH, inst_id, slot)
+    w.pair(OP_HOLE_BEH, inst_id, slot)
     w.push_u32(kind.to_u32())
     w.push_u32((arg & 0xffff_ffffu64).to_u32())
     w.push_u32((arg >> 32u64).to_u32())
@@ -214,24 +208,18 @@ pub fn OpWriter.focus(mut w: OpWriter, ref_id: u32, prevent_scroll: bool) {
 }
 
 pub fn OpWriter.splice_value(mut w: OpWriter, ref_id: u32, at_u16: u32, del_u16: u32, ins: str) {
-    w.ops.push_byte(OP_SPLICE_VALUE)
-    w.push_u32(ref_id)
-    w.push_u32(at_u16)
+    w.pair(OP_SPLICE_VALUE, ref_id, at_u16)
     w.push_u32(del_u16)
     w.push_str(ins)
 }
 
 pub fn OpWriter.set_selection(mut w: OpWriter, ref_id: u32, start_u16: u32, end_u16: u32) {
-    w.ops.push_byte(OP_SET_SELECTION)
-    w.push_u32(ref_id)
-    w.push_u32(start_u16)
+    w.pair(OP_SET_SELECTION, ref_id, start_u16)
     w.push_u32(end_u16)
 }
 
 pub fn OpWriter.set_scroll(mut w: OpWriter, ref_id: u32, top_px: u32, left_px: u32) {
-    w.ops.push_byte(OP_SET_SCROLL)
-    w.push_u32(ref_id)
-    w.push_u32(top_px)
+    w.pair(OP_SET_SCROLL, ref_id, top_px)
     w.push_u32(left_px)
 }
 
@@ -262,9 +250,7 @@ pub fn OpWriter.abort(mut w: OpWriter, req_id: u32) {
 }
 
 pub fn OpWriter.timer(mut w: OpWriter, req_id: u32, ms: u32) {
-    w.ops.push_byte(OP_TIMER)
-    w.push_u32(req_id)
-    w.push_u32(ms)
+    w.pair(OP_TIMER, req_id, ms)
 }
 
 pub fn OpWriter.animate(mut w: OpWriter, ref_id: u32, kind: u8, ms: u32) {
@@ -286,10 +272,11 @@ pub fn OpWriter.navigate(mut w: OpWriter, url: str, replace: bool) {
     w.push_str(url)
 }
 
+/// Only the adapter name belongs in the text pool. Arguments can contain any
+/// bytes, so put their byte count and literal data in the instruction stream.
+/// The host copies each complete frame before calling deferred JS handlers.
 pub fn OpWriter.js_call(mut w: OpWriter, req_id: u32, ref_id: u32, name: str, data: [u8]) {
-    w.ops.push_byte(OP_JS)
-    w.push_u32(req_id)
-    w.push_u32(ref_id)
+    w.pair(OP_JS, req_id, ref_id)
     w.push_str(name)
     w.push_u32(data.len().to_u32())
     w.ops.push_bytes(data)
@@ -301,8 +288,12 @@ pub fn OpWriter.park(mut w: OpWriter, inst_id: u32, hidden: bool) {
     w.ops.push_byte(if hidden { 1u8 } else { 0u8 })
 }
 
-/// Write straight into the host buffer when it fits. If it is too small, save
-/// the complete frame and return the required size. The host can then call
+priv fn copy_to(mut out: [u8], at: u64, bytes: [u8]) {
+    for i in 0..bytes.len() { out[at + i] = bytes[i] }
+}
+
+/// Write straight into the host buffer when it fits. On overflow, append to
+/// the saved buffer instead of zeroing a second output slice. The host calls
 /// write_last through host_flush without replaying the event or its effects.
 pub fn OpWriter.finish_into(mut w: OpWriter, mut out: [u8]) -> u32 {
     let olen = w.ops.len().to_u32()
@@ -317,30 +308,22 @@ pub fn OpWriter.finish_into(mut w: OpWriter, mut out: [u8]) -> u32 {
         std.bytes.store_u32_le_slice(mut out, 4u64, w.flags)
         std.bytes.store_u32_le_slice(mut out, 8u64, olen)
         std.bytes.store_u32_le_slice(mut out, 12u64, slen)
-        let ov = w.ops.view_of()
-        for i in 0..ov.len() { out[16u64 + i] = ov[i] }
-        let base = 16u64 + ov.len()
-        let sv = w.strs.view_of()
-        for i in 0..sv.len() { out[base + i] = sv[i] }
-        return total.to_u32()
+        copy_to(mut out, 16u64, w.ops.view_of())
+        copy_to(mut out, 16u64 + olen.to_u64(), w.strs.view_of())
+    } else {
+        w.encoded.clear()
+        w.encoded.push_u32_le(BTOP_MAGIC)
+        w.encoded.push_u32_le(w.flags)
+        w.encoded.push_u32_le(olen)
+        w.encoded.push_u32_le(slen)
+        w.encoded.push_bytes(w.ops.view_of())
+        w.encoded.push_bytes(w.strs.view_of())
     }
-    w.encoded.clear()
-    w.encoded.push_u32_le(BTOP_MAGIC)
-    w.encoded.push_u32_le(w.flags)
-    w.encoded.push_u32_le(olen)
-    w.encoded.push_u32_le(slen)
-    w.encoded.push_bytes(w.ops.view_of())
-    w.encoded.push_bytes(w.strs.view_of())
     total.to_u32()
 }
 
 pub fn OpWriter.write_last(w: OpWriter, mut out: [u8]) -> u32 {
-    let view = w.encoded.view_of()
-    let n = view.len()
-    if n <= out.len() {
-        for i in 0..n {
-            out[i] = view[i]
-        }
-    }
+    let n = w.encoded.len()
+    if n <= out.len() { copy_to(mut out, 0u64, w.encoded.view_of()) }
     n.to_u32()
 }

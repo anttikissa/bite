@@ -914,6 +914,9 @@ priv fn read_var_u32(ops: [u8], mut p: u64) -> u32 {
     res
 }
 
+/// Count instructions at opcode boundaries only. Every operand in this subset
+/// fits the varint reader, including flag bytes. A JS payload is the exception:
+/// skip it by byte length so arbitrary input cannot masquerade as an operation.
 priv fn count_op_bytes(ops: [u8], target: u8) -> u32 {
     let c: u32 = 0u32
     let p: u64 = 0u64
@@ -922,26 +925,37 @@ priv fn count_op_bytes(ops: [u8], target: u8) -> u32 {
         let op = ops[p]
         p += 1u64
         if op == target { c += 1u32 }
-        if op == OP_DEF_TPL { let _ = read_var_u32(ops, mut p); let _ = read_var_u32(ops, mut p); let _ = read_var_u32(ops, mut p) }
-        else if op == OP_MOUNT_INST { for _ in 0..7 { let _ = read_var_u32(ops, mut p) } }
-        else if op == OP_MOUNT_PORTAL { for _ in 0..6 { let _ = read_var_u32(ops, mut p) } }
-        else if op == OP_MOVE_INST { for _ in 0..4 { let _ = read_var_u32(ops, mut p) } }
-        else if op == OP_REMOVE_INST || op == OP_ABORT { let _ = read_var_u32(ops, mut p) }
-        else if op == OP_CLEAR_SLOT || op == OP_HOLE_CLEAR { let _ = read_var_u32(ops, mut p); let _ = read_var_u32(ops, mut p) }
-        else if op == OP_HOLE_TEXT || op == OP_HOLE_RAW_HTML { for _ in 0..4 { let _ = read_var_u32(ops, mut p) } }
-        else if op == OP_HOLE_FLAG { let _ = read_var_u32(ops, mut p); let _ = read_var_u32(ops, mut p); p += 1u64 }
-        else if op == OP_HOLE_EVENT { for _ in 0..4 { let _ = read_var_u32(ops, mut p) }; p += 1u64 }
-        else if op == OP_HOLE_REF { for _ in 0..3 { let _ = read_var_u32(ops, mut p) } }
-        else if op == OP_HOLE_BEH { for _ in 0..5 { let _ = read_var_u32(ops, mut p) } }
-        else if op == OP_PARK { let _ = read_var_u32(ops, mut p); p += 1u64 }
-        else if op == OP_JS {
-            for _ in 0..4 { let _ = read_var_u32(ops, mut p) }
-            let blen = read_var_u32(ops, mut p).to_u64()
-            p += blen
+        let fields = match op {
+            OP_REMOVE_INST | OP_ABORT => 1u32
+            OP_CLEAR_SLOT | OP_HOLE_CLEAR | OP_PARK => 2u32
+            OP_DEF_TPL | OP_HOLE_FLAG | OP_HOLE_REF => 3u32
+            OP_MOVE_INST | OP_HOLE_TEXT | OP_HOLE_RAW_HTML | OP_JS => 4u32
+            OP_HOLE_EVENT | OP_HOLE_BEH => 5u32
+            OP_MOUNT_PORTAL => 6u32
+            OP_MOUNT_INST => 7u32
+            _ => break
         }
-        else { break }
+        for _ in 0..fields { let _ = read_var_u32(ops, mut p) }
+        if op == OP_JS {
+            let len = read_var_u32(ops, mut p).to_u64()
+            p += len
+        }
     }
     c
+}
+
+test "a short host buffer preserves the full frame for retry" {
+    let w = OpWriter.new()
+    w.js_call(142u32, 4u32, "test.🙂", [OP_PARK, 255u8, 0u8])
+    w.park(42u32, true)
+    assert count_op_bytes(w.ops.view_of(), OP_PARK) == 1u32
+    let short = [0u8]
+    let n = w.finish_into(mut short).to_u64()
+    let retry = Vec.zeroed_u8(n)
+    let direct = Vec.zeroed_u8(n)
+    assert w.write_last(mut retry).to_u64() == n
+    assert w.finish_into(mut direct).to_u64() == n
+    assert bytes_eq(retry, direct)
 }
 
 test "coordinated suspense parks until all descendants settle and error boundary latches and resets" {

@@ -309,9 +309,12 @@ function measureCaretRect(el) {
   return [x, y, w, h];
 }
 
+// A parked portal leaves just its marker in the live tree. A boundary's
+// top-level siblings change as body and fallback switch, so enumerate its
+// current range rather than the nodes that existed at template clone time.
 function liveNodes(inst) {
   if (!inst) return null;
-  if ((inst.flags & F_PORTAL) && inst.extra?.parkPh) return [inst.extra.parkPh];
+  if (inst.extra?.parkPh) return [inst.extra.parkPh];
   if (inst.root) return [inst.root];
   if (inst.extra?.isBoundary && inst.slots) {
     const a = inst.slots[inst.tpl.slotMap[0]];
@@ -533,6 +536,18 @@ export async function mountModule(url, rootEl, opts = {}) {
     ));
   }
 
+  // Register before decoding later operations. An abort in this same batch
+  // must cancel a deferred bridge call before its handler starts. Fire-and-
+  // forget calls have a signal for the adapter but no request to track.
+  function startRequest(id) {
+    const ac = new AbortController();
+    if (id) {
+      state.aborts.get(id)?.abort();
+      state.aborts.set(id, ac);
+    }
+    return ac;
+  }
+
   // IDs can be reused after cancellation, so compare the actual source or
   // controller on every asynchronous continuation. EventSource reconnects
   // itself: report a temporary outage as data and close only on terminal error.
@@ -562,9 +577,7 @@ export async function mountModule(url, rootEl, opts = {}) {
       return;
     }
 
-    state.aborts.get(rid)?.abort();
-    const ac = new AbortController();
-    state.aborts.set(rid, ac);
+    const ac = startRequest(rid);
     const method = ["GET", "POST", "PUT", "DELETE"][methodCode] || "GET";
     const init = { method, signal: ac.signal, credentials: "same-origin" };
     if (method !== "GET" && body) {
@@ -667,23 +680,7 @@ export async function mountModule(url, rootEl, opts = {}) {
     return new Uint8Array(buf);
   }
 
-  let webBridge = null;
-  let webBridgeLoading = null;
-
-  function resolveBridge(name) {
-    const b = opts.bridge;
-    if (b) {
-      const fn = b[name] ?? b.bridge?.[name] ?? b.default?.[name];
-      if (typeof fn === "function") return fn;
-    }
-    if (name.startsWith("web.")) {
-      if (webBridge) return webBridge[name] || null;
-      webBridgeLoading ??= import(new URL("./bite-web.js", import.meta.url))
-        .then((m) => (webBridge = m.bridge || m.default || m));
-      return webBridgeLoading.then((m) => m[name]);
-    }
-    return null;
-  }
+  let webBridge, webBridgeLoading;
 
   function toBytes(val) {
     if (val == null) return EMPTY_BYTES;
@@ -693,79 +690,56 @@ export async function mountModule(url, rootEl, opts = {}) {
     return TE.encode(String(val));
   }
 
-  // Run JS bridge calls synchronously after DOM mounts/properties so browser
-  // user activation survives; queue WASM replies as microtasks to prevent reentry.
-  function runJsCall(reqId, refId, name, data, ac) {
-    if (ac?.signal.aborted) return;
-    let settled = false;
-    let cleanup = null;
-    const runCleanup = () => {
-      if (!cleanup) return;
-      const fn = cleanup;
-      cleanup = null;
-      try { fn(); } catch {}
-    };
-    if (ac) ac.signal.addEventListener("abort", runCleanup, { once: true });
-
+  // Already loaded adapters must run in the event turn, after refs and
+  // properties are ready but while the browser still grants user activation.
+  // Only the first web import and asynchronous results require a wait. Queue
+  // replies so a synchronous emit cannot reenter WASM in the middle of a batch.
+  async function runJsCall(reqId, refId, name, data, ac) {
+    const { signal } = ac;
+    if (signal.aborted) return;
     const reply = (kind, payload) => {
-      if (!reqId || settled || (ac && (ac.signal.aborted || state.aborts.get(reqId) !== ac))) return;
-      if (kind !== ASYNC_JS_DATA) {
-        settled = true;
-        if (ac && state.aborts.get(reqId) === ac) state.aborts.delete(reqId);
-      }
+      if (!reqId || signal.aborted || state.aborts.get(reqId) !== ac) return;
+      if (kind !== ASYNC_JS_DATA) state.aborts.delete(reqId);
       const bytes = toBytes(payload);
       queueMicrotask(() => {
-        if (ac && ac.signal.aborted) return;
-        deliverAsync(reqId, kind, 0, bytes);
+        if (!signal.aborted) deliverAsync(reqId, kind, 0, bytes);
       });
     };
-
-    const fail = (err) => reply(ASYNC_JS_ERROR, String(err?.message || err));
-    const emit = (payload) => reply(ASYNC_JS_DATA, payload);
-
-    const invoke = (fn) => {
-      if (ac?.signal.aborted) return;
-      if (typeof fn !== "function") {
-        if (reqId) fail(`bite: unknown JS bridge "${name}"`);
-        return;
+    const fail = err => reply(ASYNC_JS_ERROR, String(err?.message || err));
+    try {
+      const b = opts.bridge;
+      let fn = b?.[name] ?? b?.bridge?.[name] ?? b?.default?.[name];
+      if (typeof fn !== "function" && name.startsWith("web.")) {
+        if (!webBridge) {
+          const mod = await (webBridgeLoading ??= import(new URL("./bite-web.js", import.meta.url)));
+          webBridge = mod.bridge || mod.default || mod;
+          if (signal.aborted) return;
+        }
+        fn = webBridge[name];
       }
-      const el = refId ? (state.refs.get(refId) || null) : null;
-      const ctx = {
-        reqId,
-        el,
-        data,
-        signal: ac ? ac.signal : new AbortController().signal,
-        emit,
-        fail,
+      if (typeof fn !== "function") return fail(`bite: unknown JS bridge "${name}"`);
+      let result = fn({
+        reqId, data, signal, fail,
+        el: refId ? state.refs.get(refId) || null : null,
+        emit: payload => reply(ASYNC_JS_DATA, payload),
         wasm: { memory: state.ex?.memory, exports: state.ex },
-      };
-      const finishVal = (val) => {
-        if (typeof val === "function") {
-          cleanup = val;
-          if (ac?.signal.aborted) runCleanup();
-        } else if (reqId) {
-          reply(ASYNC_JS_DONE, val);
-        }
-      };
-      try {
-        const res = fn(ctx);
-        if (res && typeof res.then === "function") {
-          res.then(finishVal, fail);
-        } else {
-          finishVal(res);
-        }
-      } catch (err) {
-        fail(err);
-      }
-    };
+      });
+      if (typeof result?.then === "function") result = await result;
+      if (typeof result !== "function") return reply(ASYNC_JS_DONE, result);
 
-    const resolved = resolveBridge(name);
-    if (resolved && typeof resolved.then === "function") {
-      resolved.then(invoke, fail);
-    } else {
-      invoke(resolved);
+      // A function means the resource stays live until cancellation. A slow
+      // adapter can finish setting up after its element has already unmounted.
+      const cleanup = () => { try { result(); } catch {} };
+      if (signal.aborted) cleanup();
+      else signal.addEventListener("abort", cleanup, { once: true });
+    } catch (err) {
+      fail(err);
     }
   }
+
+  // Several slots can attach to one element under the same ID. The last
+  // unbind releases that element, but must not clear a newer binding if a
+  // replacement mounted before its predecessor was removed.
 
   function unbindRefSlot(inst, slot) {
     const rs = inst.extra?.refSlots;
@@ -791,46 +765,36 @@ export async function mountModule(url, rootEl, opts = {}) {
     state.refs.set(id, el);
   }
 
+  // Move the body and its insertion anchor into a detached fragment. Child
+  // updates can still target that anchor while the fallback is visible. A
+  // portal has no boundary anchors in its remote parent, so leave a temporary
+  // marker there to preserve its position until the body becomes visible.
   function parkInst(inst, hidden) {
     if (!inst) return;
     const ex = ensureExtra(inst);
-    if (inst.flags & F_PORTAL) {
-      if (hidden) {
-        if (ex.parked) return;
-        const nodes = inst.root ? [inst.root] : ex.topNodes;
-        if (!nodes?.length || !nodes[0].parentNode) return;
-        const ph = document.createComment("");
-        nodes[0].parentNode.insertBefore(ph, nodes[0]);
-        const frag = document.createDocumentFragment();
-        for (const n of nodes) frag.appendChild(n);
-        ex.parked = frag;
-        ex.parkPh = ph;
-      } else if (ex.parked) {
-        const { parked, parkPh } = ex;
-        ex.parked = ex.parkPh = null;
-        if (parkPh?.parentNode) parkPh.replaceWith(parked);
-      }
+    if (hidden === !!ex.parked) return;
+    if (!hidden) {
+      if (ex.parkPh) ex.parkPh.replaceWith(ex.parked);
+      else getSlotNode(inst, 0).after(ex.parked);
+      ex.parked = ex.parkPh = null;
       return;
     }
-    ex.isBoundary = true;
-    const a = getSlotNode(inst, 0);
-    const b = getSlotNode(inst, 1);
-    if (!a || !b) return;
-    if (hidden) {
-      if (ex.parked) return;
-      const frag = document.createDocumentFragment();
-      for (let n = a.nextSibling; n; ) {
-        const nx = n.nextSibling;
-        frag.appendChild(n);
-        if (n === b) break;
-        n = nx;
+    const frag = document.createDocumentFragment();
+    if (inst.flags & F_PORTAL) {
+      const nodes = liveNodes(inst);
+      if (!nodes?.[0]?.parentNode) return;
+      ex.parkPh = document.createComment("");
+      nodes[0].before(ex.parkPh);
+      for (const n of nodes) frag.appendChild(n);
+    } else {
+      ex.isBoundary = true;
+      const marker = getSlotNode(inst, 0), end = getSlotNode(inst, 1);
+      if (!marker || !end) return;
+      while (marker.nextSibling) {
+        if (frag.appendChild(marker.nextSibling) === end) break;
       }
-      ex.parked = frag;
-    } else if (ex.parked) {
-      const frag = ex.parked;
-      ex.parked = null;
-      if (a.parentNode) a.after(frag);
     }
+    ex.parked = frag;
   }
 
   // Ordinary single-root rows need none of these tables. Allocate them only
@@ -971,7 +935,6 @@ export async function mountModule(url, rootEl, opts = {}) {
     }
     const nodes = liveNodes(inst);
     if (nodes) for (const node of nodes) node.remove();
-    if (ex?.parkPh) ex.parkPh.remove();
     releaseInstTree(inst);
   }
 
@@ -1504,13 +1467,7 @@ export async function mountModule(url, rootEl, opts = {}) {
           const reqId = u(), refId = u(), name = str(), blen = u();
           const data = blen ? bytes.subarray(p, p + blen) : EMPTY_BYTES;
           p += blen;
-          let ac = null;
-          if (reqId) {
-            state.aborts.get(reqId)?.abort();
-            ac = new AbortController();
-            state.aborts.set(reqId, ac);
-          }
-          deferredJs.push([reqId, refId, name, data, ac]);
+          deferredJs.push([reqId, refId, name, data, startRequest(reqId)]);
           break;
         }
         case 27: { // OP_PARK
@@ -1530,9 +1487,7 @@ export async function mountModule(url, rootEl, opts = {}) {
       if (node[propName] !== val) node[propName] = val;
     }
 
-    for (const [reqId, refId, name, data, ac] of deferredJs) {
-      runJsCall(reqId, refId, name, data, ac);
-    }
+    for (const call of deferredJs) runJsCall(...call);
 
     return (flags & FLAG_NEED_QUERY) ? queries : [];
   }
