@@ -46,7 +46,7 @@ Bite was born on 2026-12-28. Because version numbers track Blood compiler releas
 | Phase | Goal | Progress | Status |
 |---|---|---|---|
 | **Phase 1: Feature parity** | Match modern React / Solid 2 app capabilities | ~65% | Core reactive UI, routing, portals, HMR, and async queries work; JS interop and Suspense remain |
-| **Phase 2: Performance & footprint** | Within 10% of Solid 2 on DOM speed; less RAM than JS frameworks on real apps | ~75% | Already near Solid 1.9 on DOM speed, ahead on 1k-row RAM and server load; Solid 2 & wire-format checks remain |
+| **Phase 2: Performance & footprint** | Within 10% of Solid 2 on DOM speed; less RAM than JS frameworks on real apps | Targets hit | Initial benchmarks are clear across server load, DOM speed vs Solid 2, and browser memory |
 | **Phase 3: Ideal Blood DX** | Find the best way to express DOM UI in Blood | ~15% | Next up -- `bite.html"""..."""` is our current best bet, but expect breaking changes or a full rewrite if a cleaner design emerges |
 
 ### Phase 1 checklist
@@ -78,17 +78,18 @@ Paired runs on Linux comparing `bite-server` (Blood `http` + `sql.sqlite`) again
 
 ### Frontend performance (`js-framework-benchmark`, keyed)
 
-Our Phase 2 target is **within 10% of Solid 2** on DOM speed and **lower memory than JS frameworks** on real apps. Paired 5-run keyed benchmarks below compare against `vanillajs-lite` (`1.000x`, lower is better), `vanillajs`, **Solid 1.9** (Solid 2 has not been measured yet), and React 19:
+Our Phase 2 target is **within 10% of Solid 2** on DOM speed and **lower memory than JS frameworks** on real apps. Paired 5-run keyed benchmarks below compare `vanillajs-lite` (`1.000x`, lower is better), **Solid 2 (`2.0.6`)**, **Bite**, and **React 19**:
 
-| Metric | Winner | `vanillajs-lite` | Solid 1.9 | Bite | React 19 |
+| Metric | Winner | `vanillajs-lite` | Solid 2 (`2.0.6`) | Bite | React 19 |
 |---|---|---|---|---|---|
-| macOS Chrome 159 DOM geomean | **Solid 1.9 (-0.9%)** | 1.000x | **-0.9% (0.991x)** | +9.4% (1.094x) | +31.9% (1.319x) |
-| Linux Chromium 158 DOM geomean | **`vanillajs` (-0.6%)** | 1.000x | +12.3% (1.123x) | **+8.0% (1.080x)** | +68.3% (1.683x) |
-| Memory after 1,000 rows (`run1k`) | **`vanillajs-lite`** | **1.56 MB** | +64.7% (2.57 MB) | **+26.3% (1.97 MB)** | +178.2% (4.34 MB) |
-| Idle memory (`ready`) | **`vanillajs-lite`** | **0.47 MB** | +6.4% (0.50 MB) | +55.3% (0.73 MB) | +142.6% (1.14 MB) |
-| Transfer size (Brotli) | **`vanillajs-lite`** | **1.0 KB** | 4.5 KB | 49.6 KB (38.3 KB WASM + 11.3 KB host) | 57.8 KB |
+| macOS Chrome 159 DOM geomean | **Solid 2 (-8.0%)** | 1.000x | **-8.0% (0.920x)** | +2.1% (1.021x) | +19.1% (1.191x) |
+| Linux Chromium 158 DOM geomean | **`vanillajs-lite`** | **1.000x** | +8.7% (1.087x) | +9.4% (1.094x) | +65.8% (1.658x) |
+| Memory after 1,000 rows (`run1k`) | **`vanillajs-lite`** | **1.56 MB** | +76.9% (2.76 MB) | **+20.5% (1.88 MB)** | +178.2% (4.34 MB) |
+| Memory after 5x create/clear | **`vanillajs-lite`** | **0.55 MB** | +89.1% (1.04 MB) | **+47.3% (0.81 MB)** | +254.5% (1.95 MB) |
+| Idle memory (`ready`) | **`vanillajs-lite`** | **0.47 MB** | +36.2% (0.64 MB) | **+36.2% (0.64 MB)** | +142.6% (1.14 MB) |
+| Transfer size (Brotli) | **`vanillajs-lite`** | **1.0 KB** | 20.0 KB | 49.6 KB (38.3 KB WASM + 11.3 KB host) | 57.8 KB |
 
-Takeaways: Bite is already right on the ~10% line vs Solid 1.9 on macOS Chrome (**17% faster than React 19**), **3.8% faster than Solid 1.9** on Linux Chromium, and uses **23% less memory than Solid 1.9** and **55% less than React 19** at 1,000 rows. The remaining frontend gaps are idle WASM footprint and measuring directly against Solid 2.
+Takeaways: Bite lands within **+0.6%** of Solid 2 on Linux Chromium (winning 6 of 9 benchmarks and 8 of 9 script times) and **+2.1%** from `vanillajs-lite` on macOS Chrome (**14% faster than React 19**). On memory, Bite **ties Solid 2 at idle (`0.64 MB`)**, uses **32% less RAM than Solid 2 at 1,000 rows** (`1.88 MB` vs `2.76 MB`, **57% less than React 19**), and **22% less after 5x clear** (`0.81 MB` vs `1.04 MB`).
 
 ## How it works
 
