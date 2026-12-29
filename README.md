@@ -46,7 +46,7 @@ Bite was born on 2026-12-28. Because version numbers track Blood compiler releas
 | Phase | Goal | Progress | Status |
 |---|---|---|---|
 | **Phase 1: Feature parity** | Match modern React / Solid 2 app capabilities | ~65% | Core reactive UI, routing, portals, HMR, and async queries work; JS interop and Suspense remain |
-| **Phase 2: Performance & footprint** | Within 10% of Solid 2 on DOM speed; less RAM than JS frameworks on real apps | Targets hit | Initial benchmarks are clear across server load, DOM speed vs Solid 2, and browser memory |
+| **Phase 2: Performance & footprint** | Within 10% of Solid 2 on DOM speed; less RAM than JS frameworks on real apps; < 50 KB Brotli hello-world transfer | Targets hit | Initial benchmarks are clear across server load, DOM speed vs Solid 2, browser memory, and transfer size (49.6 KB Brotli) |
 | **Phase 3: Ideal Blood DX** | Find the best way to express DOM UI in Blood | ~15% | Next up -- `bite.html"""..."""` is our current best bet, but expect breaking changes or a full rewrite if a cleaner design emerges |
 
 ### Phase 1 checklist
@@ -78,7 +78,7 @@ Paired runs on Linux comparing `bite-server` (Blood `http` + `sql.sqlite`) again
 
 ### Frontend performance (`js-framework-benchmark`, keyed)
 
-Our Phase 2 target is **within 10% of Solid 2** on DOM speed and **lower memory than JS frameworks** on real apps. Paired 5-run keyed benchmarks below compare `vanillajs-lite` (`1.000x`, lower is better), **Solid 2 (`2.0.6`)**, **Bite**, and **React 19**:
+Our Phase 2 target is **within 10% of Solid 2** on DOM speed, **lower memory than JS frameworks** on real apps, and **< 50 KB Brotli** total transfer (WASM + host) for a minimal app. Paired 5-run keyed benchmarks below compare `vanillajs-lite` (`1.000x`, lower is better), **Solid 2 (`2.0.6`)**, **Bite**, and **React 19**:
 
 | Metric | Winner | `vanillajs-lite` | Solid 2 (`2.0.6`) | Bite | React 19 |
 |---|---|---|---|---|---|
