@@ -1,3 +1,7 @@
+<p align="left">
+  <img src="host/logo.png" alt="Bite logo" width="112" height="112">
+</p>
+
 # Bite
 
 ## A note from the author
