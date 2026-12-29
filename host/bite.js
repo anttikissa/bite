@@ -1,5 +1,4 @@
-// host/bite.js — thin generic micro-host for Bite freestanding WASM modules.
-// Zero dependencies, zero app-specific JS, zero experimental APIs.
+// Browser host for Bite WASM modules.
 const MAGIC = 0x504f5442; // "BTOP"
 const FLAG_PREVENT_DEFAULT = 1;
 const FLAG_STOP_PROPAGATION = 2;
