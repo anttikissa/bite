@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.26.3 — 2026-12-29
+
+- Faster list updates, row selection (`Selector`), and lower browser memory via zero-wrapper template stamping.
+- Pre-minified production browser host (`11.3 KB` Brotli) while keeping dev unminified.
+- Reusable `pkg/bite.server` package for single-project full-stack apps (`client/`, `server/`, `routes/`, `common/`).
+- Slack example backed by Blood SQLite, 500 channels, multi-channel SSE, and mobile slide transitions.
+- Raised default server connection limit to 32,768 (`--max-conns`).
+
 ## 0.0.26.2 — 2026-12-29
 
 - Switched the server to Blood's `http` package.
