@@ -548,3 +548,105 @@ test "router parses paths, params, wildcards, query strings, and wakes cx.url su
     assert app.last_nav.peek() == "/channels/2?thread=7"
     assert rt.stat_renders > renders_before
 }
+
+@derive(Copy, Eq, bind.Pack)
+priv enum TSelNode { List, Row { id: u64 } }
+
+@derive(Eq, bind.Pack)
+priv struct TRow { label: str }
+
+@derive(bind.Pack)
+priv struct TSelApp {
+    rows: Store<TRow>
+    sel: Selector
+}
+
+impl Ui<TSelNode> for TSelApp {
+    fn view(a: Self, node: TSelNode, mut cx: Cx) -> View {
+        match node {
+            .List => {
+                let ids = a.rows.ids(mut cx)
+                html"<tbody>${each(ids, { id => id }, { id => TSelNode.Row { id } })}</tbody>"
+            }
+            .Row { id } => {
+                let active = a.sel.is_selected(mut cx, id)
+                let .Some(r) = a.rows.get(mut cx, id) else { return none() }
+                let lbl = r.label.clone()
+                html"<tr class:danger=${active}><td>${id}</td><td>${lbl}</td></tr>"
+            }
+        }
+    }
+    fn on(mut _a: Self, _n: TSelNode, _m: [u8], _e: Event, mut _cx: Cx) {}
+}
+
+test "selector O(1) wake, store swap/modify/clear, and OP_CLEAR_SLOT" {
+    let cs = Cells.new()
+    let rows: Store<TRow> = cs.store()
+    let sel = cs.selector()
+    let cx0 = Cx.new(0u32, 0u32, LocalStore.new())
+    for i in 1..21u64 {
+        rows.put(mut cx0, i, TRow { label: "r-${i}" })
+    }
+    let app = TSelApp { rows, sel }
+    let rt = Runtime.new()
+    let _ = rt.mount_root<TSelApp, TSelNode>(app, TSelNode.List)
+    assert rt.live_owners() == 21u64
+
+    // Select row 5: must render ONLY 1 row (row 5), NOT all 20!
+    let r0 = rt.stat_renders
+    let cx1 = Cx.new(0u32, 0u32, move rt.locals)
+    app.sel.set(mut cx1, .Some(5u64))
+    rt.locals = move cx1.locals
+    rt.wake(cx1.writes)
+    rt.flush<TSelApp, TSelNode>(app)
+    assert rt.stat_renders == r0 + 1u64
+
+    // Switch selection 5 -> 12: must render ONLY 2 rows (5 and 12)!
+    let r1 = rt.stat_renders
+    let cx2 = Cx.new(0u32, 0u32, move rt.locals)
+    app.sel.set(mut cx2, .Some(12u64))
+    rt.locals = move cx2.locals
+    rt.wake(cx2.writes)
+    rt.flush<TSelApp, TSelNode>(app)
+    assert rt.stat_renders == r1 + 2u64
+
+    // Store.modify row 3 in-place: must render ONLY 1 row (row 3), NOT List!
+    let r2 = rt.stat_renders
+    let cx3 = Cx.new(0u32, 0u32, move rt.locals)
+    app.rows.modify(mut cx3, 3u64, { mut row => row.label.push("!") })
+    rt.locals = move cx3.locals
+    rt.wake(cx3.writes)
+    rt.flush<TSelApp, TSelNode>(app)
+    assert rt.stat_renders == r2 + 1u64
+
+    // Store.swap_order(1, 18): 2-row swap fast path emits exactly 2 moves and 0 mounts/disposes!
+    let mv0 = rt.stat_moves
+    let m0 = rt.stat_mounts
+    let d0 = rt.stat_disposes
+    let cx4 = Cx.new(0u32, 0u32, move rt.locals)
+    app.rows.swap_order(mut cx4, 1u64, 18u64)
+    rt.locals = move cx4.locals
+    rt.wake(cx4.writes)
+    rt.flush<TSelApp, TSelNode>(app)
+    assert rt.stat_moves == mv0 + 2u64
+    assert rt.stat_mounts == m0
+    assert rt.stat_disposes == d0
+
+    // Store.clear: must dispose all 20 rows and emit OP_CLEAR_SLOT instead of 20 OP_REMOVE_INST!
+    rt.ops.clear()
+    let cx5 = Cx.new(0u32, 0u32, move rt.locals)
+    app.rows.clear(mut cx5)
+    rt.locals = move cx5.locals
+    rt.wake(cx5.writes)
+    rt.flush<TSelApp, TSelNode>(app)
+    assert rt.live_owners() == 1u64
+    assert rt.live_insts() == 1u64
+    let ops_v = rt.ops.ops.view_of()
+    let saw_clear = false
+    let saw_remove = false
+    for b in ops_v {
+        if b == OP_CLEAR_SLOT { saw_clear = true }
+        if b == OP_REMOVE_INST { saw_remove = true }
+    }
+    assert saw_clear && !saw_remove
+}

@@ -36,6 +36,7 @@ pub fn LocalStore.set(mut ls: LocalStore, k: LocalKey, move v: Vec<u8>) {
 }
 
 pub fn LocalStore.drop_owner(mut ls: LocalStore, owner: u32, gen: u32) {
+    if ls.slots.is_empty() { return }
     let kept: Vec<(LocalKey, Vec<u8>)> = []
     for entry in ls.slots {
         if !(entry.0.owner == owner && entry.0.gen == gen) {
@@ -79,12 +80,12 @@ pub fn Cx.new(owner: u32, gen: u32, move locals: LocalStore) -> Cx {
     Cx.new_with_req(owner, gen, 1u32, "/", move locals)
 }
 
-pub fn Cx.new_with_req(owner: u32, gen: u32, next_req_id: u32, cur_url: str, move locals: LocalStore) -> Cx {
+pub fn Cx.new_with_req(owner: u32, gen: u32, next_req_id: u32, move cur_url: str, move locals: LocalStore) -> Cx {
     Cx {
         owner
         gen
         next_req_id
-        cur_url: cur_url.clone()
+        cur_url
         reads: []
         writes: []
         sends: []
@@ -96,11 +97,23 @@ pub fn Cx.new_with_req(owner: u32, gen: u32, next_req_id: u32, cur_url: str, mov
 }
 
 pub fn Cx.read(mut cx: Cx, d: Dep) {
-    if !cx.reads.contains(d) { cx.reads.push(d) }
+    let n = cx.reads.len()
+    if n > 0u64 && cx.reads[n - 1u64] == d { return }
+    if n <= 16u64 {
+        if !cx.reads.contains(d) { cx.reads.push(d) }
+    } else {
+        cx.reads.push(d)
+    }
 }
 
 pub fn Cx.wrote(mut cx: Cx, d: Dep) {
-    if !cx.writes.contains(d) { cx.writes.push(d) }
+    let n = cx.writes.len()
+    if n > 0u64 && cx.writes[n - 1u64] == d { return }
+    if n <= 16u64 {
+        if !cx.writes.contains(d) { cx.writes.push(d) }
+    } else {
+        cx.writes.push(d)
+    }
 }
 
 pub fn Cx.on<M: bind.Pack>(cx: Cx, m: M) -> Handler {
@@ -243,6 +256,45 @@ pub fn Cell.set<T>(mut c: Cell<T>, mut cx: Cx, move v: T) {
     cx.wrote(Dep { cell: c.cell, key: 0u64 })
 }
 
+/// O(1) reactive selection primitive: `is(cx, id)` subscribes only to `id`, so `set` wakes at most 2 owners.
+@derive(Copy, Eq, bind.Pack)
+pub struct Selector { cell: u32, val: Option<u64> }
+
+pub fn Selector.new(cell: u32, val: Option<u64>) -> Selector {
+    Selector { cell, val }
+}
+
+pub fn Selector.is_selected(s: Selector, mut cx: Cx, id: u64) -> bool {
+    cx.read(Dep { cell: s.cell, key: id })
+    s.val == .Some(id)
+}
+
+pub fn Selector.get(s: Selector, mut cx: Cx) -> Option<u64> {
+    cx.read(Dep { cell: s.cell, key: ORDER_KEY })
+    s.val
+}
+
+pub fn Selector.peek(s: Selector) -> Option<u64> {
+    s.val
+}
+
+pub fn Selector.set(mut s: Selector, mut cx: Cx, next: Option<u64>) {
+    if s.val == next { return }
+    let prev = s.val
+    s.val = next
+    if prev is .Some(old_id) {
+        cx.wrote(Dep { cell: s.cell, key: old_id })
+    }
+    if next is .Some(new_id) {
+        cx.wrote(Dep { cell: s.cell, key: new_id })
+    }
+    cx.wrote(Dep { cell: s.cell, key: ORDER_KEY })
+}
+
+pub fn Selector.clear(mut s: Selector, mut cx: Cx) {
+    s.set(mut cx, .None)
+}
+
 /// Keyed entity store backed by binary-searched parallel arrays (zero `std.Map` WASM bloat).
 @derive(bind.Pack)
 pub struct Store<T> {
@@ -279,8 +331,14 @@ priv fn bsearch_u64(xs: [u64], key: u64) -> u64 {
 }
 
 priv fn Store.insert_row<T>(mut s: Store<T>, id: u64, move row: T) -> bool {
+    let n = s.keys.len()
+    if n == 0u64 || id > s.keys[n - 1u64] {
+        s.keys.push(id)
+        s.values.push(move row)
+        return true
+    }
     let pos = bsearch_u64(s.keys, id)
-    if pos < s.keys.len() && s.keys[pos] == id {
+    if pos < n && s.keys[pos] == id {
         s.values[pos] = move row
         return false
     }
@@ -518,6 +576,37 @@ pub fn Store.remove<T>(mut s: Store<T>, mut cx: Cx, id: u64) {
     cx.wrote(Dep { cell: s.cell, key: id })
 }
 
+/// Clears all rows, order, and groups in O(1) while waking order and active group readers.
+pub fn Store.clear<T>(mut s: Store<T>, mut cx: Cx) {
+    if s.keys.is_empty() && s.order.is_empty() { return }
+    for g in s.groups {
+        cx.wrote(Dep { cell: s.cell, key: GROUP_BASE + g.0 })
+    }
+    s.keys.clear()
+    s.values.clear()
+    s.order.clear()
+    s.groups.clear()
+    s.row_group.clear()
+    cx.wrote(Dep { cell: s.cell, key: ORDER_KEY })
+}
+
+/// Swaps two positions in `Store.order` in O(1) without touching individual row subscriptions.
+pub fn Store.swap_order<T>(mut s: Store<T>, mut cx: Cx, a: u64, b: u64) {
+    if a < s.order.len() && b < s.order.len() && a != b {
+        s.order.swap(a, b)
+        cx.wrote(Dep { cell: s.cell, key: ORDER_KEY })
+    }
+}
+
+/// Mutates an existing row in-place and wakes only that row's subscribers (never `ORDER_KEY`).
+pub fn Store.modify<T>(mut s: Store<T>, mut cx: Cx, id: u64, f: (mut T) -> ()) {
+    let pos = bsearch_u64(s.keys, id)
+    if pos < s.keys.len() && s.keys[pos] == id {
+        f(mut s.values[pos])
+        cx.wrote(Dep { cell: s.cell, key: id })
+    }
+}
+
 /// Lightweight handle to runtime-owned per-owner local state (keyed by `(owner, gen, cell)`).
 @derive(Copy, Eq, bind.Pack)
 pub struct Local<T> { pub cell: u32 }
@@ -548,6 +637,12 @@ pub fn Cells.cell<T>(mut c: Cells, move val: T) -> Cell<T> {
     let id = c.next_cell
     c.next_cell += 1u32
     Cell.new(id, move val)
+}
+
+pub fn Cells.selector(mut c: Cells) -> Selector {
+    let id = c.next_cell
+    c.next_cell += 1u32
+    Selector.new(id, .None)
 }
 
 pub fn Cells.store<T>(mut c: Cells) -> Store<T> {

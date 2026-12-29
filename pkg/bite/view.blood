@@ -133,8 +133,26 @@ pub enum Hole {
     Beh { b: Behavior }
     Sub { chunk: u32 }
     Subs { chunks: Vec<u32> }
-    Kids { keys: Vec<u64>, nodes: Vec<Vec<u8>>, keyed: bool }
+    Kids { keys: Vec<u64>, nodes_data: Vec<u8>, node_ends: Vec<u32>, keyed: bool }
     Portal { target: str, node: Vec<u8> }
+}
+
+/// Fast byte-slice equality against a sub-range `data[start..end]`.
+pub fn bytes_eq_range(a: [u8], data: [u8], start: u64, end: u64) -> bool {
+    let len = end - start
+    if a.len() != len { return false }
+    for i in 0..len {
+        if a[i] != data[start + i] { return false }
+    }
+    true
+}
+
+/// Copies a sub-range `data[start..end]` into a fresh `Vec<u8>`.
+pub fn slice_copy_range(data: [u8], start: u64, end: u64) -> Vec<u8> {
+    let len = end - start
+    let out: Vec<u8> = Vec.with_capacity(len)
+    for i in start..end { out.push(data[i]) }
+    out
 }
 
 /// Fast byte-slice equality without pulling in large SIMD slice_eq monomorphizations.
@@ -301,6 +319,12 @@ pub fn Builder.finish(move b: Builder) -> View {
     let Builder { html, chunks, parent_holes, sub_holes, .. } = move b
     let tid = hash_str(html)
     let p_len = parent_holes.len().to_u32()
+    if chunks.is_empty() && sub_holes.is_empty() {
+        return View {
+            chunks: [ViewChunk { html, tid, hole_start: 0u32, hole_len: p_len }]
+            holes: parent_holes
+        }
+    }
     let out_chunks: Vec<ViewChunk> = Vec.with_capacity(chunks.len() + 1u64)
     out_chunks.push(ViewChunk { html, tid, hole_start: 0u32, hole_len: p_len })
     for c in chunks {
@@ -322,7 +346,9 @@ pub fn none() -> View { View { chunks: [], holes: [] } }
 pub fn raw_html(html: str) -> Hole { Hole.RawHtml { html: html.clone() } }
 
 pub fn child<N: bind.Pack>(n: N) -> Hole {
-    Hole.Kids { keys: [0u64], nodes: [pack(n)], keyed: false }
+    let data = pack(n)
+    let end = data.len().to_u32()
+    Hole.Kids { keys: [0u64], nodes_data: move data, node_ends: [end], keyed: false }
 }
 
 pub fn portal<N: bind.Pack>(target: str, n: N) -> Hole {
@@ -330,13 +356,17 @@ pub fn portal<N: bind.Pack>(target: str, n: N) -> Hole {
 }
 
 pub fn each<T, N: bind.Pack>(xs: [T], key: T -> u64, item: T -> N) -> Hole {
-    let keys: Vec<u64> = Vec.with_capacity(xs.len())
-    let nodes: Vec<Vec<u8>> = Vec.with_capacity(xs.len())
+    let n = xs.len()
+    let keys: Vec<u64> = Vec.with_capacity(n)
+    let node_ends: Vec<u32> = Vec.with_capacity(n)
+    let w = std.buf.new<u8>()
     for x in xs {
         keys.push(key(x))
-        nodes.push(pack(item(x)))
+        item(x).pack(mut w)
+        node_ends.push(w.len().to_u32())
     }
-    Hole.Kids { keys, nodes, keyed: true }
+    let nodes_data = bind.derive.vec_from_buf<u8>(move w)
+    Hole.Kids { keys, nodes_data, node_ends, keyed: true }
 }
 
 pub fn each_view<T>(xs: [T], item: T -> View) -> ViewList {
@@ -346,23 +376,30 @@ pub fn each_view<T>(xs: [T], item: T -> View) -> ViewList {
 }
 
 pub fn index<T, N: bind.Pack>(xs: [T], item: (u64, T) -> N) -> Hole {
-    let keys: Vec<u64> = Vec.with_capacity(xs.len())
-    let nodes: Vec<Vec<u8>> = Vec.with_capacity(xs.len())
-    for i in 0..xs.len() {
+    let n = xs.len()
+    let keys: Vec<u64> = Vec.with_capacity(n)
+    let node_ends: Vec<u32> = Vec.with_capacity(n)
+    let w = std.buf.new<u8>()
+    for i in 0..n {
         keys.push(i)
-        nodes.push(pack(item(i, xs[i])))
+        item(i, xs[i]).pack(mut w)
+        node_ends.push(w.len().to_u32())
     }
-    Hole.Kids { keys, nodes, keyed: false }
+    let nodes_data = bind.derive.vec_from_buf<u8>(move w)
+    Hole.Kids { keys, nodes_data, node_ends, keyed: false }
 }
 
 pub fn repeat<N: bind.Pack>(n: u64, item: u64 -> N) -> Hole {
     let keys: Vec<u64> = Vec.with_capacity(n)
-    let nodes: Vec<Vec<u8>> = Vec.with_capacity(n)
+    let node_ends: Vec<u32> = Vec.with_capacity(n)
+    let w = std.buf.new<u8>()
     for i in 0..n {
         keys.push(i)
-        nodes.push(pack(item(i)))
+        item(i).pack(mut w)
+        node_ends.push(w.len().to_u32())
     }
-    Hole.Kids { keys, nodes, keyed: false }
+    let nodes_data = bind.derive.vec_from_buf<u8>(move w)
+    Hole.Kids { keys, nodes_data, node_ends, keyed: false }
 }
 
 pub struct LoadingOpts { pub fallback: View }

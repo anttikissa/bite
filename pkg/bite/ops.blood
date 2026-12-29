@@ -31,6 +31,7 @@ pub const OP_TIMER: u8 = 21u8
 pub const OP_ANIMATE: u8 = 22u8
 pub const OP_POST_PARENT: u8 = 23u8
 pub const OP_NAVIGATE: u8 = 24u8
+pub const OP_CLEAR_SLOT: u8 = 25u8
 
 pub const METHOD_GET: u8 = 0u8
 pub const METHOD_POST: u8 = 1u8
@@ -122,20 +123,24 @@ pub fn OpWriter.def_tpl(mut w: OpWriter, tid: u32, raw_html: str) {
     w.push_str(raw_html)
 }
 
-pub fn OpWriter.mount_inst(mut w: OpWriter, inst_id: u32, tid: u32, parent_inst: u32, parent_slot: u32, before_inst: u32) {
+pub fn OpWriter.mount_inst(mut w: OpWriter, inst_id: u32, tid: u32, parent_inst: u32, parent_slot: u32, before_inst: u32, owner: u32, gen: u32) {
     w.ops.push_byte(OP_MOUNT_INST)
     w.push_u32(inst_id)
     w.push_u32(tid)
     w.push_u32(parent_inst)
     w.push_u32(parent_slot)
     w.push_u32(before_inst)
+    w.push_u32(owner)
+    w.push_u32(gen)
 }
 
-pub fn OpWriter.mount_portal(mut w: OpWriter, inst_id: u32, tid: u32, target: str) {
+pub fn OpWriter.mount_portal(mut w: OpWriter, inst_id: u32, tid: u32, target: str, owner: u32, gen: u32) {
     w.ops.push_byte(OP_MOUNT_PORTAL)
     w.push_u32(inst_id)
     w.push_u32(tid)
     w.push_str(target)
+    w.push_u32(owner)
+    w.push_u32(gen)
 }
 
 pub fn OpWriter.move_inst(mut w: OpWriter, inst_id: u32, parent_inst: u32, parent_slot: u32, before_inst: u32) {
@@ -151,11 +156,55 @@ pub fn OpWriter.remove_inst(mut w: OpWriter, inst_id: u32) {
     w.push_u32(inst_id)
 }
 
+pub fn OpWriter.clear_slot(mut w: OpWriter, inst_id: u32, slot: u32) {
+    w.ops.push_byte(OP_CLEAR_SLOT)
+    w.push_u32(inst_id)
+    w.push_u32(slot)
+}
+
 pub fn OpWriter.hole_text(mut w: OpWriter, inst_id: u32, slot: u32, text: str) {
     w.ops.push_byte(OP_HOLE_TEXT)
     w.push_u32(inst_id)
     w.push_u32(slot)
     w.push_str(text)
+}
+
+/// Formats a signed 64-bit integer directly into the UTF-16 string pool with zero heap allocation.
+pub fn OpWriter.hole_i64(mut w: OpWriter, inst_id: u32, slot: u32, n: i64) {
+    w.ops.push_byte(OP_HOLE_TEXT)
+    w.push_u32(inst_id)
+    w.push_u32(slot)
+    let off = w.utf16_pos
+    let start_len = w.strs.len()
+    if n == 0i64 {
+        w.strs.push_byte(48u8)
+    } else {
+        let neg = n < 0i64
+        let v: u64 = if neg {
+            0u64.wrapping_sub(n.to_u64())
+        } else {
+            n.to_u64()
+        }
+        if neg { w.strs.push_byte(45u8) }
+        let digits: [u8; 20] = [
+            0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+            0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+        ]
+        let cnt: u64 = 0u64
+        while v > 0u64 {
+            digits[cnt] = (48u64 + (v % 10u64)).to_u8()
+            v = v / 10u64
+            cnt += 1u64
+        }
+        while cnt > 0u64 {
+            cnt -= 1u64
+            w.strs.push_byte(digits[cnt])
+        }
+    }
+    let ulen = (w.strs.len() - start_len).to_u32()
+    w.utf16_pos += ulen
+    w.push_u32(off)
+    w.push_u32(ulen)
 }
 
 pub fn OpWriter.hole_flag(mut w: OpWriter, inst_id: u32, slot: u32, on: bool) {
@@ -282,20 +331,41 @@ pub fn OpWriter.navigate(mut w: OpWriter, url: str, replace: bool) {
     w.push_str(url)
 }
 
+priv fn write_u32_le_at(mut out: [u8], off: u64, v: u32) {
+    out[off] = (v & 0xffu32).to_u8()
+    out[off + 1u64] = ((v >> 8u32) & 0xffu32).to_u8()
+    out[off + 2u64] = ((v >> 16u32) & 0xffu32).to_u8()
+    out[off + 3u64] = ((v >> 24u32) & 0xffu32).to_u8()
+}
+
 pub fn OpWriter.finish_into(mut w: OpWriter, mut out: [u8]) -> u32 {
-    w.encoded.clear()
     let olen = w.ops.len().to_u32()
     let slen = w.strs.len().to_u32()
     if olen == 0u32 && w.flags == 0u32 {
+        w.encoded.clear()
         return 0u32
     }
+    let total = 16u64 + olen.to_u64() + slen.to_u64()
+    if total <= out.len() {
+        write_u32_le_at(mut out, 0u64, BTOP_MAGIC)
+        write_u32_le_at(mut out, 4u64, w.flags)
+        write_u32_le_at(mut out, 8u64, olen)
+        write_u32_le_at(mut out, 12u64, slen)
+        let ov = w.ops.view_of()
+        for i in 0..ov.len() { out[16u64 + i] = ov[i] }
+        let base = 16u64 + ov.len()
+        let sv = w.strs.view_of()
+        for i in 0..sv.len() { out[base + i] = sv[i] }
+        return total.to_u32()
+    }
+    w.encoded.clear()
     w.encoded.push_u32_le(BTOP_MAGIC)
     w.encoded.push_u32_le(w.flags)
     w.encoded.push_u32_le(olen)
     w.encoded.push_u32_le(slen)
     w.encoded.push_bytes(w.ops.view_of())
     w.encoded.push_bytes(w.strs.view_of())
-    w.write_last(mut out)
+    total.to_u32()
 }
 
 pub fn OpWriter.write_last(w: OpWriter, mut out: [u8]) -> u32 {

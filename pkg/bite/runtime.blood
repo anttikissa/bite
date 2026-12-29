@@ -1,5 +1,6 @@
 /// Core reactive DOM runtime: flat contiguous chunk patching, two-pass shallowest-first flush,
-/// order-independent cross-parent adoption, LIS reordering, runtime-owned `Local<T>`, and schema-hashed HMR.
+/// order-independent cross-parent adoption, LIS reordering, O(1) hash subscriptions/matching,
+/// runtime-owned `Local<T>`, and schema-hashed HMR.
 namespace bite
 
 pub const EV_NONE: u32 = 0u32
@@ -17,6 +18,9 @@ pub const ASYNC_ERROR: u32 = 3u32
 pub const ASYNC_TIMER: u32 = 4u32
 
 const HMR_MAGIC: u32 = 0x524d_4842u32 // "BHMR" LE
+const UNSET_BEFORE: u32 = std.u32.MAX
+const MAP_EMPTY: u32 = std.u32.MAX
+const MAP_TOMB: u32 = std.u32.MAX - 1u32
 
 priv fn read_u16_le(b: [u8], off: u64) -> u16 {
     if off + 2u64 > b.len() { return 0u16 }
@@ -48,6 +52,165 @@ priv fn slice_str(b: [u8], start: u64, end: u64) -> str {
     let out = std.bytes.Bytes.with_capacity(e - s)
     for i in s..e { out.push_byte(b[i]) }
     std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Compact open-addressed u64 -> u32 hash map (zero std.Map WASM bloat).
+pub struct U64Map {
+    keys: Vec<u64>
+    vals: Vec<u32>
+    count: u64
+    used: u64
+}
+
+priv fn hash_u64(k: u64) -> u64 {
+    let x = (k ^ (k >> 30u64)).wrapping_mul(0xbf58_476d_1ce4_e5b9u64)
+    x ^ (x >> 27u64)
+}
+
+priv fn U64Map.new() -> U64Map {
+    U64Map { keys: [], vals: [], count: 0u64, used: 0u64 }
+}
+
+priv fn U64Map.with_capacity(want: u64) -> U64Map {
+    let cap: u64 = 8u64
+    let need = want * 2u64
+    while cap < need { cap = cap << 1u64 }
+    let keys: Vec<u64> = Vec.with_capacity(cap)
+    let vals: Vec<u32> = Vec.with_capacity(cap)
+    for _ in 0..cap {
+        keys.push(0u64)
+        vals.push(MAP_EMPTY)
+    }
+    U64Map { keys, vals, count: 0u64, used: 0u64 }
+}
+
+priv fn U64Map.rehash(mut m: U64Map, new_cap: u64) {
+    let cap: u64 = if new_cap < 8u64 { 8u64 } else { new_cap }
+    let next_keys: Vec<u64> = Vec.with_capacity(cap)
+    let next_vals: Vec<u32> = Vec.with_capacity(cap)
+    for _ in 0..cap {
+        next_keys.push(0u64)
+        next_vals.push(MAP_EMPTY)
+    }
+    let mask = cap - 1u64
+    let new_count: u64 = 0u64
+    for i in 0..m.vals.len() {
+        let v = m.vals[i]
+        if v == MAP_EMPTY || v == MAP_TOMB { continue }
+        let k = m.keys[i]
+        let idx = hash_u64(k) & mask
+        while next_vals[idx] != MAP_EMPTY {
+            idx = (idx + 1u64) & mask
+        }
+        next_keys[idx] = k
+        next_vals[idx] = v
+        new_count += 1u64
+    }
+    m.keys = move next_keys
+    m.vals = move next_vals
+    m.count = new_count
+    m.used = new_count
+}
+
+priv fn U64Map.get(m: U64Map, k: u64) -> Option<u32> {
+    let cap = m.vals.len()
+    if cap == 0u64 || m.count == 0u64 { return .None }
+    let mask = cap - 1u64
+    let idx = hash_u64(k) & mask
+    let probes: u64 = 0u64
+    while probes < cap {
+        let v = m.vals[idx]
+        if v == MAP_EMPTY { return .None }
+        if v != MAP_TOMB && m.keys[idx] == k { return .Some(v) }
+        idx = (idx + 1u64) & mask
+        probes += 1u64
+    }
+    .None
+}
+
+priv fn U64Map.set(mut m: U64Map, k: u64, val: u32) {
+    let cap = m.vals.len()
+    if cap == 0u64 {
+        m.rehash(8u64)
+    } else if (m.used + 1u64) * 10u64 >= cap * 6u64 {
+        let next_cap = if m.count * 4u64 < cap { cap } else { cap * 2u64 }
+        m.rehash(next_cap)
+    }
+    let mask = m.vals.len() - 1u64
+    let idx = hash_u64(k) & mask
+    let first_tomb: u64 = std.u64.MAX
+    while true {
+        let v = m.vals[idx]
+        if v == MAP_EMPTY {
+            let dst = if first_tomb != std.u64.MAX { first_tomb } else { idx }
+            if first_tomb == std.u64.MAX { m.used += 1u64 }
+            m.keys[dst] = k
+            m.vals[dst] = val
+            m.count += 1u64
+            return
+        }
+        if v == MAP_TOMB {
+            if first_tomb == std.u64.MAX { first_tomb = idx }
+        } else if m.keys[idx] == k {
+            m.vals[idx] = val
+            return
+        }
+        idx = (idx + 1u64) & mask
+    }
+}
+
+priv fn U64Map.remove(mut m: U64Map, k: u64) -> Option<u32> {
+    let cap = m.vals.len()
+    if cap == 0u64 || m.count == 0u64 { return .None }
+    let mask = cap - 1u64
+    let idx = hash_u64(k) & mask
+    let probes: u64 = 0u64
+    while probes < cap {
+        let v = m.vals[idx]
+        if v == MAP_EMPTY { return .None }
+        if v != MAP_TOMB && m.keys[idx] == k {
+            m.vals[idx] = MAP_TOMB
+            m.count -= 1u64
+            return .Some(v)
+        }
+        idx = (idx + 1u64) & mask
+        probes += 1u64
+    }
+    .None
+}
+
+/// O(1) FIFO multi-map from `u64` key to element indices in `[0..n)`.
+priv struct KeyIndex {
+    heads: U64Map
+    next: Vec<u32>
+}
+
+priv fn KeyIndex.build_u64(keys: [u64]) -> KeyIndex {
+    let n = keys.len()
+    let heads = U64Map.with_capacity(n)
+    let next: Vec<u32> = Vec.with_capacity(n)
+    for _ in 0..n { next.push(MAP_EMPTY) }
+    let i = n
+    while i > 0u64 {
+        i -= 1u64
+        let k = keys[i]
+        if heads.get(k) is .Some(prev) {
+            next[i] = prev
+        }
+        heads.set(k, i.to_u32())
+    }
+    KeyIndex { heads, next }
+}
+
+/// Per-cell reactive subscriber map: `key -> Vec<owner_id>` with O(1) add/remove/wake.
+pub struct SubCell {
+    map: U64Map
+    lists: Vec<Vec<u32>>
+    free: Vec<u32>
+}
+
+priv fn SubCell.new() -> SubCell {
+    SubCell { map: U64Map.new(), lists: [], free: [] }
 }
 
 /// Decodes the binary event payload sent by `host/bite.js`.
@@ -117,9 +280,22 @@ pub fn decode_event(ev_kind: u32, payload: [u8]) -> Event {
 
 /// Checks if two `bind.Pack`-encoded `Node` values share the same leading enum variant tag.
 /// Single-variant structs or empty buffers also compare equal.
-priv fn same_node_variant(a: [u8], b: [u8]) -> bool {
-    if a.is_empty() || b.is_empty() { return a.len() == b.len() }
-    a[0u64] == b[0u64]
+priv fn same_node_variant_range(a: [u8], data: [u8], start: u64, end: u64) -> bool {
+    let len = end - start
+    if a.is_empty() || len == 0u64 { return a.len() == len }
+    a[0u64] == data[start]
+}
+
+priv fn node_start(ends: [u32], k: u64) -> u64 {
+    if k == 0u64 { 0u64 } else { ends[k - 1u64].to_u64() }
+}
+
+priv fn deps_eq(a: [Dep], b: [Dep]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i] != b[i] { return false }
+    }
+    true
 }
 
 /// O(N log N) Longest Increasing Subsequence over non-negative entries in `seq`.
@@ -169,31 +345,8 @@ pub struct ChunkInst {
     pub owner: u32
     pub dense_tid: u32
     pub holes: Vec<Hole>
-    pub handlers: Vec<(u32, Handler)>
     pub sub_insts: Vec<(u32, Vec<u32>)>
     pub kid_owners: Vec<(u32, Vec<u32>)>
-}
-
-priv fn get_handler(v: [(u32, Handler)], slot: u32) -> Option<Handler> {
-    for e in v { if e.0 == slot { return .Some(e.1.clone()) } }
-    .None
-}
-
-priv fn set_handler(mut v: Vec<(u32, Handler)>, slot: u32, move h: Handler) {
-    for i in 0..v.len() {
-        if v[i].0 == slot { v[i] = (slot, move h); return }
-    }
-    v.push((slot, move h))
-}
-
-priv fn remove_handler(mut v: Vec<(u32, Handler)>, slot: u32) -> bool {
-    let found = false
-    let kept: Vec<(u32, Handler)> = []
-    for e in v {
-        if e.0 == slot { found = true } else { kept.push((e.0, e.1.clone())) }
-    }
-    if found { v = move kept }
-    found
 }
 
 priv fn get_slot_list(v: [(u32, Vec<u32>)], slot: u32) -> Vec<u32> {
@@ -244,6 +397,7 @@ pub struct Owner {
     pub mount_seq: u64
     pub root_inst: u32
     pub deps: Vec<Dep>
+    pub in_dirty: bool
     pub orphan: bool
     pub orphan_src_inst: u32
     pub orphan_src_slot: u32
@@ -255,8 +409,15 @@ pub struct Want {
     pub slot: u32
     pub portal_target: str
     pub keys: Vec<u64>
-    pub nodes: Vec<Vec<u8>>
+    pub nodes_data: Vec<u8>
+    pub node_ends: Vec<u32>
     pub keyed: bool
+}
+
+priv struct ClearedSlot {
+    par_inst: u32
+    slot: u32
+    old_kids: Vec<u32>
 }
 
 pub struct Runtime {
@@ -271,11 +432,12 @@ pub struct Runtime {
     pub next_req_id: u32
     pub url: str
     pub pending_async: Vec<(u32, Handler)>
-    pub subs: Vec<Vec<(u64, Vec<u32>)>>
+    pub subs: Vec<SubCell>
     pub locals: LocalStore
     pub dirty: Vec<u32>
     pub held: Vec<u32>
     pub orphans: Vec<u32>
+    cleared_slots: Vec<ClearedSlot>
     pub last_event_owner: u32
     pub stat_renders: u64
     pub stat_mounts: u64
@@ -292,7 +454,6 @@ pub fn Runtime.new() -> Runtime {
             owner: 0u32
             dense_tid: 0u32
             holes: []
-            handlers: []
             sub_insts: []
             kid_owners: []
         }
@@ -314,6 +475,7 @@ pub fn Runtime.new() -> Runtime {
         dirty: []
         held: []
         orphans: []
+        cleared_slots: []
         last_event_owner: 0u32
         stat_renders: 0u64
         stat_mounts: 0u64
@@ -346,33 +508,102 @@ pub fn Runtime.intern_tpl(mut rt: Runtime, hash: u64, html: str) -> u32 {
     id
 }
 
-priv fn Runtime.sub_add(mut rt: Runtime, d: Dep, owner_id: u32) {
-    let ci = d.cell.to_u64()
-    while rt.subs.len() <= ci { rt.subs.push([]) }
-    for i in 0..rt.subs[ci].len() {
-        if rt.subs[ci][i].0 == d.key {
-            if !rt.subs[ci][i].1.contains(owner_id) {
-                rt.subs[ci][i].1.push(owner_id)
-            }
-            return
+priv fn owner_before(owners: [Owner], a: u32, b: u32) -> bool {
+    let oa = owners[a.to_u64()]
+    let ob = owners[b.to_u64()]
+    oa.depth < ob.depth || (oa.depth == ob.depth && oa.mount_seq < ob.mount_seq)
+}
+
+priv fn Runtime.mark_dirty(mut rt: Runtime, id: u32) {
+    let i = id.to_u64()
+    if i >= rt.owners.len() || !rt.owners[i].live || rt.owners[i].in_dirty { return }
+    rt.owners[i].in_dirty = true
+    rt.dirty.push(id)
+    let cur = rt.dirty.len() - 1u64
+    while cur > 0u64 {
+        let par = (cur - 1u64) >> 1u64
+        if owner_before(rt.owners, rt.dirty[cur], rt.dirty[par]) {
+            rt.dirty.swap(cur, par)
+            cur = par
+        } else {
+            break
         }
     }
-    rt.subs[ci].push((d.key, [owner_id]))
+}
+
+priv fn Runtime.pop_dirty(mut rt: Runtime) -> u32 {
+    let n = rt.dirty.len()
+    if n == 0u64 { return std.u32.MAX }
+    let top = rt.dirty[0u64]
+    let last = n - 1u64
+    if last > 0u64 {
+        rt.dirty.swap(0u64, last)
+    }
+    let _ = try rt.dirty.pop()
+    let len = rt.dirty.len()
+    let cur: u64 = 0u64
+    while true {
+        let l = (cur << 1u64) + 1u64
+        if l >= len { break }
+        let r = l + 1u64
+        let best = if r < len && owner_before(rt.owners, rt.dirty[r], rt.dirty[l]) { r } else { l }
+        if owner_before(rt.owners, rt.dirty[best], rt.dirty[cur]) {
+            rt.dirty.swap(cur, best)
+            cur = best
+        } else {
+            break
+        }
+    }
+    rt.owners[top.to_u64()].in_dirty = false
+    top
+}
+
+priv fn Runtime.sub_add(mut rt: Runtime, d: Dep, owner_id: u32) {
+    let ci = d.cell.to_u64()
+    while rt.subs.len() <= ci { rt.subs.push(SubCell.new()) }
+    match rt.subs[ci].map.get(d.key) {
+        .Some(slot) => {
+            let su = slot.to_u64()
+            let n = rt.subs[ci].lists[su].len()
+            if n > 0u64 && rt.subs[ci].lists[su][n - 1u64] == owner_id { return }
+            if !rt.subs[ci].lists[su].contains(owner_id) {
+                rt.subs[ci].lists[su].push(owner_id)
+            }
+        }
+        .None => {
+            let slot: u32 = if (try rt.subs[ci].free.pop()).ok() is .Some(fid) {
+                rt.subs[ci].lists[fid.to_u64()].push(owner_id)
+                fid
+            } else {
+                let id = rt.subs[ci].lists.len().to_u32()
+                rt.subs[ci].lists.push([owner_id])
+                id
+            }
+            rt.subs[ci].map.set(d.key, slot)
+        }
+    }
 }
 
 priv fn Runtime.sub_remove(mut rt: Runtime, d: Dep, owner_id: u32) {
     let ci = d.cell.to_u64()
     if ci >= rt.subs.len() { return }
-    let next_bucket: Vec<(u64, Vec<u32>)> = []
-    for entry in rt.subs[ci] {
-        if entry.0 == d.key {
-            let kept = [x for x in entry.1 if x != owner_id]
-            if !kept.is_empty() { next_bucket.push((entry.0, move kept)) }
-        } else {
-            next_bucket.push((entry.0, entry.1.clone()))
+    let .Some(slot) = rt.subs[ci].map.get(d.key) else { return }
+    let su = slot.to_u64()
+    let len = rt.subs[ci].lists[su].len()
+    for i in 0..len {
+        if rt.subs[ci].lists[su][i] == owner_id {
+            let last = len - 1u64
+            if i != last {
+                rt.subs[ci].lists[su].swap(i, last)
+            }
+            let _ = try rt.subs[ci].lists[su].pop()
+            if rt.subs[ci].lists[su].is_empty() {
+                let _ = rt.subs[ci].map.remove(d.key)
+                rt.subs[ci].free.push(slot)
+            }
+            return
         }
     }
-    rt.subs[ci] = move next_bucket
 }
 
 priv fn Runtime.alloc_inst(mut rt: Runtime, owner: u32, dense_tid: u32) -> u32 {
@@ -382,7 +613,6 @@ priv fn Runtime.alloc_inst(mut rt: Runtime, owner: u32, dense_tid: u32) -> u32 {
             owner
             dense_tid
             holes: []
-            handlers: []
             sub_insts: []
             kid_owners: []
         }
@@ -394,7 +624,6 @@ priv fn Runtime.alloc_inst(mut rt: Runtime, owner: u32, dense_tid: u32) -> u32 {
         owner
         dense_tid
         holes: []
-        handlers: []
         sub_insts: []
         kid_owners: []
     })
@@ -425,18 +654,19 @@ priv fn Runtime.alloc_owner(
             parent
             parent_inst
             parent_slot
-            mount_before_inst: 0u32
+            mount_before_inst: UNSET_BEFORE
             portal_target: portal_target.clone()
             depth
             mount_seq: seq
             root_inst: 0u32
             deps: []
+            in_dirty: false
             orphan: false
             orphan_src_inst: 0u32
             orphan_src_slot: 0u32
         }
         rt.stat_mounts += 1u64
-        rt.dirty.push(id)
+        rt.mark_dirty(id)
         return id
     }
     let id = rt.owners.len().to_u32()
@@ -449,18 +679,19 @@ priv fn Runtime.alloc_owner(
         parent
         parent_inst
         parent_slot
-        mount_before_inst: 0u32
+        mount_before_inst: UNSET_BEFORE
         portal_target: portal_target.clone()
         depth
         mount_seq: seq
         root_inst: 0u32
         deps: []
+        in_dirty: false
         orphan: false
         orphan_src_inst: 0u32
         orphan_src_slot: 0u32
     })
     rt.stat_mounts += 1u64
-    rt.dirty.push(id)
+    rt.mark_dirty(id)
     id
 }
 
@@ -480,6 +711,23 @@ priv fn Runtime.collect_inst_kids(rt: Runtime, inst_id: u32, mut out: Vec<u32>) 
     }
 }
 
+priv fn Runtime.owner_has_portal(rt: Runtime, id: u32) -> bool {
+    let i = id.to_u64()
+    if !rt.owners[i].live { return false }
+    if !rt.owners[i].portal_target.is_empty() { return true }
+    let root_inst = rt.owners[i].root_inst
+    if root_inst == 0u32 || !rt.insts[root_inst.to_u64()].live { return false }
+    if rt.insts[root_inst.to_u64()].sub_insts.is_empty() && rt.insts[root_inst.to_u64()].kid_owners.is_empty() {
+        return false
+    }
+    let kids: Vec<u32> = []
+    rt.collect_inst_kids(root_inst, mut kids)
+    for k in kids {
+        if rt.owner_has_portal(k) { return true }
+    }
+    false
+}
+
 priv fn Runtime.orphan_owner(mut rt: Runtime, id: u32, src_inst: u32, src_slot: u32) {
     let i = id.to_u64()
     if !rt.owners[i].live || rt.owners[i].orphan { return }
@@ -487,8 +735,13 @@ priv fn Runtime.orphan_owner(mut rt: Runtime, id: u32, src_inst: u32, src_slot: 
     rt.owners[i].orphan_src_inst = src_inst
     rt.owners[i].orphan_src_slot = src_slot
     rt.orphans.push(id)
+    let root_inst = rt.owners[i].root_inst
+    if root_inst == 0u32 || !rt.insts[root_inst.to_u64()].live { return }
+    if rt.insts[root_inst.to_u64()].sub_insts.is_empty() && rt.insts[root_inst.to_u64()].kid_owners.is_empty() {
+        return
+    }
     let kids: Vec<u32> = []
-    rt.collect_inst_kids(rt.owners[i].root_inst, mut kids)
+    rt.collect_inst_kids(root_inst, mut kids)
     for k in kids {
         rt.orphan_owner(k, rt.owners[k.to_u64()].parent_inst, rt.owners[k.to_u64()].parent_slot)
     }
@@ -501,79 +754,101 @@ priv fn Runtime.adopt_owner(mut rt: Runtime, id: u32, new_parent: u32, new_paren
     rt.owners[i].parent_inst = new_parent_inst
     rt.owners[i].parent_slot = new_parent_slot
     rt.owners[i].depth = rt.owners[new_parent.to_u64()].depth + 1u32
+    let root_inst = rt.owners[i].root_inst
+    if root_inst == 0u32 || !rt.insts[root_inst.to_u64()].live { return }
+    if rt.insts[root_inst.to_u64()].sub_insts.is_empty() && rt.insts[root_inst.to_u64()].kid_owners.is_empty() {
+        return
+    }
     let kids: Vec<u32> = []
-    rt.collect_inst_kids(rt.owners[i].root_inst, mut kids)
+    rt.collect_inst_kids(root_inst, mut kids)
     for k in kids {
         let ki = k.to_u64()
         rt.adopt_owner(k, id, rt.owners[ki].parent_inst, rt.owners[ki].parent_slot)
     }
 }
 
-priv fn Runtime.destroy_inst(mut rt: Runtime, inst_id: u32, orphan_kids: bool) {
+priv fn Runtime.destroy_inst_opts(mut rt: Runtime, inst_id: u32, orphan_kids: bool, emit_remove: bool) {
     if inst_id == 0u32 || !rt.insts[inst_id.to_u64()].live { return }
-    let subs_copy = rt.insts[inst_id.to_u64()].sub_insts.clone()
-    let kids_copy = rt.insts[inst_id.to_u64()].kid_owners.clone()
-    for entry in subs_copy {
-        for s in entry.1 { rt.destroy_inst(s, orphan_kids) }
+    let iu = inst_id.to_u64()
+    if !rt.insts[iu].sub_insts.is_empty() {
+        let subs_copy = rt.insts[iu].sub_insts.clone()
+        for entry in subs_copy {
+            for s in entry.1 { rt.destroy_inst_opts(s, orphan_kids, emit_remove) }
+        }
     }
-    for entry in kids_copy {
-        for k in entry.1 {
-            if orphan_kids {
-                rt.orphan_owner(k, inst_id, entry.0)
-            } else {
-                rt.dispose_owner(k)
+    if !rt.insts[iu].kid_owners.is_empty() {
+        let kids_copy = rt.insts[iu].kid_owners.clone()
+        for entry in kids_copy {
+            for k in entry.1 {
+                if orphan_kids {
+                    rt.orphan_owner(k, inst_id, entry.0)
+                } else {
+                    rt.dispose_owner_opts(k, emit_remove)
+                }
             }
         }
     }
-    rt.ops.remove_inst(inst_id)
-    rt.insts[inst_id.to_u64()].live = false
-    rt.insts[inst_id.to_u64()].holes.clear()
-    rt.insts[inst_id.to_u64()].handlers.clear()
-    rt.insts[inst_id.to_u64()].sub_insts.clear()
-    rt.insts[inst_id.to_u64()].kid_owners.clear()
+    if emit_remove {
+        rt.ops.remove_inst(inst_id)
+    }
+    rt.insts[iu].live = false
+    rt.insts[iu].holes.clear()
+    rt.insts[iu].sub_insts.clear()
+    rt.insts[iu].kid_owners.clear()
     rt.free_insts.push(inst_id)
 }
 
 priv fn Runtime.unlink_deps(mut rt: Runtime, owner_id: u32) {
-    for d in rt.owners[owner_id.to_u64()].deps.clone() {
+    let i = owner_id.to_u64()
+    let deps_len = rt.owners[i].deps.len()
+    for k in 0..deps_len {
+        let d = rt.owners[i].deps[k]
         rt.sub_remove(d, owner_id)
     }
-    rt.owners[owner_id.to_u64()].deps.clear()
+    rt.owners[i].deps.clear()
 }
 
-priv fn Runtime.dispose_owner(mut rt: Runtime, id: u32) {
+priv fn Runtime.dispose_owner_opts(mut rt: Runtime, id: u32, emit_remove: bool) {
     let i = id.to_u64()
     if !rt.owners[i].live { return }
     rt.unlink_deps(id)
     let old_gen = rt.owners[i].gen
     rt.locals.drop_owner(id, old_gen)
-    let kept_async: Vec<(u32, Handler)> = []
-    for entry in rt.pending_async {
-        if entry.1.owner == id && entry.1.gen == old_gen {
-            rt.ops.abort(entry.0)
-        } else {
-            kept_async.push((entry.0, entry.1.clone()))
+    if !rt.pending_async.is_empty() {
+        let kept_async: Vec<(u32, Handler)> = []
+        for entry in rt.pending_async {
+            if entry.1.owner == id && entry.1.gen == old_gen {
+                rt.ops.abort(entry.0)
+            } else {
+                kept_async.push((entry.0, entry.1.clone()))
+            }
         }
+        rt.pending_async = move kept_async
     }
-    rt.pending_async = move kept_async
     let root_inst = rt.owners[i].root_inst
     rt.owners[i].root_inst = 0u32
     rt.owners[i].live = false
     rt.owners[i].orphan = false
+    rt.owners[i].in_dirty = false
     rt.owners[i].gen += 1u32
     rt.free_owners.push(id)
     rt.stat_disposes += 1u64
     if root_inst != 0u32 {
-        rt.destroy_inst(root_inst, false)
+        rt.destroy_inst_opts(root_inst, false, emit_remove)
     }
 }
 
-priv fn Runtime.clear_slot_structural(mut rt: Runtime, inst_id: u32, slot: u32) {
-    let subs = take_slot_list(mut rt.insts[inst_id.to_u64()].sub_insts, slot)
-    for s in subs { rt.destroy_inst(s, true) }
-    let kids = take_slot_list(mut rt.insts[inst_id.to_u64()].kid_owners, slot)
-    for k in kids { rt.orphan_owner(k, inst_id, slot) }
-    if remove_handler(mut rt.insts[inst_id.to_u64()].handlers, slot) {
+priv fn Runtime.clear_slot_structural(mut rt: Runtime, inst_id: u32, slot: u32, had_event: bool) {
+    let iu = inst_id.to_u64()
+    if !rt.insts[iu].sub_insts.is_empty() {
+        let subs = take_slot_list(mut rt.insts[iu].sub_insts, slot)
+        for s in subs { rt.destroy_inst_opts(s, true, true) }
+    }
+    if !rt.insts[iu].kid_owners.is_empty() {
+        let kids = take_slot_list(mut rt.insts[iu].kid_owners, slot)
+        for k in kids { rt.orphan_owner(k, inst_id, slot) }
+    }
+    if had_event {
         rt.ops.hole_event(inst_id, slot, 0u32, 0u32, false)
     }
 }
@@ -582,116 +857,150 @@ priv fn Runtime.patch_chunk(
     mut rt: Runtime,
     owner_id: u32,
     inst_id: u32,
-    view: View,
+    mut view: View,
     chunk_idx: u32,
     is_fresh: bool,
+    single_chunk: bool,
     mut wants: Vec<Want>
 ) {
     let chunk = view.chunks[chunk_idx.to_u64()]
     let start = chunk.hole_start.to_u64()
     let len = chunk.hole_len.to_u64()
-    let old_holes = if is_fresh { [] } else { rt.insts[inst_id.to_u64()].holes.clone() }
-    let next_holes: Vec<Hole> = Vec.with_capacity(len)
-    for k in 0..len {
-        next_holes.push(view.holes[start + k].clone())
+    let iu = inst_id.to_u64()
+    let old_holes: Vec<Hole> = if is_fresh {
+        []
+    } else {
+        std.mem.replace(mut rt.insts[iu].holes, [])
+    }
+    let next_holes: Vec<Hole> = if single_chunk {
+        let tmp = move view.holes
+        view.holes = []
+        tmp
+    } else {
+        let nh: Vec<Hole> = Vec.with_capacity(len)
+        for k in 0..len {
+            nh.push(view.holes[start + k].clone())
+        }
+        nh
     }
 
+    let owner_gen = rt.owners[owner_id.to_u64()].gen
     // Pass A: structural holes, refs, behaviors, and events (children mount before properties).
     for k in 0..len {
         let slot = k.to_u32()
-        let nh = next_holes[k]
         let has_old = !is_fresh && k < old_holes.len()
-        match nh {
+        let old_was_ev = has_old && (old_holes[k] is .On { .. })
+        if next_holes[k] is .Kids { .. } {
+            if has_slot_list(rt.insts[iu].sub_insts, slot) {
+                rt.clear_slot_structural(inst_id, slot, old_was_ev)
+            } else if old_was_ev {
+                rt.ops.hole_event(inst_id, slot, 0u32, 0u32, false)
+            }
+            // Extract `keys`, `nodes_data`, and `node_ends` by move so we never clone or retain them in `inst.holes`.
+            let extracted = std.mem.replace(mut next_holes[k], Hole.Empty)
+            if extracted is .Kids { keys, nodes_data, node_ends, keyed } {
+                next_holes[k] = Hole.Kids { keys: [], nodes_data: [], node_ends: [], keyed }
+                rt.prepare_kids_slot(owner_id, inst_id, slot, "", move keys, move nodes_data, move node_ends, keyed, mut wants)
+            }
+            continue
+        }
+        if next_holes[k] is .Portal { .. } {
+            if has_slot_list(rt.insts[iu].sub_insts, slot) {
+                rt.clear_slot_structural(inst_id, slot, old_was_ev)
+            } else if old_was_ev {
+                rt.ops.hole_event(inst_id, slot, 0u32, 0u32, false)
+            }
+            let extracted = std.mem.replace(mut next_holes[k], Hole.Empty)
+            if extracted is .Portal { target, node } {
+                let end = node.len().to_u32()
+                next_holes[k] = Hole.Portal { target: target.clone(), node: [] }
+                rt.prepare_kids_slot(owner_id, inst_id, slot, target, [0u64], move node, [end], false, mut wants)
+            }
+            continue
+        }
+        match next_holes[k] {
             .Sub { chunk: sub_idx } => {
-                // Clear any previous kids/handlers if slot changed kind.
-                if has_slot_list(rt.insts[inst_id.to_u64()].kid_owners, slot) {
-                    rt.clear_slot_structural(inst_id, slot)
+                if has_slot_list(rt.insts[iu].kid_owners, slot) || old_was_ev {
+                    rt.clear_slot_structural(inst_id, slot, old_was_ev)
                 }
                 let sub_chunk = view.chunks[sub_idx.to_u64()]
                 let sub_tid = rt.intern_tpl(sub_chunk.tid, sub_chunk.html)
-                let prev_subs = get_slot_list(rt.insts[inst_id.to_u64()].sub_insts, slot)
+                let prev_subs = get_slot_list(rt.insts[iu].sub_insts, slot)
                 if prev_subs.len() == 1u64 && rt.insts[prev_subs[0u64].to_u64()].live && rt.insts[prev_subs[0u64].to_u64()].dense_tid == sub_tid {
-                    // Same template: diff by child's TemplateId, never raw chunk index!
-                    rt.patch_chunk(owner_id, prev_subs[0u64], view, sub_idx, false, mut wants)
+                    rt.patch_chunk(owner_id, prev_subs[0u64], mut view, sub_idx, false, false, mut wants)
                 } else {
-                    for ps in prev_subs { rt.destroy_inst(ps, true) }
+                    for ps in prev_subs { rt.destroy_inst_opts(ps, true, true) }
                     let sub_inst = rt.alloc_inst(owner_id, sub_tid)
-                    rt.ops.mount_inst(sub_inst, sub_tid, inst_id, slot, 0u32)
-                    set_slot_list(mut rt.insts[inst_id.to_u64()].sub_insts, slot, [sub_inst])
-                    rt.patch_chunk(owner_id, sub_inst, view, sub_idx, true, mut wants)
+                    rt.ops.mount_inst(sub_inst, sub_tid, inst_id, slot, 0u32, owner_id, owner_gen)
+                    set_slot_list(mut rt.insts[iu].sub_insts, slot, [sub_inst])
+                    rt.patch_chunk(owner_id, sub_inst, mut view, sub_idx, true, false, mut wants)
                 }
             }
             .Subs { chunks: sub_chunks } => {
-                if has_slot_list(rt.insts[inst_id.to_u64()].kid_owners, slot) {
-                    rt.clear_slot_structural(inst_id, slot)
+                if has_slot_list(rt.insts[iu].kid_owners, slot) || old_was_ev {
+                    rt.clear_slot_structural(inst_id, slot, old_was_ev)
                 }
-                let prev_subs = get_slot_list(rt.insts[inst_id.to_u64()].sub_insts, slot)
+                let prev_subs = get_slot_list(rt.insts[iu].sub_insts, slot)
                 let next_subs: Vec<u32> = Vec.with_capacity(sub_chunks.len())
                 for j in 0..sub_chunks.len() {
                     let sub_idx = sub_chunks[j]
                     let sub_chunk = view.chunks[sub_idx.to_u64()]
                     let sub_tid = rt.intern_tpl(sub_chunk.tid, sub_chunk.html)
                     if j < prev_subs.len() && rt.insts[prev_subs[j].to_u64()].live && rt.insts[prev_subs[j].to_u64()].dense_tid == sub_tid {
-                        rt.patch_chunk(owner_id, prev_subs[j], view, sub_idx, false, mut wants)
+                        rt.patch_chunk(owner_id, prev_subs[j], mut view, sub_idx, false, false, mut wants)
                         next_subs.push(prev_subs[j])
                     } else {
-                        if j < prev_subs.len() { rt.destroy_inst(prev_subs[j], true) }
+                        if j < prev_subs.len() { rt.destroy_inst_opts(prev_subs[j], true, true) }
                         let before_id = if j + 1u64 < prev_subs.len() && rt.insts[prev_subs[j + 1u64].to_u64()].live {
                             prev_subs[j + 1u64]
                         } else {
                             0u32
                         }
                         let sub_inst = rt.alloc_inst(owner_id, sub_tid)
-                        rt.ops.mount_inst(sub_inst, sub_tid, inst_id, slot, before_id)
-                        rt.patch_chunk(owner_id, sub_inst, view, sub_idx, true, mut wants)
+                        rt.ops.mount_inst(sub_inst, sub_tid, inst_id, slot, before_id, owner_id, owner_gen)
+                        rt.patch_chunk(owner_id, sub_inst, mut view, sub_idx, true, false, mut wants)
                         next_subs.push(sub_inst)
                     }
                 }
                 for j in sub_chunks.len()..prev_subs.len() {
-                    rt.destroy_inst(prev_subs[j], true)
+                    rt.destroy_inst_opts(prev_subs[j], true, true)
                 }
-                set_slot_list(mut rt.insts[inst_id.to_u64()].sub_insts, slot, move next_subs)
-            }
-            .Kids { keys, nodes, keyed } => {
-                if has_slot_list(rt.insts[inst_id.to_u64()].sub_insts, slot) {
-                    rt.clear_slot_structural(inst_id, slot)
-                }
-                rt.prepare_kids_slot(owner_id, inst_id, slot, "", keys, nodes, keyed, mut wants)
-            }
-            .Portal { target, node } => {
-                if has_slot_list(rt.insts[inst_id.to_u64()].sub_insts, slot) {
-                    rt.clear_slot_structural(inst_id, slot)
-                }
-                rt.prepare_kids_slot(owner_id, inst_id, slot, target, [0u64], [node.clone()], false, mut wants)
+                set_slot_list(mut rt.insts[iu].sub_insts, slot, move next_subs)
             }
             .On { h } => {
-                let need_bind = if has_old {
+                let is_default_ev = h.owner == owner_id && h.gen == owner_gen
+                let need_bind = if is_fresh {
+                    !is_default_ev
+                } else if has_old {
                     match old_holes[k] {
                         .On { h: oh } => oh.owner != h.owner || oh.gen != h.gen
                         _ => true
                     }
-                } else { true }
-                set_handler(mut rt.insts[inst_id.to_u64()].handlers, slot, h.clone())
+                } else {
+                    !is_default_ev
+                }
                 if need_bind {
                     rt.ops.hole_event(inst_id, slot, h.owner, h.gen, true)
                 }
             }
             .Ref { r } => {
-                let same = has_old && same_hole_val(old_holes[k], nh)
+                let same = has_old && same_hole_val(old_holes[k], next_holes[k])
                 if !same { rt.ops.hole_ref(inst_id, slot, r.id) }
             }
             .Beh { b } => {
-                let same = has_old && same_hole_val(old_holes[k], nh)
+                let same = has_old && same_hole_val(old_holes[k], next_holes[k])
                 if !same { rt.ops.hole_beh(inst_id, slot, b.kind, b.arg) }
             }
             .Empty => {
-                rt.clear_slot_structural(inst_id, slot)
+                if has_old {
+                    rt.clear_slot_structural(inst_id, slot, old_was_ev)
+                }
             }
             _ => {
                 if has_old {
                     match old_holes[k] {
                         .Sub { .. } | .Subs { .. } | .Kids { .. } | .Portal { .. } | .On { .. } => {
-                            rt.clear_slot_structural(inst_id, slot)
+                            rt.clear_slot_structural(inst_id, slot, old_was_ev)
                         }
                         _ => {}
                     }
@@ -703,12 +1012,11 @@ priv fn Runtime.patch_chunk(
     // Pass B: value, attribute, property, flag, raw HTML, and empty-clear patches.
     for k in 0..len {
         let slot = k.to_u32()
-        let nh = next_holes[k]
-        let same = !is_fresh && k < old_holes.len() && same_hole_val(old_holes[k], nh)
+        let same = !is_fresh && k < old_holes.len() && same_hole_val(old_holes[k], next_holes[k])
         if same { continue }
-        match nh {
+        match next_holes[k] {
             .Text { s } => rt.ops.hole_text(inst_id, slot, s)
-            .Int { n } => rt.ops.hole_text(inst_id, slot, "${n}")
+            .Int { n } => rt.ops.hole_i64(inst_id, slot, n)
             .Flag { on } => rt.ops.hole_flag(inst_id, slot, on)
             .RawHtml { html } => rt.ops.hole_raw_html(inst_id, slot, html)
             .Empty => {
@@ -718,7 +1026,33 @@ priv fn Runtime.patch_chunk(
         }
     }
 
-    rt.insts[inst_id.to_u64()].holes = move next_holes
+    rt.insts[iu].holes = move next_holes
+}
+
+priv fn Runtime.owner_matches_new(
+    rt: Runtime,
+    o: u32,
+    key: u64,
+    keyed: bool,
+    portal_target: str,
+    nodes_data: [u8],
+    start: u64,
+    end: u64
+) -> bool {
+    let oi = o.to_u64()
+    rt.owners[oi].live
+        && rt.owners[oi].key == key
+        && rt.owners[oi].keyed == keyed
+        && str_eq(rt.owners[oi].portal_target, portal_target)
+        && same_node_variant_range(rt.owners[oi].props, nodes_data, start, end)
+}
+
+priv fn Runtime.sync_owner_props(mut rt: Runtime, o: u32, nodes_data: [u8], start: u64, end: u64) {
+    let oi = o.to_u64()
+    if !bytes_eq_range(rt.owners[oi].props, nodes_data, start, end) {
+        rt.owners[oi].props = slice_copy_range(nodes_data, start, end)
+        rt.mark_dirty(o)
+    }
 }
 
 priv fn Runtime.prepare_kids_slot(
@@ -727,39 +1061,163 @@ priv fn Runtime.prepare_kids_slot(
     inst_id: u32,
     slot: u32,
     portal_target: str,
-    keys: Vec<u64>,
-    nodes: Vec<Vec<u8>>,
+    move keys: Vec<u64>,
+    move nodes_data: Vec<u8>,
+    move node_ends: Vec<u32>,
     keyed: bool,
     mut wants: Vec<Want>
 ) {
     let old_kids = get_slot_list(rt.insts[inst_id.to_u64()].kid_owners, slot)
-    let matched_new: Vec<bool> = Vec.with_capacity(keys.len())
-    for _ in 0..keys.len() { matched_new.push(false) }
-
-    for o in old_kids {
-        let oi = o.to_u64()
-        if !rt.owners[oi].live { continue }
-        let keep_idx: i64 = -1i64
-        for k in 0..keys.len() {
-            if matched_new[k] { continue }
-            if rt.owners[oi].key == keys[k]
-                && rt.owners[oi].keyed == keyed
-                && str_eq(rt.owners[oi].portal_target, portal_target)
-                && same_node_variant(rt.owners[oi].props, nodes[k])
-            {
-                keep_idx = k.to_i64()
-                break
-            }
-        }
-        if keep_idx >= 0i64 {
-            let ku = keep_idx.to_u64()
-            matched_new[ku] = true
-            if !bytes_eq(rt.owners[oi].props, nodes[ku]) {
-                rt.owners[oi].props = nodes[ku].clone()
-                if !rt.dirty.contains(o) { rt.dirty.push(o) }
+    let old_len = old_kids.len()
+    if old_len > 0u64 {
+        let new_len = keys.len()
+        let kept_count: u64 = 0u64
+        if new_len == 0u64 {
+            for o in old_kids {
+                rt.orphan_owner(o, inst_id, slot)
             }
         } else {
-            rt.orphan_owner(o, inst_id, slot)
+            // 1. Common prefix fast path.
+            let pre: u64 = 0u64
+            while pre < old_len && pre < new_len {
+                let ns = node_start(node_ends, pre)
+                let ne = node_ends[pre].to_u64()
+                if rt.owner_matches_new(old_kids[pre], keys[pre], keyed, portal_target, nodes_data, ns, ne) {
+                    rt.sync_owner_props(old_kids[pre], nodes_data, ns, ne)
+                    kept_count += 1u64
+                    pre += 1u64
+                } else {
+                    break
+                }
+            }
+            // 2. Common suffix fast path.
+            let suf: u64 = 0u64
+            while pre + suf < old_len && pre + suf < new_len {
+                let oi = old_len - 1u64 - suf
+                let ni = new_len - 1u64 - suf
+                let ns = node_start(node_ends, ni)
+                let ne = node_ends[ni].to_u64()
+                if rt.owner_matches_new(old_kids[oi], keys[ni], keyed, portal_target, nodes_data, ns, ne) {
+                    rt.sync_owner_props(old_kids[oi], nodes_data, ns, ne)
+                    kept_count += 1u64
+                    suf += 1u64
+                } else {
+                    break
+                }
+            }
+            let old_end = old_len - suf
+            let new_end = new_len - suf
+            if pre < old_end {
+                let new_mid = new_end - pre
+                if new_mid == 0u64 {
+                    // Pure deletion in middle (e.g. remove 1 row).
+                    for idx in pre..old_end {
+                        rt.orphan_owner(old_kids[idx], inst_id, slot)
+                    }
+                } else {
+                    // Check 2-row swap fast path before building any HashMap.
+                    let old_mid = old_end - pre
+                    let is_swap = false
+                    if old_mid == new_mid && old_mid >= 2u64 {
+                        let lo = pre
+                        let hi = old_end - 1u64
+                        let ns_hi = node_start(node_ends, hi)
+                        let ne_hi = node_ends[hi].to_u64()
+                        let ns_lo = node_start(node_ends, lo)
+                        let ne_lo = node_ends[lo].to_u64()
+                        if rt.owner_matches_new(old_kids[lo], keys[hi], keyed, portal_target, nodes_data, ns_hi, ne_hi)
+                            && rt.owner_matches_new(old_kids[hi], keys[lo], keyed, portal_target, nodes_data, ns_lo, ne_lo)
+                        {
+                            let inner_ok = true
+                            for j in (lo + 1u64)..hi {
+                                let ns_j = node_start(node_ends, j)
+                                let ne_j = node_ends[j].to_u64()
+                                if !rt.owner_matches_new(old_kids[j], keys[j], keyed, portal_target, nodes_data, ns_j, ne_j) {
+                                    inner_ok = false
+                                    break
+                                }
+                            }
+                            if inner_ok {
+                                is_swap = true
+                                rt.sync_owner_props(old_kids[lo], nodes_data, ns_hi, ne_hi)
+                                rt.sync_owner_props(old_kids[hi], nodes_data, ns_lo, ne_lo)
+                                for j in (lo + 1u64)..hi {
+                                    let ns_j = node_start(node_ends, j)
+                                    let ne_j = node_ends[j].to_u64()
+                                    rt.sync_owner_props(old_kids[j], nodes_data, ns_j, ne_j)
+                                }
+                                kept_count += old_mid
+                            }
+                        }
+                    }
+                    if !is_swap {
+                        let matched_new: Vec<bool> = Vec.with_capacity(new_mid)
+                        for _ in 0..new_mid { matched_new.push(false) }
+                        let use_idx = old_mid > 8u64 || new_mid > 8u64
+                        let kheads = if use_idx { U64Map.with_capacity(new_mid) } else { U64Map.new() }
+                        let knext: Vec<u32> = if use_idx { Vec.with_capacity(new_mid) } else { [] }
+                        if use_idx {
+                            for _ in 0..new_mid { knext.push(MAP_EMPTY) }
+                            let m = new_mid
+                            while m > 0u64 {
+                                m -= 1u64
+                                let k = keys[pre + m]
+                                if kheads.get(k) is .Some(prev) { knext[m] = prev }
+                                kheads.set(k, m.to_u32())
+                            }
+                        }
+
+                        for idx in pre..old_end {
+                            let o = old_kids[idx]
+                            let oi = o.to_u64()
+                            if !rt.owners[oi].live { continue }
+                            let keep_m: i64 = -1i64
+                            if rt.owners[oi].keyed == keyed && str_eq(rt.owners[oi].portal_target, portal_target) {
+                                if use_idx {
+                                    let ok = rt.owners[oi].key
+                                    if kheads.get(ok) is .Some(head) {
+                                        let cur = head
+                                        while cur != MAP_EMPTY {
+                                            let cu = cur.to_u64()
+                                            let nk = pre + cu
+                                            let ns = node_start(node_ends, nk)
+                                            let ne = node_ends[nk].to_u64()
+                                            if !matched_new[cu] && same_node_variant_range(rt.owners[oi].props, nodes_data, ns, ne) {
+                                                keep_m = cu.to_i64()
+                                                break
+                                            }
+                                            cur = knext[cu]
+                                        }
+                                    }
+                                } else {
+                                    for m in 0..new_mid {
+                                        if matched_new[m] { continue }
+                                        let nk = pre + m
+                                        let ns = node_start(node_ends, nk)
+                                        let ne = node_ends[nk].to_u64()
+                                        if rt.owners[oi].key == keys[nk] && same_node_variant_range(rt.owners[oi].props, nodes_data, ns, ne) {
+                                            keep_m = m.to_i64()
+                                            break
+                                        }
+                                    }
+                                }
+                            }
+                            if keep_m >= 0i64 {
+                                let mu = keep_m.to_u64()
+                                matched_new[mu] = true
+                                kept_count += 1u64
+                                let nk = pre + mu
+                                rt.sync_owner_props(o, nodes_data, node_start(node_ends, nk), node_ends[nk].to_u64())
+                            } else {
+                                rt.orphan_owner(o, inst_id, slot)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if kept_count == 0u64 && old_len >= 2u64 && portal_target.is_empty() {
+            rt.cleared_slots.push(ClearedSlot { par_inst: inst_id, slot, old_kids: move old_kids })
         }
     }
     wants.push(Want {
@@ -767,76 +1225,283 @@ priv fn Runtime.prepare_kids_slot(
         parent_inst: inst_id
         slot
         portal_target: portal_target.clone()
-        keys: keys.clone()
-        nodes: nodes.clone()
+        keys: move keys
+        nodes_data: move nodes_data
+        node_ends: move node_ends
         keyed
     })
 }
 
-priv fn Runtime.link_want(mut rt: Runtime, w: Want) {
+priv fn Runtime.owner_kept_matches(
+    rt: Runtime,
+    o: u32,
+    w: Want,
+    k: u64
+) -> bool {
+    let ou = o.to_u64()
+    let ns = node_start(w.node_ends, k)
+    let ne = w.node_ends[k].to_u64()
+    rt.owners[ou].live
+        && !rt.owners[ou].orphan
+        && rt.owners[ou].parent_inst == w.parent_inst
+        && rt.owners[ou].parent_slot == w.slot
+        && rt.owners[ou].key == w.keys[k]
+        && rt.owners[ou].keyed == w.keyed
+        && str_eq(rt.owners[ou].portal_target, w.portal_target)
+        && same_node_variant_range(rt.owners[ou].props, w.nodes_data, ns, ne)
+}
+
+priv fn Runtime.link_want(mut rt: Runtime, move w: Want, orphan_idx: KeyIndex, use_orphan_idx: bool) {
     if !rt.insts[w.parent_inst.to_u64()].live { return }
     let old_kids = get_slot_list(rt.insts[w.parent_inst.to_u64()].kid_owners, w.slot)
     let count = w.keys.len()
+    let old_len = old_kids.len()
+
+    // Fast path A: empty target list.
+    if count == 0u64 {
+        set_slot_list(mut rt.insts[w.parent_inst.to_u64()].kid_owners, w.slot, [])
+        return
+    }
+
+    // Fast path B: common prefix & suffix (covers unchanged, append, insert-in-middle, remove, 2-row swap with 0 HashMap & 0 LIS).
+    if old_len > 0u64 {
+        let pre: u64 = 0u64
+        while pre < old_len && pre < count && rt.owner_kept_matches(old_kids[pre], w, pre) {
+            pre += 1u64
+        }
+        let suf: u64 = 0u64
+        while pre + suf < old_len && pre + suf < count && rt.owner_kept_matches(old_kids[old_len - 1u64 - suf], w, count - 1u64 - suf) {
+            suf += 1u64
+        }
+        // B1: Exact same list in exact same order.
+        if pre + suf == old_len && pre + suf == count {
+            return
+        }
+        // B2: Pure deletion (e.g. remove 1 row).
+        if pre + suf == count && pre + suf < old_len {
+            let next_kids: Vec<u32> = Vec.with_capacity(count)
+            for i in 0..pre { next_kids.push(old_kids[i]) }
+            let suf_start = old_len - suf
+            for i in suf_start..old_len { next_kids.push(old_kids[i]) }
+            set_slot_list(mut rt.insts[w.parent_inst.to_u64()].kid_owners, w.slot, move next_kids)
+            return
+        }
+        // B3: Pure insertion (e.g. append 1k rows) when no cross-parent adoption needed.
+        if pre + suf == old_len && pre + suf < count && (rt.orphans.is_empty() || !w.keyed || !w.portal_target.is_empty()) {
+            let before_inst: u32 = if suf > 0u64 {
+                rt.owners[old_kids[old_len - suf].to_u64()].root_inst
+            } else {
+                0u32
+            }
+            let next_kids: Vec<u32> = Vec.with_capacity(count)
+            for i in 0..pre { next_kids.push(old_kids[i]) }
+            let ins_end = count - suf
+            for k in pre..ins_end {
+                let ns = node_start(w.node_ends, k)
+                let ne = w.node_ends[k].to_u64()
+                let kid = rt.alloc_owner(
+                    w.keys[k],
+                    slice_copy_range(w.nodes_data, ns, ne),
+                    w.keyed,
+                    w.parent_owner,
+                    w.parent_inst,
+                    w.slot,
+                    w.portal_target
+                )
+                rt.owners[kid.to_u64()].mount_before_inst = before_inst
+                next_kids.push(kid)
+            }
+            let suf_start = old_len - suf
+            for i in suf_start..old_len { next_kids.push(old_kids[i]) }
+            set_slot_list(mut rt.insts[w.parent_inst.to_u64()].kid_owners, w.slot, move next_kids)
+            return
+        }
+        // B4: 2-row swap fast path (e.g. swap rows 1 & 998).
+        if old_len == count && w.portal_target.is_empty() {
+            let lo = pre
+            let hi = old_len - 1u64 - suf
+            if hi > lo
+                && rt.owner_kept_matches(old_kids[lo], w, hi)
+                && rt.owner_kept_matches(old_kids[hi], w, lo)
+            {
+                let inner_ok = true
+                for j in (lo + 1u64)..hi {
+                    if !rt.owner_kept_matches(old_kids[j], w, j) {
+                        inner_ok = false
+                        break
+                    }
+                }
+                if inner_ok {
+                    let lo_inst = rt.owners[old_kids[lo].to_u64()].root_inst
+                    let hi_inst = rt.owners[old_kids[hi].to_u64()].root_inst
+                    if hi == lo + 1u64 {
+                        if hi_inst != 0u32 && lo_inst != 0u32 {
+                            rt.ops.move_inst(hi_inst, w.parent_inst, w.slot, lo_inst)
+                            rt.stat_moves += 1u64
+                        }
+                    } else {
+                        let after_lo = rt.owners[old_kids[lo + 1u64].to_u64()].root_inst
+                        let after_hi: u32 = if hi + 1u64 < old_len {
+                            rt.owners[old_kids[hi + 1u64].to_u64()].root_inst
+                        } else {
+                            0u32
+                        }
+                        if hi_inst != 0u32 {
+                            rt.ops.move_inst(hi_inst, w.parent_inst, w.slot, after_lo)
+                            rt.stat_moves += 1u64
+                        }
+                        if lo_inst != 0u32 {
+                            rt.ops.move_inst(lo_inst, w.parent_inst, w.slot, after_hi)
+                            rt.stat_moves += 1u64
+                        }
+                    }
+                    old_kids.swap(lo, hi)
+                    set_slot_list(mut rt.insts[w.parent_inst.to_u64()].kid_owners, w.slot, move old_kids)
+                    return
+                }
+            }
+        }
+    }
+
     let next_kids: Vec<u32> = Vec.with_capacity(count)
     let kept_old_pos: Vec<i64> = Vec.with_capacity(count)
     let is_adopted: Vec<bool> = Vec.with_capacity(count)
     let is_fresh: Vec<bool> = Vec.with_capacity(count)
-    let used_old: Vec<bool> = Vec.with_capacity(old_kids.len())
-    for _ in 0..old_kids.len() { used_old.push(false) }
+    let used_old: Vec<bool> = Vec.with_capacity(old_len)
+    for _ in 0..old_len { used_old.push(false) }
+
+    // Build O(1) index of kept in-place old kids when list is non-trivial.
+    let use_old_idx = old_len > 8u64 && count > 0u64
+    let old_heads = if use_old_idx { U64Map.with_capacity(old_len) } else { U64Map.new() }
+    let old_next: Vec<u32> = if use_old_idx { Vec.with_capacity(old_len) } else { [] }
+    if use_old_idx {
+        for _ in 0..old_len { old_next.push(MAP_EMPTY) }
+        let oi = old_len
+        while oi > 0u64 {
+            oi -= 1u64
+            let ou = old_kids[oi].to_u64()
+            if rt.owners[ou].live && !rt.owners[ou].orphan {
+                let ok = rt.owners[ou].key
+                if old_heads.get(ok) is .Some(prev) {
+                    old_next[oi] = prev
+                }
+                old_heads.set(ok, oi.to_u32())
+            }
+        }
+    }
+
+    let any_kept_or_adopted = false
 
     for k in 0..count {
+        let ns = node_start(w.node_ends, k)
+        let ne = w.node_ends[k].to_u64()
         let hit: Option<u32> = .None
         let old_pos: i64 = -1i64
         // 1. Check kept in-place owner from the same slot.
-        for oi in 0..old_kids.len() {
-            if used_old[oi] { continue }
-            let o = old_kids[oi]
-            let ou = o.to_u64()
-            if rt.owners[ou].live
-                && !rt.owners[ou].orphan
-                && rt.owners[ou].parent_inst == w.parent_inst
-                && rt.owners[ou].parent_slot == w.slot
-                && rt.owners[ou].key == w.keys[k]
-                && rt.owners[ou].keyed == w.keyed
-                && str_eq(rt.owners[ou].portal_target, w.portal_target)
-                && same_node_variant(rt.owners[ou].props, w.nodes[k])
-            {
-                hit = .Some(o)
-                old_pos = oi.to_i64()
-                used_old[oi] = true
-                break
+        if old_len > 0u64 {
+            if use_old_idx {
+                if old_heads.get(w.keys[k]) is .Some(head) {
+                    let cur = head
+                    while cur != MAP_EMPTY {
+                        let oi = cur.to_u64()
+                        if !used_old[oi] {
+                            let o = old_kids[oi]
+                            let ou = o.to_u64()
+                            if rt.owners[ou].live
+                                && !rt.owners[ou].orphan
+                                && rt.owners[ou].parent_inst == w.parent_inst
+                                && rt.owners[ou].parent_slot == w.slot
+                                && rt.owners[ou].keyed == w.keyed
+                                && str_eq(rt.owners[ou].portal_target, w.portal_target)
+                                && same_node_variant_range(rt.owners[ou].props, w.nodes_data, ns, ne)
+                            {
+                                hit = .Some(o)
+                                old_pos = oi.to_i64()
+                                used_old[oi] = true
+                                break
+                            }
+                        }
+                        cur = old_next[oi]
+                    }
+                }
+            } else {
+                for oi in 0..old_len {
+                    if used_old[oi] { continue }
+                    let o = old_kids[oi]
+                    let ou = o.to_u64()
+                    if rt.owners[ou].live
+                        && !rt.owners[ou].orphan
+                        && rt.owners[ou].parent_inst == w.parent_inst
+                        && rt.owners[ou].parent_slot == w.slot
+                        && rt.owners[ou].key == w.keys[k]
+                        && rt.owners[ou].keyed == w.keyed
+                        && str_eq(rt.owners[ou].portal_target, w.portal_target)
+                        && same_node_variant_range(rt.owners[ou].props, w.nodes_data, ns, ne)
+                    {
+                        hit = .Some(o)
+                        old_pos = oi.to_i64()
+                        used_old[oi] = true
+                        break
+                    }
+                }
             }
         }
 
         let adopted = false
         let fresh = false
         // 2. If keyed and not kept in place, try FIFO cross-parent adoption strictly across distinct slots.
-        if hit is .None && w.keyed && w.portal_target.is_empty() {
-            for o in rt.orphans {
-                let ou = o.to_u64()
-                if rt.owners[ou].live
-                    && rt.owners[ou].orphan
-                    && rt.owners[ou].keyed
-                    && rt.owners[ou].key == w.keys[k]
-                    && bytes_eq(rt.owners[ou].props, w.nodes[k])
-                    && (rt.owners[ou].orphan_src_inst != w.parent_inst || rt.owners[ou].orphan_src_slot != w.slot)
-                {
-                    rt.adopt_owner(o, w.parent_owner, w.parent_inst, w.slot)
-                    rt.stat_adoptions += 1u64
-                    hit = .Some(o)
-                    adopted = true
-                    break
+        if hit is .None && w.keyed && w.portal_target.is_empty() && !rt.orphans.is_empty() {
+            if use_orphan_idx {
+                if orphan_idx.heads.get(w.keys[k]) is .Some(head) {
+                    let cur = head
+                    while cur != MAP_EMPTY {
+                        let o = rt.orphans[cur.to_u64()]
+                        let ou = o.to_u64()
+                        if rt.owners[ou].live
+                            && rt.owners[ou].orphan
+                            && rt.owners[ou].keyed
+                            && bytes_eq_range(rt.owners[ou].props, w.nodes_data, ns, ne)
+                            && (rt.owners[ou].orphan_src_inst != w.parent_inst || rt.owners[ou].orphan_src_slot != w.slot)
+                        {
+                            rt.adopt_owner(o, w.parent_owner, w.parent_inst, w.slot)
+                            rt.stat_adoptions += 1u64
+                            hit = .Some(o)
+                            adopted = true
+                            break
+                        }
+                        cur = orphan_idx.next[cur.to_u64()]
+                    }
+                }
+            } else {
+                for o in rt.orphans {
+                    let ou = o.to_u64()
+                    if rt.owners[ou].live
+                        && rt.owners[ou].orphan
+                        && rt.owners[ou].keyed
+                        && rt.owners[ou].key == w.keys[k]
+                        && bytes_eq_range(rt.owners[ou].props, w.nodes_data, ns, ne)
+                        && (rt.owners[ou].orphan_src_inst != w.parent_inst || rt.owners[ou].orphan_src_slot != w.slot)
+                    {
+                        rt.adopt_owner(o, w.parent_owner, w.parent_inst, w.slot)
+                        rt.stat_adoptions += 1u64
+                        hit = .Some(o)
+                        adopted = true
+                        break
+                    }
                 }
             }
         }
 
         let kid_id = match hit {
-            .Some(o) => o
+            .Some(o) => {
+                any_kept_or_adopted = true
+                o
+            }
             .None => {
                 fresh = true
                 rt.alloc_owner(
                     w.keys[k],
-                    w.nodes[k].clone(),
+                    slice_copy_range(w.nodes_data, ns, ne),
                     w.keyed,
                     w.parent_owner,
                     w.parent_inst,
@@ -851,23 +1516,30 @@ priv fn Runtime.link_want(mut rt: Runtime, w: Want) {
         is_fresh.push(fresh)
     }
 
-    // Compute O(N log N) LIS on kept in-place owners so only out-of-order/adopted nodes move.
-    let in_lis = lis_mask(kept_old_pos)
-    let next_dom_inst: u32 = 0u32
-    let idx = count
-    while idx > 0u64 {
-        idx -= 1u64
-        let kid = next_kids[idx]
-        if is_fresh[idx] {
-            rt.owners[kid.to_u64()].mount_before_inst = next_dom_inst
-        } else {
-            let root_inst = rt.owners[kid.to_u64()].root_inst
-            if root_inst != 0u32 {
-                if (is_adopted[idx] || !in_lis[idx]) && w.portal_target.is_empty() {
-                    rt.ops.move_inst(root_inst, w.parent_inst, w.slot, next_dom_inst)
-                    rt.stat_moves += 1u64
+    if !any_kept_or_adopted {
+        // Fast path: all kids are fresh mounts appending at end of slot (mount_before_inst = 0u32).
+        for idx in 0..count {
+            rt.owners[next_kids[idx].to_u64()].mount_before_inst = 0u32
+        }
+    } else {
+        // Compute O(N log N) LIS on kept in-place owners so only out-of-order/adopted nodes move.
+        let in_lis = lis_mask(kept_old_pos)
+        let next_dom_inst: u32 = 0u32
+        let idx = count
+        while idx > 0u64 {
+            idx -= 1u64
+            let kid = next_kids[idx]
+            if is_fresh[idx] {
+                rt.owners[kid.to_u64()].mount_before_inst = next_dom_inst
+            } else {
+                let root_inst = rt.owners[kid.to_u64()].root_inst
+                if root_inst != 0u32 {
+                    if (is_adopted[idx] || !in_lis[idx]) && w.portal_target.is_empty() {
+                        rt.ops.move_inst(root_inst, w.parent_inst, w.slot, next_dom_inst)
+                        rt.stat_moves += 1u64
+                    }
+                    next_dom_inst = root_inst
                 }
-                next_dom_inst = root_inst
             }
         }
     }
@@ -896,40 +1568,52 @@ priv fn Runtime.run_owner<S: Ui<N>, N: bind.Pack>(mut rt: Runtime, a: S, id: u32
     let i = id.to_u64()
     let .Some(node) = unpack<N>(rt.owners[i].props) else { return }
     let locals = move rt.locals
-    let cx = Cx.new_with_req(id, rt.owners[i].gen, rt.next_req_id, rt.url, move locals)
+    let url = move rt.url
+    let cx = Cx.new_with_req(id, rt.owners[i].gen, rt.next_req_id, move url, move locals)
     let v = a.view(node, mut cx)
     rt.next_req_id = cx.next_req_id
+    rt.url = move cx.cur_url
     rt.locals = move cx.locals
     rt.stat_renders += 1u64
 
-    // Replace reactive dependencies cleanly.
-    for d in rt.owners[i].deps.clone() {
-        if !cx.reads.contains(d) {
-            rt.sub_remove(d, id)
+    // Replace reactive dependencies cleanly (O(1) fast-path when unchanged or fresh).
+    if rt.owners[i].deps.is_empty() {
+        for d in cx.reads { rt.sub_add(d, id) }
+        rt.owners[i].deps = move cx.reads
+    } else if !deps_eq(rt.owners[i].deps, cx.reads) {
+        let old_len = rt.owners[i].deps.len()
+        for k in 0..old_len {
+            let d = rt.owners[i].deps[k]
+            if !cx.reads.contains(d) {
+                rt.sub_remove(d, id)
+            }
         }
+        for d in cx.reads {
+            if !rt.owners[i].deps.contains(d) {
+                rt.sub_add(d, id)
+            }
+        }
+        rt.owners[i].deps = move cx.reads
     }
-    for d in cx.reads {
-        rt.sub_add(d, id)
-    }
-    rt.owners[i].deps = cx.reads.clone()
 
     if v.chunks.is_empty() {
         let prev = rt.owners[i].root_inst
         if prev != 0u32 {
             rt.owners[i].root_inst = 0u32
-            rt.destroy_inst(prev, true)
+            rt.destroy_inst_opts(prev, true, true)
         }
         return
     }
 
+    let single_chunk = v.chunks.len() == 1u64
     let root_chunk = v.chunks[0u64]
     let dense_tid = rt.intern_tpl(root_chunk.tid, root_chunk.html)
     let prev_inst = rt.owners[i].root_inst
     if prev_inst != 0u32 && rt.insts[prev_inst.to_u64()].live && rt.insts[prev_inst.to_u64()].dense_tid == dense_tid {
-        rt.patch_chunk(id, prev_inst, v, 0u32, false, mut wants)
+        rt.patch_chunk(id, prev_inst, mut v, 0u32, false, single_chunk, mut wants)
     } else {
-        if prev_inst != 0u32 { rt.destroy_inst(prev_inst, true) }
-        let before_inst = if rt.owners[i].mount_before_inst != 0u32 {
+        if prev_inst != 0u32 { rt.destroy_inst_opts(prev_inst, true, true) }
+        let before_inst = if rt.owners[i].mount_before_inst != UNSET_BEFORE {
             rt.owners[i].mount_before_inst
         } else {
             rt.next_sibling_inst(id)
@@ -942,13 +1626,15 @@ priv fn Runtime.run_owner<S: Ui<N>, N: bind.Pack>(mut rt: Runtime, a: S, id: u32
                 dense_tid,
                 rt.owners[i].parent_inst,
                 rt.owners[i].parent_slot,
-                before_inst
+                before_inst,
+                id,
+                rt.owners[i].gen
             )
         } else {
-            rt.ops.mount_portal(inst_id, dense_tid, rt.owners[i].portal_target)
+            rt.ops.mount_portal(inst_id, dense_tid, rt.owners[i].portal_target, id, rt.owners[i].gen)
         }
-        rt.owners[i].mount_before_inst = 0u32
-        rt.patch_chunk(id, inst_id, v, 0u32, true, mut wants)
+        rt.owners[i].mount_before_inst = UNSET_BEFORE
+        rt.patch_chunk(id, inst_id, mut v, 0u32, true, single_chunk, mut wants)
     }
 }
 
@@ -956,14 +1642,12 @@ pub fn Runtime.wake(mut rt: Runtime, writes: [Dep]) {
     for d in writes {
         let ci = d.cell.to_u64()
         if ci >= rt.subs.len() { continue }
-        for entry in rt.subs[ci] {
-            if entry.0 == d.key {
-                for s in entry.1 {
-                    if rt.owners[s.to_u64()].live && !rt.dirty.contains(s) {
-                        rt.dirty.push(s)
-                    }
-                }
-                break
+        if rt.subs[ci].map.get(d.key) is .Some(slot) {
+            let su = slot.to_u64()
+            let n = rt.subs[ci].lists[su].len()
+            for k in 0..n {
+                let s = rt.subs[ci].lists[su][k]
+                rt.mark_dirty(s)
             }
         }
     }
@@ -1021,24 +1705,35 @@ priv fn Runtime.emit_cmds(mut rt: Runtime, cmds: [Cmd], prevent_def: bool, stop_
     }
 }
 
+priv fn Runtime.build_orphan_index(rt: Runtime) -> KeyIndex {
+    let n = rt.orphans.len()
+    let heads = U64Map.with_capacity(n)
+    let next: Vec<u32> = Vec.with_capacity(n)
+    for _ in 0..n { next.push(MAP_EMPTY) }
+    let i = n
+    while i > 0u64 {
+        i -= 1u64
+        let o = rt.orphans[i]
+        let ou = o.to_u64()
+        if rt.owners[ou].live && rt.owners[ou].orphan && rt.owners[ou].keyed {
+            let k = rt.owners[ou].key
+            if heads.get(k) is .Some(prev) {
+                next[i] = prev
+            }
+            heads.set(k, i.to_u32())
+        }
+    }
+    KeyIndex { heads, next }
+}
+
 /// Deterministic two-pass shallowest-first flush with order-independent adoption and dirty-adopted rerun.
 pub fn Runtime.flush<S: Ui<N>, N: bind.Pack>(mut rt: Runtime, a: S) {
+    let flush_start_seq = rt.next_mount_seq
     let wants: Vec<Want> = []
     while !rt.dirty.is_empty() || !wants.is_empty() {
         // Pass 1: shallowest owners first (tie-broken by mount_seq ascending), skipping dropped/orphaned owners.
         while !rt.dirty.is_empty() {
-            let best_depth = std.u32.MAX
-            let best_seq = std.u64.MAX
-            let pick = std.u32.MAX
-            for d in rt.dirty {
-                let o = rt.owners[d.to_u64()]
-                if o.depth < best_depth || (o.depth == best_depth && o.mount_seq < best_seq) {
-                    best_depth = o.depth
-                    best_seq = o.mount_seq
-                    pick = d
-                }
-            }
-            rt.dirty = [d for d in rt.dirty if d != pick]
+            let pick = rt.pop_dirty()
             if pick == std.u32.MAX || !rt.owners[pick.to_u64()].live { continue }
             if rt.owners[pick.to_u64()].orphan {
                 if !rt.held.contains(pick) { rt.held.push(pick) }
@@ -1048,33 +1743,72 @@ pub fn Runtime.flush<S: Ui<N>, N: bind.Pack>(mut rt: Runtime, a: S) {
         }
 
         // Pass 2: link all pending mounts (global cross-parent adoption before fresh mounts).
-        let batch = wants.clone()
-        wants.clear()
-        for w in batch {
-            rt.link_want(w)
+        if !wants.is_empty() {
+            let batch = move wants
+            wants = []
+            let use_orphan_idx = rt.orphans.len() > 8u64
+            let orphan_idx = if use_orphan_idx {
+                rt.build_orphan_index()
+            } else {
+                KeyIndex { heads: U64Map.new(), next: [] }
+            }
+            for w in move batch {
+                rt.link_want(move w, orphan_idx, use_orphan_idx)
+            }
         }
 
         // Requeue any dirty owner skipped in Pass 1 whose self or ancestor was adopted in Pass 2.
-        let still_held: Vec<u32> = []
-        for h in rt.held {
-            if rt.owners[h.to_u64()].live && !rt.owners[h.to_u64()].orphan {
-                if !rt.dirty.contains(h) { rt.dirty.push(h) }
-            } else if rt.owners[h.to_u64()].live {
-                still_held.push(h)
+        if !rt.held.is_empty() {
+            let prev_held = move rt.held
+            rt.held = []
+            for h in prev_held {
+                if rt.owners[h.to_u64()].live && !rt.owners[h.to_u64()].orphan {
+                    rt.mark_dirty(h)
+                } else if rt.owners[h.to_u64()].live {
+                    rt.held.push(h)
+                }
             }
         }
-        rt.held = move still_held
+    }
+
+    // Fast bulk slot clear when an entire slot's previous children all remained unadopted orphans.
+    if !rt.cleared_slots.is_empty() {
+        let slots = move rt.cleared_slots
+        rt.cleared_slots = []
+        for cs in slots {
+            if !rt.insts[cs.par_inst.to_u64()].live { continue }
+            let all_clearable = true
+            for o in cs.old_kids {
+                let ou = o.to_u64()
+                if !rt.owners[ou].live
+                    || !rt.owners[ou].orphan
+                    || rt.owners[ou].mount_seq >= flush_start_seq
+                    || rt.owner_has_portal(o)
+                {
+                    all_clearable = false
+                    break
+                }
+            }
+            if all_clearable {
+                for o in cs.old_kids {
+                    rt.dispose_owner_opts(o, false)
+                }
+                rt.ops.clear_slot(cs.par_inst, cs.slot)
+            }
+        }
     }
 
     // Dispose all remaining unadopted orphans last.
-    let dead_orphans = rt.orphans.clone()
-    rt.orphans.clear()
-    rt.held.clear()
-    for o in dead_orphans {
-        if rt.owners[o.to_u64()].live && rt.owners[o.to_u64()].orphan {
-            rt.dispose_owner(o)
+    if !rt.orphans.is_empty() {
+        let dead_orphans = move rt.orphans
+        rt.orphans = []
+        for o in dead_orphans {
+            if rt.owners[o.to_u64()].live && rt.owners[o.to_u64()].orphan {
+                rt.dispose_owner_opts(o, true)
+            }
         }
     }
+    rt.held.clear()
 }
 
 /// Dispatches an event bound to `(inst_id, slot)` (validating live owner + generation), then flushes.
@@ -1087,8 +1821,15 @@ pub fn Runtime.fire_slot<S: Ui<N>, N: bind.Pack>(
     slot: u32,
     move ev: Event
 ) {
-    if inst_id.to_u64() >= rt.insts.len() || !rt.insts[inst_id.to_u64()].live { return }
-    let .Some(h) = get_handler(rt.insts[inst_id.to_u64()].handlers, slot) else { return }
+    let iu = inst_id.to_u64()
+    if iu >= rt.insts.len() || !rt.insts[iu].live { return }
+    let su = slot.to_u64()
+    if su >= rt.insts[iu].holes.len() { return }
+    let handler: Option<Handler> = match rt.insts[iu].holes[su] {
+        .On { h } => .Some(h.clone())
+        _ => .None
+    }
+    let .Some(h) = handler else { return }
     if h.owner != owner || h.gen != gen { return }
     rt.dispatch_handler<S, N>(mut a, h, move ev)
 }
@@ -1112,10 +1853,11 @@ pub fn Runtime.dispatch_handler<S: Ui<N>, N: bind.Pack>(
         let .Some(node) = unpack<N>(o.props) else { continue }
         rt.last_event_owner = h.owner
         let locals = move rt.locals
-        let cx = Cx.new_with_req(h.owner, o.gen, rt.next_req_id, rt.url, move locals)
+        let url = move rt.url
+        let cx = Cx.new_with_req(h.owner, o.gen, rt.next_req_id, move url, move locals)
         a.on(node, h.msg, ev, mut cx)
         rt.next_req_id = cx.next_req_id
-        rt.url = cx.cur_url.clone()
+        rt.url = move cx.cur_url
         rt.locals = move cx.locals
         rt.wake(cx.writes)
         rt.emit_cmds(cx.cmds, cx.prevent_def, cx.stop_prop)
@@ -1168,10 +1910,11 @@ pub fn Runtime.resume_measure<S: Ui<N>, N: bind.Pack>(mut rt: Runtime, mut a: S,
     let o = rt.owners[target.to_u64()]
     let .Some(node) = unpack<N>(o.props) else { return }
     let locals = move rt.locals
-    let cx = Cx.new_with_req(target, o.gen, rt.next_req_id, rt.url, move locals)
+    let url = move rt.url
+    let cx = Cx.new_with_req(target, o.gen, rt.next_req_id, move url, move locals)
     a.on(node, [], Event.Measure { rects: rects.clone() }, mut cx)
     rt.next_req_id = cx.next_req_id
-    rt.url = cx.cur_url.clone()
+    rt.url = move cx.cur_url
     rt.locals = move cx.locals
     rt.wake(cx.writes)
     rt.emit_cmds(cx.cmds, cx.prevent_def, cx.stop_prop)
