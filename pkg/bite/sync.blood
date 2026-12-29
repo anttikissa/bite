@@ -1,4 +1,6 @@
-/// Reusable SSE connect/disconnect/replay state and viewport-aware popover positioning helpers.
+/// Client helpers for live updates and their UI. SseSyncState tracks the
+/// reconnect cursor and retry delay. PopoverPos uses measured rectangles
+/// to place a floating control without accessing the DOM from Blood.
 namespace bite
 
 @derive(Copy, Eq, bind.Pack, bite.Schema)
@@ -17,32 +19,25 @@ pub fn SseSyncState.on_open(mut s: SseSyncState) {
     s.retry_attempt = 0u32
 }
 
-/// Records an event ID and returns `true` if it is strictly newer than previously processed events.
+/// Accept unnumbered notifications without advancing the replay cursor.
+/// Ignore duplicates and out-of-order events, including those replayed when
+/// a stream reconnects. A fresh event also confirms that the connection works.
 pub fn SseSyncState.on_event(mut s: SseSyncState, seq: u64) -> bool {
-    if seq > 0u64 && seq <= s.last_event_id {
-        return false
-    }
-    if seq > s.last_event_id {
+    if seq != 0u64 {
+        if seq <= s.last_event_id { return false }
         s.last_event_id = seq
     }
-    s.connected = true
-    s.retry_attempt = 0u32
+    s.on_open()
     true
 }
 
-/// Marks the stream disconnected and returns capped exponential backoff delay in milliseconds.
+/// Double the delay from one second up to a fifteen-second ceiling. Keep
+/// tracking attempts after hitting the ceiling so clients can distinguish
+/// a prolonged outage from a brief interruption.
 pub fn SseSyncState.on_disconnect(mut s: SseSyncState) -> u32 {
     s.connected = false
-    let delay = match s.retry_attempt {
-        0u32 => 1000u32
-        1u32 => 2000u32
-        2u32 => 4000u32
-        3u32 => 8000u32
-        _ => 15000u32
-    }
-    if s.retry_attempt < 10u32 {
-        s.retry_attempt += 1u32
-    }
+    let delay = if s.retry_attempt < 4u32 { 1000u32 << s.retry_attempt } else { 15000u32 }
+    if s.retry_attempt < 10u32 { s.retry_attempt += 1u32 }
     delay
 }
 
@@ -60,8 +55,14 @@ pub struct PopoverPos {
     pub placed_above: bool
 }
 
-/// Computes viewport-clamped popover coordinates anchored to `(ax, ay, aw, ah)`.
-/// Automatically flips above/below when the preferred side would overflow the viewport.
+priv fn popover_axis(pos: f32, space: f32, margin: f32) -> i64 {
+    std.num.clamp(pos, margin, std.num.max(margin, space - margin)).to_i64()
+}
+
+/// Align the left edges and prefer the requested side if there is room.
+/// When neither side fits, choose the smaller overflow and let preference
+/// break ties. Pin oversized controls at the top or left margin, keeping
+/// their leading edge reachable even in a narrow viewport.
 pub fn compute_popover_pos(
     ax: f32,
     ay: f32,
@@ -73,35 +74,18 @@ pub fn compute_popover_pos(
     view_h: f32,
     prefer_above: bool,
 ) -> PopoverPos {
-    let margin: f32 = 12.0f32
-    let gap: f32 = 8.0f32
-
-    let above_y = ay - pop_h - gap
-    let below_y = ay + ah + gap
-
-    let can_above = above_y >= margin
-    let can_below = below_y + pop_h <= view_h - margin
-
-    let placed_above = if prefer_above {
-        if can_above { true } else if can_below { false } else { above_y >= view_h - (below_y + pop_h) }
-    } else {
-        if can_below { false } else if can_above { true } else { above_y > view_h - (below_y + pop_h) }
-    }
-
-    let raw_y = if placed_above { above_y } else { below_y }
-    let max_y = if view_h - pop_h - margin > margin { view_h - pop_h - margin } else { margin }
-    let clamped_y = if raw_y < margin { margin } else if raw_y > max_y { max_y } else { raw_y }
-
-    // Align horizontally to anchor's left edge, flipping/clamping inside viewport
-    let raw_x = ax
-    let max_x = if view_w - pop_w - margin > margin { view_w - pop_w - margin } else { margin }
-    let clamped_x = if raw_x < margin { margin } else if raw_x > max_x { max_x } else { raw_x }
-
-    // Ensure anchor width was considered when aligning right-edge popovers near the right edge
+    let margin = 12.0f32
+    let gap = 8.0f32
+    let above = ay - pop_h - gap
+    let below = ay + ah + gap
+    let room_below = view_h - (below + pop_h)
+    let placed_above = if above >= margin && room_below >= margin { prefer_above }
+        else if above == room_below { prefer_above }
+        else { above > room_below }
     let _ = aw
     PopoverPos {
-        x: clamped_x.to_i64()
-        y: clamped_y.to_i64()
+        x: popover_axis(ax, view_w - pop_w, margin)
+        y: popover_axis(if placed_above { above } else { below }, view_h - pop_h, margin)
         placed_above
     }
 }

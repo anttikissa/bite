@@ -700,6 +700,14 @@ test "markdown inline style toggling merges adjacent spans and never crosses tag
     assert html4.contains("<strong>one") && html4.contains("three</strong>")
 }
 
+test "inline edits map UTF-16 endpoints across blank lines and escape link text" {
+    let edit = toggle_inline_style("🙂a\n\nb!", 6u32, 2u32, STYLE_BOLD)
+    assert edit.text == "🙂**a**\n\n**b**!"
+    assert edit.sel_start_u16 == 4u32 && edit.sel_end_u16 == 12u32
+    let html = render_markdown_inline_html("[a&b](/x?y=1&z=2) `<x>`")
+    assert html == "<a href=\"/x?y=1&amp;z=2\">a&amp;b</a> <code>&lt;x&gt;</code>"
+}
+
 test "ot text transform satisfies TP1 convergence with emoji and wire roundtrip" {
     let base = "Hello 😀 world"
     // Client A inserts "!" after "Hello", Client B replaces "world" with "Bite"
@@ -725,6 +733,17 @@ test "ot text transform satisfies TP1 convergence with emoji and wire roundtrip"
     // Cursor shifts forward when remote inserts before cursor
     let cur = ot_transform_cursor(10u32, a)
     assert cur == 11u32
+}
+
+test "OT preserves delimiters in inserts and drops overlapping cuts once" {
+    let .Some(edit) = ot_decode("r1;i6:🙂;:;d1;") else { assert false; return }
+    assert ot_apply("abc", edit) == "a🙂;:c"
+    assert ot_decode("i2:🙂;") is .None
+    let a = ot_diff("abcdef", "aef")
+    let b = ot_diff("abcdef", "abf")
+    let (ap, bp) = ot_transform(a, b)
+    assert ot_apply("aef", bp) == "af"
+    assert ot_apply("abf", ap) == "af"
 }
 
 test "sse sync state deduplicates replay and popover flips inside viewport" {
