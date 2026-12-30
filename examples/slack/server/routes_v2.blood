@@ -354,6 +354,10 @@ pub fn handle_v2_route(
     }
     if rid == R_ME_AVATAR {
         if auth.read_only { return http.Outcome.Reply(http.Response.text(403u16, "Read-only agent token")) }
+        if !rate_limit_allow(limiter, "upload_m:${rl_key}", 12u32, 60i64, now_s)
+            || !rate_limit_allow(limiter, "upload_h:${rl_key}", 60u32, 3600i64, now_s) {
+            return http.Outcome.Reply(http.Response.text(429u16, "Upload rate limit exceeded"))
+        }
         let ct = req.header("Content-Type") ?? "image/png"
         let fname = url_decode_simple(req.header("X-Filename") ?? "avatar.png")
         match try store_media_blob(blobs_dir, req.body_bytes(), ct, fname, false) {
@@ -518,7 +522,8 @@ pub fn handle_v2_route(
     // Media blobs & procedural avatars
     if rid == R_BLOB_POST {
         if auth.read_only { return http.Outcome.Reply(http.Response.text(403u16, "Read-only agent token")) }
-        if !rate_limit_allow(limiter, "upload:${rl_key}", 20u32, 60i64, now_s) {
+        if !rate_limit_allow(limiter, "upload_m:${rl_key}", 12u32, 60i64, now_s)
+            || !rate_limit_allow(limiter, "upload_h:${rl_key}", 60u32, 3600i64, now_s) {
             return http.Outcome.Reply(http.Response.text(429u16, "Upload rate limit exceeded"))
         }
         let ct = req.header("Content-Type") ?? "image/png"

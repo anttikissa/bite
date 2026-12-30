@@ -35,12 +35,7 @@
         <a class="Button ghost small back-apps" href="/" data-mount-link>&larr; Apps</a>
         <span class="brand"><img class="brand-logo" src="/logo.png" alt="" width="22" height="22"><span id="app-title">Bite</span></span>
         <div class="row-spacer"></div>
-        <div class="quick-links">
-          <a class="Button ghost small" href="/slack" data-ex="slack" data-mount-link>Slack</a>
-          <a class="Button ghost small" href="/auth" data-ex="auth" data-mount-link>Auth</a>
-          <a class="Button ghost small" href="/kanban" data-ex="kanban" data-mount-link>Kanban</a>
-          <a class="Button ghost small" href="/sheet" data-ex="sheet" data-mount-link>Sheet</a>
-        </div>
+        <select class="app-select" id="app-select" data-app-switcher aria-label="Switch app"></select>
         <button type="button" class="Button ghost small hmr-btn" id="hmr-btn">HMR</button>
       </div>
     </nav>
@@ -69,12 +64,12 @@
       </header>
 
       <div class="app-grid">
-        <a class="app-card featured" href="/slack" data-mount-link>
+        <a class="app-card featured" href="/snack" data-mount-link>
           <div class="app-card-head">
             <span class="app-icon slack-ic" aria-hidden="true">#</span>
-            <span class="app-route">/slack</span>
+            <span class="app-route">/snack</span>
           </div>
-          <h2>Slack</h2>
+          <h2>Snack</h2>
           <p>Channels, direct messages, live SSE streaming, multi-emoji reactions, threads, and mobile slide navigation.</p>
         </a>
 
@@ -214,7 +209,7 @@
     import { mountModule, connectHmr } from "/bite.js";
 
     const APPS = {
-      slack: { url: "/wasm/examples/slack.wasm", title: "Slack", mount: "/slack", fullbleed: true, theme: "#270c29" },
+      snack: { url: "/wasm/examples/slack.wasm", title: "Snack", mount: "/snack", fullbleed: true, theme: "#270c29" },
       auth: { url: "/wasm/examples/auth.wasm", title: "Auth & Devices", mount: "/auth", fullbleed: false, theme: "#0c0f16" },
       kanban: { url: "/wasm/examples/kanban.wasm", title: "Kanban", mount: "/kanban", fullbleed: false, theme: "#0c0f16" },
       editor: { url: "/wasm/examples/editor.wasm", title: "Markdown Editor", mount: "/editor", fullbleed: false, theme: "#0c0f16" },
@@ -241,7 +236,14 @@
     const hmrBtn = document.getElementById("hmr-btn");
     const errOverlay = document.getElementById("err-overlay");
     const themeMeta = document.querySelector('meta[name="theme-color"]');
-    const navLinks = Array.from(document.querySelectorAll("[data-ex]"));
+    const appSelect = document.getElementById("app-select");
+
+    for (const cfg of Object.values(APPS)) {
+      const opt = document.createElement("option");
+      opt.value = cfg.mount;
+      opt.textContent = cfg.title;
+      appSelect.appendChild(opt);
+    }
 
     let currentKey = null;
     let handle = null;
@@ -250,9 +252,9 @@
 
     function slackDepth(urlStr) {
       const p = (urlStr || "/").split("?")[0].split("#")[0].replace(/\/+$/, "") || "/";
-      if (/^\/(?:slack\/)?channel\/[^/]+\/thread\/[^/]+$/.test(p)) return 2;
-      if (/^\/(?:slack\/)?channels?\/[^/]+$/.test(p)) return 1;
-      if (/^\/(?:slack\/)?(threads|drafts|dms|activity|later|search)(\/[^/]+)?$/.test(p)) return 1;
+      if (/^\/(?:(?:snack|slack)\/)?channel\/[^/]+\/thread\/[^/]+$/.test(p)) return 2;
+      if (/^\/(?:(?:snack|slack)\/)?channels?\/[^/]+$/.test(p)) return 1;
+      if (/^\/(?:(?:snack|slack)\/)?(threads|drafts|dms|activity|later|search)(\/[^/]+)?$/.test(p)) return 1;
       return 0;
     }
 
@@ -289,36 +291,41 @@
     function resolveAppFromPath(pathname) {
       const p = pathname.replace(/\/+$/, "") || "/";
       if (p === "/") return null;
-      if (p === "/slack" || p.startsWith("/slack/") || isLegacySlackPath(p)) {
-        return "slack";
+      if (p === "/snack" || p.startsWith("/snack/") || p === "/slack" || p.startsWith("/slack/") || isLegacySlackPath(p)) {
+        return "snack";
       }
       for (const [key, cfg] of Object.entries(APPS)) {
-        if (key === "slack") continue;
+        if (key === "snack") continue;
         if (p === cfg.mount || p.startsWith(cfg.mount + "/")) return key;
       }
       return null;
     }
 
-    // Rewrite legacy /?ex=... and unscoped Slack root links cleanly to mounted /slack/... paths.
+    // Rewrite legacy /slack, /?ex=... and unscoped Snack root links cleanly to mounted /snack/... paths.
     function normalizeLegacyUrl() {
       const u = new URL(location.href);
       const p = u.pathname.replace(/\/+$/, "") || "/";
+      if (p === "/slack" || p.startsWith("/slack/")) {
+        history.replaceState(null, "", `/snack${p.slice(6)}${u.search}${u.hash}`);
+        return;
+      }
       if (isLegacySlackPath(p)) {
-        history.replaceState(null, "", `/slack${p}${u.search}${u.hash}`);
+        history.replaceState(null, "", `/snack${p}${u.search}${u.hash}`);
         return;
       }
       const ex = u.searchParams.get("ex");
-      if (!ex || !APPS[ex]) return;
-      if (ex === "slack") {
+      const exKey = ex === "slack" ? "snack" : ex;
+      if (!exKey || !APPS[exKey]) return;
+      if (exKey === "snack") {
         const ch = u.searchParams.get("ch");
         const thread = u.searchParams.get("thread");
         const slug = ch ? (LEGACY_CH_SLUGS[ch] || ch) : "";
-        let next = "/slack";
+        let next = "/snack";
         if (slug) next += `/channel/${slug}`;
         if (slug && thread) next += `/thread/${thread}`;
         history.replaceState(null, "", next);
       } else {
-        history.replaceState(null, "", APPS[ex].mount);
+        history.replaceState(null, "", APPS[exKey].mount);
       }
     }
 
@@ -367,7 +374,7 @@
       appTitle.textContent = app.title;
       document.title = `${app.title} — Bite`;
       setTheme(app.theme);
-      for (const a of navLinks) a.classList.toggle("active", a.dataset.ex === key);
+      appSelect.value = app.mount;
       stat.textContent = `Loading ${app.title}...`;
 
       const modUrl = `${app.url}?v=${Date.now()}`;
@@ -375,7 +382,7 @@
         shouldHandleLink(dest) {
           return resolveAppFromPath(dest.pathname) === key;
         },
-        onNavigateTransition: key === "slack" ? runSlackSlide : undefined,
+        onNavigateTransition: key === "snack" ? runSlackSlide : undefined,
         onTiming({ event, syncMs, paintMs }) {
           stat.textContent = `${app.title} · ${event} ${syncMs.toFixed(2)} ms sync / ${paintMs.toFixed(2)} ms paint`;
         },
@@ -407,6 +414,17 @@
         }
         syncRoute();
       }
+    });
+
+    document.addEventListener("change", (ev) => {
+      const sel = ev.target;
+      if (!sel || typeof sel.matches !== "function" || !sel.matches("select[data-app-switcher]")) return;
+      const nextUrl = sel.value;
+      if (!nextUrl) return;
+      if (nextUrl !== location.pathname) {
+        history.pushState(null, "", nextUrl);
+      }
+      syncRoute();
     });
 
     hmrBtn.addEventListener("click", async () => {

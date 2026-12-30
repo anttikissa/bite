@@ -196,9 +196,17 @@ test "Slack v2 backend: Argon2id auth, pairing codes, SHA-256 blobs, rich edit, 
         let chg = list_changes_since(0u64, uid, 50u64)
         assert chg.contains("BiteBot") && chg.contains("chart-0.png")
 
-        // 9. Tombstone delete & retention GC
+        // 9. Tombstone delete, retention GC, and rolling blob storage cap eviction
         let del_line = delete_message_tombstone(1u64, mid)?
         assert del_line == "delete\t1\t${mid}"
         let _ = run_retention_gc(blobs, 30u64)
+        // Store two distinct images and verify budget enforcement evicts oldest blobs cleanly
+        let (b1, m1, f1, _, _) = generate_bot_art(2u64)
+        let (b2, m2, f2, _, _) = generate_bot_art(3u64)
+        let (bh1, _, _, _, bsz1) = store_media_blob(blobs, b1, m1, f1, false)?
+        let (bh2, _, _, _, bsz2) = store_media_blob(blobs, b2, m2, f2, false)?
+        let evicted = enforce_blob_storage_budget(blobs, bsz1 + bsz2, bsz2)
+        assert evicted >= 1u64
+        assert !bite.server.file_exists(bite.server.join_path(blobs, bh1)) || !bite.server.file_exists(bite.server.join_path(blobs, bh2))
     }
 }

@@ -205,7 +205,7 @@ blood test pkg/bite/ pkg/bite.server/ server/ examples/slack/
 
 Try all 15 apps live at [bite.kissa.dev](https://bite.kissa.dev) or run them locally with `./dev`:
 
-- **[Slack](https://bite.kissa.dev/slack)** (`examples/slack`) -- Single-project full-stack chat app with SQLite, `@derive(http.Api)`, `http.SseHub` live streaming, channels, DMs, threads, reactions, History API routing, and a periodic bot worker.
+- **[Snack](https://bite.kissa.dev/snack)** (`examples/slack`) -- Single-project full-stack chat app with SQLite, `@derive(http.Api)`, `http.SseHub` live streaming, channels, DMs, threads, reactions, History API routing, and a periodic bot worker.
 - **[Auth & Devices](https://bite.kissa.dev/auth)** (`examples/auth`) -- SQLite accounts with Blood Argon2id hashing, guarded routes, live SSE device sessions, user-agent parsing, and remote sign-out.
 - **[Kanban](https://bite.kissa.dev/kanban)** (`examples/kanban`) -- 4-column board with cross-column DOM adoption, live search, priority filters, and local card state.
 - **[Markdown Editor](https://bite.kissa.dev/editor)** (`examples/editor`) -- Editor with undo/redo, IME handling, caret-anchored slash menu portal, and live preview.

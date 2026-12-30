@@ -385,7 +385,53 @@ pub fn publish_change_sse(topic: str, kind: str, ch_id: u64, user_id: u64, paylo
     seq
 }
 
-/// Content-addressed blob storage: validates image, deduplicates by SHA-256 on disk, and enforces max 100 bot blobs.
+/// Enforces a rolling total-bytes ceiling across all stored media blobs.
+/// Evicts unreferenced blobs first, then oldest message attachments, and custom avatars last.
+pub fn enforce_blob_storage_budget(
+    blobs_dir: str,
+    incoming_bytes: u64,
+    max_total_bytes: u64,
+) -> u64 needs { sql.Db, std.sys.Fs } {
+    let sum_rows = try {
+        run_query_rows(.Auto, "SELECT COALESCE(SUM(size_bytes), 0) FROM blobs", [], 0u64)?
+    } catch { _ => sql.Rows { columns: [], items: [] } }
+    let total: u64 = if sum_rows.items.len() > 0u64 {
+        let v = val_i64(sum_rows.items[0u64], 0u64)
+        if v > 0i64 { v.to_u64() } else { 0u64 }
+    } else { 0u64 }
+    if total + incoming_bytes <= max_total_bytes { return 0u64 }
+
+    let evicted: u64 = 0u64
+    let rounds: u64 = 0u64
+    while total + incoming_bytes > max_total_bytes && rounds < 64u64 {
+        rounds += 1u64
+        let cands = try {
+            run_query_rows(
+                .Auto,
+                "SELECT b.hash, b.size_bytes FROM blobs b ORDER BY (CASE WHEN EXISTS (SELECT 1 FROM users u WHERE u.avatar_hash = b.hash) THEN 1 ELSE 0 END) ASC, (CASE WHEN EXISTS (SELECT 1 FROM message_attachments a WHERE a.blob_hash = b.hash) THEN 1 ELSE 0 END) ASC, b.created_at ASC, b.hash ASC LIMIT 32",
+                [],
+                0u64,
+            )?
+        } catch { _ => sql.Rows { columns: [], items: [] } }
+        if cands.items.is_empty() { break }
+        for row in cands.items {
+            if total + incoming_bytes <= max_total_bytes { break }
+            let old_h = val_str(row, 0u64)
+            let raw_sz = val_i64(row, 1u64)
+            let old_sz: u64 = if raw_sz > 0i64 { raw_sz.to_u64() } else { 0u64 }
+            let _ = try sql.Db.run(.Auto, .Exec, "DELETE FROM message_attachments WHERE blob_hash = ?", [sql.text(old_h.clone())], 0u64)
+            let _ = try sql.Db.run(.Auto, .Exec, "UPDATE users SET avatar_hash = '' WHERE avatar_hash = ?", [sql.text(old_h.clone())], 0u64)
+            let _ = try sql.Db.run(.Auto, .Exec, "DELETE FROM blobs WHERE hash = ?", [sql.text(old_h.clone())], 0u64)
+            let _ = try std.sys.Fs.remove(bite.server.join_path(blobs_dir, old_h))
+            total = if total > old_sz { total - old_sz } else { 0u64 }
+            evicted += 1u64
+        }
+    }
+    evicted
+}
+
+/// Content-addressed blob storage: validates image, deduplicates by SHA-256 on disk,
+/// enforces MAX_BOT_BLOBS (100) for bot artwork, and enforces MAX_TOTAL_BLOB_BYTES (2 GiB) overall.
 pub fn store_media_blob(
     blobs_dir: str,
     bytes: [u8],
@@ -403,6 +449,7 @@ pub fn store_media_blob(
     let _ = try std.sys.Fs.make_dir_all(blobs_dir)
     let disk_path = bite.server.join_path(blobs_dir, hash)
     if !bite.server.file_exists(disk_path) {
+        let _ = enforce_blob_storage_budget(blobs_dir, bytes.len(), MAX_TOTAL_BLOB_BYTES)
         if is_bot {
             // Enforce MAX_BOT_BLOBS (100): evict oldest bot blob when at cap
             let cnt_rows = try { run_query_rows(.Auto, "SELECT COUNT(*) FROM blobs WHERE is_bot = 1", [], 0u64)? } catch { _ => sql.Rows { columns: [], items: [] } }
