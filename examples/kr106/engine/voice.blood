@@ -1,0 +1,317 @@
+// Ported to Blood in December 2026 from Ultramaster KR-106 by Karl LaRocca and
+// David Mansfield. GPL v3, see ../LICENSE.
+// https://github.com/kayrockscreenprinting/ultramaster_kr106
+namespace ex_kr106_engine
+
+// Values that all six voices share. The panel sets them.
+@derive(Copy)
+pub struct Patch {
+    pitch_lfo: f32 = 0.0
+    pwm: f32 = 0.0
+    sub_level: f32 = 0.0
+    noise: f32 = 0.0
+    res: f32 = 0.0
+    cutoff: u32 = 0u32
+    filter_env: u32 = 0u32
+    filter_key: u32 = 0u32
+    filter_lfo: u32 = 0u32
+    filter_bend: u32 = 0u32
+    bend_pitch: f32 = 0.0
+    bend_lfo: f32 = 0.0
+    bend: f32 = 0.0
+    mod_wheel: f32 = 0.0
+    transpose: f32 = 0.0
+    saw: bool = false
+    pulse: bool = false
+    sub: bool = false
+    pwm_mode: u32 = 0u32
+    env_down: bool = false
+    gate_mode: bool = false
+    attack: u32 = 0x3fffu32
+    decay: u32 = 0x1000u32
+    sustain: u32 = 0u32
+    release: u32 = 0x1000u32
+    glide: bool = false
+    glide_step: f32 = 0.0
+    drift: f32 = 0.0
+    lfo_amp: f32 = 0.0
+}
+
+@derive(Copy)
+pub struct Voice {
+    filter: Filter
+    env: Envelope
+    pitch: f32 = 0.0
+    glide_pitch: f32 = -100.0
+    phase: f32 = 0.0
+    sub_flip: bool = false
+    saw_gain: f32 = 1.0
+    pulse_gain: f32 = 1.0
+    sub_gain: f32 = 0.0
+    peak: f32 = 0.0
+    vca_slew: f32 = 0.0
+    vcf_slew: f32 = 0.0
+    dc1: f32 = 0.0
+    dc2: f32 = 0.0
+    tick: f32 = 0.0
+    env_pending: f32 = 0.0
+    env_now: f32 = 0.0
+    dac_pending: u32 = 0u32
+    dac_now: u32 = 0u32
+    dac_done: bool = false
+    env_done: bool = false
+    dac_at: f32 = 0.0
+    env_at: f32 = 0.0
+    freq_trim: f32 = 0.0
+    width_trim: f32 = 1.0
+    gain_trim: f32 = 1.0
+    pw_min: f32 = 0.5
+    pw_max: f32 = 0.95
+    detune: f32 = 0.0
+    offset: f32 = 0.0
+    walk: [f32; 3] = [0.0, 0.0, 0.0]
+}
+
+// Fixed values that depend only on the sample rate.
+@derive(Copy)
+pub struct Rates {
+    sr: f32
+    tick: f32
+    inv_nyq: f32
+    vca: f32
+    vcf: f32
+    dc: f32
+    ramp: f32
+}
+
+pub fn Rates.new(sr: f32) -> Rates {
+    let g = std.f32.tan(1.59 / sr * std.f32.PI * 0.5)
+    Rates {
+        sr
+        tick: TICK_RATE / sr
+        inv_nyq: 1.0 / (sr * 0.5)
+        vca: 1.0 - std.f32.exp(-1.0 / (0.000687 * sr))
+        vcf: 1.0 - std.f32.exp(-1.0 / (0.000522 * sr))
+        dc: g / (1.0 + g)
+        ramp: 1.0 - std.f32.exp(-1.0 / (0.00145 * sr * 2.0))
+    }
+}
+
+@overflow(wrap)
+priv fn trim(mut seed: u32) -> f32 {
+    seed = seed * 196314165u32 + 907633515u32
+    seed.to_f32() / 4294967295.0 * 2.0 - 1.0
+}
+
+@overflow(wrap)
+priv fn trim_seed(index: u32) -> u32 { index * 2654435761u32 + 0x46756e6bu32 }
+
+// Each voice gets the same small hardware tolerances every time.
+pub fn Voice.new(index: u32, sr: f32) -> Voice {
+    let dac: [f32; 6] = [0.0, 0.2874, 0.5748, 0.8622, 1.1497, 1.4371]
+    let env: [f32; 6] = [0.1253, 0.4127, 0.7002, 0.9876, 1.275, 1.8396]
+    let seed = trim_seed(index)
+    let _ = trim(mut seed)
+    let freq_trim = trim(mut seed) * 10.0
+    let width_trim = 1.0 + trim(mut seed) * (10.0 / 1200.0)
+    let gain_trim = 1.0 + trim(mut seed) * 0.024
+    let pw_min = 0.5 + trim(mut seed) * 0.02
+    let pw_max = 0.95 + trim(mut seed) * 0.02
+    let detune = trim(mut seed) + trim(mut seed) + trim(mut seed)
+    let w0 = (trim(mut seed) + 1.0) * std.f32.PI
+    let w1 = (trim(mut seed) + 1.0) * std.f32.PI
+    let w2 = (trim(mut seed) + 1.0) * std.f32.PI
+    Voice {
+        filter: Filter { env_decay: std.f32.exp(-1.0 / (0.022 * sr)) }
+        env: Envelope {}
+        dac_at: dac[index.to_u64()] / TICK_MS
+        env_at: env[index.to_u64()] / TICK_MS
+        freq_trim, width_trim, gain_trim, pw_min, pw_max, detune
+        walk: [w0, w1, w2]
+    }
+}
+
+// The filter cutoff sum of the voice CPU, with its 16-bit wrap and underflow flag.
+priv fn cutoff_dac(p: Patch, lfo: u32, lfo_neg: bool, env: u32, pitch: f32) -> u32 {
+    let ea = p.cutoff
+    let under = false
+    let bend = (p.filter_bend * (std.f32.abs(p.bend) * 255.0).to_u32()) >> 4u32
+    let scaled = (p.filter_env * env) >> 8u32
+    let semis = std.f32.clamp((pitch * 12.0 + 69.0) * 256.0, 0.0, 32512.0).to_u32()
+    let key = (semis >> 2u32) + (semis >> 3u32)
+    let above = key > 0x1680u32
+    let gap = if above { key - 0x1680u32 } else { 0x1680u32 - key }
+    let amounts: [u32; 4] = [lfo, bend, scaled, (p.filter_key * gap) >> 8u32]
+    let minus: [bool; 4] = [lfo_neg, p.bend < 0.0, p.env_down, !above]
+    for i in 0..4 {
+        let n = amounts[i]
+        if minus[i] {
+            if n > ea {
+                under = true
+                ea = ea + 0x10000u32 - n
+            } else {
+                ea -= n
+            }
+        } else {
+            ea += n
+            if ea > 0xffffu32 {
+                under = false
+                ea -= 0x10000u32
+            }
+        }
+    }
+    if ea > 0x3fffu32 { if under { 0u32 } else { 0x3fffu32 } } else { ea }
+}
+
+priv fn Voice.cpu_tick(mut v: Voice, p: Patch, lfo: f32) {
+    v.env.tick(p)
+    v.env_pending = v.env.level.to_f32() / 16383.0
+    let depth = (p.filter_lfo * (p.lfo_amp * 255.0).to_u32()) >> 8u32
+    let amount = (depth * (std.f32.abs(lfo) * 8191.0).to_u32()) >> 9u32
+    v.dac_pending = cutoff_dac(p, amount, lfo < 0.0, v.env.level, v.glide_pitch)
+}
+
+pub fn Voice.start(mut v: Voice, p: Patch, pitch: f32) {
+    let was_busy = v.env.busy()
+    v.pitch = pitch
+    if !p.glide || v.glide_pitch < -10.0 { v.glide_pitch = pitch }
+    v.env.stage = .Attack
+    v.env.tick(p)
+    v.env_pending = v.env.level.to_f32() / 16383.0
+    v.env_now = v.env_pending
+    v.dac_pending = cutoff_dac(p, 0u32, false, v.env.level, v.glide_pitch)
+    v.dac_now = v.dac_pending
+    if !was_busy { v.vca_slew = 0.0 }
+}
+
+pub fn Voice.stop(mut v: Voice) { v.env.stage = .Release }
+
+pub fn Voice.wander(mut v: Voice, drift: f32, dt: f32) {
+    let rates: [f32; 3] = [0.07, 0.13, 0.31]
+    let sum: f32 = 0.0
+    for i in 0..3 {
+        v.walk[i] += std.f32.TAU * rates[i] * dt
+        if v.walk[i] > std.f32.TAU { v.walk[i] -= std.f32.TAU }
+        sum += std.f32.sin(v.walk[i])
+    }
+    v.offset = v.detune * drift * 0.01 + sum / 3.0 * drift * 0.0025
+}
+
+// Fourth-order polyBLEP: smooths a step of height 2 over four samples.
+@inline(always)
+priv fn blep(t: f32, dt: f32) -> f32 {
+    if t < dt {
+        let n = t / dt
+        let n2 = n * n
+        return 0.25 * n2 * n2 - 0.66666667 * n2 * n + 1.33333333 * n - 1.0
+    }
+    if t < dt + dt {
+        let u = 1.0 - (t - dt) / dt
+        let u2 = u * u
+        return -0.08333333 * u2 * u2
+    }
+    if t > 1.0 - dt {
+        let n = (t - 1.0) / dt
+        let n2 = n * n
+        return -0.25 * n2 * n2 - 0.66666667 * n2 * n + 1.33333333 * n + 1.0
+    }
+    if t > 1.0 - (dt + dt) {
+        let u = 1.0 + (t - 1.0 + dt) / dt
+        let u2 = u * u
+        return 0.08333333 * u2 * u2
+    }
+    0.0
+}
+
+@inline(always)
+priv fn Voice.oscillate(mut v: Voice, p: Patch, step: f32, width: f32, ramp: f32) -> f32 {
+    v.phase += step
+    if v.phase >= 1.0 {
+        v.phase -= 1.0
+        v.sub_flip = !v.sub_flip
+    }
+    v.saw_gain += ((if p.saw { 1.0 } else { 0.0 }) - v.saw_gain) * ramp
+    v.pulse_gain += ((if p.pulse { 1.0 } else { 0.0 }) - v.pulse_gain) * ramp
+    v.sub_gain += ((if p.sub { 1.0 } else { 0.0 }) - v.sub_gain) * ramp
+    let edge = blep(v.phase, step)
+    let out = (2.0 * v.phase - 1.0 - edge) * 0.6 * v.saw_gain
+    if p.pulse || v.pulse_gain > 0.0001 {
+        let w = std.f32.clamp(1.0 - width, 0.01, 0.99)
+        let t = v.phase - w
+        if t < 0.0 { t += 1.0 }
+        let level: f32 = if v.phase < w { -1.0 } else { 1.0 }
+        out += (level - edge + blep(t, step)) * 0.5 * v.pulse_gain
+    }
+    if p.sub || v.sub_gain > 0.0001 {
+        let sign: f32 = if v.sub_flip { -1.0 } else { 1.0 }
+        out += sign * (1.0 - std.f32.abs(edge)) * 0.75 * p.sub_level * v.sub_gain
+    }
+    out
+}
+
+@inline(always)
+priv fn block_dc(mut state: f32, x: f32, g: f32) -> f32 {
+    let d = (x - state) * g
+    let low = state + d
+    state = low + d
+    x - low
+}
+
+// Adds this voice to the 2x mix. lfo is after the delay fade, lfo_raw before it.
+pub fn Voice.render(mut v: Voice, p: Patch, r: Rates, lfo: [f32], lfo_raw: [f32], noise: [f32], mut mix: [f32]) {
+    if !p.glide { v.glide_pitch = v.pitch }
+    let base = p.transpose / 12.0 + v.offset + p.bend * p.bend_pitch
+    let lfo_depth = (p.pitch_lfo + p.mod_wheel * p.bend_lfo) / 12.0
+    for i in 0..lfo.len() {
+        if p.glide {
+            let gap = v.pitch - v.glide_pitch
+            if p.glide_step > 0.0 && std.f32.abs(gap) > p.glide_step {
+                v.glide_pitch += if gap > 0.0 { p.glide_step } else { 0.0 - p.glide_step }
+            } else {
+                v.glide_pitch = v.pitch
+            }
+        }
+        let raw = lfo_raw[i]
+        v.tick += r.tick
+        if v.tick >= 1.0 {
+            v.tick -= 1.0
+            v.cpu_tick(p, raw)
+            v.dac_done = false
+            v.env_done = false
+        }
+        if !v.dac_done && v.tick >= v.dac_at {
+            v.dac_now = v.dac_pending
+            v.dac_done = true
+        }
+        if !v.env_done && v.tick >= v.env_at {
+            v.env_now = v.env_pending
+            v.env_done = true
+        }
+        v.env.step_gate()
+        let depth = if p.pwm_mode == 0u32 { p.pwm * (1.0 + raw) * 0.5 } else if p.pwm_mode == 1u32 { p.pwm } else { p.pwm * v.env_now }
+        let width = v.pw_min + depth * (v.pw_max - v.pw_min)
+        let step = 440.0 * std.f32.exp2(v.glide_pitch + base + lfo[i] * lfo_depth) / r.sr
+        if step <= 0.0 || step >= 0.5 { continue }
+
+        let code = std.f32.clamp(v.dac_now.to_f32() * v.width_trim + v.freq_trim + 0.5, 0.0, 16383.0).to_u32() >> 2u32
+        v.vcf_slew += r.vcf * (CUTOFF_HZ[code.to_u64()] * r.inv_nyq - v.vcf_slew)
+        v.filter.tune(v.vcf_slew, p.res, v.peak)
+
+        let target = if p.gate_mode { if v.env.held() { 1.0 } else { 0.0 } } else { v.env_now }
+        v.vca_slew += r.vca * (target - v.vca_slew)
+        let at = v.vca_slew * 255.0
+        let slot = std.f32.min(at, 254.0).to_u64()
+        let low = VCA_GAIN[slot]
+        let gain = (low + (at - slot.to_f32()) * (VCA_GAIN[slot + 1] - low)) * v.gain_trim
+
+        let hiss = noise[i] * 1.2 * p.noise
+        let peak: f32 = 0.0
+        for k in 0..2 {
+            let x = block_dc(mut v.dc1, v.oscillate(p, step * 0.5, width, r.ramp) + hiss, r.dc)
+            let y = v.filter.step(x)
+            mix[i * 2 + k] += block_dc(mut v.dc2, y, r.dc) * gain
+            peak = std.f32.max(peak, std.f32.abs(x))
+        }
+        v.peak = peak
+    }
+}

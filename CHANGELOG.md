@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.28.5 — 2026-12-30
+
+- Juno-106 synthesizer (`examples/kr106`, live at `/juno-106`): six-voice sound engine in Blood, 128 factory patches, live waveform, and playing by MIDI, computer keyboard, mouse, or touch. Based on Ultramaster KR-106 by Karl LaRocca and David Mansfield, GPL v3.
+- Web APIs for instruments: MIDI input, physical keys, multi-touch drags, live audio samples, and connected lines on canvas.
+- Audio worklets support stereo Blood sound engines.
+- Errors in browser calls without a reply handler now appear in the console.
+
 ## 0.0.28.4 — 2026-12-30
 
 - Sigma multiplayer design studio (`examples/sigma`, live at `/sigma/`): redesigned icon-first Inspector, Auto Layout frames, Light/Dark color variables, Alt-hover distance measurements, SVG and PNG export, and 5 studio artboards (Kajo, Sigma, Bite monograph poster, and Luoto iPhone + 13-inch desktop prototypes).

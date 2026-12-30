@@ -731,7 +731,10 @@ export async function mountModule(url, rootEl, opts = {}) {
         if (!signal.aborted) deliverAsync(reqId, kind, 0, bytes);
       });
     };
-    const fail = err => reply(ASYNC_JS_ERROR, String(err?.message || err));
+    const fail = err => {
+      if (!reqId) console.error(err);
+      reply(ASYNC_JS_ERROR, String(err?.message || err));
+    };
     try {
       const b = opts.bridge;
       let fn = b?.[name] ?? b?.bridge?.[name] ?? b?.default?.[name];

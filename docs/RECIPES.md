@@ -87,7 +87,7 @@ Bite keeps `host/bite.js` lean with a single binary `OP_JS` opcode and zero WASM
 
 - **Bring a piece of JS:** drop `client/bridge.js` into your project (`bite.server` auto-serves `/bridge.js`, wires `{ bridge }` into `mountModule`, and serves safe `/client/*.js` siblings for `AudioWorklet`s or helper modules).
 - **Declarative DOM ref lifecycle:** `<canvas ${a.canvas.attach("my.canvas", cfg, cx.on(Msg.CanvasEv))}>` binds the `DomRef`, calls `bridge["my.canvas"]({ el, data, signal, emit, fail, wasm })` after mount, and automatically runs its returned cleanup function on config change, unmount, bulk clear, or HMR.
-- **Zero-JS optional Web APIs (`pkg/bite/web.blood` + lazy `host/bite-web.js`):** `bite.storage_get`/`storage_set`, `bite.idb_get`/`idb_set`, `bite.geo_current`/`geo_watch`, `r.observe_resize`, `r.observe_intersect`, `cx.dom_call`, binary `bite.CanvasCmds` (`cx.canvas_draw`), and low-latency `bite.audio_start` / `bite.audio_param` (`AudioWorklet` + optional freestanding Blood DSP `.wasm`). Minimal apps never download `bite-web.js`.
+- **Zero-JS optional Web APIs (`pkg/bite/web.blood` + lazy `host/bite-web.js`):** `bite.storage_get`/`storage_set`, `bite.idb_get`/`idb_set`, `bite.geo_current`/`geo_watch`, `r.observe_resize`, `r.observe_intersect`, `cx.dom_call`, binary `bite.CanvasCmds` (`cx.canvas_draw`), and low-latency `bite.audio_start` / `bite.audio_param` / `bite.audio_wave` (`AudioWorklet` + optional freestanding Blood DSP `.wasm`). Minimal apps never download `bite-web.js`.
 
 ## 9. Cached Derived Computations (`bite.Memo<T>`)
 

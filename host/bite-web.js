@@ -580,6 +580,12 @@ function canvasDraw({ el, data }) {
       ctx.translate(f32(), f32());
     } else if (op === 14) {
       ctx.scale(f32(), f32());
+    } else if (op === 15) {
+      const points = dv.getUint16(p, true);
+      p += 2;
+      ctx.beginPath();
+      for (let i = 0; i < points; i++) ctx.lineTo(f32(), f32());
+      ctx.stroke();
     } else {
       break;
     }
@@ -601,8 +607,14 @@ function audioStart({ reqId, data, signal, emit, fail }) {
   const [procName, o2] = readU32Str(data, o1);
   const [wasmUrl] = readU32Str(data, o2);
 
-  // Create AudioContext synchronously inside user gesture activation.
+  // An iPhone in silent mode mutes web audio unless the page asks for playback.
+  if (navigator.audioSession && !useMic) navigator.audioSession.type = "playback";
   const ac = new AudioCtx({ latencyHint: "interactive" });
+  // Browsers keep the context silent until a gesture, and iOS interrupts it
+  // after a call or a tab switch. Any later gesture brings the sound back.
+  const wake = () => { if (ac.state !== "running" && ac.state !== "closed") ac.resume().catch(() => {}); };
+  for (const type of ["pointerdown", "pointerup", "keydown"]) window.addEventListener(type, wake, { capture: true, signal });
+  wake();
   let stream = null;
   let source = null;
   let node = null;
@@ -620,7 +632,6 @@ function audioStart({ reqId, data, signal, emit, fail }) {
 
   (async () => {
     try {
-      if (ac.state === "suspended") await ac.resume();
       await ac.audioWorklet.addModule(workletUrl || "/bite-audio-worklet.js");
       if (closed || signal.aborted) { cleanup(); return; }
       let wasmBytes = null;
@@ -635,7 +646,7 @@ function audioStart({ reqId, data, signal, emit, fail }) {
         numberOfOutputs: 1,
         outputChannelCount: [2],
         processorOptions: wasmBytes ? { wasmBytes } : undefined,
-      }, ...(wasmBytes ? [] : []));
+      });
       node.port.onmessage = (ev) => {
         if (closed || signal.aborted) return;
         const d = ev.data;
@@ -652,8 +663,10 @@ function audioStart({ reqId, data, signal, emit, fail }) {
         source = ac.createMediaStreamSource(stream);
         source.connect(node);
       }
+      const analyser = ac.createAnalyser();
+      node.connect(analyser);
       node.connect(ac.destination);
-      audioSessions.set(reqId, { ac, node });
+      audioSessions.set(reqId, { ac, node, analyser });
       emit(`ready:${ac.sampleRate}`);
     } catch (err) {
       cleanup();
@@ -680,6 +693,121 @@ function audioParam({ data }) {
   }
 }
 
+// Sends the newest output samples as f32 once per frame while there is sound,
+// then a single block of zeros when it stops.
+function audioWave({ data, signal, emit }) {
+  const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  const analyser = audioSessions.get(dv.getUint32(0, true))?.analyser;
+  if (!analyser) throw new Error("Audio session is not running");
+  analyser.fftSize = dv.getUint32(4, true);
+  let sounding = true;
+  let frame = 0;
+  const tick = () => {
+    if (signal.aborted) return;
+    frame = requestAnimationFrame(tick);
+    const wave = new Float32Array(analyser.fftSize);
+    analyser.getFloatTimeDomainData(wave);
+    const loud = wave.some((v) => Math.abs(v) > 0.0002);
+    if (!loud) wave.fill(0);
+    if (loud || sounding) emit(wave);
+    sounding = loud;
+  };
+  tick();
+  return () => cancelAnimationFrame(frame);
+}
+
+// ---------------------------------------------------------------------------
+// Instrument input: drags, physical keys and MIDI (`web.input.*`)
+// ---------------------------------------------------------------------------
+
+// Reports each finger or mouse drag on an element, also when it leaves the
+// element: u8 phase (0 down, 1 move, 2 up, 3 cancel), u32 pointer, f32 x, y,
+// width, height. CSS `touch-action` decides whether a touch may scroll instead.
+function inputDrag({ el, signal, emit }) {
+  const live = new Map();
+  const send = (phase, ev) => {
+    const r = live.get(ev.pointerId);
+    const out = new Uint8Array(21), dv = new DataView(out.buffer);
+    out[0] = phase;
+    dv.setUint32(1, ev.pointerId >>> 0, true);
+    [ev.clientX - r.left, ev.clientY - r.top, r.width, r.height].forEach((v, i) => dv.setFloat32(5 + i * 4, v, true));
+    emit(out);
+  };
+  el.addEventListener("pointerdown", (ev) => {
+    if (ev.button) return;
+    live.set(ev.pointerId, el.getBoundingClientRect());
+    el.setPointerCapture(ev.pointerId);
+    send(0, ev);
+  }, { signal });
+  el.addEventListener("pointermove", (ev) => { if (live.has(ev.pointerId)) send(1, ev); }, { signal });
+  for (const [type, phase] of [["pointerup", 2], ["pointercancel", 3], ["lostpointercapture", 3]]) {
+    el.addEventListener(type, (ev) => {
+      if (!live.has(ev.pointerId)) return;
+      send(phase, ev);
+      live.delete(ev.pointerId);
+    }, { signal });
+  }
+  return () => live.clear();
+}
+
+// Reports the listed physical keys (KeyboardEvent.code, one per line) as
+// "+KeyZ" and "-KeyZ", and "!" when the page loses the keyboard, because no
+// release follows then. The element also gets data-focus="tab" while someone
+// moves with Tab, so focus rings can stay hidden during play.
+function inputKeys({ el, data, signal, emit }) {
+  const codes = new Set(TD.decode(data).split("\n"));
+  const down = new Set();
+  const lost = () => { down.clear(); emit("!"); };
+  window.addEventListener("keydown", (ev) => {
+    if (ev.key === "Tab") el.dataset.focus = "tab";
+    if (!codes.has(ev.code) || ev.ctrlKey || ev.altKey || ev.metaKey || ev.isComposing) return;
+    if (ev.target.matches?.("input, textarea, select, [contenteditable=true]")) return;
+    ev.preventDefault();
+    if (ev.repeat || down.has(ev.code)) return;
+    down.add(ev.code);
+    emit("+" + ev.code);
+  }, { signal });
+  window.addEventListener("keyup", (ev) => { if (down.delete(ev.code)) emit("-" + ev.code); }, { signal });
+  window.addEventListener("pointerdown", () => delete el.dataset.focus, { capture: true, signal });
+  window.addEventListener("blur", lost, { signal });
+  document.addEventListener("visibilitychange", () => { if (document.hidden) lost(); }, { signal });
+  return () => down.clear();
+}
+
+// Reports MIDI input. Byte 0 is the kind: 0 = message (device, status, data
+// bytes), 1 = device names, one per line, 2 = device gone (device). With
+// data[0] set it never opens a permission prompt and finishes with "ask".
+async function inputMidi({ data, signal, emit }) {
+  if (!navigator.requestMIDIAccess) throw new Error("unsupported");
+  if (data[0]) {
+    const p = await navigator.permissions?.query({ name: "midi", sysex: false }).catch(() => null);
+    if (p?.state !== "granted") return "ask";
+  }
+  const access = await navigator.requestMIDIAccess({ sysex: false }).catch(() => { throw new Error("denied"); });
+  if (signal.aborted) return;
+  const ids = [];
+  let live = new Map();
+  const bind = () => {
+    const next = new Map();
+    for (const port of access.inputs.values()) {
+      if (port.state === "disconnected") continue;
+      if (!ids.includes(port.id)) ids.push(port.id);
+      const device = ids.indexOf(port.id);
+      next.set(device, port);
+      port.onmidimessage = (ev) => emit(Uint8Array.of(0, device, ...ev.data));
+    }
+    for (const device of live.keys()) if (!next.has(device)) emit(Uint8Array.of(2, device));
+    live = next;
+    emit(TE.encode("\x01" + [...live.values()].map((p) => p.name || "MIDI keyboard").join("\n")));
+  };
+  access.onstatechange = bind;
+  bind();
+  return () => {
+    access.onstatechange = null;
+    for (const port of live.values()) port.onmidimessage = null;
+  };
+}
+
 function envPlatform() {
   return TE.encode(navigator.platform || navigator.userAgent || "");
 }
@@ -702,6 +830,10 @@ export const bridge = {
   "web.canvas.draw": canvasDraw,
   "web.audio.start": audioStart,
   "web.audio.param": audioParam,
+  "web.audio.wave": audioWave,
+  "web.input.drag": inputDrag,
+  "web.input.keys": inputKeys,
+  "web.input.midi": inputMidi,
 };
 
 export default bridge;

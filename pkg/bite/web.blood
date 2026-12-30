@@ -193,6 +193,7 @@ pub const CV_SAVE: u8 = 11u8
 pub const CV_RESTORE: u8 = 12u8
 pub const CV_TRANSLATE: u8 = 13u8
 pub const CV_SCALE: u8 = 14u8
+pub const CV_POLYLINE: u8 = 15u8
 
 /// Canvas commands start with a byte opcode. The adapter knows how many f32
 /// operands follow from the opcode. Unlike storage fields, fonts, text and colors
@@ -295,9 +296,10 @@ pub fn Cx.canvas_draw(mut cx: Cx, r: DomRef, cmds: CanvasCmds) {
 }
 
 /// Start an audio session and keep its request ID for parameter updates. The
-/// adapter creates the context during the user gesture, then loads the named
-/// worklet, optionally supplies a WASM module and connects the microphone when
-/// requested. Aborting the ID or disposing its owner stops the tracks and context.
+/// adapter creates the context, loads the named worklet, optionally supplies a
+/// WASM module and connects the microphone when requested. Browsers hold back
+/// the sound until the first tap, click or key press. Aborting the ID or
+/// disposing its owner stops the tracks and context.
 pub fn audio_start(
     mut cx: Cx,
     worklet_url: str,
@@ -306,12 +308,23 @@ pub fn audio_start(
     use_mic: bool,
     reply: Handler
 ) -> u32 {
+    queue_js(mut cx, 0u32, "web.audio.start", audio_config(worklet_url, processor_name, wasm_url, use_mic), .Some(reply.clone()))
+}
+
+/// Starts an audio session when the element mounts and stops it when the element
+/// unmounts. The first reply starts with `ready:`. Its `req_id` is the session ID
+/// for `audio_param` and `audio_wave`.
+pub fn DomRef.attach_audio(r: DomRef, worklet_url: str, processor_name: str, wasm_url: str, reply: Handler) -> Hole {
+    r.attach("web.audio.start", audio_config(worklet_url, processor_name, wasm_url, false), reply)
+}
+
+priv fn audio_config(worklet_url: str, processor_name: str, wasm_url: str, use_mic: bool) -> Vec<u8> {
     let b = std.bytes.Bytes.with_capacity(13u64 + worklet_url.len() + processor_name.len() + wasm_url.len())
     b.push_byte(if use_mic { 1u8 } else { 0u8 })
     push_field(mut b, worklet_url)
     push_field(mut b, processor_name)
     push_field(mut b, wasm_url)
-    queue_js(mut cx, 0u32, "web.audio.start", std.bytes.Bytes.into_vec(move b), .Some(reply.clone()))
+    std.bytes.Bytes.into_vec(move b)
 }
 
 /// Sends a parameter update `(name, value)` to an active AudioWorklet session by its `session_req_id`.
@@ -321,4 +334,100 @@ pub fn audio_param(mut cx: Cx, session_req_id: u32, param_name: str, value: f32)
     b.push_u32_le(std.f32.to_bits(value))
     push_field(mut b, param_name)
     let _ = queue_js(mut cx, 0u32, "web.audio.param", std.bytes.Bytes.into_vec(move b), .None)
+}
+
+/// Streams the newest `samples` output samples of an audio session once per frame
+/// while it makes sound, and one silent block when the sound ends. `samples` must
+/// be a power of two from 32 to 32768. Read each reply with `decode_wave`.
+pub fn audio_wave(mut cx: Cx, session_req_id: u32, samples: u32, reply: Handler) -> u32 {
+    let b = std.bytes.Bytes.with_capacity(8u64)
+    b.push_u32_le(session_req_id)
+    b.push_u32_le(samples)
+    queue_js(mut cx, 0u32, "web.audio.wave", std.bytes.Bytes.into_vec(move b), .Some(reply.clone()))
+}
+
+pub fn decode_wave(data: [u8]) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(data.len() / 4u64)
+    for i in 0u64..data.len() / 4u64 { out.push(read_f32(data, i * 4u64)) }
+    out
+}
+
+@derive(Copy, Eq, bind.Pack)
+pub enum DragPhase { Down, Move, Up, Cancel }
+
+/// One step of a finger or mouse drag. `x` and `y` are relative to the element
+/// and can lie outside its `w` by `h` box, because the drag stays captured.
+@derive(Copy, Eq)
+pub struct DragInfo {
+    pub phase: DragPhase
+    pub pid: u32
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+}
+
+/// Reports every drag that starts on the element, with several fingers at once.
+/// Set CSS `touch-action: none` where a touch must drag instead of scroll.
+pub fn DomRef.observe_drag(r: DomRef, reply: Handler) -> Hole {
+    r.attach("web.input.drag", [], reply)
+}
+
+pub fn decode_drag(data: [u8]) -> Option<DragInfo> {
+    if data.len() < 21u64 { return .None }
+    .Some(DragInfo {
+        phase: match data[0u64] { 0u8 => DragPhase.Down, 1u8 => DragPhase.Move, 2u8 => DragPhase.Up, _ => DragPhase.Cancel },
+        pid: std.bytes.load_u32_le(data, 1u64),
+        x: read_f32(data, 5u64),
+        y: read_f32(data, 9u64),
+        w: read_f32(data, 13u64),
+        h: read_f32(data, 17u64),
+    })
+}
+
+/// Reports presses and releases of physical keys anywhere on the page, whatever
+/// the keyboard language. `codes` lists `KeyboardEvent.code` names, one per line.
+/// Replies are `+KeyZ`, `-KeyZ`, and `!` when the page loses the keyboard. The
+/// element has `data-focus="tab"` while someone moves with the Tab key.
+pub fn DomRef.observe_keys(r: DomRef, codes: str, reply: Handler) -> Hole {
+    r.attach("web.input.keys", codes, reply)
+}
+
+pub enum MidiInput {
+    Message { device: u8, status: u8, a: u8, b: u8 }
+    Devices { names: str }
+    Gone { device: u8 }
+}
+
+/// Listens to every connected MIDI device. With `prompt` false it connects only
+/// if the visitor allowed MIDI before, and otherwise finishes with `ask`. Errors
+/// are `unsupported` and `denied`. Read each reply with `decode_midi`.
+pub fn midi_open(mut cx: Cx, prompt: bool, reply: Handler) -> u32 {
+    queue_js(mut cx, 0u32, "web.input.midi", [if prompt { 0u8 } else { 1u8 }], .Some(reply.clone()))
+}
+
+/// Connects on mount to MIDI devices that the visitor allowed before.
+pub fn DomRef.attach_midi(r: DomRef, reply: Handler) -> Hole {
+    r.attach("web.input.midi", [1u8], reply)
+}
+
+pub fn decode_midi(data: [u8]) -> Option<MidiInput> {
+    let n = data.len()
+    if n < 1u64 { return .None }
+    if data[0u64] == 1u8 { return .Some(MidiInput.Devices { names: bytes_to_str(data[1u64..n]) }) }
+    if data[0u64] == 2u8 && n > 1u64 { return .Some(MidiInput.Gone { device: data[1u64] }) }
+    if n < 3u64 { return .None }
+    .Some(MidiInput.Message {
+        device: data[1u64],
+        status: data[2u64],
+        a: if n > 3u64 { data[3u64] } else { 0u8 },
+        b: if n > 4u64 { data[4u64] } else { 0u8 },
+    })
+}
+
+/// Draws one connected line through `points`, given as x, y pairs.
+pub fn CanvasCmds.polyline(mut c: CanvasCmds, points: [f32]) {
+    c.buf.push_byte(CV_POLYLINE)
+    c.buf.push_u16_le((points.len() / 2u64).to_u16())
+    for v in points { c.push_f32(v) }
 }

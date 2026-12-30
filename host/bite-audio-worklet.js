@@ -1,46 +1,45 @@
 // Zero-GC AudioWorkletProcessor host for freestanding Blood DSP WASM modules.
-// Optional exported Blood WASM ABI:
-//   - dsp_init(sample_rate: f32)
-//   - dsp_in_ptr() -> u32      (preallocated f32[128] input buffer)
-//   - dsp_out_ptr() -> u32     (preallocated f32[128] output buffer)
-//   - dsp_param(id: u32, value: f32)
-//   - dsp_process(frames: u32)
+// Exported Blood WASM ABI. Slices are passed as (pointer, length in f32):
+//   - dsp_open(sample_rate: f32) -> u64
+//   - dsp_param(handle: u64, id: u32, value: f32)
+//   - dsp_process(handle: u64, input: [f32], mut out: [f32])
+//     input holds one mono block, or nothing without a microphone.
+//     out holds the left block followed by the right block.
 // Falls back to a built-in low-latency gain/sine processor when no WASM is loaded.
+
+const BLOCK = 128;
 
 class BiteDspProcessor extends AudioWorkletProcessor {
   constructor(options) {
     super();
     this.ex = null;
-    this.inPtr = 0;
-    this.outPtr = 0;
     this.gain = 0.5;
     this.freq = 0;
     this.phase = 0;
-    this.paramIds = new Map();
 
-    const wasmBytes = options && options.processorOptions && options.processorOptions.wasmBytes;
+    const wasmBytes = options?.processorOptions?.wasmBytes;
+    // Compile before the first message arrives, so no parameter can be lost.
     if (wasmBytes) {
-      WebAssembly.instantiate(wasmBytes).then(({ instance }) => {
-        const ex = instance.exports;
-        if (typeof ex.__wasm_call_ctors === "function") ex.__wasm_call_ctors();
-        if (typeof ex.dsp_init === "function") ex.dsp_init(sampleRate);
-        this.inPtr = typeof ex.dsp_in_ptr === "function" ? (ex.dsp_in_ptr() >>> 0) : 0;
-        this.outPtr = typeof ex.dsp_out_ptr === "function" ? (ex.dsp_out_ptr() >>> 0) : 0;
+      try {
+        const ex = new WebAssembly.Instance(new WebAssembly.Module(wasmBytes)).exports;
+        ex.__wasm_call_ctors?.();
+        this.handle = ex.dsp_open(sampleRate);
+        this.inPtr = ex.blood_alloc(BLOCK * 4, 16);
+        this.outPtr = ex.blood_alloc(BLOCK * 8, 16);
         this.ex = ex;
         this.port.postMessage("wasm-ready");
-      }).catch((err) => {
-        this.port.postMessage(`wasm-error:${err && err.message || err}`);
-      });
+      } catch (err) {
+        this.port.postMessage(`wasm-error:${err?.message || err}`);
+      }
     }
 
-    this.port.onmessage = (ev) => {
-      const m = ev.data;
-      if (!m || m.type !== "param") return;
+    this.port.onmessage = ({ data: m }) => {
+      if (m?.type !== "param") return;
       if (m.name === "gain") this.gain = m.value;
       if (m.name === "freq") this.freq = m.value;
-      if (this.ex && typeof this.ex.dsp_param === "function") {
-        const id = Number.isFinite(Number(m.name)) ? (Number(m.name) | 0) : this.paramKey(m.name);
-        this.ex.dsp_param(id, m.value);
+      if (this.ex) {
+        const id = Number(m.name);
+        this.ex.dsp_param(this.handle, Number.isFinite(id) ? id : this.paramKey(m.name), m.value);
       }
     };
   }
@@ -54,27 +53,35 @@ class BiteDspProcessor extends AudioWorkletProcessor {
     return h;
   }
 
+  // Memory can grow, which detaches old views. Rebuild them only then.
+  views() {
+    const buf = this.ex.memory.buffer;
+    if (this.buf !== buf) {
+      this.buf = buf;
+      this.inView = new Float32Array(buf, this.inPtr, BLOCK);
+      this.left = new Float32Array(buf, this.outPtr, BLOCK);
+      this.right = new Float32Array(buf, this.outPtr + BLOCK * 4, BLOCK);
+    }
+  }
+
   process(inputs, outputs) {
     const out = outputs[0];
-    if (!out || !out.length) return true;
+    if (!out?.length) return true;
     const outL = out[0];
-    const frames = outL.length;
-    const inp = inputs[0] && inputs[0][0];
+    const inp = inputs[0]?.[0];
 
-    if (this.ex && typeof this.ex.dsp_process === "function" && this.outPtr) {
-      const buf = this.ex.memory.buffer;
-      if (inp && this.inPtr) {
-        new Float32Array(buf, this.inPtr, frames).set(inp);
-      }
-      this.ex.dsp_process(frames >>> 0);
-      const rendered = new Float32Array(this.ex.memory.buffer, this.outPtr, frames);
-      outL.set(rendered);
-      for (let ch = 1; ch < out.length; ch++) out[ch].set(rendered);
+    if (this.ex) {
+      this.views();
+      if (inp) this.inView.set(inp);
+      this.ex.dsp_process(this.handle, this.inPtr, inp ? BLOCK : 0, this.outPtr, BLOCK * 2);
+      this.views();
+      outL.set(this.left);
+      out[1]?.set(this.right);
       return true;
     }
 
     const step = this.freq > 0 ? (2 * Math.PI * this.freq) / sampleRate : 0;
-    for (let i = 0; i < frames; i++) {
+    for (let i = 0; i < outL.length; i++) {
       let s = inp ? inp[i] : 0;
       if (step > 0) {
         s += Math.sin(this.phase) * 0.25;

@@ -234,9 +234,10 @@ blood test pkg/bite/ pkg/bite.server/ server/ examples/snack/ examples/sigma/
 
 ## Examples
 
-Try all 16 apps live at [bite.kissa.dev](https://bite.kissa.dev) or run them locally with `./dev`:
+Try all 17 apps live at [bite.kissa.dev](https://bite.kissa.dev) or run them locally with `./dev`:
 
 - **[Snack](https://bite.kissa.dev/snack)** (`examples/snack`) -- Single-project full-stack chat app with SQLite, `@derive(http.Api)`, `http.SseHub` live streaming, channels, DMs, threads, reactions, History API routing, and a periodic bot worker.
+- **[Juno-106](https://bite.kissa.dev/juno-106)** (`examples/kr106`) -- Playable Roland Juno-106 with a six-voice sound engine in Blood, 128 factory patches, MIDI, and a live waveform. Based on [Ultramaster KR-106](https://github.com/kayrockscreenprinting/ultramaster_kr106) by Karl LaRocca and David Mansfield, GPL v3.
 - **[Sigma](https://bite.kissa.dev/sigma/)** (`examples/sigma`) -- Multiplayer vector & UI design studio with Auto Layout, Light/Dark color variables, Alt-hover redlines, SVG/PNG export, text OT, and supervised editing bots.
 - **[Auth & Devices](https://bite.kissa.dev/auth)** (`examples/auth`) -- SQLite accounts with Blood Argon2id hashing, guarded routes, live SSE device sessions, user-agent parsing, and remote sign-out.
 - **[Kanban](https://bite.kissa.dev/kanban)** (`examples/kanban`) -- 4-column board with cross-column DOM adoption, live search, priority filters, and local card state.
@@ -252,3 +253,7 @@ Try all 16 apps live at [bite.kissa.dev](https://bite.kissa.dev) or run them loc
 - **[Stream Workbench](https://bite.kissa.dev/apilab)** (`examples/apilab`) -- HTTP streaming, SSE inspection, replay history, and coordinated Suspense / Error Boundaries.
 - **[Table Benchmark](https://bite.kissa.dev/bench)** (`examples/bench`) -- Keyed 1k/10k row create, replace, update-every-10th, swap, select, and clear benchmark.
 - **[Kanban Stats](https://bite.kissa.dev/kanban-stats)** (`examples/kanban_stats`) -- Live board analytics widget showing column breakdown, priority mix, and throughput.
+
+## License
+
+Bite is licensed under [MIT](LICENSE). The Juno-106 example in `examples/kr106` is based on Ultramaster KR-106 and is licensed under [GPL v3](examples/kr106/LICENSE).
