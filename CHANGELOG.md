@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.28.6 — 2026-12-30
+
+- Juno-106: the start page and the phone layout show the Ultramaster KR-106 credit and its GPL v3 license. Bite's main license file states that `examples/kr106` is GPL v3.
+- Juno-106: the waveform is visible on phones held sideways.
+
 ## 0.0.28.5 — 2026-12-30
 
 - Juno-106 synthesizer (`examples/kr106`, live at `/juno-106`): six-voice sound engine in Blood, 128 factory patches, live waveform, and playing by MIDI, computer keyboard, mouse, or touch. Based on Ultramaster KR-106 by Karl LaRocca and David Mansfield, GPL v3.
