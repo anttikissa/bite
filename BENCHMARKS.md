@@ -4,9 +4,9 @@ Full browser and server benchmark data for Bite `v0.0.27.1` on Blood `0.0.27` (m
 
 ## Key takeaways
 
-1. **No WASM runtime penalty in the browser.** Bite matches Solid 2 on DOM speed (8.2% faster on Linux Chromium, 6.0% slower on macOS Chrome), runs well ahead of React 19 on both, and uses less browser RAM than both (33.0% less than Solid 2 and 57.4% less than React 19 at 1,000 rows).
-2. **One server core goes much further.** On a single ARM core, Bite uses 85.0% less idle RAM than Bun, cuts p99 latency by ~90% under load, and holds 35,000 live HTTP connections in 8.2 MB RAM with zero drops.
-3. **Initial download size is the tradeoff.** Hello World transfers in 43.4 KB Brotli (24.9% smaller than React 19 at 57.8 KB, 2.2x Solid 2 at 20.0 KB), because every app ships Blood's freestanding WASM runtime plus the 11.2 KB JS host.
+1. **Solid 2-class DOM speed with lower browser memory.** Bite matches Solid 2 on the keyed table benchmark (8.2% faster on Linux Chromium, 6.0% slower on macOS Chrome), runs well ahead of React 19 on both, and uses less browser RAM than both (33.0% less than Solid 2 and 57.4% less than React 19 at 1,000 rows).
+2. **One server core goes much further.** On a single ARM core, Bite uses 85.0% less idle RAM than Bun, handles 1,000 live SQLite+SSE users at 2.2 ms p99 in 18.5 MB RAM (-88.8% latency, -63.0% RAM vs Bun), and holds 35,000 live HTTP connections in 8.2 MB RAM with zero drops.
+3. **Initial download size is the tradeoff.** On the same keyed table app, Bite transfers 50.1 KB Brotli (13.2% smaller than React 19 at 57.8 KB, 2.5x Solid 2 at 20.0 KB). Bite's minimal Hello World floor is 43.4 KB Brotli, because every app ships Blood's freestanding WASM runtime plus the 11.2 KB JS host.
 
 ## Test environment
 

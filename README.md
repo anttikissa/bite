@@ -33,6 +33,29 @@ A reactive DOM framework for [Blood](https://github.com/anomalyco/blood) WebAsse
 }
 ```
 
+## Why Bite and project goals
+
+Bite lets you write heavy browser compute, reactive UI, and a real-time server in one language: Blood.
+
+- **Heavyweight WASM modules + UI in one language:** Build canvas 2D/3D games, Figma-style editors, Web Audio DSP and synthesizers, emulators, or photo and video editors where the compute engine shares types and memory directly with the interface -- no JS/WASM glue layer between two languages.
+- **Multiplayer and live streaming by default:** Designed around live updates from the start, targeting 100 to 1,000+ concurrent live users on a single small server with minimal CPU and RAM overhead.
+- **Performance and footprint targets:**
+  - Match or beat Solid 2 on browser DOM speed.
+  - Keep the Hello World download floor under 50 KB Brotli (a WASM runtime and bridge will never beat VanillaJS on an empty page, so the floor stays tight instead).
+  - Use less memory and server hardware than JS stacks on real-world apps, both in the browser and on the server.
+- **Developer experience for humans and agents:** Fast hot reloading that works out of the box, paired with predictable Blood code that both developers and AI agents can change reliably (to be tested empirically against matching Solid 2 and React versions of the Slack example).
+
+## Benchmarks
+
+Paired runs on Blood `0.0.27` / Bite `v0.0.27.1` on a single ARM core (Hetzner Cloud CAX21, ~$10/mo) and desktop Chrome / Chromium:
+
+- **Server capacity & memory:** Holds **35,000 simultaneous HTTP connections** in **8.2 MB RAM** with zero drops (`59.4 ms` p99), peaks at **38,200 req/s** in **2.9 MB RAM** (`+80%` req/s and `-92%` RAM vs Bun `1.4.4`), and idles at **2.8 MB RSS** (`-85%` vs Bun's `18.3 MB`).
+- **Live SQLite + SSE fanout:** Handles **1,000 live chat users** (2,000 sockets) at **2.2 ms p99** in **18.5 MB RAM** (`-89%` latency and `-63%` RAM vs Bun). Under 2,000-user saturation, Bite delivers **+92% more SSE events/s** than Bun (`95.2k` vs `49.6k/s`, though both hit multi-second tail latency).
+- **Browser speed & memory:** Tracks Solid 2 (`2.0.6`) and `vanillajs-lite` on the keyed table benchmark (**8.2% faster** than Solid 2 on Linux Chromium at `1.025x`, **6.0% slower** on macOS Chrome at `1.101x`; **16-38% faster** than React 19), while using **1.85 MB RAM** at 1,000 rows (**33% less** than Solid 2 and **57% less** than React 19).
+- **Download size (the tradeoff):** The minimal Hello World floor is **43.4 KB Brotli** (under the 50 KB goal). For the same keyed table app, Bite transfers **50.1 KB Brotli** vs **20.0 KB** for Solid 2 and **57.8 KB** for React 19.
+
+See [BENCHMARKS.md](BENCHMARKS.md) for all 9 browser tests, memory and bundle breakdowns, full server scaling tables, and test setups.
+
 ## Version 0.0.27.1
 
 Versions follow the Blood compiler version: `0.0.x.y` is tested on Blood `0.0.x` and may work on newer releases too. If Bite falls far behind the latest Blood release, it has either reached perfection -- or been abandoned.
@@ -61,26 +84,6 @@ Bite was born on 2026-12-28. Because version numbers track Blood compiler releas
 | Async, streaming & loading | Done | `Query<K, T>`, `Async<T>`, `fetch`/`stream_get`/`sse`, auto-abort, `await_view`/`failed`, and wrapper-free coordinated `Boundary` (Suspense + ErrorBoundary) |
 | DOM refs | Done | `DomRef` supports focus, selection, scroll, animation, geometry queries, and declarative `.attach()` / `.observe_resize()` / `.observe_intersect()` / Canvas / element access |
 | Arbitrary JS / Web API interop | Done | Zero-bundler `client/bridge.js` auto-discovery, binary `OP_JS` bridge (`cx.js`/`cx.js_at`/`cx.post_js`/`r.attach`), and lazy-loaded `bite-web.js` (`localStorage`, IndexedDB, geolocation, Canvas 2D, `AudioWorklet` DSP) |
-
-## Benchmarks
-
-Paired runs on Blood `0.0.27` / Bite `v0.0.27.1` tell a clear story:
-
-1. **No WASM runtime penalty in the browser.** Bite matches Solid 2 (`2.0.6`) on DOM speed (8.2% faster on Linux Chromium, 6.0% slower on macOS Chrome), runs well ahead of React 19, and uses less browser RAM than both (33.0% less than Solid 2 at 1,000 rows).
-2. **One server core goes much further.** On a single ARM core (Hetzner Cloud CAX21), Bite uses 85% less idle RAM than Bun, cuts p99 latency by ~90% under load, and holds 35,000 live HTTP connections with zero drops in 8.2 MB RAM.
-3. **Initial download size is the tradeoff.** Hello World transfers in 43.4 KB Brotli (smaller than React 19 at 57.8 KB, roughly 2x Solid 2 at 20.0 KB) because a WASM app ships Blood's runtime plus the 11.2 KB JS host.
-
-| Area | Metric | Winner | Bite (`v0.0.27.1`) | Baseline |
-|---|---|---|---|---|
-| **Server** | Idle HTTP RAM | **Bite (-85% RSS)** | **2.8 MB** RSS (1.6 MB PSS) | Bun `1.4.4`: 18.3 MB RSS |
-| **Server** | 1,000 SQLite+SSE users | **Bite (-89% p99, -63% RAM)** | **2.2 ms** p99, **18.5 MB**, 39% CPU | Bun `1.4.4`: 20.1 ms p99, 50.2 MB |
-| **Server** | 35,000 HTTP conns (1 core) | **Bite (0 drops, 8.2 MB)** | **59.4 ms** p99, **34.7k req/s**, **8.2 MB** | Bun `1.4.4`: saturated at 25k conns |
-| **Server** | Peak HTTP throughput (1 core) | **Bite (+80% req/s, -92% RAM)** | **38.2k req/s**, 29.7 ms p99, **2.9 MB** | Bun `1.4.4`: 21.2k req/s, 38.6 MB |
-| **Browser** | DOM speed (Linux / macOS) | **`vanillajs-lite`** | **+2.5% (1.025x)** / +10.1% (1.101x) | Solid 2: +11.6% (1.116x) / +3.9% (1.039x); React 19: 1.644x / 1.304x |
-| **Browser** | Memory after 1,000 rows | **`vanillajs-lite`** | **+18.6% (1.85 MB)** | `vanillajs-lite`: 1.56 MB; Solid 2: 2.76 MB; React 19: 4.34 MB |
-| **Transfer** | Hello World / Bench (Brotli) | **`vanillajs-lite`** | **43.4 KB** / 50.1 KB | `vanillajs-lite`: 1.0 KB; Solid 2: 20.0 KB; React 19: 57.8 KB |
-
-See [BENCHMARKS.md](BENCHMARKS.md) for all 9 browser tests on Chrome and Chromium, memory and bundle breakdowns, full server scaling tables, and test setups.
 
 ## How it works
 
