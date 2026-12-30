@@ -49,7 +49,7 @@ Bite lets you write heavy browser compute, reactive UI, and a real-time server i
 
 Paired runs on Blood `0.0.27` / Bite `v0.0.27.1` on a single ARM core (Hetzner Cloud CAX21, ~$10/mo) and desktop Chrome / Chromium:
 
-- **Server capacity & memory:** Holds **35,000 simultaneous HTTP connections** in **8.2 MB RAM** with zero drops (`59.4 ms` p99), peaks at **38,200 req/s** in **2.9 MB RAM** (`+80%` req/s and `-92%` RAM vs Bun `1.4.4`), and idles at **2.8 MB RSS** (`-85%` vs Bun's `18.3 MB`).
+- **Server capacity & memory:** Idles at **2.8 MB RAM** (`-85%` vs Bun `1.4.4`'s `18.3 MB`), peaks at **38,200 req/s** across 1,000 connections in **2.9 MB RAM** (`+80%` req/s and `-92%` RAM vs Bun), and holds **35,000 simultaneous HTTP connections** in **8.2 MB RAM** with zero drops (`59.4 ms` p99).
 - **Live SQLite + SSE fanout:** Handles **1,000 live chat users** (2,000 sockets) at **2.2 ms p99** in **18.5 MB RAM** (`-89%` latency and `-63%` RAM vs Bun). Under 2,000-user saturation, Bite delivers **+92% more SSE events/s** than Bun (`95.2k` vs `49.6k/s`, though both hit multi-second tail latency).
 - **Browser speed & memory:** Tracks Solid 2 (`2.0.6`) and `vanillajs-lite` on the keyed table benchmark (**8.2% faster** than Solid 2 on Linux Chromium at `1.025x`, **6.0% slower** on macOS Chrome at `1.101x`; **16-38% faster** than React 19), while using **1.85 MB RAM** at 1,000 rows (**33% less** than Solid 2 and **57% less** than React 19).
 - **Download size (the tradeoff):** The minimal Hello World floor is **43.4 KB Brotli** (under the 50 KB goal). For the same keyed table app, Bite transfers **50.1 KB Brotli** vs **20.0 KB** for Solid 2 and **57.8 KB** for React 19.
