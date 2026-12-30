@@ -350,7 +350,20 @@ pub fn run_wasm_build(root: str, entry: str, out_wasm: str, prod: bool) -> Resul
     if check_wasm_bytes(bytes.view_of()) is .Some(reason) {
         return .Err { error: reason }
     }
+    if !prod { compress_brotli(out_wasm) }
     .Ok { value: () }
+}
+
+/// Without the `brotli` tool the server sends the plain file.
+pub fn compress_brotli(path: str) needs { std.sys.Process } {
+    let _out: Option<std.sys.Output> = try std.sys.Process.run(std.sys.Command {
+        program: "brotli",
+        args: ["-q", "5", "-f", "-k", "-n", path.clone()],
+        cwd: ".",
+        stdout: .Capture,
+        stderr: .Capture,
+        timeout_ns: 0u64,
+    })
 }
 
 pub fn run_native_build(root: str, entry: str, out_bin: str, prod: bool) -> Result<(), str> needs { std.sys.Fs, std.sys.Process } {

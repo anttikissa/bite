@@ -160,14 +160,25 @@ priv fn accepts_brotli(req: http.Request) -> bool {
     }
 }
 
+/// A rebuild replaces the plain file first, so an older `.br` holds the previous build.
+priv fn has_fresh_brotli(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        let plain = std.sys.Fs.stat(path)?
+        let br = std.sys.Fs.stat("${path}.br")?
+        br.modified.ns >= plain.modified.ns
+    } catch {
+        _ => false,
+    }
+}
+
 pub fn serve_file_response(
     req: http.Request,
     path: str,
     content_type: str,
     cache_control: str,
-    prod: bool,
+    allow_br: bool,
 ) -> http.Response needs { std.sys.Fs } {
-    let use_br = prod && accepts_brotli(req) && file_exists("${path}.br")
+    let use_br = allow_br && accepts_brotli(req) && has_fresh_brotli(path)
     let actual_path = if use_br { "${path}.br" } else { path }
     let raw = try {
         std.sys.Fs.read(actual_path)?
@@ -630,13 +641,13 @@ pub layer BiteExchange(cfg: Config): http.Exchange needs {
             }
             let p = join_path(cfg.root, "dist/examples/${file}")
             let cc = if cfg.prod { "public, max-age=300" } else { "no-store" }
-            return http.Outcome.Reply(serve_file_response(req, p, "application/wasm", cc, cfg.prod))
+            return http.Outcome.Reply(serve_file_response(req, p, "application/wasm", cc, true))
         }
 
         if rid == ROUTE_APP_WASM && !cfg.showcase {
             let p = if cfg.prod { join_path(cfg.root, "dist/app.wasm") } else { join_path(cfg.root, ".bite/app.wasm") }
             let cc = if cfg.prod { "public, max-age=300" } else { "no-store" }
-            return http.Outcome.Reply(serve_file_response(req, p, "application/wasm", cc, cfg.prod))
+            return http.Outcome.Reply(serve_file_response(req, p, "application/wasm", cc, true))
         }
 
         if rid == ROUTE_STATIC_CSS && !cfg.showcase {

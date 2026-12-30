@@ -175,3 +175,22 @@ test "auto-detects client/bridge.js in index and SPA fallback and serves safe /c
         }
     }
 }
+
+test "a compressed copy older than its rebuilt file is not served" {
+    provide { std.sys.Host } {
+        let root = "/tmp/bite-brotli-test"
+        let wasm = "${root}/app.wasm"
+        let _ = try std.sys.Fs.make_dir_all(root)
+        let _ = try std.sys.Fs.remove("${wasm}.br")
+        std.sys.Fs.write(wasm, std.bytes.of_str("first build"))?
+        assert !has_fresh_brotli(wasm)
+
+        std.sys.Clock.sleep(std.time.millis(20))
+        std.sys.Fs.write("${wasm}.br", std.bytes.of_str("first build, compressed"))?
+        assert has_fresh_brotli(wasm)
+
+        std.sys.Clock.sleep(std.time.millis(20))
+        std.sys.Fs.write(wasm, std.bytes.of_str("second build"))?
+        assert !has_fresh_brotli(wasm)
+    }
+}
