@@ -225,6 +225,7 @@ function stage({el,emit,signal}) {
     return l;
   }
   function gesture(e,p) {
+    const touch=e.pointerType==='touch';
     if(space||mode==='hand'||e.button===1)return {kind:'pan',tx,ty};
     if(mode==='zoom'){zoom(e.altKey?.5:2,e.offsetX,e.offsetY);return;}
     if(mode==='eyedropper') {
@@ -246,7 +247,7 @@ function stage({el,emit,signal}) {
       }
     }
     if(mode==='select'&&selected.length===1&&unlocked(l.id)&&l.kind!=='group') {
-      const b=bounds(l.id),cs=corners(b),i=cs.findIndex(([a,d])=>Math.hypot(p.x-a,p.y-d)*s<9);
+      const b=bounds(l.id),cs=corners(b),i=cs.findIndex(([a,d])=>Math.hypot(p.x-a,p.y-d)*s<(touch?18:9));
       if(i>=0)return {kind:'resize',id:l.id,b,fixed:cs[(i+2)%4]};
     }
     if(mode==='pen') {
@@ -268,6 +269,11 @@ function stage({el,emit,signal}) {
       return {kind:'draw',draft,x:draft.x,y:draft.y};
     }
     const id=pick(p,s);
+    if(touch) {
+      if(!e.moved){choose(id,false);return;}
+      if(mode==='select'&&id&&selected.includes(id))return {kind:'move',ids:obj.active(),copy:null};
+      return {kind:'pan',tx,ty};
+    }
     if(!id||layer(id).kind==='frame'&&p.y>=origin(id).y&&!selected.includes(id)) {
       return {kind:'marquee',id,base:e.shiftKey?selected:[]};
     }
@@ -286,7 +292,7 @@ function stage({el,emit,signal}) {
     if(root.dataset.open){delete root.dataset.open;return;}
     if(e.pointerType==='touch') {
       fingers.set(e.pointerId,{x:e.offsetX,y:e.offsetY});
-      if(fingers.size===1)pending={pointerId:e.pointerId,offsetX:e.offsetX,offsetY:e.offsetY};
+      if(fingers.size===1)pending={pointerId:e.pointerId,offsetX:e.offsetX,offsetY:e.offsetY,pointerType:'touch',moved:false};
       else {
         pending=null;
         if(drag?.kind==='pen')pen.points.pop();
@@ -306,7 +312,7 @@ function stage({el,emit,signal}) {
       tx+=(a.x+b.x)/2-cx;ty+=(a.y+b.y)/2-cy;
     } else {
       finger.x=x;finger.y=y;
-      if(pending&&Math.hypot(x-pending.offsetX,y-pending.offsetY)>=4){begin(pending);pending=null;}
+      if(pending&&Math.hypot(x-pending.offsetX,y-pending.offsetY)>=4){pending.moved=true;begin(pending);pending=null;}
     }
   }
   function updateDrag(e) {
