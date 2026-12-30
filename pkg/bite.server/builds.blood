@@ -1,0 +1,108 @@
+namespace bite.server
+
+pub struct Builds {
+    inner: std.sync.Shared<std.sync.Mutex<BuildQueue>>
+}
+
+priv struct BuildQueue {
+    pending: Vec<WasmTarget>
+    current: Option<Build>
+    started: u64
+}
+
+priv struct Build {
+    target: WasmTarget
+    child: std.sys.IoChild
+    compressing: bool
+}
+
+priv fn close_builds(move builds: Builds) needs { std.sys.Process } {
+    std.sync.Shared.release_mutex_with<BuildQueue>(move builds.inner, { move q =>
+        let BuildQueue { pending: _, current, started: _ } = move q
+        discard_build(move current)
+    })
+}
+
+priv fn discard_build(move job: Option<Build>) needs { std.sys.Process } {
+    match move job {
+        .Some(b) => {
+            let Build { target: _, child, compressing: _ } = move b
+            child.abort()
+        }
+        .None => {}
+    }
+}
+
+priv fn enqueue(mut q: BuildQueue, t: WasmTarget) {
+    if t.entry.is_empty() { return }
+    for p in q.pending { if p.entry == t.entry { return } }
+    q.pending.push(t.clone())
+}
+
+priv fn build_error(entry: str, message: str) needs { std.sys.Stdio, http.SseHub } {
+    std.sys.Stdio.eprintln("[hmr] build failed (${entry}): ${message}")
+    let _ = http.SseHub.publish(HMR_TOPIC, http.SseFrame.data(sse_error_json(message)))
+}
+
+priv fn launch(cmd: std.sys.Command) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true,
+    })?
+}
+
+priv fn poll_build(mut q: BuildQueue, root: str, now: u64) -> Option<WasmTarget> needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, http.SseHub } {
+    let active = std.mem.replace(mut q.current, .None)
+    let .Some(job) = move active else {
+        let t = q.pending.pop() ?? return .None
+        q.started = now
+        ensure_parent_dir(t.build_out)
+        let cmd = wasm_command(root, t.entry, "${t.build_out}.next.wasm", false)
+        try {
+            let child = launch(cmd)?
+            discard_build(std.mem.replace(mut q.current, .Some(Build { target: move t, child: move child, compressing: false })))
+        } catch { err => build_error(t.entry, std.text.show(err)) }
+        return .None
+    }
+    let Build { target, child, compressing } = move job
+    let status = try { child.wait_within(100000u64)? } catch { err => {
+        child.abort()
+        build_error(target.entry, std.text.show(err))
+        return .None
+    }}
+    if status is .None {
+        discard_build(std.mem.replace(mut q.current, .Some(Build { target: move target, child: move child, compressing })))
+        return .None
+    }
+    let out = try { child.close()? } catch { err => {
+        build_error(target.entry, std.text.show(err))
+        return .None
+    }}
+    let stage = "${target.build_out}.next.wasm"
+    let success = out.status == std.sys.Exit.Code { code: 0u8 }
+    if !compressing {
+        if !success {
+            build_error(target.entry, if out.stderr.is_empty() { out.stdout } else { out.stderr })
+            return .None
+        }
+        if validate_wasm(stage) is .Err { error } {
+            build_error(target.entry, error)
+            return .None
+        }
+        let compressor = try launch(brotli_command(stage))
+        match move compressor {
+            .Ok { value } => {
+                discard_build(std.mem.replace(mut q.current, .Some(Build { target: move target, child: move value, compressing: true })))
+                return .None
+            }
+            .Err { .. } => {}
+        }
+    }
+    try { std.sys.Fs.rename(stage, target.build_out)? } catch { err => {
+        build_error(target.entry, std.text.show(err))
+        return .None
+    }}
+    if compressing && success {
+        let _ = try std.sys.Fs.rename("${stage}.br", "${target.build_out}.br")
+    }
+    .Some(move target)
+}

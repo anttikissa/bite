@@ -315,22 +315,19 @@ pub fn scan_dir_mtimes(dir: str, suffix: str) -> Vec<(str, i64)> needs { std.sys
     out
 }
 
-pub fn run_wasm_build(root: str, entry: str, out_wasm: str, prod: bool) -> Result<(), str> needs { std.sys.Fs, std.sys.Process } {
-    ensure_parent_dir(out_wasm)
+priv fn wasm_command(root: str, entry: str, out_wasm: str, prod: bool) -> std.sys.Command {
     let args: Vec<str> = if prod {
         ["build", entry.clone(), "-o", out_wasm.clone(), "--emit", "cdylib", "--target", "wasm32-unknown-unknown", "--opt", "z", "--lto", "full"]
     } else {
         ["build", entry.clone(), "-o", out_wasm.clone(), "--emit", "cdylib", "--target", "wasm32-unknown-unknown", "--dev"]
     }
+    std.sys.Command { program: "blood", args, cwd: root.clone(), stdout: .Capture, stderr: .Capture, timeout_ns: 0u64 }
+}
+
+pub fn run_wasm_build(root: str, entry: str, out_wasm: str, prod: bool) -> Result<(), str> needs { std.sys.Fs, std.sys.Process } {
+    ensure_parent_dir(out_wasm)
     let _out = try {
-        std.sys.Process.run(std.sys.Command {
-            program: "blood",
-            args,
-            cwd: root.clone(),
-            stdout: .Capture,
-            stderr: .Capture,
-            timeout_ns: 0u64,
-        })?
+        std.sys.Process.run(wasm_command(root, entry, out_wasm, prod))?
     } catch {
         std.sys.Nonzero { output } => {
             let detail = if !output.stderr.trim().is_empty() {
@@ -342,6 +339,12 @@ pub fn run_wasm_build(root: str, entry: str, out_wasm: str, prod: bool) -> Resul
         },
         std.sys.IoError { kind, .. } => return .Err { error: "failed to launch blood: ${std.text.show(kind)}" },
     }
+    if validate_wasm(out_wasm) is .Err { error } { return .Err { error } }
+    if !prod { let _out: Option<std.sys.Output> = try std.sys.Process.run(brotli_command(out_wasm)) }
+    .Ok { value: () }
+}
+
+priv fn validate_wasm(out_wasm: str) -> Result<(), str> needs { std.sys.Fs } {
     let bytes = try {
         std.sys.Fs.read(out_wasm)?
     } catch {
@@ -350,20 +353,19 @@ pub fn run_wasm_build(root: str, entry: str, out_wasm: str, prod: bool) -> Resul
     if check_wasm_bytes(bytes.view_of()) is .Some(reason) {
         return .Err { error: reason }
     }
-    if !prod { compress_brotli(out_wasm) }
     .Ok { value: () }
 }
 
 /// Without the `brotli` tool the server sends the plain file.
-pub fn compress_brotli(path: str) needs { std.sys.Process } {
-    let _out: Option<std.sys.Output> = try std.sys.Process.run(std.sys.Command {
+priv fn brotli_command(path: str) -> std.sys.Command {
+    std.sys.Command {
         program: "brotli",
         args: ["-q", "5", "-f", "-k", "-n", path.clone()],
         cwd: ".",
         stdout: .Capture,
         stderr: .Capture,
         timeout_ns: 0u64,
-    })
+    }
 }
 
 pub fn run_native_build(root: str, entry: str, out_bin: str, prod: bool) -> Result<(), str> needs { std.sys.Fs, std.sys.Process } {

@@ -231,7 +231,7 @@ pub struct WatchState {
 
 pub shareable service DevWatch {
     fn current_version() -> u64
-    fn tick(now_ms: u64)
+    fn tick(now_ms: u64, builds: Builds)
 }
 
 priv fn scan_client_blood(cfg: Config) -> Vec<(str, i64)> needs { std.sys.Fs } {
@@ -343,8 +343,19 @@ pub layer DevWatch.Live(cfg: Config): DevWatch needs { std.sys.Fs, std.sys.Proce
         std.sync.Shared.with_mutex(st, { w => w.hmr_version })
     }
 
-    fn tick(now_ms: u64) {
+    fn tick(now_ms: u64, builds: Builds) {
         if cfg.prod { return }
+        if cfg.watch_wasm {
+            std.sync.Shared.with_mutex(builds.inner, { mut queue =>
+                if poll_build(mut queue, cfg.root, now_ms) is .Some(done) {
+                    let ver = std.sync.Shared.with_mutex(st, { mut w =>
+                        w.hmr_version += 1u64
+                        w.hmr_version
+                    })
+                    let _ = http.SseHub.publish(HMR_TOPIC, http.SseFrame.data(sse_wasm_json(ver, [done.route], now_ms - queue.started)))
+                }
+            })
+        }
         let should_scan = std.sync.Shared.with_mutex(st, { mut w =>
             if now_ms >= w.last_scan_ms && (now_ms - w.last_scan_ms) < WATCH_INTERVAL_MS {
                 false
@@ -381,10 +392,7 @@ pub layer DevWatch.Live(cfg: Config): DevWatch needs { std.sys.Fs, std.sys.Proce
         if !changed_css.is_empty() {
             let _ = http.SseHub.publish(HMR_TOPIC, http.SseFrame.data(sse_css_json(changed_css, now_ms)))
         }
-
         if !cfg.watch_wasm { return }
-
-        // 2. Check Blood client source changes
         let next_blood = scan_client_blood(cfg)
         let changed_blood: Vec<str> = std.sync.Shared.with_mutex(st, { mut w =>
             let out: Vec<str> = []
@@ -425,35 +433,15 @@ pub layer DevWatch.Live(cfg: Config): DevWatch needs { std.sys.Fs, std.sys.Proce
                 }
             }
         }
-        if to_build.is_empty() { return }
-
-        let t0 = std.sys.Clock.now()
-        let rebuilt: Vec<str> = []
-        for t in to_build {
-            if t.entry.is_empty() { continue }
-            match run_wasm_build(cfg.root, t.entry, t.build_out, false) {
-                .Ok { .. } => rebuilt.push(t.route.clone()),
-                .Err { error } => {
-                    std.sys.Stdio.eprintln("[hmr] build failed (${t.entry}): ${error}")
-                    let _ = http.SseHub.publish(HMR_TOPIC, http.SseFrame.data(sse_error_json(error)))
-                    return
-                },
-            }
-        }
-        if rebuilt.is_empty() { return }
-        let elapsed_ms = (std.sys.Clock.now() - t0) / 1000000u64
-        let next_ver = std.sync.Shared.with_mutex(st, { mut w =>
-            w.hmr_version += 1u64
-            w.hmr_version
+        std.sync.Shared.with_mutex(builds.inner, { mut q =>
+            for t in to_build { enqueue(mut q, t) }
         })
-        std.sys.Stdio.eprintln("[hmr] v${next_ver} rebuilt ${rebuilt.len()} target(s) in ${elapsed_ms} ms")
-        let _ = http.SseHub.publish(HMR_TOPIC, http.SseFrame.data(sse_wasm_json(next_ver, rebuilt, elapsed_ms)))
     }
 }
 
-pub layer BiteTicker(sup: Supervisor): http.Ticker needs { DevWatch, AppRoutes, std.sys.Process, std.sys.Stdio } {
+pub layer BiteTicker(sup: Supervisor, builds: Builds): http.Ticker needs { DevWatch, AppRoutes, std.sys.Process, std.sys.Stdio } {
     fn on_tick(now_ms: u64) -> http.TickAction {
-        DevWatch.tick(now_ms)
+        DevWatch.tick(now_ms, builds)
         AppRoutes.on_tick(now_ms)
         supervisor_tick(sup, now_ms)
         http.TickAction.Continue
@@ -763,13 +751,15 @@ pub fn serve(move cfg: Config) needs {
     let sup = supervisor_new(cfg.processes.clone())
     defer supervisor_close(move sup)
     let watch_cfg = cfg.clone()
+    let builds = Builds { inner: std.sync.Shared.new_mutex<BuildQueue>(BuildQueue { pending: [], current: .None, started: 0u64 }) }
+    defer close_builds(move builds)
     provide {
         tls.Disabled,
         http.DnsLookup,
         http.WorkerLane.None,
         http.PipeLane.Live(pipe_cfg),
         DevWatch.Live(watch_cfg),
-        BiteTicker(sup),
+        BiteTicker(sup, builds),
         BiteExchange(cfg),
     } {
         let signals = std.sys.Signals.open([.Int, .Term])?
