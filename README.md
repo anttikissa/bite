@@ -64,37 +64,23 @@ Bite was born on 2026-12-28. Because version numbers track Blood compiler releas
 
 ## Benchmarks
 
-### Server performance (Bite Blood server vs Bun)
+Paired runs on Blood `0.0.27` / Bite `v0.0.27.1` tell a clear story:
 
-Paired runs on a **Hetzner Cloud CAX21** (4 vCPU ARM64 Ampere Neoverse-N1, 8 GB RAM; single-core server process, Blood `0.0.27`) comparing `bite-server` (Blood `http` + `sql.sqlite`) against a parity `Bun.serve` + `bun:sqlite` implementation of the Slack backend (500 channels, ~9,800 seeded messages, live writes, multi-channel SSE fanout) and high-concurrency HTTP keep-alive connections. A SolidJS / SolidStart backend has not been measured yet.
+1. **No WASM runtime penalty in the browser.** Bite matches Solid 2 (`2.0.6`) on DOM speed (8.2% faster on Linux Chromium, 6.0% slower on macOS Chrome), runs well ahead of React 19, and uses less browser RAM than both (33.0% less than Solid 2 at 1,000 rows).
+2. **One server core goes much further.** On a single ARM core (Hetzner Cloud CAX21), Bite uses 85% less idle RAM than Bun, cuts p99 latency by ~90% under load, and holds 35,000 live HTTP connections with zero drops in 8.2 MB RAM.
+3. **Initial download size is the tradeoff.** Hello World transfers in 43.4 KB Brotli (smaller than React 19 at 57.8 KB, roughly 2x Solid 2 at 20.0 KB) because a WASM app ships Blood's runtime plus the 11.2 KB JS host.
 
-| Workload | Winner | Bite (Blood `0.0.27`) | Bun (baseline) |
-|---|---|---|---|
-| Idle HTTP server RAM | **Bite (-85% RSS)** | **2.8 MB** RSS (1.6 MB PSS) | 18.3 MB RSS (4.2 MB PSS) |
-| 1,000 live SQLite+SSE users (31.9k SSE/s) | **Bite (-89% p99, -63% RAM)** | **2.2 ms** p99, **18.5 MB**, 39% CPU | 20.1 ms p99, 50.2 MB, 70% CPU |
-| 1,500 live SQLite+SSE users (70.5k SSE/s) | **Bite (-88% p99, +23% SSE/s)** | **291 ms** p99 (2.6 ms p50), **28 MB**, 75% CPU | Saturated: 2,472 ms p99, 59.5 MB, 100% CPU |
-| Peak SQLite+SSE fanout (2,000 users / 4k conns) | **Bite (+92% SSE/s, -64% p99)** | **95.2k SSE msgs/s**, 2.66 s p99, 0 errs | 49.6k SSE msgs/s, 7.37 s p99 |
-| 20,000 HTTP conns (20k req/s, 0 errs) | **Bite (-95% p99, -87% RAM)** | **4.0 ms** p99, **5.9 MB**, 79% CPU | 87.3 ms p99, 44.9 MB, 102% CPU |
-| 30,000 HTTP conns (30k req/s, 0 errs) | **Bite (+50% conns, -84% RAM)** | **12.5 ms** p99, **7.3 MB**, 93% CPU | Saturated at 25k conns (1,253 ms p99, 47.0 MB) |
-| 35,000 HTTP conns (34.7k req/s, 0 errs) | **Bite (0 drops, 8.2 MB)** | **59.4 ms** p99, **8.2 MB**, 100% CPU | Saturated at 25k conns (20.1k req/s, 1,253 ms p99) |
-| Peak single-core HTTP throughput (1,000 conns) | **Bite (+80% req/s, -42% p99, -92% RAM)** | **38.2k req/s** (**29.7 ms** p99, **2.9 MB**; 30.3k at **6.9 ms** p99) | 21.2k req/s (50.9 ms p99, 38.6 MB) |
+| Area | Metric | Winner | Bite (`v0.0.27.1`) | Baseline |
+|---|---|---|---|---|
+| **Server** | Idle HTTP RAM | **Bite (-85% RSS)** | **2.8 MB** RSS (1.6 MB PSS) | Bun `1.4.4`: 18.3 MB RSS |
+| **Server** | 1,000 SQLite+SSE users | **Bite (-89% p99, -63% RAM)** | **2.2 ms** p99, **18.5 MB**, 39% CPU | Bun `1.4.4`: 20.1 ms p99, 50.2 MB |
+| **Server** | 35,000 HTTP conns (1 core) | **Bite (0 drops, 8.2 MB)** | **59.4 ms** p99, **34.7k req/s**, **8.2 MB** | Bun `1.4.4`: saturated at 25k conns |
+| **Server** | Peak HTTP throughput (1 core) | **Bite (+80% req/s, -92% RAM)** | **38.2k req/s**, 29.7 ms p99, **2.9 MB** | Bun `1.4.4`: 21.2k req/s, 38.6 MB |
+| **Browser** | DOM speed (Linux / macOS) | **`vanillajs-lite`** | **+2.5% (1.025x)** / +10.1% (1.101x) | Solid 2: +11.6% (1.116x) / +3.9% (1.039x); React 19: 1.644x / 1.304x |
+| **Browser** | Memory after 1,000 rows | **`vanillajs-lite`** | **+18.6% (1.85 MB)** | `vanillajs-lite`: 1.56 MB; Solid 2: 2.76 MB; React 19: 4.34 MB |
+| **Transfer** | Hello World / Bench (Brotli) | **`vanillajs-lite`** | **43.4 KB** / 50.1 KB | `vanillajs-lite`: 1.0 KB; Solid 2: 20.0 KB; React 19: 57.8 KB |
 
-Takeaways: On a single core, Bite keeps p99 latency in the single-digit milliseconds where Bun degrades or saturates -- **2.2 ms** vs 20.1 ms at 1,000 live SQLite+SSE users, **4.0 ms** vs 87.3 ms at 20,000 concurrent connections (**5.9 MB** RAM), **12.5 ms** at 30,000 connections (**7.3 MB** RAM), and **6.9 ms** at 30.3k req/s (**3.0 MB** RAM). Pushed to saturation with zero dropped connections, one core sustains **35,000 concurrent connections / 34.7k req/s** in **8.2 MB** RAM, **38.2k req/s** peak HTTP throughput in **2.9 MB** RAM, and **95,200 live SSE messages/s** across 2,000 SQLite-backed users.
-
-### Frontend performance (`js-framework-benchmark`, keyed)
-
-Our Phase 2 target is **within 10% of Solid 2** on DOM speed, **lower memory than JS frameworks** on real apps, and **< 50 KB Brotli** total transfer (WASM + host) for a minimal app. Paired 5-run keyed benchmarks on Blood `0.0.27` (`v0.0.27.1`, with Suspense, error boundaries, `DomRef`, and the JS bridge enabled) compare `vanillajs-lite` (`1.000x`, lower is better), **Solid 2 (`2.0.6`)**, **Bite**, and **React 19**:
-
-| Metric | Winner | `vanillajs-lite` | Solid 2 (`2.0.6`) | Bite (`v0.0.27.1`) | React 19 |
-|---|---|---|---|---|---|
-| Linux Chromium 158 DOM geomean | **`vanillajs-lite`** | **1.000x** | +11.6% (1.116x) | **+2.5% (1.025x)** | +64.4% (1.644x) |
-| macOS Chrome 159 DOM geomean | **`vanillajs-lite`** | **1.000x** | +3.9% (1.039x) | +10.1% (1.101x) | +30.4% (1.304x) |
-| Memory after 1,000 rows (`run1k`) | **`vanillajs-lite`** | **1.56 MB** | +76.9% (2.76 MB) | **+18.6% (1.85 MB)** | +178.2% (4.34 MB) |
-| Memory after 5x create/clear | **`vanillajs-lite`** | **0.55 MB** | +89.1% (1.04 MB) | **+43.6% (0.79 MB)** | +252.7% (1.94 MB) |
-| Idle memory (`ready`) | **`vanillajs-lite`** | **0.47 MB** | +36.2% (0.64 MB) | **+34.0% (0.63 MB)** | +142.6% (1.14 MB) |
-| Transfer size (Brotli) | **`vanillajs-lite`** | **1.0 KB** | 20.0 KB | **43.4 KB** hello world / 50.1 KB bench | 57.8 KB |
-
-Takeaways: On Linux Chromium, Bite **beats Solid 2 by -8.2%** (`1.025x` vs `1.116x`, winning 8 of 9 benchmarks and all 9 script times) and is **38% faster than React 19**. On macOS Chrome, Bite lands **+6.0% from Solid 2** (`1.101x` vs `1.039x`, **16% faster than React 19**). On memory, Bite **beats Solid 2 at idle (`0.63 MB` vs `0.64 MB`)**, uses **33% less RAM than Solid 2 at 1,000 rows** (`1.85 MB` vs `2.76 MB`, **57% less than React 19**), and **24% less after 5x clear** (`0.79 MB` vs `1.04 MB`). Hello World transfers in **43.4 KB Brotli** (`32.2 KB` WASM + `11.2 KB` host).
+See [BENCHMARKS.md](BENCHMARKS.md) for all 9 browser tests on Chrome and Chromium, memory and bundle breakdowns, full server scaling tables, and test setups.
 
 ## How it works
 
