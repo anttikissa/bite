@@ -82,7 +82,7 @@ export function path(l) {
 
 export function paintShape(c,l) {
   const p=path(l);
-  if(!isStroke(l)) {
+  if(!isStroke(l)&&l.fill) {
     c.fillStyle=l.fill;
     c.fill(p);
   }

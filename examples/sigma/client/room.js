@@ -2,7 +2,7 @@ const alphabet='0123456789abcdefghjkmnpqrstvwxyz';
 const clientId=()=>Array.from(crypto.getRandomValues(new Uint8Array(10)),b=>alphabet[b%32]).join('');
 
 function localRoom(signal,receive) {
-  const key='Kajo:'+location.pathname+':'+(new URLSearchParams(location.search).get('room')||'poster');
+  const key='Sigma:'+location.pathname+':'+(new URLSearchParams(location.search).get('room')||'poster');
   const events=new BroadcastChannel(key);
   events.onmessage=e=>receive([e.data]);
   const ready=new Promise((resolve,reject)=>{
@@ -36,7 +36,7 @@ export function connect(root,send,signal,scene) {
   const panel=root.querySelector('.Activity'),list=panel.querySelector('ol');
   const status=panel.querySelector('.connection'),stats=panel.querySelector('output');
   const local=document.documentElement.hasAttribute('data-preview');
-  const client=clientId(),api='./api/vector',buffer=new Map();
+  const client=clientId(),api='./api/sigma',buffer=new Map();
   const label=local?'Local preview · same browser':'Shared project';
   let rev=0, pending, busy=false, timer, retry, count=0, tick=0, initial=true;
   let actor='You', changed=0, last=performance.now(), elapsed=0, paints=0;

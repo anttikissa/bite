@@ -584,6 +584,38 @@ pub fn main() -> u8 {
             std.sys.Stdio.eprintln("bite showcase: ${auth_bin} not found (run `./build.sh` to enable Auth backend)")
         }
 
+        let sigma_port: u16 = if port < 65533u16 { port + 3u16 } else { port - 3u16 }
+        let sigma_bin = bite.server.join_path(root, "dist/examples/sigma-server")
+        let sigma_db = bite.server.join_path(root, ".bite/sigma.db")
+        if bite.server.file_exists(sigma_bin) {
+            let sig_args: Vec<str> = [
+                "--port", "${sigma_port}",
+                "--root", bite.server.join_path(root, "examples/sigma"),
+                "--db", sigma_db,
+            ]
+            processes.push(bite.server.ProcessSpec {
+                name: "sigma-api",
+                program: sigma_bin,
+                dev_entry: "ex_sigma.server.main",
+                dev_dir: bite.server.join_path(root, "examples/sigma"),
+                args: sig_args,
+                cwd: root.clone(),
+                restart_backoff_ms: 500u64,
+                max_backoff_ms: 5000u64,
+                stop_timeout_ms: 2000u64,
+            })
+            proxies.push(bite.server.ProxyRule {
+                prefix: "/api/sigma",
+                upstream: "http://127.0.0.1:${sigma_port}",
+            })
+            proxies.push(bite.server.ProxyRule {
+                prefix: "/sigma",
+                upstream: "http://127.0.0.1:${sigma_port}",
+            })
+        } else {
+            std.sys.Stdio.eprintln("bite showcase: ${sigma_bin} not found (run `./build.sh` to enable Sigma backend)")
+        }
+
         let cfg = bite.server.Config {
             prod,
             showcase: true,

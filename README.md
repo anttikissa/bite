@@ -56,7 +56,7 @@ Paired runs on Blood `0.0.27` / Bite `v0.0.27.1` on a single ARM core (Hetzner C
 
 See [BENCHMARKS.md](BENCHMARKS.md) for all 9 browser tests, memory and bundle breakdowns, full server scaling tables, and test setups.
 
-## Version 0.0.28.3
+## Version 0.0.28.4
 
 Versions follow the Blood compiler version: `0.0.x.y` is tested on Blood `0.0.x` and may work on newer releases too. If Bite falls far behind the latest Blood release, it has either reached perfection -- or been abandoned.
 
@@ -115,7 +115,7 @@ Every Bite app is **one Blood package** (no scaffolding generator needed):
 ```sh
 blood new myapp
 cd myapp
-blood pkg add github:anttikissa/bite@v0.0.28.3 --path pkg/bite
+blood pkg add github:anttikissa/bite@v0.0.28.4 --path pkg/bite
 ```
 
 Add `ffi: Ffi { symbols: ["bite_*"] }` to `package.blood`, implement `bite.Ui<Node>` in `client/main.blood`, and run:
@@ -131,7 +131,7 @@ Open `http://127.0.0.1:4177`. `bite dev` compiles WASM automatically, serves a d
 Add `pkg/bite.server` to the same project:
 
 ```sh
-blood pkg add github:anttikissa/bite@v0.0.28.3 --path pkg/bite.server
+blood pkg add github:anttikissa/bite@v0.0.28.4 --path pkg/bite.server
 ```
 
 Organize your project cleanly inside one folder:
@@ -197,15 +197,16 @@ Open `http://127.0.0.1:4177`.
 Tests and release build (`wasm-opt` and `brotli` are optional):
 
 ```sh
-blood test pkg/bite/ pkg/bite.server/ server/ examples/snack/
+blood test pkg/bite/ pkg/bite.server/ server/ examples/snack/ examples/sigma/
 ./build.sh
 ```
 
 ## Examples
 
-Try all 15 apps live at [bite.kissa.dev](https://bite.kissa.dev) or run them locally with `./dev`:
+Try all 16 apps live at [bite.kissa.dev](https://bite.kissa.dev) or run them locally with `./dev`:
 
 - **[Snack](https://bite.kissa.dev/snack)** (`examples/snack`) -- Single-project full-stack chat app with SQLite, `@derive(http.Api)`, `http.SseHub` live streaming, channels, DMs, threads, reactions, History API routing, and a periodic bot worker.
+- **[Sigma](https://bite.kissa.dev/sigma/)** (`examples/sigma`) -- Multiplayer vector & UI design studio with Auto Layout, Light/Dark color variables, Alt-hover redlines, SVG/PNG export, text OT, and supervised editing bots.
 - **[Auth & Devices](https://bite.kissa.dev/auth)** (`examples/auth`) -- SQLite accounts with Blood Argon2id hashing, guarded routes, live SSE device sessions, user-agent parsing, and remote sign-out.
 - **[Kanban](https://bite.kissa.dev/kanban)** (`examples/kanban`) -- 4-column board with cross-column DOM adoption, live search, priority filters, and local card state.
 - **[Markdown Editor](https://bite.kissa.dev/editor)** (`examples/editor`) -- Editor with undo/redo, IME handling, caret-anchored slash menu portal, and live preview.

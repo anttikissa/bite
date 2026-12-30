@@ -1,4 +1,4 @@
-namespace ex_vector
+namespace ex_sigma
 
 @derive(Copy, Eq, bind.Pack, bite.Schema, std.Json)
 pub struct Point {
@@ -42,6 +42,12 @@ pub struct Layer {
     pub weight: f64 = 500.0
     pub tracking: f64 = 0.0
     pub hidden: bool = false
+    pub theme: str = ""
+    pub layout: str = ""
+    pub pad: f64 = 0.0
+    pub gap: f64 = 0.0
+    pub fill_var: str = ""
+    pub stroke_var: str = ""
 }
 
 priv fn shape(name: str, kind: str, x: f64, y: f64, w: f64, h: f64, fill: str) -> Layer {
@@ -80,6 +86,7 @@ pub fn poster() -> Vec<Layer> {
     rows[5].closed = false
     rows[5].thickness = 1.6
     rows[5].stroke = "#f6dab7"
+    append_studio_artboards(mut rows)
     rows
 }
 
@@ -191,6 +198,10 @@ pub fn Document.apply(mut d: Document, op: Change, mut cx: bite.Cx) -> Option<Ch
         "face" => { old = l.face.clone(); l.face = v.clone() }
         "stroke" => { old = l.stroke.clone(); l.stroke = v.clone() }
         "align" => { old = l.align.clone(); l.align = v.clone() }
+        "theme" => { old = l.theme.clone(); l.theme = v.clone() }
+        "layout" => { old = l.layout.clone(); l.layout = v.clone() }
+        "fill_var" => { old = l.fill_var.clone(); l.fill_var = v.clone() }
+        "stroke_var" => { old = l.stroke_var.clone(); l.stroke_var = v.clone() }
         "hidden" => { old = "${l.hidden}"; l.hidden = v == "true" }
         "deleted" => { old = "${l.deleted}"; l.deleted = v == "true" }
         "locked" => { old = "${l.locked}"; l.locked = v == "true" }
@@ -215,6 +226,8 @@ pub fn Document.apply(mut d: Document, op: Change, mut cx: bite.Cx) -> Option<Ch
                 "opacity" => { old = "${l.opacity}"; l.opacity = std.num.clamp(n, 0.0, 100.0) }
                 "radius" => { old = "${l.radius}"; l.radius = std.num.max(0.0, n) }
                 "thickness" => { old = "${l.thickness}"; l.thickness = std.num.max(0.0, n) }
+                "pad" => { old = "${l.pad}"; l.pad = std.num.max(0.0, n) }
+                "gap" => { old = "${l.gap}"; l.gap = std.num.max(0.0, n) }
                 _ => return .None
             }
         }
@@ -222,4 +235,46 @@ pub fn Document.apply(mut d: Document, op: Change, mut cx: bite.Cx) -> Option<Ch
     if op.field != "text" && old == v { return .None }
     d.layers.put(mut cx, id, move l)
     .Some(set(id, op.field, move old))
+}
+
+pub fn Document.active_theme(d: Document, id: u64) -> str {
+    let cur = id
+    while cur != 0u64 {
+        let .Some(l) = d.layers.peek(cur) else { break }
+        if !l.theme.is_empty() { return l.theme.clone() }
+        cur = l.parent
+    }
+    ""
+}
+
+pub fn Document.with_reflow(d: Document, id: u64, field: str, value: str) -> Vec<Change> {
+    let ops: Vec<Change> = [set(id, field.clone(), value.clone())]
+    if field != "layout" && field != "pad" && field != "gap" { return ops }
+    let .Some(frame) = d.layers.peek(id) else { return ops }
+    if frame.kind != "frame" { return ops }
+    let layout = if field == "layout" { value.clone() } else { frame.layout.clone() }
+    if layout != "row" && layout != "column" { return ops }
+    let pad = if field == "pad" {
+        std.num.max(0.0, (try std.num.parse_f64(value)).ok() ?? frame.pad)
+    } else { frame.pad }
+    let gap = if field == "gap" {
+        std.num.max(0.0, (try std.num.parse_f64(value)).ok() ?? frame.gap)
+    } else { frame.gap }
+    let pos = pad
+    for cid in d.siblings(id) {
+        let .Some(ch) = d.layers.peek(cid) else { continue }
+        if ch.deleted || ch.hidden { continue }
+        if layout == "row" {
+            ops.push(set(cid, "x", "${pos}"))
+            ops.push(set(cid, "y", "${pad}"))
+            let cw = if ch.w > 0.0 { ch.w } else if ch.kind == "text" { ch.size * 3.0 } else { 80.0 }
+            pos += cw + gap
+        } else {
+            ops.push(set(cid, "x", "${pad}"))
+            ops.push(set(cid, "y", "${pos}"))
+            let ch_h = if ch.h > 0.0 { ch.h } else if ch.kind == "text" { ch.size * ch.leading / 100.0 } else { 32.0 }
+            pos += ch_h + gap
+        }
+    }
+    ops
 }

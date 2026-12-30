@@ -1,4 +1,4 @@
-namespace ex_vector.server
+namespace ex_sigma.server
 
 priv struct BotState { rev: i64, edition: str, number: str }
 
@@ -45,7 +45,7 @@ priv fn run_bots(url: str, count: u64) needs { std.sys.Poll, std.sys.Net, std.sy
         streams.push(connect_bot(req)?)
         parsers.push(http.SseParser.new())
     }
-    let poster = ex_vector.poster()
+    let poster = ex_sigma.poster()
     let initial = BotState { rev: 0i64, edition: poster[8].text.clone(), number: poster[9].text.clone() }
     for record in bot_request<Vec<Record>>(http.ClientRequest.get("${url}/after/0"))? { initial.receive(record)? }
     let head = initial.rev
@@ -62,7 +62,7 @@ priv fn run_bots(url: str, count: u64) needs { std.sys.Poll, std.sys.Net, std.sy
                 let .Some(event) = streams[i].next_sse(mut parsers[i])? else { fail BotProtocol { message: "Event stream closed" } }
                 states[i].receive(std.json.decode<Record>(event.data)?)?
             }
-            let form = Submission { client: "Bot ${i + 1u64}:${run}", base: states[i].rev, serial: step.to_i64(), changes: [ex_vector.bot_edit(states[i].edition, states[i].number, i, step)] }
+            let form = Submission { client: "Bot ${i + 1u64}:${run}", base: states[i].rev, serial: step.to_i64(), changes: [ex_sigma.bot_edit(states[i].edition, states[i].number, i, step)] }
             let records = bot_request<Vec<Record>>(http.ClientRequest.post(url).with_json(form))?
             if records.is_empty() { fail BotProtocol { message: "Missing acknowledgement" } }
             let ack = records[records.len() - 1u64]
@@ -76,7 +76,7 @@ priv fn run_bots(url: str, count: u64) needs { std.sys.Poll, std.sys.Net, std.sy
 
 pub fn worker(port: u16) -> u8 needs { std.sys.Poll, std.sys.Net, std.sys.Clock, std.sys.Stdio } {
     provide { http.LiteralLookup, http.TlsNone } {
-        let url = "http://127.0.0.1:${port}/api/vector"
+        let url = "http://127.0.0.1:${port}/api/sigma"
         while true {
             try {
                 let count = bot_request<BotCount>(http.ClientRequest.get("${url}/bots"))?.count

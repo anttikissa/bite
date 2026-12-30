@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.28.4 — 2026-12-30
+
+- Sigma multiplayer design studio (`examples/sigma`, live at `/sigma/`): redesigned icon-first Inspector, Auto Layout frames, Light/Dark color variables, Alt-hover distance measurements, SVG and PNG export, and 5 studio artboards (Kajo, Sigma, Bite monograph poster, and Luoto iPhone + 13-inch desktop prototypes).
+
 ## 0.0.28.3 — 2026-12-30
 
 - Computed `Memo<T>` caches derived values with automatic dependency tracking, keyed entries, and equality cutoff.

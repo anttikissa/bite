@@ -3,7 +3,7 @@ export function createType(invalidate) {
 
   function family(l) {
     const tags=l.face==='Fraunces'?['liga']:['dlig','calt'];
-    const name='Kajo'+l.face+tags.map(t=>Number(l[t])).join('');
+    const name='Sigma'+l.face+tags.map(t=>Number(l[t])).join('');
     if(!fonts.has(name)) {
       const src=l.face==='Fraunces'?'fraunces.ttf':'inter.ttf';
       const featureSettings=tags.map(t=>`"${t}" ${Number(l[t])}`).join(', ');

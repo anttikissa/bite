@@ -3,7 +3,7 @@ import {union,container} from './scene.js';
 export const field=(id,field,value)=>({id,field,value:typeof value==='object'?JSON.stringify(value):String(value)});
 const newId=()=>{
   const [a,b]=crypto.getRandomValues(new Uint32Array(2));
-  return (a&65535)*4294967296+b+12;
+  return (a&65535)*4294967296+b+1000;
 };
 export const make=(kind,parent,x,y,w,h)=>({id:newId(),kind,parent,x,y,w,h,points:[],closed:true,
   name:kind[0].toUpperCase()+kind.slice(1),fill:kind==='frame'?'#ffffff':kind==='text'?'#172b42':'#8c88ef',

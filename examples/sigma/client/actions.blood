@@ -1,4 +1,4 @@
-namespace ex_vector
+namespace ex_sigma
 
 @derive(Copy, std.Json)
 struct Selection {
@@ -135,9 +135,16 @@ pub fn Workspace.dispatch(mut a: Workspace, m: Msg, ev: bite.Event, mut cx: bite
             if ids.is_empty() { return }
             let id = ids[0u64]
             if ev is .Input { text, .. } { a.type_text(id, text, mut cx) }
-            if ev is .Change { text, .. } { a.edit([set(id, field, text.clone())], "edit", mut cx) }
+            if ev is .Change { text, .. } {
+                let ops = a.doc.with_reflow(id, field, text.clone())
+                a.edit(ops, "edit", mut cx)
+            }
         }
         .Toggle { id, field, next } => a.edit([set(id, field, "${next}")], "edit", mut cx)
+        .SetField { id, field, value } => {
+            let ops = a.doc.with_reflow(id, field, value)
+            a.edit(ops, "edit", mut cx)
+        }
         .Collapse { id } => {
             let hidden = a.collapsed.peek()
             if hidden.contains(id) { hidden.retain({ x => x != id }) } else { hidden.push(id) }
