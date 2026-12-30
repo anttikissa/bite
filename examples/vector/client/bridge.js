@@ -401,7 +401,7 @@ function stage({el,emit,signal}) {
   listen(window,'blur',()=>space=false);
   listen(root,'compositionstart',()=>composing=true);
   listen(root,'compositionend',()=>composing=false);
-  const observer=new ResizeObserver(resize);observer.observe(el,{box:'device-pixel-content-box'});
+  const observer=new ResizeObserver(resize);observer.observe(el);
   listen(matchMedia('(prefers-color-scheme: dark)'),'change',schedule);
   function patch(data) {
     const old=data.layers.map(l=>scene.layers.get(l.id));
