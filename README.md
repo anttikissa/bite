@@ -111,6 +111,7 @@ public_origin: "https://example.com",
 - Everyone gets the same HTML, crawlers included. The app replaces the loading screen when it starts.
 - Your own `index.html` controls how the page looks. Bite fills in `{{page.title}}`, `{{page.description}}`, `{{page.url}}` and the other values.
 - Bite serves `/robots.txt` and `/sitemap.xml` from the list, and answers unknown addresses with 404.
+- Agents that send `Accept: text/markdown` get each page as Markdown. `/llms.txt` introduces the app and links to its pages. Set `markdown` on a page to write the text yourself.
 - Set `index: false` to ask search engines to skip a page. This does not protect private data.
 
 ## Install

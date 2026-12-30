@@ -60,7 +60,7 @@ Never pin popovers to a fixed screen corner or rely on native `title` tooltips f
 
 ## 6. Agent-Friendly Discovery (`/llms.txt` & `/api.md`)
 
-Every full-stack Bite app should expose:
+Bite answers `Accept: text/markdown` for every page listed in `bite.server.Config.pages`, and serves the home page at `/llms.txt`. Set `markdown` on a page to write its text yourself. An app with an HTTP API should also expose:
 
 - `GET /llms.txt` (and `GET /` when `Accept: text/markdown`, with `Vary: Accept` and `Link: </llms.txt>; rel="service-doc"`): one-sentence app summary plus a copyable end-to-end HTTP walkthrough (authenticate, read, act, confirm).
 - `GET /api.md`: complete contract for every shipped HTTP/SSE endpoint, error codes, pagination cursors, and rate limits.

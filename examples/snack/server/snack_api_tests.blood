@@ -291,3 +291,28 @@ test "Snack 90+ unreads: windowed around-last-read open, after paging, progressi
         assert pa[4u64] == "0"
     }
 }
+
+test "Snack starts with all its routes and serves its guides for agents" {
+    let cfg = bite.server.Config { app_name: "Snack" }
+    provide {
+        std.sys.Host,
+        sql.sqlite.Memory,
+        http.SseHub.Memory(http.SseHubConfig { max_pending_per_conn: 1024u64, max_topics: 1024u64, max_topics_per_conn: 64u64 }),
+        SnackStore.Sqlite(2u64),
+        ex_snack.routes.api.channels.Channels.Live,
+        ex_snack.routes.api.messages.Messages.Live,
+        ex_snack.routes.api.threads.Thread.Live,
+        ex_snack.routes.api.SnackApi.Live,
+        SnackAppRoutes(0u64, "/tmp/bite-snack-start-test"),
+        bite.server.DevWatch.Live(cfg.clone()),
+        bite.server.BiteExchange(cfg),
+    } {
+        let srv = http.TestServer.new()?
+        let guide = srv.get("/snack/llms.txt")
+        assert guide.status == 200u16
+        assert guide.body_text()?.contains("/snack/api.md")
+        assert srv.get("/snack/api.md").status == 200u16
+        let home = srv.call(http.TestReq.get("/").header("Accept", "text/markdown"))
+        assert home.body_text()?.contains("# Bite Snack")
+    }
+}

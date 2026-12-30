@@ -5,6 +5,8 @@
 ///
 /// - `{{page.NAME}}` becomes an escaped value: `title`, `description`, `url`, `image`,
 ///   `robots`, `kind`, `build`, or any name in `vars`. Quote it when used in an attribute.
+/// - Agents that ask for `text/markdown` get the page's title and text as Markdown.
+///   `/llms.txt` is the home page in that form, unless the app has its own route for it.
 /// - `<!--page:KIND-->...<!--/page:KIND-->` stays live on pages of that kind. Other pages
 ///   get it as an inert `<template data-page="KIND">` that the author's script can reuse.
 namespace bite.server
@@ -22,6 +24,43 @@ pub struct PublicPage {
     /// `false` asks search engines to skip the page and leaves it out of the sitemap.
     pub index: bool = true
     pub vars: Vec<(str, str)> = []
+    /// Text below the title for agents that ask for `text/markdown`. Defaults to `description`.
+    pub markdown: str = ""
+}
+
+/// Weight that an `Accept` header gives to exactly this media type. Zero when not listed.
+priv fn accept_weight(header: str, media: str) -> f64 {
+    for item in header.split(",") {
+        let params = item.split(";")
+        if params[0u64].trim().lower() != media { continue }
+        for i in 1..params.len() {
+            let kv = try { params[i].split_once("=")? } catch { std.NotFound {} => continue }
+            if kv.before.trim().lower() == "q" { return (try std.num.parse_f64(kv.after.trim())).ok() ?? 0.0 }
+        }
+        return 1.0
+    }
+    0.0
+}
+
+/// Browsers never list Markdown. Agents list it first, or with the same weight as HTML.
+priv fn wants_markdown(req: http.Request) -> bool {
+    let accept = req.header("accept") ?? ""
+    let weight = accept_weight(accept, "text/markdown")
+    weight > 0.0 && weight >= accept_weight(accept, "text/html")
+}
+
+/// The home page also lists the other public pages, so an agent can find its way from there.
+priv fn page_markdown(page: PublicPage, cfg: Config) -> str {
+    let out = std.bytes.Bytes.with_capacity(2048u64)
+    let text = if page.markdown.is_empty() { page.description } else { page.markdown }
+    out.push_str("# ${page.title}\n\n${text.trim()}\n")
+    if page.path == "/" && page.kind != "missing" {
+        out.push_str("\n## Pages\n\n")
+        for p in cfg.pages {
+            if p.index && p.path != "/" { out.push_str("- [${p.title}](${cfg.public_origin}${p.path}): ${p.description}\n") }
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
 }
 
 priv fn escape_html(s: str) -> str {
@@ -127,14 +166,30 @@ priv fn page_reply(status: u16, content_type: str, extra_headers: str, text: str
     }
 }
 
+priv fn markdown_reply(status: u16, page: PublicPage, cfg: Config) -> http.Response {
+    page_reply(status, "text/markdown; charset=utf-8", "Vary: Accept\r\n", page_markdown(page, cfg))
+}
+
+/// The page listed at exactly this address, ignoring aliases and subpaths. A proxied server
+/// renders its own HTML, so only its listed page gets Markdown from here.
+priv fn page_at(pages: Vec<PublicPage>, path: str) -> Option<PublicPage> {
+    for p in pages {
+        if page_covers(p.path, false, without_end_slash(path)) { return .Some(p.clone()) }
+    }
+    .None
+}
+
 /// Answers a page request from `cfg.pages`. `template` is the author's unfilled HTML.
-priv fn serve_page(cfg: Config, template: str, path: str, extra_headers: str) -> http.Response {
+priv fn serve_page(cfg: Config, req: http.Request, template: str, path: str) -> http.Response {
     if !cfg.public_origin.is_empty() {
         if path == "/robots.txt" { return page_reply(200u16, "text/plain; charset=utf-8", "", robots_txt(cfg)) }
         if path == "/sitemap.xml" { return page_reply(200u16, "application/xml; charset=utf-8", "", sitemap_xml(cfg)) }
     }
-    match find_page(cfg.pages, path) {
-        .Some(p) => page_reply(200u16, "text/html; charset=utf-8", extra_headers, render_page(template, p, cfg)),
-        .None => page_reply(404u16, "text/html; charset=utf-8", extra_headers, render_page(template, missing_page(), cfg)),
+    if path == "/llms.txt" && find_page(cfg.pages, "/") is .Some(home) { return markdown_reply(200u16, home, cfg) }
+    let (status, page): (u16, PublicPage) = match find_page(cfg.pages, path) {
+        .Some(p) => (200u16, p),
+        .None => (404u16, missing_page()),
     }
+    if wants_markdown(req) { return markdown_reply(status, page, cfg) }
+    page_reply(status, "text/html; charset=utf-8", "Vary: Accept\r\n", render_page(template, page, cfg))
 }

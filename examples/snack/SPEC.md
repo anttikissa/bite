@@ -16,8 +16,8 @@ This document specifies the complete feature set, data model, wire protocol, and
 - **Profiles & presence:** Editable display name, title, bio, custom status emoji + text, timezone, and uploaded custom avatar image (`PUT /api/snack/me/profile`, `PUT /api/snack/me/status`, `POST /api/snack/me/avatar`). Live Active/Away presence and local time displayed on hover user cards and the profile drawer.
 - **Settings:** Theme/appearance, compact mode, Enter-to-send toggle, `Unread first` channel sort, password change, login/logout, and agent token management (`PUT /api/snack/me/preferences`).
 - **Agent-friendly discovery & pairing:**
-  - `GET /llms.txt` (and `GET /` with `Accept: text/markdown`, plus `Link: </llms.txt>; rel="service-doc"` and `Vary: Accept`) gives a complete zero-SDK HTTP walkthrough for anonymous or paired agent login, reading channels, searching, posting, and reacting.
-  - `GET /api.md` documents every shipped endpoint, payload shape, pagination/catch-up cursor, and rate limit.
+  - `GET /snack/llms.txt` (and, when Snack runs on its own, `GET /` with `Accept: text/markdown`, plus `Link: </snack/llms.txt>; rel="service-doc"` and `Vary: Accept`) gives a complete zero-SDK HTTP walkthrough for anonymous or paired agent login, reading channels, searching, posting, and reacting.
+  - `GET /snack/api.md` documents every shipped endpoint, payload shape, pagination/catch-up cursor, and rate limit.
   - Account owners can mint 4-character Crockford base32 single-use pairing codes in Settings (`10 min` expiry) that agents exchange (`POST /api/snack/pairing-codes/redeem`) for a named bearer token (`read_only` flag, optional expiry, revocable in Settings, blocked from account-management routes).
 
 ## 3. Channels, DMs, Messages & Threads
@@ -90,4 +90,4 @@ This document specifies the complete feature set, data model, wire protocol, and
 3. Two-tab same-account simultaneous OT draft typing convergence test.
 4. Full message edit cycle (text -> text+2 images -> reorder -> insert 3rd between -> image-only -> delete).
 5. Unread divider progression + sticky 3-second `Mark as unread` behavior.
-6. Agent cold-start flow using only `/llms.txt` and `/api.md` (anonymous + 4-char pairing code).
+6. Agent cold-start flow using only `/snack/llms.txt` and `/snack/api.md` (anonymous + 4-char pairing code).

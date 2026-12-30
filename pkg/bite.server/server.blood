@@ -852,8 +852,7 @@ pub layer BiteExchange(cfg: Config): http.Exchange needs {
         }
 
         if rid == ROUTE_INDEX {
-            let accept = req.header("accept") ?? ""
-            if accept.lower().contains("text/markdown") {
+            if wants_markdown(req) {
                 let md_meta = http.RequestMeta {
                     request_id: meta.request_id,
                     start_ns: meta.start_ns,
@@ -871,7 +870,7 @@ pub layer BiteExchange(cfg: Config): http.Exchange needs {
                 }
             }
             if !cfg.pages.is_empty() {
-                return http.Outcome.Reply(serve_page(cfg, page_template(prod_cache, cfg), "/", "Vary: Accept\r\n"))
+                return http.Outcome.Reply(serve_page(cfg, req, page_template(prod_cache, cfg), "/"))
             }
             let html_path = resolve_index_html(cfg)
             if !html_path.is_empty() {
@@ -943,6 +942,7 @@ pub layer BiteExchange(cfg: Config): http.Exchange needs {
             if idx < cfg.proxies.len() {
                 let rule = cfg.proxies[idx]
                 let path_s = std.text.from_utf8_lossy(req.path())
+                if wants_markdown(req) && page_at(cfg.pages, path_s) is .Some(p) { return http.Outcome.Reply(markdown_reply(200u16, p, cfg)) }
                 let q_s = std.text.from_utf8_lossy(req.query())
                 let target_url = if q_s.is_empty() {
                     "${rule.upstream}${path_s}"
@@ -977,7 +977,7 @@ pub layer BiteExchange(cfg: Config): http.Exchange needs {
                 return http.Outcome.Reply(http.Response.text(404u16, "Not found"))
             }
             if !cfg.pages.is_empty() {
-                return http.Outcome.Reply(serve_page(cfg, page_template(prod_cache, cfg), path_s, ""))
+                return http.Outcome.Reply(serve_page(cfg, req, page_template(prod_cache, cfg), path_s))
             }
             let html_path = resolve_index_html(cfg)
             if !html_path.is_empty() {

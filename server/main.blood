@@ -122,6 +122,7 @@ priv fn app_page(app: str, name: str, path: str, style: str, src: str, surface: 
         path: path.clone(),
         title: "${name} — Bite",
         description: description.clone(),
+        markdown: "${description}\n\n- [Source code](https://github.com/anttikissa/bite/blob/main/${src})",
         vars: [
             ("app", app.clone()),
             ("heading", name.clone()),
@@ -134,12 +135,14 @@ priv fn app_page(app: str, name: str, path: str, style: str, src: str, surface: 
     }
 }
 
+/// `home_markdown` is `host/home.md`, the introduction for agents.
 /// Titles, descriptions and addresses that search engines and link previews see.
 /// Keep the apps in step with `APPS` in `host/index.html`.
-priv fn showcase_pages() -> Vec<bite.server.PublicPage> {
+priv fn showcase_pages(home_markdown: str) -> Vec<bite.server.PublicPage> {
     // Visitors write Snack's messages, so search engines are asked to skip all of it.
     let snack = app_page("snack", "Snack", "/snack", "Snack.css", "examples/snack/client/main.blood", "dark", "#270c29", "Team chat with channels, direct messages, threads, reactions, and live updates.")
     snack.index = false
+    snack.markdown = "${snack.markdown}\n- [Guide for agents](${PUBLIC_ORIGIN}/snack/llms.txt): how to log in, read and post over HTTP"
     snack.subpaths = true
     snack.aliases = ["/slack", "/channel", "/dms", "/activity", "/later", "/threads", "/drafts", "/search", "/components"]
     let auth = app_page("auth", "Auth & Devices", "/auth", "Auth.css", "examples/auth/client/main.blood", "light", "#f3f4f8", "SQLite accounts with Argon2id password hashing, guarded routes, live device sessions, and remote sign-out.")
@@ -150,6 +153,7 @@ priv fn showcase_pages() -> Vec<bite.server.PublicPage> {
             title: "Bite — Squeeze every last drop of performance out of your web app",
             description: "Solid-style reactive DOM framework for Blood WebAssembly. Write your UI, browser compute, and real-time server in one language, with no JavaScript in sight.",
             kind: "home",
+            markdown: home_markdown.clone(),
             vars: [("surface", "dark"), ("theme", "#09090b")],
         },
         snack,
@@ -171,6 +175,18 @@ priv fn showcase_pages() -> Vec<bite.server.PublicPage> {
         bite.server.PublicPage { path: "/sigma/", title: "Sigma — Bite", description: "Multiplayer vector and UI design studio." },
     ]
     pages
+}
+
+priv fn read_home_markdown(root: str) -> str needs { std.sys.Fs, std.sys.Stdio } {
+    let path = bite.server.join_path(root, "host/home.md")
+    try {
+        std.text.from_utf8_lossy(std.sys.Fs.read(path)?.view_of())
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("bite showcase: ${path} not found, agents get the short description")
+            ""
+        }
+    }
 }
 
 priv fn scan_server_mtimes(layout: bite.server.AppLayout) -> Vec<(str, i64)> needs { std.sys.Fs } {
@@ -601,11 +617,11 @@ pub fn main() -> u8 {
                 upstream: "http://127.0.0.1:${snack_port}",
             })
             proxies.push(bite.server.ProxyRule {
-                prefix: "/llms.txt",
+                prefix: "/snack/llms.txt",
                 upstream: "http://127.0.0.1:${snack_port}",
             })
             proxies.push(bite.server.ProxyRule {
-                prefix: "/api.md",
+                prefix: "/snack/api.md",
                 upstream: "http://127.0.0.1:${snack_port}",
             })
         } else {
@@ -686,7 +702,7 @@ pub fn main() -> u8 {
             proxies: proxies.clone(),
             processes: move processes,
             enable_tick: true,
-            pages: showcase_pages(),
+            pages: showcase_pages(read_home_markdown(root)),
             public_origin: PUBLIC_ORIGIN,
         }
         try {
@@ -715,7 +731,7 @@ test "Showcase BiteExchange serves HTML, logo, and preserves 404 on unknown /api
         app_name: "Bite",
         bite_js_fallback: "host/bite.js",
         wasm_targets: showcase_targets("."),
-        pages: showcase_pages(),
+        pages: showcase_pages("Intro for agents."),
         public_origin: PUBLIC_ORIGIN,
         build_id: "7",
     }
@@ -761,9 +777,19 @@ test "Showcase BiteExchange serves HTML, logo, and preserves 404 on unknown /api
         assert map.contains("<loc>https://bite.kissa.dev/todo</loc>")
         assert !map.contains("/snack")
 
+        // Agents that ask for Markdown get every listed page in that form.
+        let md = srv.call(http.TestReq.get("/todo").header("Accept", "text/markdown, text/html, */*"))
+        assert (md.header("content-type") ?? "") == "text/markdown; charset=utf-8"
+        assert md.body_text()?.starts_with("# Todo — Bite\n")
+        let intro = srv.get("/llms.txt").body_text()?
+        assert intro.contains("Intro for agents.") && intro.contains("](https://bite.kissa.dev/todo)")
+        assert srv.call(http.TestReq.get("/").header("Accept", "text/markdown")).body_text()? == intro
+        assert srv.call(http.TestReq.get("/nope").header("Accept", "text/markdown")).status == 404u16
+        assert srv.call(http.TestReq.get("/todo").header("Accept", "text/html,*/*;q=0.8")).body_text()? == todo
+
         // The page list and the browser's app list must name the same apps.
         let shell = std.text.from_utf8_lossy(std.sys.Fs.read("host/index.html")?.view_of())
-        for p in showcase_pages() {
+        for p in showcase_pages("") {
             if p.kind == "app" && p.path != "/sigma/" { assert shell.contains("mount: \"${p.path}\"") }
         }
     }
