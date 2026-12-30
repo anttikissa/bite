@@ -406,3 +406,38 @@ test "serve_page serves full SSR html and missing_html without index template" {
         }
     }
 }
+
+test "favicon.ico serves host/favicon.ico and redirects to /logo.png when only logo exists" {
+    provide { std.sys.Host } {
+        let cfg_repo = Config { root: ".", prod: true }
+        provide {
+            http.SseHub.Memory(http.SseHubConfig { max_pending_per_conn: 1024u64, max_topics: 1024u64, max_topics_per_conn: 64u64 }),
+            AppRoutes.Empty,
+            DevWatch.Live(cfg_repo.clone()),
+            BiteExchange(cfg_repo),
+        } {
+            let srv = http.TestServer.new()?
+            let r = srv.get("/favicon.ico")
+            assert r.status == 200u16
+            assert (r.header("content-type") ?? "") == "image/x-icon"
+            assert (r.header("cache-control") ?? "") == "public, max-age=3600"
+            assert r.body.len() > 0u64
+        }
+
+        let dir = "/tmp/hal-91-net-favicon-fallback"
+        let _ = try { std.sys.Fs.make_dir_all(dir)?; true } catch { std.sys.IoError { .. } => false }
+        let _ = try { std.sys.Fs.write("${dir}/logo.png", std.bytes.of_str("png"))?; true } catch { std.sys.IoError { .. } => false }
+        let cfg_fb = Config { root: dir, prod: true }
+        provide {
+            http.SseHub.Memory(http.SseHubConfig { max_pending_per_conn: 1024u64, max_topics: 1024u64, max_topics_per_conn: 64u64 }),
+            AppRoutes.Empty,
+            DevWatch.Live(cfg_fb.clone()),
+            BiteExchange(cfg_fb),
+        } {
+            let srv = http.TestServer.new()?
+            let r = srv.get("/favicon.ico")
+            assert r.status == 302u16
+            assert (r.header("location") ?? "") == "/logo.png"
+        }
+    }
+}

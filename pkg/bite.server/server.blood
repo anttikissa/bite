@@ -20,6 +20,7 @@ pub const ROUTE_BITE_WORKLET_JS: u32 = 12u32
 pub const ROUTE_BRIDGE_JS: u32 = 13u32
 pub const ROUTE_CLIENT_JS: u32 = 14u32
 pub const ROUTE_SHOWCASE_JS: u32 = 15u32
+pub const ROUTE_FAVICON: u32 = 16u32
 pub const ROUTE_PROXY_BASE: u32 = 20u32
 pub const ROUTE_PROXY_STRIDE: u32 = 10u32
 /// Route IDs >= `ROUTE_APP_BASE` are reserved for the host app's `AppRoutes` service.
@@ -757,6 +758,7 @@ pub layer BiteExchange(cfg: Config): http.Exchange needs {
         b.add(.Get, "/bite-web.js", ROUTE_BITE_WEB_JS)?
         b.add(.Get, "/bite-audio-worklet.js", ROUTE_BITE_WORKLET_JS)?
         b.add(.Get, "/logo.png", ROUTE_LOGO)?
+        b.add(.Get, "/favicon.ico", ROUTE_FAVICON)?
         b.add(.Get, "/__hmr", ROUTE_HMR, http.RoutePolicy { route_kind: .Sse })?
         if cfg.showcase {
             b.add(.Get, "/showcase.js", ROUTE_SHOWCASE_JS)?
@@ -862,6 +864,28 @@ pub layer BiteExchange(cfg: Config): http.Exchange needs {
             let logo_path = if file_exists(p_host) { p_host } else { p_local }
             let cc = if cfg.prod { "public, max-age=3600" } else { "no-store" }
             return http.Outcome.Reply(serve_cached_file(prod_cache, cfg.prod, req, logo_path, "image/png", cc, false))
+        }
+
+        if rid == ROUTE_FAVICON {
+            let p_host = join_path(cfg.root, "host/favicon.ico")
+            let p_local = join_path(cfg.root, "favicon.ico")
+            let ico_path = if file_exists(p_host) {
+                p_host
+            } else if file_exists(p_local) {
+                p_local
+            } else {
+                ""
+            }
+            if !ico_path.is_empty() {
+                let cc = if cfg.prod { "public, max-age=3600" } else { "no-store" }
+                return http.Outcome.Reply(serve_cached_file(prod_cache, cfg.prod, req, ico_path, "image/x-icon", cc, false))
+            }
+            let l_host = join_path(cfg.root, "host/logo.png")
+            let l_local = join_path(cfg.root, "logo.png")
+            if file_exists(l_host) || file_exists(l_local) {
+                return http.Outcome.Reply(http.Response.text(302u16, "").with_header("Location", "/logo.png"))
+            }
+            return http.Outcome.Reply(http.Response.text(404u16, "Not found"))
         }
 
         if rid == ROUTE_INDEX {
