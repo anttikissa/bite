@@ -67,7 +67,7 @@ for pair in $TARGETS; do
   out="${base}.wasm"
   blood build "$entry" -o "$raw" --emit cdylib --target wasm32-unknown-unknown --opt z --lto full
   if command -v wasm-opt >/dev/null 2>&1; then
-    wasm-opt -Oz $WFLAGS --strip-debug --strip-producers "$raw" -o "$out"
+    wasm-opt -Oz $WFLAGS --strip-debug --strip-producers --reorder-functions --reorder-locals "$raw" -o "$out"
   else
     cp "$raw" "$out"
   fi

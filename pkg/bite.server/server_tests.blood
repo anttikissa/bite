@@ -217,3 +217,82 @@ test "dev saves queue only affected client and server builds once" {
         discard_build(move current)
     }
 }
+
+test "accepts_encoding respects exact token match and q=0 rejection" {
+    assert accepts_encoding("gzip, deflate, br", "br")
+    assert accepts_encoding("br;q=1.0, gzip;q=0.8", "br")
+    assert !accepts_encoding("gzip, br;q=0", "br")
+    assert !accepts_encoding("br; q=0.000", "br")
+    assert !accepts_encoding("zbr, abracadabra", "br")
+    assert !accepts_encoding("", "br")
+}
+
+test "prod mode caches static assets and CSS in memory, returns ETag and 304, and blocks symlink escape" {
+    provide { std.sys.Host } {
+        let root = "/tmp/hal-91-gif-prod-cache-test"
+        let outside = "/tmp/hal-91-gif-outside-secret.js"
+        let _ = try std.sys.Fs.make_dir_all("${root}/client")
+        std.sys.Fs.write(outside, std.bytes.of_str("secret"))?
+        std.sys.Fs.write("${root}/client/styles.css", std.bytes.of_str(".App { color: blue; }\n"))?
+        std.sys.Fs.write("${root}/client/main.blood", std.bytes.of_str("namespace demo.client\npub fn main() {}\n"))?
+        std.sys.Fs.write("${root}/client/helper.js", std.bytes.of_str("export const v = 1;\n"))?
+        let _ = try std.sys.Fs.remove("${root}/client/escape.js")
+        let _ln: Option<std.sys.Output> = try std.sys.Process.run(std.sys.Command {
+            program: "ln",
+            args: ["-s", outside, "${root}/client/escape.js"],
+            cwd: ".",
+            stdout: .Capture,
+            stderr: .Capture,
+            timeout_ns: 0u64,
+        })
+
+        let cfg = Config {
+            prod: true,
+            showcase: false,
+            port: 4177u16,
+            root: root.clone(),
+            app_name: "CacheDemo",
+            bite_js_fallback: "/root/bite/host/bite.js",
+        }
+        provide {
+            http.SseHub.Memory(http.SseHubConfig { max_pending_per_conn: 1024u64, max_topics: 1024u64, max_topics_per_conn: 64u64 }),
+            AppRoutes.Empty,
+            DevWatch.Live(cfg.clone()),
+            BiteExchange(cfg),
+        } {
+            let srv = http.TestServer.new()?
+
+            // Symlink escaping client/ must be rejected with 404.
+            let esc = srv.get("/client/escape.js")
+            assert esc.status == 404u16
+
+            // First fetch warms prod cache and emits ETag.
+            let r1 = srv.get("/client/helper.js")
+            assert r1.status == 200u16
+            assert std.text.from_utf8_lossy(r1.body) == "export const v = 1;\n"
+            let etag = "${r1.header("etag") ?? ""}"
+            assert etag.starts_with("W/\"")
+
+            // Mutating disk does not change prod cached response.
+            std.sys.Fs.write("${root}/client/helper.js", std.bytes.of_str("export const v = 2;\n"))?
+            let r2 = srv.get("/client/helper.js")
+            assert r2.status == 200u16
+            assert std.text.from_utf8_lossy(r2.body) == "export const v = 1;\n"
+
+            // Matching If-None-Match returns 304 Not Modified with empty body.
+            let r3 = srv.call(http.TestReq.get("/client/helper.js").header("If-None-Match", etag))
+            assert r3.status == 304u16
+            assert r3.body.is_empty()
+
+            // Prod CSS bundle is also cached and supports 304.
+            let c1 = srv.get("/styles.css")
+            assert c1.status == 200u16
+            assert std.text.from_utf8_lossy(c1.body).contains(".App")
+            let cetag = "${c1.header("etag") ?? ""}"
+            assert cetag.starts_with("W/\"")
+            let c2 = srv.call(http.TestReq.get("/styles.css").header("If-None-Match", cetag))
+            assert c2.status == 304u16
+            assert c2.body.is_empty()
+        }
+    }
+}

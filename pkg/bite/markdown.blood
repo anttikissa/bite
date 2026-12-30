@@ -281,18 +281,31 @@ pub fn toggle_slack_inline_style(doc: str, raw_start_u16: u32, raw_end_u16: u32,
 }
 
 priv fn push_html_escaped(mut out: std.bytes.Bytes, s: str) {
-    for i in 0..s.len() {
+    let n = s.len()
+    let start: u64 = 0u64
+    for i in 0..n {
         let b = s.byte(i)
-        if b == 38u8 { out.push_str("&amp;") }
-        else if b == 60u8 { out.push_str("&lt;") }
-        else if b == 62u8 { out.push_str("&gt;") }
-        else if b == 34u8 { out.push_str("&quot;") }
-        else { out.push_byte(b) }
+        let esc = if b == 38u8 { "&amp;" }
+            else if b == 60u8 { "&lt;" }
+            else if b == 62u8 { "&gt;" }
+            else if b == 34u8 { "&quot;" }
+            else { "" }
+        if !esc.is_empty() {
+            if i > start { out.push_str(s[start..i]) }
+            out.push_str(esc)
+            start = i + 1u64
+        }
     }
+    if start < n { out.push_str(s[start..n]) }
 }
 
 priv fn is_safe_url(u: str) -> bool {
-    u.starts_with("https://") || u.starts_with("http://") || u.starts_with("/")
+    if u.is_empty() { return false }
+    for i in 0..u.len() {
+        if u.byte(i) <= 32u8 { return false }
+    }
+    if u.starts_with("https://") || u.starts_with("http://") { return true }
+    u.starts_with("/") && !u.starts_with("//") && !u.starts_with("/\\")
 }
 
 /// Collect the visible text of each style run before recognizing links: a

@@ -1743,3 +1743,20 @@ test "route transitions set FLAG_VIEW_TRANSITION, emit OP_TRANSITION first, and 
     assert strs2.starts_with("fade")
     assert strs2.ends_with("/done")
 }
+
+test "markdown escaping handles clean runs and blocks protocol-relative or control URLs" {
+    let safe = render_markdown_inline_html("See [docs](/guide) and [site](https://bite.kissa.dev) & <tag> \"q\"")
+    assert safe.contains("<a href=\"/guide\">docs</a>")
+    assert safe.contains("<a href=\"https://bite.kissa.dev\" target=\"_blank\" rel=\"noopener noreferrer\">site</a>")
+    assert safe.contains("&amp; &lt;tag&gt; &quot;q&quot;")
+
+    let proto_rel = render_markdown_inline_html("[phish](//evil.com/x)")
+    assert !proto_rel.contains("<a href")
+    assert proto_rel.contains("[phish](//evil.com/x)")
+
+    let slash_bs = render_markdown_inline_html("[phish](/\\evil.com)")
+    assert !slash_bs.contains("<a href")
+
+    let ctrl = render_markdown_inline_html("[bad](https://ok.test\nfoo)")
+    assert !ctrl.contains("<a href")
+}

@@ -49,11 +49,22 @@ const WALK_PUSH = 2;
 const WALK_POP_NEXT = 3;
 
 const EMPTY_BYTES = new Uint8Array(0);
-const RAW_TAGS = new Set(["textarea", "title", "style", "script"]);
-const STRUCT_TAGS = new Set(["TBODY", "THEAD", "TFOOT", "TABLE", "TR", "COLGROUP", "SELECT"]);
+const RAW_TAGS = new Set("textarea title style script".split(" "));
+const STRUCT_TAGS = new Set("TBODY THEAD TFOOT TABLE TR COLGROUP SELECT".split(" "));
 const TD = new TextDecoder("utf-8", { ignoreBOM: true });
 const TE = new TextEncoder();
 const WALK_STACK = new Array(32);
+const fail = (m) => { throw new Error("bite: " + m); };
+const dvOf = (b, n = b.byteLength) => new DataView(b.buffer, b.byteOffset, n);
+const ERR_CSS = "background:#321820;color:#fda4af;border:1px solid #692e3f;";
+const px10 = (v) => Math.round((v || 0) * 10);
+const clearMap = (m, fn) => { for (const v of m.values()) fn(v); m.clear(); };
+const mk = (tag, css, text) => {
+  const e = document.createElement(tag);
+  if (css) e.style.cssText = css;
+  if (text) e.textContent = text;
+  return e;
+};
 
 // Read directives before HTML parsing can lowercase property names or discard
 // repeated attributes. Give each element with a binding a temporary marker;
@@ -125,7 +136,7 @@ function compileTemplate(rawHtml) {
     } else {
       const m = /([A-Za-z_:][A-Za-z0-9_.:-]*)\s*=\s*(["']?)$/.exec(out);
       if (!m) {
-        if (quote) throw new Error('bite: partial interpolation inside quoted attribute — write attr=${"..."} instead');
+        if (quote) fail('partial interpolation inside quoted attribute — write attr=${"..."} instead');
         slotKinds[p] = SK_EL;
         mark(p);
         continue;
@@ -280,24 +291,12 @@ function measureCaretRect(el) {
   }
   const pos = el.selectionEnd ?? el.selectionStart ?? 0;
   const cs = getComputedStyle(el);
-  const div = document.createElement("div");
-  const props = [
-    "boxSizing", "width", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft",
-    "borderTopWidth", "borderRightWidth", "borderBottomWidth", "borderLeftWidth",
-    "fontFamily", "fontSize", "fontWeight", "fontStyle", "letterSpacing", "lineHeight",
-    "textTransform", "textIndent", "tabSize", "whiteSpace", "wordWrap", "overflowWrap",
-  ];
-  div.style.position = "fixed";
-  div.style.left = "-9999px";
-  div.style.top = "0";
-  div.style.visibility = "hidden";
-  div.style.pointerEvents = "none";
+  const div = mk("div", "position:fixed;left:-9999px;top:0;visibility:hidden;pointer-events:none;overflow:hidden;");
+  const props = "boxSizing width paddingTop paddingRight paddingBottom paddingLeft borderTopWidth borderRightWidth borderBottomWidth borderLeftWidth fontFamily fontSize fontWeight fontStyle letterSpacing lineHeight textTransform textIndent tabSize whiteSpace wordWrap overflowWrap".split(" ");
   for (const k of props) div.style[k] = cs[k];
   div.style.whiteSpace = el.tagName === "INPUT" ? "pre" : "pre-wrap";
-  div.style.overflow = "hidden";
   div.textContent = el.value.slice(0, pos);
-  const span = document.createElement("span");
-  span.textContent = el.value.slice(pos, pos + 1) || "\u200b";
+  const span = mk("span", 0, el.value.slice(pos, pos + 1) || "\u200b");
   div.appendChild(span);
   document.body.appendChild(div);
   const dr = div.getBoundingClientRect();
@@ -371,12 +370,11 @@ function setFlag(node, kind, name, on) {
   else node.removeAttribute(name);
 }
 
+const reducedMotion = () => !!matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+
 let vtSeq = 0;
 function runViewTransition(name, update) {
-  if (
-    !document.startViewTransition ||
-    !matchMedia("(prefers-reduced-motion: no-preference)").matches
-  ) {
+  if (!document.startViewTransition || reducedMotion()) {
     update();
     return;
   }
@@ -392,15 +390,13 @@ function runViewTransition(name, update) {
 
 function peekTransition(bytes) {
   if (bytes.byteLength < 17 || bytes[16] !== 28) return "";
-  const dv = new DataView(bytes.buffer, bytes.byteOffset, 16);
+  const dv = dvOf(bytes, 16);
   const opsEnd = 16 + dv.getUint32(8, true);
   const strLen = dv.getUint32(12, true);
   if (!strLen) return "";
   let p = 17;
   const u = () => {
-    let b = bytes[p++];
-    if (b < 128) return b;
-    let v = b & 127, s = 7;
+    let v = 0, s = 0, b;
     do { b = bytes[p++]; v |= (b & 127) << s; s += 7; } while (b & 128);
     return v >>> 0;
   };
@@ -449,17 +445,9 @@ export async function mountModule(url, rootEl, opts = {}) {
   function showNotice(msg, isError = false) {
     if (opts.onNotice) { opts.onNotice(msg, isError); return; }
     if (!state.noticeEl) {
-      const el = document.createElement("div");
+      const el = mk("div", `position:fixed;right:14px;bottom:14px;z-index:9999;max-width:420px;padding:10px 14px;border-radius:10px;${isError ? ERR_CSS : "background:#151a25;color:#eef2fa;border:1px solid #4d6491;"}font:13px/1.45 system-ui,sans-serif;box-shadow:0 10px 28px rgb(0 0 0 / 0.45)`);
       el.className = "BiteNotice";
       el.setAttribute("role", "status");
-      Object.assign(el.style, {
-        position: "fixed", right: "14px", bottom: "14px", zIndex: "9999",
-        maxWidth: "420px", padding: "10px 14px", borderRadius: "10px",
-        background: isError ? "#321820" : "#151a25",
-        color: isError ? "#fda4af" : "#eef2fa",
-        border: `1px solid ${isError ? "#692e3f" : "#4d6491"}`,
-        font: "13px/1.45 system-ui, sans-serif", boxShadow: "0 10px 28px rgb(0 0 0 / 0.45)",
-      });
       document.body.appendChild(el);
       state.noticeEl = el;
     }
@@ -476,26 +464,15 @@ export async function mountModule(url, rootEl, opts = {}) {
     state.crashed = true;
     const msg = String(err && (err.stack || err.message) || err);
     if (opts.onCrash) opts.onCrash(msg);
-    const wrap = document.createElement("section");
+    const wrap = mk("section", `max-width:640px;margin:24px auto;padding:18px;border-radius:12px;${ERR_CSS}font:14px/1.5 system-ui,sans-serif;`);
     wrap.className = "BiteCrash";
     wrap.setAttribute("role", "alert");
-    Object.assign(wrap.style, {
-      maxWidth: "640px", margin: "24px auto", padding: "18px", borderRadius: "12px",
-      background: "#321820", color: "#fda4af", border: "1px solid #692e3f",
-      font: "14px/1.5 system-ui, sans-serif",
-    });
-    const h = document.createElement("h2");
-    h.textContent = "WASM module trapped";
-    h.style.margin = "0 0 8px";
-    const pre = document.createElement("pre");
-    pre.textContent = msg;
-    pre.style.cssText = "margin:0 0 12px;padding:10px;border-radius:8px;background:#1a0d12;color:#ffd4dc;overflow:auto;font:12.5px/1.45 ui-monospace,monospace;";
-    const row = document.createElement("div");
-    row.style.cssText = "display:flex;gap:10px;flex-wrap:wrap;";
+    const h = mk("h2", "margin:0 0 8px", "WASM module trapped");
+    const pre = mk("pre", "margin:0 0 12px;padding:10px;border-radius:8px;background:#1a0d12;color:#ffd4dc;overflow:auto;font:12.5px/1.45 ui-monospace,monospace;", msg);
+    const row = mk("div", "display:flex;gap:10px;flex-wrap:wrap;");
     const button = (label, restore) => {
-      const b = document.createElement("button");
+      const b = mk("button", 0, label);
       b.type = "button";
-      b.textContent = label;
       b.className = restore ? "Button" : "Button ghost";
       b.onclick = () => {
         state.crashed = false;
@@ -559,7 +536,7 @@ export async function mountModule(url, rootEl, opts = {}) {
         if (!ready()) return;
         try {
           const queries = applyOps(copy, domEv);
-          if (queries.length && queryRound < MAX_QUERY_ROUNDS && typeof state.ex.bite_resume === "function") {
+          if (queries.length && queryRound < MAX_QUERY_ROUNDS && state.ex.bite_resume) {
             const resBuf = runMeasureQueries(queries);
             runBatch((op, oc) => withIn(resBuf, (ip, il) =>
               state.ex.bite_resume(state.handle, ip, il, op, oc)
@@ -570,7 +547,7 @@ export async function mountModule(url, rootEl, opts = {}) {
         }
       };
       if (!skipTransition && queryRound === 0 && copy.byteLength >= 16) {
-        const flags = new DataView(copy.buffer, copy.byteOffset, 16).getUint32(4, true);
+        const flags = dvOf(copy, 16).getUint32(4, true);
         if (flags & FLAG_VIEW_TRANSITION) {
           if (flags & FLAG_PREVENT_DEFAULT) domEv?.preventDefault?.();
           if (flags & FLAG_STOP_PROPAGATION) domEv?.stopPropagation?.();
@@ -584,8 +561,9 @@ export async function mountModule(url, rootEl, opts = {}) {
     }
   }
 
-  function deliverAsync(reqId, kind, status, bytes = EMPTY_BYTES) {
-    if (!ready() || typeof state.ex.bite_async !== "function") return;
+  function deliverAsync(reqId, kind, status, data) {
+    if (!ready() || !state.ex.bite_async) return;
+    const bytes = toBytes(data);
     runBatch((op, oc) => withIn(bytes, (ip, il) =>
       state.ex.bite_async(state.handle, reqId, kind, status, ip, il, op, oc)
     ));
@@ -613,20 +591,18 @@ export async function mountModule(url, rootEl, opts = {}) {
       const es = new EventSource(url);
       state.sources.set(rid, es);
       es.onopen = () => {
-        if (state.sources.get(rid) !== es) return;
-        deliverAsync(rid, ASYNC_DATA, 204, EMPTY_BYTES);
+        if (state.sources.get(rid) === es) deliverAsync(rid, ASYNC_DATA, 204);
       };
       es.onmessage = (ev) => {
-        if (state.sources.get(rid) !== es) return;
-        deliverAsync(rid, ASYNC_DATA, 200, TE.encode((ev.data || "") + "\n"));
+        if (state.sources.get(rid) === es) deliverAsync(rid, ASYNC_DATA, 200, (ev.data || "") + "\n");
       };
       es.onerror = () => {
         if (state.sources.get(rid) !== es) return;
         if (es.readyState === EventSource.CLOSED) {
           state.sources.delete(rid);
-          deliverAsync(rid, ASYNC_ERROR, 0, TE.encode("SSE closed"));
+          deliverAsync(rid, ASYNC_ERROR, 0, "SSE closed");
         } else if (es.readyState === EventSource.CONNECTING) {
-          deliverAsync(rid, ASYNC_DATA, 503, EMPTY_BYTES);
+          deliverAsync(rid, ASYNC_DATA, 503);
         }
       };
       return;
@@ -642,7 +618,7 @@ export async function mountModule(url, rootEl, opts = {}) {
         state.pendingUploads.delete(tok);
         if (!file) {
           state.aborts.delete(rid);
-          deliverAsync(rid, ASYNC_ERROR, 400, TE.encode("Missing upload file"));
+          deliverAsync(rid, ASYNC_ERROR, 400, "Missing upload file");
           return;
         }
         init.body = file;
@@ -652,9 +628,8 @@ export async function mountModule(url, rootEl, opts = {}) {
         };
       } else {
         init.body = body;
-        const trimmed = body.trimStart();
-        const isJson = trimmed.startsWith("{") || trimmed.startsWith("[");
-        init.headers = { "Content-Type": isJson ? "application/json; charset=utf-8" : "text/plain; charset=utf-8" };
+        const t = body.trimStart()[0];
+        init.headers = { "Content-Type": (t === "{" || t === "[" ? "application/json" : "text/plain") + "; charset=utf-8" };
       }
     }
 
@@ -673,9 +648,7 @@ export async function mountModule(url, rootEl, opts = {}) {
             try { await reader.cancel(); } catch {}
             return;
           }
-          if (value && value.byteLength) {
-            deliverAsync(rid, ASYNC_DATA, res.status, value);
-          }
+          if (value?.byteLength) deliverAsync(rid, ASYNC_DATA, res.status, value);
           if (done) break;
         }
         finish(ASYNC_DONE, res.status);
@@ -683,13 +656,12 @@ export async function mountModule(url, rootEl, opts = {}) {
         finish(res.ok ? ASYNC_DONE : ASYNC_ERROR, res.status, new Uint8Array(await res.arrayBuffer()));
       }
     }).catch((err) => {
-      finish(ASYNC_ERROR, 0, TE.encode(String(err?.message || err)));
+      finish(ASYNC_ERROR, 0, err?.message || err);
     });
   }
 
   function runAnimation(el, kind, ms) {
-    if (!el || typeof el.animate !== "function") return;
-    if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    if (!el?.animate || reducedMotion()) return;
     let frames;
     if (kind === 1) frames = [{ opacity: 0, transform: "translateY(4px)" }, { opacity: 1, transform: "translateY(0)" }];
     else if (kind === 2) frames = [{ transform: "scale(0.985)" }, { transform: "scale(1)" }];
@@ -708,8 +680,8 @@ export async function mountModule(url, rootEl, opts = {}) {
   // values. Missing elements still get a zero rectangle. Viewport queries
   // report both the visible area and the layout size for keyboard handling.
   function runMeasureQueries(queries) {
-    const buf = new ArrayBuffer(4 + queries.length * 28);
-    const dv = new DataView(buf);
+    const out = new Uint8Array(4 + queries.length * 28);
+    const dv = dvOf(out);
     dv.setUint32(0, queries.length, true);
     let off = 4;
     for (const { id, kind, refId } of queries) {
@@ -727,12 +699,10 @@ export async function mountModule(url, rootEl, opts = {}) {
         if (kind === 1) values.push(el.scrollTop, el.scrollHeight);
       }
       dv.setUint32(off, id, true);
-      for (let i = 0; i < values.length; i++) {
-        dv.setInt32(off + 4 + i * 4, Math.round((values[i] || 0) * 10), true);
-      }
+      for (let i = 0; i < values.length; i++) dv.setInt32(off + 4 + i * 4, px10(values[i]), true);
       off += 28;
     }
-    return new Uint8Array(buf);
+    return out;
   }
 
   let webBridge, webBridgeLoading;
@@ -779,7 +749,7 @@ export async function mountModule(url, rootEl, opts = {}) {
         emit: payload => reply(ASYNC_JS_DATA, payload),
         wasm: { memory: state.ex?.memory, exports: state.ex },
       });
-      if (typeof result?.then === "function") result = await result;
+      if (result?.then) result = await result;
       if (typeof result !== "function") return reply(ASYNC_JS_DONE, result);
 
       // A function means the resource stays live until cancellation. A slow
@@ -1025,8 +995,8 @@ export async function mountModule(url, rootEl, opts = {}) {
   function applyOps(bytes, domEv) {
     if (bytes.byteLength < 16) return [];
     const curBatch = ++batchSeq;
-    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    if (dv.getUint32(0, true) !== MAGIC) throw new Error("bite: bad BTOP magic");
+    const dv = dvOf(bytes);
+    if (dv.getUint32(0, true) !== MAGIC) fail("bad BTOP magic");
     const flags = dv.getUint32(4, true);
     const opsLen = dv.getUint32(8, true);
     const strLen = dv.getUint32(12, true);
@@ -1157,7 +1127,7 @@ export async function mountModule(url, rootEl, opts = {}) {
         case 2: { // OP_MOUNT_INST
           const id = u(), tid = u(), parId = u(), slot = u(), before = u(), owner = u(), gen = u();
           const tpl = tpls[tid];
-          if (!tpl) throw new Error(`bite: unknown TemplateId ${tid}`);
+          if (!tpl) fail(`unknown TemplateId ${tid}`);
           const parent = insts[parId];
           if (parent && (parent.flags & F_DETACHED)) {
             // Nested children can go straight into an off-document clone.
@@ -1200,7 +1170,7 @@ export async function mountModule(url, rootEl, opts = {}) {
         }
         case 3: { // OP_MOUNT_PORTAL
           const instId = u(), tid = u(), targetSel = str(), owner = u(), gen = u();
-          if (!tpls[tid]) throw new Error(`bite: unknown TemplateId ${tid}`);
+          if (!tpls[tid]) fail(`unknown TemplateId ${tid}`);
           const { dom, inst } = cloneInst(instId, tpls[tid], owner, gen, curBatch);
           inst.flags |= F_PORTAL;
           const target = targetSel === "body" ? document.body : document.querySelector(targetSel);
@@ -1271,12 +1241,12 @@ export async function mountModule(url, rootEl, opts = {}) {
               tn.__btSlot = slot;
               node.parentNode?.insertBefore(tn, node);
             }
-          } else if (flag) throw new Error(`bite: boolean flag cannot bind to slot "${name}"`);
+          } else if (flag) fail(`boolean flag cannot bind to slot "${name}"`);
           else if (kind === SK_ATTR) node.setAttribute(name, value);
           else if (kind === SK_STYLE) node.style.setProperty(name, value);
           else if (kind === SK_RAWTEXT && typeof node.value === "string") node.value = value;
           else if (kind === SK_RAWTEXT || kind === SK_CONTAINER) node.textContent = value;
-          else throw new Error(`bite: text hole cannot bind to slot "${name}"`);
+          else fail(`text hole cannot bind to slot "${name}"`);
           break;
         }
         case 8: { // OP_HOLE_CLEAR
@@ -1308,7 +1278,7 @@ export async function mountModule(url, rootEl, opts = {}) {
           const kind = tpl.slotKinds[slotIdx];
           const anchor = getSlotNode(inst, slotIdx);
           if (kind !== SK_TEXT && kind !== SK_NODE && kind !== SK_CONTAINER) {
-            throw new Error(`bite: raw_html requires a content node slot`);
+            fail("raw_html requires a content node slot");
           }
           clearRaw(inst, slotIdx);
           if (kind === SK_TEXT && anchor && anchor.nodeValue) anchor.nodeValue = "";
@@ -1334,7 +1304,7 @@ export async function mountModule(url, rootEl, opts = {}) {
           if (!inst) break;
           const tpl = inst.tpl;
           if (tpl.slotKinds[slotIdx] !== SK_EV) {
-            throw new Error(`bite: event handler requires an on:<event> slot`);
+            fail("event handler requires an on:<event> slot");
           }
           const evName = tpl.slotNames[slotIdx];
           const el = findEventElement(inst, evName, slotIdx);
@@ -1357,8 +1327,7 @@ export async function mountModule(url, rootEl, opts = {}) {
           const inst = insts[instId];
           if (!inst) break;
           if (inst.tpl.slotKinds[slot] !== SK_EL) {
-            const type = behavior ? "Behavior" : "DomRef";
-            throw new Error(`bite: ${type} requires an element hole inside an opening tag`);
+            fail(`${behavior ? "Behavior" : "DomRef"} requires an element hole inside an opening tag`);
           }
           const el = getSlotNode(inst, slot);
           if (!el) break;
@@ -1369,8 +1338,7 @@ export async function mountModule(url, rootEl, opts = {}) {
         case 13: { // OP_FOCUS
           flushMount();
           const refId = u(), preventScroll = !!bytes[p++];
-          const el = state.refs.get(refId);
-          if (el && typeof el.focus === "function") el.focus({ preventScroll });
+          state.refs.get(refId)?.focus?.({ preventScroll });
           break;
         }
         case 14: { // OP_SPLICE_VALUE
@@ -1388,7 +1356,7 @@ export async function mountModule(url, rootEl, opts = {}) {
             const sAt = Math.min(at, cur.length);
             const sEnd = Math.min(sAt + del, cur.length);
             el.value = cur.slice(0, sAt) + ins + cur.slice(sEnd);
-            if (focused && typeof el.setSelectionRange === "function") {
+            if (focused && el.setSelectionRange) {
               const mv = (pos) => pos <= sAt ? pos : (pos >= sEnd ? pos + ins.length - (sEnd - sAt) : sAt + Math.min(pos - sAt, ins.length));
               el.setSelectionRange(mv(a), mv(b), dir);
             }
@@ -1401,7 +1369,7 @@ export async function mountModule(url, rootEl, opts = {}) {
           flushMount();
           const refId = u(), start = u(), end = u();
           const el = state.refs.get(refId);
-          if (el && typeof el.setSelectionRange === "function") {
+          if (el?.setSelectionRange) {
             try { el.setSelectionRange(start, end); } catch {}
             state.lastSel.delete(el);
           }
@@ -1431,23 +1399,18 @@ export async function mountModule(url, rootEl, opts = {}) {
         }
         case 20: { // OP_ABORT
           const rid = u();
-          const ac = state.aborts.get(rid);
-          if (ac) { state.aborts.delete(rid); ac.abort(); }
-          const es = state.sources.get(rid);
-          if (es) { state.sources.delete(rid); es.close(); }
-          const tid = state.timers.get(rid);
-          if (tid !== undefined) { state.timers.delete(rid); clearTimeout(tid); }
+          state.aborts.get(rid)?.abort(); state.aborts.delete(rid);
+          state.sources.get(rid)?.close(); state.sources.delete(rid);
+          clearTimeout(state.timers.get(rid)); state.timers.delete(rid);
           break;
         }
         case 21: { // OP_TIMER
           const rid = u(), ms = u();
-          const prev = state.timers.get(rid);
-          if (prev !== undefined) clearTimeout(prev);
-          const tid = setTimeout(() => {
+          clearTimeout(state.timers.get(rid));
+          state.timers.set(rid, setTimeout(() => {
             state.timers.delete(rid);
-            deliverAsync(rid, ASYNC_TIMER, 0, EMPTY_BYTES);
-          }, ms);
-          state.timers.set(rid, tid);
+            deliverAsync(rid, ASYNC_TIMER, 0);
+          }, ms));
           break;
         }
         case 22: { // OP_ANIMATE
@@ -1458,10 +1421,8 @@ export async function mountModule(url, rootEl, opts = {}) {
         }
         case 23: { // OP_POST_PARENT
           const tag = str(), payload = str();
-          if (tag === "copy" && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-            navigator.clipboard.writeText(payload).catch(() => {});
-          }
-          if (typeof opts.onParentMessage === "function") opts.onParentMessage(tag, payload);
+          if (tag === "copy") navigator.clipboard?.writeText?.(payload).catch(() => {});
+          opts.onParentMessage?.(tag, payload);
           break;
         }
         case 24: { // OP_NAVIGATE
@@ -1541,9 +1502,13 @@ export async function mountModule(url, rootEl, opts = {}) {
     flushMount();
 
     // Options and other descendants must exist before assigning a live
-    // property such as select.value. Skip equal writes to preserve the caret.
-    for (const [node, propName, val] of deferredProps) {
-      if (node[propName] !== val) node[propName] = val;
+    // property such as select.value. Skip equal writes to preserve the caret,
+    // and detach long non-value slices so one frame cannot pin V8 heap.
+    for (let [node, propName, val] of deferredProps) {
+      if (node[propName] !== val) {
+        if (strLen > 1024 && propName !== "value" && val?.length > 12) val = TD.decode(TE.encode(val));
+        node[propName] = val;
+      }
     }
 
     for (const call of deferredJs) runJsCall(...call);
@@ -1593,7 +1558,7 @@ export async function mountModule(url, rootEl, opts = {}) {
     const text = TE.encode(el.value ?? "");
     const offset = type ? 11 + type.length : 8;
     const out = new Uint8Array(offset + text.length);
-    const dv = new DataView(out.buffer);
+    const dv = dvOf(out);
     dv.setUint32(0, el.selectionStart ?? 0, true);
     dv.setUint32(4, el.selectionEnd ?? 0, true);
     if (type) {
@@ -1636,9 +1601,7 @@ export async function mountModule(url, rootEl, opts = {}) {
     return out;
   }
 
-  const NON_TEXT_INPUT = new Set([
-    "checkbox", "radio", "button", "submit", "reset", "file", "range", "color", "image", "hidden",
-  ]);
+  const NON_TEXT_INPUT = new Set("checkbox radio button submit reset file range color image hidden".split(" "));
 
   // A global shortcut needs to know whether the key came from an editor,
   // not just which element handles it. Some IMEs report the legacy process
@@ -1646,12 +1609,10 @@ export async function mountModule(url, rootEl, opts = {}) {
   function encodeKeyPayload(ev) {
     const keyBytes = TE.encode(ev.key || "");
     const out = new Uint8Array(2 + keyBytes.length);
-    const t = ev.target;
+    const t = ev.target, tag = t?.tagName;
     const editing = !!(t && (
-      (t.tagName === "INPUT" && !NON_TEXT_INPUT.has((t.type || "text").toLowerCase())) ||
-      t.tagName === "TEXTAREA" ||
-      t.tagName === "SELECT" ||
-      t.isContentEditable
+      (tag === "INPUT" && !NON_TEXT_INPUT.has((t.type || "").toLowerCase())) ||
+      tag === "TEXTAREA" || tag === "SELECT" || t.isContentEditable
     ));
     out[0] = (ev.ctrlKey ? 1 : 0) | (ev.metaKey ? 2 : 0) | (ev.shiftKey ? 4 : 0) | (ev.altKey ? 8 : 0) | (editing ? 16 : 0);
     out[1] = (ev.isComposing || ev.keyCode === 229) ? 1 : 0;
@@ -1661,19 +1622,15 @@ export async function mountModule(url, rootEl, opts = {}) {
 
   function encodePointerPayload(ev) {
     const out = new Uint8Array(13);
-    const dv = new DataView(out.buffer);
-    dv.setInt32(0, Math.round(ev.clientX * 10), true);
-    dv.setInt32(4, Math.round(ev.clientY * 10), true);
+    const dv = dvOf(out);
+    dv.setInt32(0, px10(ev.clientX), true);
+    dv.setInt32(4, px10(ev.clientY), true);
     out[8] = ev.buttons & 0xff;
     dv.setUint32(9, (ev.pointerId ?? 0) >>> 0, true);
     return out;
   }
 
-  const EVENT_NAMES = [
-    "click", "input", "beforeinput", "compositionend", "change", "submit", "keydown",
-    "pointerdown", "pointermove", "pointerup", "pointercancel", "pointerover", "pointerout",
-    "paste", "drop", "dragover",
-  ];
+  const EVENT_NAMES = "click input beforeinput compositionend change submit keydown pointerdown pointermove pointerup pointercancel pointerover pointerout paste drop dragover".split(" ");
   // One ABI handles native events and the synthetic selection/scroll updates.
   // Timing belongs only to native dispatch; capture sync time before yielding
   // to the next frame, which includes the browser's scheduling delay.
@@ -1756,7 +1713,7 @@ export async function mountModule(url, rootEl, opts = {}) {
     let dest;
     try { dest = new URL(a.getAttribute("href"), location.href); } catch { return; }
     if (dest.origin !== location.origin) return;
-    if (typeof opts.shouldHandleLink === "function" && !opts.shouldHandleLink(dest, a)) return;
+    if (opts.shouldHandleLink && !opts.shouldHandleLink(dest, a)) return;
     ev.preventDefault();
     const transition = a.getAttribute("data-transition");
     const nextUrl = pathOf(dest);
@@ -1768,7 +1725,7 @@ export async function mountModule(url, rootEl, opts = {}) {
   // the application transition in that case and on boot. Recheck readiness
   // in the callback because a hot reload may have closed the module meanwhile.
   function deliverNavigate(nextUrl, nativeTransition = false, transition = null) {
-    if (!ready() || typeof state.ex.bite_navigate !== "function") return;
+    if (!ready() || !state.ex.bite_navigate) return;
     const targetUrl = nextUrl || "/";
     const prevUrl = lastUrl;
     lastUrl = targetUrl;
@@ -1779,7 +1736,7 @@ export async function mountModule(url, rootEl, opts = {}) {
       ), null, 0, skipVt);
     };
     if (nativeTransition) { run(true); return; }
-    if (typeof opts.onNavigateTransition === "function") {
+    if (opts.onNavigateTransition) {
       opts.onNavigateTransition(prevUrl, targetUrl, () => run(true), transition);
     } else if (transition !== "none" && (transition !== null || opts.transitions)) {
       const name = transition || (typeof opts.transitions === "string" ? opts.transitions : "");
@@ -1792,10 +1749,8 @@ export async function mountModule(url, rootEl, opts = {}) {
   }
 
   function onPageHide() {
-    for (const ac of state.aborts.values()) ac.abort();
-    state.aborts.clear();
-    for (const es of state.sources.values()) es.close();
-    state.sources.clear();
+    clearMap(state.aborts, (ac) => ac.abort());
+    clearMap(state.sources, (es) => es.close());
   }
   const { signal } = listeners;
   window.addEventListener("popstate", onPopState, { signal });
@@ -1803,11 +1758,11 @@ export async function mountModule(url, rootEl, opts = {}) {
 
   function encodeScrollPayload(el) {
     const out = new Uint8Array(16);
-    const dv = new DataView(out.buffer);
-    dv.setInt32(0, Math.round((el.scrollTop || 0) * 10), true);
-    dv.setInt32(4, Math.round((el.scrollHeight || 0) * 10), true);
-    dv.setInt32(8, Math.round((el.clientHeight || 0) * 10), true);
-    dv.setInt32(12, Math.round((el.scrollLeft || 0) * 10), true);
+    const dv = dvOf(out);
+    dv.setInt32(0, px10(el.scrollTop), true);
+    dv.setInt32(4, px10(el.scrollHeight), true);
+    dv.setInt32(8, px10(el.clientHeight), true);
+    dv.setInt32(12, px10(el.scrollLeft), true);
     return out;
   }
 
@@ -1847,7 +1802,7 @@ export async function mountModule(url, rootEl, opts = {}) {
     dispatchDom(entry, EV_INPUT, encodeInputPayload(el, false, "selectionchange"));
   }
   const capture = { capture: true, passive: true, signal };
-  for (const name of ["selectionchange", "focusin", "keyup", "mouseup", "touchend", "pointerdown"]) {
+  for (const name of "selectionchange focusin keyup mouseup touchend pointerdown".split(" ")) {
     document.addEventListener(name, onSelectionChange, capture);
   }
   document.addEventListener("scroll", onScrollCapture, capture);
@@ -1865,8 +1820,7 @@ export async function mountModule(url, rootEl, opts = {}) {
   // Portals live outside rootEl, so clearing the root alone would leak them.
   function closeModule() {
     onPageHide();
-    for (const tid of state.timers.values()) clearTimeout(tid);
-    state.timers.clear();
+    clearMap(state.timers, clearTimeout);
     if (state.scrollRaf) cancelAnimationFrame(state.scrollRaf);
     state.scrollRaf = 0;
     state.scrollPending.clear();
@@ -1880,11 +1834,11 @@ export async function mountModule(url, rootEl, opts = {}) {
   // A snapshot restores application state, never DOM identities or pointers.
   // Rebuild those from the new instance's first batch and send the current
   // address after import, so the browser remains the source of routing state.
-  async function boot(wasmUrl, savedState = null) {
+  async function boot(wasmUrl, savedState = null, preloaded = null) {
     const t0 = performance.now();
-    const { instance } = await WebAssembly.instantiateStreaming(fetch(wasmUrl));
+    const { instance } = preloaded || await WebAssembly.instantiateStreaming(fetch(wasmUrl));
     const ex = instance.exports;
-    if (typeof ex.__wasm_call_ctors === "function") ex.__wasm_call_ctors();
+    ex.__wasm_call_ctors?.();
     clearPortals();
     state.ex = ex;
     state.outPtr = 0;
@@ -1924,6 +1878,7 @@ export async function mountModule(url, rootEl, opts = {}) {
     // Scroll offsets are browser state, independent of the serialized model.
     // Pair them by DomRef ID rather than node identity across the reboot.
     async hotReload(nextUrl) {
+      const next = await WebAssembly.instantiateStreaming(fetch(nextUrl));
       const saved = this.exportState();
       const savedScrolls = [];
       for (const [refId, el] of state.refs.entries()) {
@@ -1931,7 +1886,7 @@ export async function mountModule(url, rootEl, opts = {}) {
       }
       state.reloading = true;
       closeModule();
-      await boot(nextUrl, saved);
+      await boot(nextUrl, saved, next);
       for (const [refId, st, sl] of savedScrolls) {
         const el = state.refs.get(refId);
         if (el) { el.scrollTop = st; el.scrollLeft = sl; }

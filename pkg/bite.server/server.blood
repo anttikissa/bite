@@ -153,11 +153,260 @@ priv fn resolve_bite_js_path(cfg: Config) -> str needs { std.sys.Fs } {
     cfg.bite_js_fallback.clone()
 }
 
+priv fn accepts_encoding(header: str, enc: str) -> bool {
+    if header.is_empty() { return false }
+    let parts = header.split(",")
+    for i in 0..parts.len() {
+        let item = parts[i].trim()
+        if item.is_empty() { continue }
+        let params = item.split(";")
+        let tok = params[0u64].trim().lower()
+        if tok != enc { continue }
+        let rejected = false
+        for j in 1..params.len() {
+            let p = params[j].trim()
+            if p.len() >= 2u64 && (p.byte(0u64) == 113u8 || p.byte(0u64) == 81u8) {
+                if (try p.split_once("=")).ok() is .Some(kv) {
+                    if kv.before.trim().len() == 1u64 {
+                        let qv = kv.after.trim()
+                        let has_nonzero = for k in 0..qv.len() {
+                            let b = qv.byte(k)
+                            if b >= 49u8 && b <= 57u8 { break true }
+                        } else { false }
+                        if !has_nonzero { rejected = true }
+                    }
+                }
+            }
+        }
+        if !rejected { return true }
+    }
+    false
+}
+
 priv fn accepts_brotli(req: http.Request) -> bool {
     match req.header("accept-encoding") {
-        .Some(v) => v.lower().contains("br"),
+        .Some(v) => accepts_encoding(v, "br"),
         .None => false,
     }
+}
+
+priv fn etag_for_bytes(data: [u8]) -> str {
+    let h: u64 = 0xcbf29ce484222325u64
+    for i in 0..data.len() {
+        h = (h ^ data[i].to_u64()).wrapping_mul(0x100000001b3u64)
+    }
+    let hex_digits = "0123456789abcdef"
+    let out = std.bytes.Bytes.with_capacity(20u64)
+    out.push_str("W/\"")
+    let shift: u64 = 60u64
+    for _ in 0..16 {
+        let nib = ((h >> shift) & 0xfu64)
+        out.push_byte(hex_digits.byte(nib))
+        if shift >= 4u64 { shift -= 4u64 }
+    }
+    out.push_byte(34u8)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn strip_weak_prefix(tag: str) -> str {
+    if tag.starts_with("W/") || tag.starts_with("w/") {
+        tag[2u64..tag.len()].clone()
+    } else {
+        tag.clone()
+    }
+}
+
+priv fn if_none_match_hit(req: http.Request, etag: str) -> bool {
+    let inm = req.header("if-none-match") ?? ""
+    if inm.is_empty() { return false }
+    let want = strip_weak_prefix(etag.trim())
+    let parts = inm.split(",")
+    for i in 0..parts.len() {
+        let t = parts[i].trim()
+        if t == "*" || strip_weak_prefix(t) == want { return true }
+    }
+    false
+}
+
+/// Ensures `path` resolves to a regular file inside `base_dir` (blocking symlink escapes and FIFOs).
+priv fn is_contained_file(base_dir: str, path: str) -> bool needs { std.sys.Fs } {
+    try {
+        let real_base = std.sys.Fs.resolve(base_dir)?
+        let real_path = std.sys.Fs.resolve(path)?
+        if real_path != real_base && !real_path.starts_with("${real_base}/") {
+            return false
+        }
+        let st = std.sys.Fs.stat(real_path)?
+        st.kind == std.sys.FileKind.File
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv struct CachedAsset {
+    key: str
+    raw: Vec<u8>
+    br: Vec<u8>
+    etag: str
+}
+
+priv struct AssetMeta {
+    etag: str
+    content_type: str
+    cache_control: str
+    extra_headers: str
+}
+
+priv fn cache_insert(
+    cache: std.sync.Shared<std.sync.Mutex<Vec<CachedAsset>>>,
+    key: str,
+    raw: Vec<u8>,
+    br: Vec<u8>,
+    etag: str,
+) {
+    std.sync.Shared.with_mutex(cache, { mut list =>
+        let exists = for i in 0..list.len() {
+            if list[i].key == key { break true }
+        } else { false }
+        if !exists {
+            list.push(CachedAsset { key: key.clone(), raw: raw.clone(), br: br.clone(), etag: etag.clone() })
+        }
+    })
+}
+
+priv fn build_asset_response(
+    req: http.Request,
+    move raw: Vec<u8>,
+    move br: Vec<u8>,
+    meta: AssetMeta,
+    allow_br: bool,
+) -> http.Response {
+    let use_br = allow_br && !br.is_empty() && accepts_brotli(req)
+    let vary = if allow_br { "Vary: Accept-Encoding\r\n" } else { "" }
+    if if_none_match_hit(req, meta.etag) {
+        return http.Response {
+            status: 304u16,
+            content_type: "",
+            headers: "Cache-Control: ${meta.cache_control}\r\nETag: ${meta.etag}\r\n${vary}${meta.extra_headers}",
+            body: http.Body.Empty,
+        }
+    }
+    let enc = if use_br { "Content-Encoding: br\r\n" } else { "" }
+    let hdrs = "Cache-Control: ${meta.cache_control}\r\nETag: ${meta.etag}\r\n${enc}${vary}${meta.extra_headers}"
+    let payload = if use_br { move br } else { move raw }
+    http.Response {
+        status: 200u16,
+        content_type: meta.content_type.clone(),
+        headers: move hdrs,
+        body: http.Body.Bytes(move payload),
+    }
+}
+
+priv fn serve_cached_file(
+    cache: std.sync.Shared<std.sync.Mutex<Vec<CachedAsset>>>,
+    prod: bool,
+    req: http.Request,
+    path: str,
+    content_type: str,
+    cache_control: str,
+    allow_br: bool,
+) -> http.Response needs { std.sys.Fs } {
+    if !prod {
+        return serve_file_response(req, path, content_type, cache_control, allow_br)
+    }
+    let hit: Option<(Vec<u8>, Vec<u8>, str)> = std.sync.Shared.with_mutex(cache, { list =>
+        for i in 0..list.len() {
+            if list[i].key == path {
+                return .Some((list[i].raw.clone(), list[i].br.clone(), list[i].etag.clone()))
+            }
+        }
+        .None
+    })
+    if hit is .Some((raw, br, etag)) {
+        return build_asset_response(req, move raw, move br, AssetMeta { etag, content_type: content_type.clone(), cache_control: cache_control.clone(), extra_headers: "" }, allow_br)
+    }
+    let raw = try {
+        std.sys.Fs.read(path)?
+    } catch {
+        std.sys.IoError { .. } => return http.Response.text(404u16, "Not found"),
+    }
+    let br: Vec<u8> = if allow_br && has_fresh_brotli(path) {
+        try { std.sys.Fs.read("${path}.br")? } catch { std.sys.IoError { .. } => [] }
+    } else {
+        []
+    }
+    let etag = etag_for_bytes(raw.view_of())
+    cache_insert(cache, path, raw, br, etag)
+    build_asset_response(req, move raw, move br, AssetMeta { etag, content_type: content_type.clone(), cache_control: cache_control.clone(), extra_headers: "" }, allow_br)
+}
+
+priv fn serve_cached_css_bundle(
+    cache: std.sync.Shared<std.sync.Mutex<Vec<CachedAsset>>>,
+    prod: bool,
+    req: http.Request,
+    app_root: str,
+    entry_rel: str,
+) -> Option<http.Response> needs { std.sys.Fs } {
+    let key = "css:${app_root}:${entry_rel}"
+    if prod {
+        let hit: Option<(Vec<u8>, str)> = std.sync.Shared.with_mutex(cache, { list =>
+            for i in 0..list.len() {
+                if list[i].key == key {
+                    return .Some((list[i].raw.clone(), list[i].etag.clone()))
+                }
+            }
+            .None
+        })
+        if hit is .Some((raw, etag)) {
+            if raw.is_empty() { return .None }
+            let empty_br: Vec<u8> = []
+            return .Some(build_asset_response(req, move raw, move empty_br, AssetMeta { etag, content_type: "text/css; charset=utf-8", cache_control: "public, max-age=300", extra_headers: "" }, false))
+        }
+    }
+    let (bundled, _) = bundle_component_css(app_root, entry_rel)
+    let raw = std.bytes.of_str(bundled)
+    let etag = etag_for_bytes(raw.view_of())
+    if prod {
+        cache_insert(cache, key, raw, [], etag)
+    }
+    if raw.is_empty() { return .None }
+    let cc = if prod { "public, max-age=300" } else { "no-store" }
+    let empty_br2: Vec<u8> = []
+    .Some(build_asset_response(req, move raw, move empty_br2, AssetMeta { etag, content_type: "text/css; charset=utf-8", cache_control: cc, extra_headers: "" }, false))
+}
+
+priv fn serve_cached_default_html(
+    cache: std.sync.Shared<std.sync.Mutex<Vec<CachedAsset>>>,
+    cfg: Config,
+    req: http.Request,
+    extra_headers: str,
+) -> http.Response needs { std.sys.Fs } {
+    let key = "html:${cfg.root}"
+    if cfg.prod {
+        let hit: Option<(Vec<u8>, str)> = std.sync.Shared.with_mutex(cache, { list =>
+            for i in 0..list.len() {
+                if list[i].key == key {
+                    return .Some((list[i].raw.clone(), list[i].etag.clone()))
+                }
+            }
+            .None
+        })
+        if hit is .Some((raw, etag)) {
+            let empty_br: Vec<u8> = []
+            return build_asset_response(req, move raw, move empty_br, AssetMeta { etag, content_type: "text/html; charset=utf-8", cache_control: "no-store", extra_headers: extra_headers.clone() }, false)
+        }
+    }
+    let (css_bundle, _) = bundle_component_css(cfg.root, "client/main.blood")
+    let has_css = !css_bundle.is_empty() || !resolve_styles_css(cfg).is_empty()
+    let has_bridge = !resolve_bridge_js(cfg).is_empty()
+    let title = if cfg.app_name.is_empty() { "Bite App" } else { cfg.app_name }
+    let raw = std.bytes.of_str(default_app_html(title, has_css, has_bridge))
+    let etag = etag_for_bytes(raw.view_of())
+    if cfg.prod {
+        cache_insert(cache, key, raw, [], etag)
+    }
+    let empty_br2: Vec<u8> = []
+    build_asset_response(req, move raw, move empty_br2, AssetMeta { etag, content_type: "text/html; charset=utf-8", cache_control: "no-store", extra_headers: extra_headers.clone() }, false)
 }
 
 /// A rebuild replaces the plain file first, so an older `.br` holds the previous build.
@@ -185,11 +434,18 @@ pub fn serve_file_response(
     } catch {
         std.sys.IoError { .. } => return http.Response.text(404u16, "Not found"),
     }
-    let hdrs = if use_br {
-        "Cache-Control: ${cache_control}\r\nContent-Encoding: br\r\nVary: Accept-Encoding\r\n"
-    } else {
-        "Cache-Control: ${cache_control}\r\n"
+    let etag = etag_for_bytes(raw.view_of())
+    let vary = if allow_br { "Vary: Accept-Encoding\r\n" } else { "" }
+    if if_none_match_hit(req, etag) {
+        return http.Response {
+            status: 304u16,
+            content_type: "",
+            headers: "Cache-Control: ${cache_control}\r\nETag: ${etag}\r\n${vary}",
+            body: http.Body.Empty,
+        }
     }
+    let enc = if use_br { "Content-Encoding: br\r\n" } else { "" }
+    let hdrs = "Cache-Control: ${cache_control}\r\nETag: ${etag}\r\n${enc}${vary}"
     http.Response {
         status: 200u16,
         content_type: content_type.clone(),
@@ -445,6 +701,7 @@ pub layer BiteExchange(cfg: Config): http.Exchange needs {
     AppRoutes,
 } {
     let next_flight: std.sync.Atomic<u64> = new_flight_counter()
+    let prod_cache: std.sync.Shared<std.sync.Mutex<Vec<CachedAsset>>> = std.sync.Shared.new_mutex<Vec<CachedAsset>>([])
 
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/", ROUTE_INDEX)?
@@ -505,28 +762,28 @@ pub layer BiteExchange(cfg: Config): http.Exchange needs {
         if rid == ROUTE_BITE_JS {
             let js_path = resolve_bite_js_path(cfg)
             let cc = if cfg.prod { "public, max-age=300" } else { "no-store" }
-            return http.Outcome.Reply(serve_file_response(req, js_path, "text/javascript; charset=utf-8", cc, cfg.prod))
+            return http.Outcome.Reply(serve_cached_file(prod_cache, cfg.prod, req, js_path, "text/javascript; charset=utf-8", cc, cfg.prod))
         }
 
         if rid == ROUTE_BITE_WEB_JS {
             let js_path = resolve_host_asset(cfg, "bite-web.js")
             if js_path.is_empty() { return http.Outcome.Reply(http.Response.text(404u16, "Not found")) }
             let cc = if cfg.prod { "public, max-age=300" } else { "no-store" }
-            return http.Outcome.Reply(serve_file_response(req, js_path, "text/javascript; charset=utf-8", cc, cfg.prod))
+            return http.Outcome.Reply(serve_cached_file(prod_cache, cfg.prod, req, js_path, "text/javascript; charset=utf-8", cc, cfg.prod))
         }
 
         if rid == ROUTE_BITE_WORKLET_JS {
             let js_path = resolve_host_asset(cfg, "bite-audio-worklet.js")
             if js_path.is_empty() { return http.Outcome.Reply(http.Response.text(404u16, "Not found")) }
             let cc = if cfg.prod { "public, max-age=300" } else { "no-store" }
-            return http.Outcome.Reply(serve_file_response(req, js_path, "text/javascript; charset=utf-8", cc, cfg.prod))
+            return http.Outcome.Reply(serve_cached_file(prod_cache, cfg.prod, req, js_path, "text/javascript; charset=utf-8", cc, cfg.prod))
         }
 
         if rid == ROUTE_BRIDGE_JS && !cfg.showcase {
             let p = resolve_bridge_js(cfg)
             if p.is_empty() { return http.Outcome.Reply(http.Response.text(404u16, "Not found")) }
             let cc = if cfg.prod { "public, max-age=300" } else { "no-store" }
-            return http.Outcome.Reply(serve_file_response(req, p, "text/javascript; charset=utf-8", cc, cfg.prod))
+            return http.Outcome.Reply(serve_cached_file(prod_cache, cfg.prod, req, p, "text/javascript; charset=utf-8", cc, cfg.prod))
         }
 
         if rid == ROUTE_CLIENT_JS && !cfg.showcase {
@@ -534,9 +791,13 @@ pub layer BiteExchange(cfg: Config): http.Exchange needs {
             if !is_safe_leaf(file, ".js") {
                 return http.Outcome.Reply(http.Response.text(404u16, "Not found"))
             }
-            let p = join_path(cfg.root, "client/${file}")
+            let base = join_path(cfg.root, "client")
+            let p = join_path(base, file)
+            if !is_contained_file(base, p) {
+                return http.Outcome.Reply(http.Response.text(404u16, "Not found"))
+            }
             let cc = if cfg.prod { "public, max-age=300" } else { "no-store" }
-            return http.Outcome.Reply(serve_file_response(req, p, "text/javascript; charset=utf-8", cc, cfg.prod))
+            return http.Outcome.Reply(serve_cached_file(prod_cache, cfg.prod, req, p, "text/javascript; charset=utf-8", cc, cfg.prod))
         }
 
         if rid == ROUTE_LOGO {
@@ -544,7 +805,7 @@ pub layer BiteExchange(cfg: Config): http.Exchange needs {
             let p_local = join_path(cfg.root, "logo.png")
             let logo_path = if file_exists(p_host) { p_host } else { p_local }
             let cc = if cfg.prod { "public, max-age=3600" } else { "no-store" }
-            return http.Outcome.Reply(serve_file_response(req, logo_path, "image/png", cc, false))
+            return http.Outcome.Reply(serve_cached_file(prod_cache, cfg.prod, req, logo_path, "image/png", cc, false))
         }
 
         if rid == ROUTE_INDEX {
@@ -568,18 +829,14 @@ pub layer BiteExchange(cfg: Config): http.Exchange needs {
             }
             let html_path = resolve_index_html(cfg)
             if !html_path.is_empty() {
-                return http.Outcome.Reply(serve_file_response(req, html_path, "text/html; charset=utf-8", "no-store", false))
+                return http.Outcome.Reply(serve_cached_file(prod_cache, cfg.prod, req, html_path, "text/html; charset=utf-8", "no-store", false))
             }
-            let (css_bundle, _) = bundle_component_css(cfg.root, "client/main.blood")
-            let has_css = !css_bundle.is_empty() || !resolve_styles_css(cfg).is_empty()
-            let has_bridge = !resolve_bridge_js(cfg).is_empty()
-            let title = if cfg.app_name.is_empty() { "Bite App" } else { cfg.app_name }
-            return http.Outcome.Reply(http.Response {
-                status: 200u16,
-                content_type: "text/html; charset=utf-8",
-                headers: "Cache-Control: no-store\r\nVary: Accept\r\nLink: </llms.txt>; rel=\"service-doc\"\r\n",
-                body: http.Body.Text(default_app_html(title, has_css, has_bridge)),
-            })
+            return http.Outcome.Reply(serve_cached_default_html(
+                prod_cache,
+                cfg,
+                req,
+                "Vary: Accept\r\nLink: </llms.txt>; rel=\"service-doc\"\r\n",
+            ))
         }
 
         if rid == ROUTE_STYLES_FILE && cfg.showcase {
@@ -590,18 +847,17 @@ pub layer BiteExchange(cfg: Config): http.Exchange needs {
             let ex_dir = showcase_css_example_dir(file)
             if !ex_dir.is_empty() {
                 let ex_root = join_path(cfg.root, "examples/${ex_dir}")
-                let (bundled, _) = bundle_component_css(ex_root, "client/main.blood")
-                if !bundled.is_empty() {
-                    return http.Outcome.Reply(http.Response {
-                        status: 200u16,
-                        content_type: "text/css; charset=utf-8",
-                        headers: "Cache-Control: no-store\r\n",
-                        body: http.Body.Text(move bundled),
-                    })
+                if serve_cached_css_bundle(prod_cache, cfg.prod, req, ex_root, "client/main.blood") is .Some(resp) {
+                    return http.Outcome.Reply(move resp)
                 }
             }
-            let p = join_path(cfg.root, "host/styles/${file}")
-            return http.Outcome.Reply(serve_file_response(req, p, "text/css; charset=utf-8", "no-store", false))
+            let base = join_path(cfg.root, "host/styles")
+            let p = join_path(base, file)
+            if !is_contained_file(base, p) {
+                return http.Outcome.Reply(http.Response.text(404u16, "Not found"))
+            }
+            let cc = if cfg.prod { "public, max-age=300" } else { "no-store" }
+            return http.Outcome.Reply(serve_cached_file(prod_cache, cfg.prod, req, p, "text/css; charset=utf-8", cc, false))
         }
 
         if rid == ROUTE_WASM_EXAMPLE && cfg.showcase {
@@ -609,32 +865,31 @@ pub layer BiteExchange(cfg: Config): http.Exchange needs {
             if !is_safe_leaf(file, ".wasm") {
                 return http.Outcome.Reply(http.Response.text(404u16, "Not found"))
             }
-            let p = join_path(cfg.root, "dist/examples/${file}")
+            let base = join_path(cfg.root, "dist/examples")
+            let p = join_path(base, file)
+            if !is_contained_file(base, p) {
+                return http.Outcome.Reply(http.Response.text(404u16, "Not found"))
+            }
             let cc = if cfg.prod { "public, max-age=300" } else { "no-store" }
-            return http.Outcome.Reply(serve_file_response(req, p, "application/wasm", cc, true))
+            return http.Outcome.Reply(serve_cached_file(prod_cache, cfg.prod, req, p, "application/wasm", cc, true))
         }
 
         if rid == ROUTE_APP_WASM && !cfg.showcase {
             let p = if cfg.prod { join_path(cfg.root, "dist/app.wasm") } else { join_path(cfg.root, ".bite/app.wasm") }
             let cc = if cfg.prod { "public, max-age=300" } else { "no-store" }
-            return http.Outcome.Reply(serve_file_response(req, p, "application/wasm", cc, true))
+            return http.Outcome.Reply(serve_cached_file(prod_cache, cfg.prod, req, p, "application/wasm", cc, true))
         }
 
         if rid == ROUTE_STATIC_CSS && !cfg.showcase {
-            let (bundled, _) = bundle_component_css(cfg.root, "client/main.blood")
-            if !bundled.is_empty() {
-                return http.Outcome.Reply(http.Response {
-                    status: 200u16,
-                    content_type: "text/css; charset=utf-8",
-                    headers: "Cache-Control: no-store\r\n",
-                    body: http.Body.Text(move bundled),
-                })
+            if serve_cached_css_bundle(prod_cache, cfg.prod, req, cfg.root, "client/main.blood") is .Some(resp) {
+                return http.Outcome.Reply(move resp)
             }
             let p = resolve_styles_css(cfg)
             if p.is_empty() {
                 return http.Outcome.Reply(http.Response.text(404u16, "Not found"))
             }
-            return http.Outcome.Reply(serve_file_response(req, p, "text/css; charset=utf-8", "no-store", false))
+            let cc = if cfg.prod { "public, max-age=300" } else { "no-store" }
+            return http.Outcome.Reply(serve_cached_file(prod_cache, cfg.prod, req, p, "text/css; charset=utf-8", cc, false))
         }
 
         if rid >= ROUTE_PROXY_BASE && rid < ROUTE_APP_BASE {
@@ -677,18 +932,9 @@ pub layer BiteExchange(cfg: Config): http.Exchange needs {
             }
             let html_path = resolve_index_html(cfg)
             if !html_path.is_empty() {
-                return http.Outcome.Reply(serve_file_response(req, html_path, "text/html; charset=utf-8", "no-store", false))
+                return http.Outcome.Reply(serve_cached_file(prod_cache, cfg.prod, req, html_path, "text/html; charset=utf-8", "no-store", false))
             }
-            let (css_bundle, _) = bundle_component_css(cfg.root, "client/main.blood")
-            let has_css = !css_bundle.is_empty() || !resolve_styles_css(cfg).is_empty()
-            let has_bridge = !resolve_bridge_js(cfg).is_empty()
-            let title = if cfg.app_name.is_empty() { "Bite App" } else { cfg.app_name }
-            return http.Outcome.Reply(http.Response {
-                status: 200u16,
-                content_type: "text/html; charset=utf-8",
-                headers: "Cache-Control: no-store\r\n",
-                body: http.Body.Text(default_app_html(title, has_css, has_bridge)),
-            })
+            return http.Outcome.Reply(serve_cached_default_html(prod_cache, cfg, req, ""))
         }
 
         http.Outcome.Reply(http.Response.text(404u16, "Not found"))
