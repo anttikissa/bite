@@ -14,3 +14,6 @@
     - `Switched the server to Blood's http package.`
     - `Client routing with History API and <a href> navigation.`
     - `Fixed basic mobile browser errors in initial examples.`
+- Use Simplified Technical English. When writing, avoid garden-path sentences like the plague, and write sentences clearly so there is only one way to parse them.
+  - Bad: `Commands such as focus and selection now run after DOM updates flush.` (Multiple ways to parse "selection now" and "DOM updates flush".)
+  - Good: `Focusing inputs, setting text selection, and scrolling now happen after Bite finishes updating the page.`

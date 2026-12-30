@@ -56,7 +56,7 @@ Paired runs on Blood `0.0.27` / Bite `v0.0.27.1` on a single ARM core (Hetzner C
 
 See [BENCHMARKS.md](BENCHMARKS.md) for all 9 browser tests, memory and bundle breakdowns, full server scaling tables, and test setups.
 
-## Version 0.0.27.1
+## Version 0.0.28.1
 
 Versions follow the Blood compiler version: `0.0.x.y` is tested on Blood `0.0.x` and may work on newer releases too. If Bite falls far behind the latest Blood release, it has either reached perfection -- or been abandoned.
 
@@ -100,7 +100,7 @@ Bite renders in the browser via WebAssembly instead of server-side rendering and
 
 ## Install
 
-Requires the Blood compiler (`0.0.27`). Install the `bite` CLI and browser bridge once from this repo:
+Requires the Blood compiler (`0.0.28`). Install the `bite` CLI and browser bridge once from this repo:
 
 ```sh
 ./install.sh
@@ -115,7 +115,7 @@ Every Bite app is **one Blood package** (no scaffolding generator needed):
 ```sh
 blood new myapp
 cd myapp
-blood pkg add github:anttikissa/bite@v0.0.27.1 --path pkg/bite
+blood pkg add github:anttikissa/bite@v0.0.28.1 --path pkg/bite
 ```
 
 Add `ffi: Ffi { symbols: ["bite_*"] }` to `package.blood`, implement `bite.Ui<Node>` in `client/main.blood`, and run:
@@ -131,7 +131,7 @@ Open `http://127.0.0.1:4177`. `bite dev` compiles WASM automatically, serves a d
 Add `pkg/bite.server` to the same project:
 
 ```sh
-blood pkg add github:anttikissa/bite@v0.0.27.1 --path pkg/bite.server
+blood pkg add github:anttikissa/bite@v0.0.28.1 --path pkg/bite.server
 ```
 
 Organize your project cleanly inside one folder:

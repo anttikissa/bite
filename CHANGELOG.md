@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.28.1 — 2026-12-30
+
+- Upgraded to Blood `0.0.28` and enabled `blood lint` in the build script.
+- Focusing inputs, setting text selection, and scrolling now happen after Bite finishes updating the page.
+- The dev server compiles client apps in the background, compresses them with Brotli, and restarts only the backend whose code changed.
+- The showcase header now uses a dropdown to switch between all 15 examples and links each example to its `.blood` source file on GitHub.
+- Snack (renamed from Slack): automatic loading of older messages on scroll, progressive unread tracking, debounced search with filters, tooltips, Threads, DMs, and Activity views, image preview and drag reordering, Markdown with undo, scoped URLs, and a 2 GiB upload cap.
+
 ## 0.0.27.1 — 2026-12-30
 
 - Upgraded to Blood `0.0.27`.
