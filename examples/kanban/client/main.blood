@@ -45,14 +45,13 @@ pub struct KanbanApp {
     pub mobile_col: bite.Cell<u32>
     pub next_id: u64
     pub add_ref: bite.DomRef
-    // Per-card and per-menu runtime-owned Local<T> (preserved across column moves!).
     pub editing: bite.Local<bool>
     pub edit_draft: bite.Local<str>
     pub menu_open: bite.Local<bool>
     pub card_notes: bite.Local<u64>
 }
 
-priv fn col_name(col: u32) -> str {
+pub fn col_name(col: u32) -> str {
     match col {
         0u32 => "Backlog"
         1u32 => "In Progress"
@@ -61,7 +60,7 @@ priv fn col_name(col: u32) -> str {
     }
 }
 
-priv fn prio_label(p: u32) -> str {
+pub fn prio_label(p: u32) -> str {
     match p {
         0u32 => "P0"
         1u32 => "P1"
@@ -115,7 +114,7 @@ priv fn KanbanApp.new() -> KanbanApp {
     let draft = cs.cell("")
     let draft_prio = cs.cell(1u32)
     let search = cs.cell("")
-    let prio_filter = cs.cell(3u32) // 3 = All
+    let prio_filter = cs.cell(3u32)
     let mobile_col = cs.cell(0u32)
     let add_ref = cs.dom_ref()
     let editing: bite.Local<bool> = cs.local()
@@ -149,10 +148,6 @@ priv fn KanbanApp.new() -> KanbanApp {
     }
 }
 
-priv fn prio_opt(val: str, label: str) -> bite.View {
-    bite.html"<option value=${val}>${label}</option>"
-}
-
 impl bite.Ui<Node> for KanbanApp {
     fn view(a: Self, node: Node, mut cx: bite.Cx) -> bite.View {
         match node {
@@ -163,60 +158,16 @@ impl bite.Ui<Node> for KanbanApp {
                 let pf = a.prio_filter.get(mut cx)
                 let mcol = a.mobile_col.get(mut cx)
                 let total = a.cards.len(mut cx)
-                let dp_str = "${dp}"
-                let prio_opts = [
-                    prio_opt("0", "P0 Critical"),
-                    prio_opt("1", "P1 High"),
-                    prio_opt("2", "P2 Normal"),
-                ]
 
                 bite.html"""
                 <section class="Kanban">
-                  <header class="head">
-                    <div>
-                      <h1>Kanban</h1>
-                      <div class="sub">Bite · Two-pass cross-column adoption preserves Local state &amp; DOM nodes</div>
-                    </div>
-                    <span class="made">${total} cards</span>
-                  </header>
-
-                  <div class="controls">
-                    <form class="add" on:submit=${cx.on(Msg.AddCard)}>
-                      <input class="field title" type="text" placeholder="Add a card..."
-                             autocomplete="off" ${a.add_ref} prop:value=${draft}
-                             on:input=${cx.on(Msg.Draft)}>
-                      <select class="prio" prop:value=${dp_str} on:change=${cx.on(Msg.DraftPrio)}>
-                        ${bite.each_view(prio_opts, { v => v.clone() })}
-                      </select>
-                      <button type="submit" class="Button">Add</button>
-                    </form>
-                    <div class="filters">
-                      <input class="field search" type="search" placeholder="Search cards..."
-                             prop:value=${q} on:input=${cx.on(Msg.Search)}>
-                      <div class="group">
-                        <button type="button" class="Button ghost small" class:active=${pf == 3u32}
-                                on:click=${cx.on(Msg.FilterPrio { prio: 3u32 })}>All</button>
-                        <button type="button" class="Button ghost small" class:active=${pf == 0u32}
-                                on:click=${cx.on(Msg.FilterPrio { prio: 0u32 })}>P0</button>
-                        <button type="button" class="Button ghost small" class:active=${pf == 1u32}
-                                on:click=${cx.on(Msg.FilterPrio { prio: 1u32 })}>P1</button>
-                        <button type="button" class="Button ghost small" class:active=${pf == 2u32}
-                                on:click=${cx.on(Msg.FilterPrio { prio: 2u32 })}>P2</button>
-                      </div>
-                    </div>
-                  </div>
-
+                  ${kanban_header(draft, dp, q, pf, total, a.add_ref, mut cx)}
                   <div class="tabs">
-                    <button type="button" class="Button ghost" class:active=${mcol == 0u32}
-                            on:click=${cx.on(Msg.SetMobileCol { col: 0u32 })}>Backlog</button>
-                    <button type="button" class="Button ghost" class:active=${mcol == 1u32}
-                            on:click=${cx.on(Msg.SetMobileCol { col: 1u32 })}>Active</button>
-                    <button type="button" class="Button ghost" class:active=${mcol == 2u32}
-                            on:click=${cx.on(Msg.SetMobileCol { col: 2u32 })}>Review</button>
-                    <button type="button" class="Button ghost" class:active=${mcol == 3u32}
-                            on:click=${cx.on(Msg.SetMobileCol { col: 3u32 })}>Done</button>
+                    <button type="button" class:active=${mcol == 0u32} on:click=${cx.on(Msg.SetMobileCol { col: 0u32 })}>Backlog</button>
+                    <button type="button" class:active=${mcol == 1u32} on:click=${cx.on(Msg.SetMobileCol { col: 1u32 })}>Active</button>
+                    <button type="button" class:active=${mcol == 2u32} on:click=${cx.on(Msg.SetMobileCol { col: 2u32 })}>Review</button>
+                    <button type="button" class:active=${mcol == 3u32} on:click=${cx.on(Msg.SetMobileCol { col: 3u32 })}>Done</button>
                   </div>
-
                   <div class="stage">
                     <div class="board">
                       ${bite.child(Node.Column { col: 0u32 })}
@@ -242,82 +193,20 @@ impl bite.Ui<Node> for KanbanApp {
                         if prio_ok && q_ok { visible.push(id) }
                     }
                 }
-                let heading = col_name(col)
-                let cnt = visible.len()
-                bite.html"""
-                <section class="column" class:current=${mcol == col} data-col=${col}>
-                  <h2>${heading}<span class="count">${cnt}</span></h2>
-                  <div class="list">
-                    <div class="cards">
-                      ${bite.each(visible, { id => id }, { id => Node.Card { id } })}
-                    </div>
-                  </div>
-                </section>
-                """
+                kanban_column(col, mcol == col, visible)
             }
 
             .Card { id } => {
                 let .Some(c) = a.cards.get(mut cx, id) else { return bite.none() }
-                let title = c.title.clone()
-                let owner = c.owner.clone()
-                let prio = c.prio
-                let col = c.col
                 let editing = a.editing.of(mut cx)
                 let draft = a.edit_draft.of(mut cx)
-                let prev_col = if col > 0u32 { col - 1u32 } else { 0u32 }
-                let next_col = if col < 3u32 { col + 1u32 } else { 3u32 }
-
-                bite.html"""
-                <article class="card" data-card-id=${id} ${bite.ux_drag(id)}>
-                  ${if editing {
-                      bite.html"""
-                      <form class="card-edit" on:submit=${cx.on(Msg.SaveEdit { id })}>
-                        <input class="field" type="text" prop:value=${draft} on:input=${cx.on(Msg.EditDraft)}>
-                        <button type="submit" class="Button small">Save</button>
-                      </form>
-                      """
-                  } else {
-                      bite.html"<div class='name' on:click=${cx.on(Msg.ToggleEdit)}>${title}</div>"
-                  }}
-                  <div class="foot">
-                    <span class="badge" class:p0=${prio == 0u32} class:p1=${prio == 1u32} class:p2=${prio == 2u32}>${prio_label(prio)}</span>
-                    <span class="owner">${owner}</span>
-                    ${bite.child(Node.CardMenu { id })}
-                    <button type="button" class="Button ghost move" aria-label="Move left"
-                            disabled=${col == 0u32}
-                            on:click=${cx.on(Msg.MoveCard { id, to: prev_col })}>&lt;</button>
-                    <button type="button" class="Button ghost move" aria-label="Move right"
-                            disabled=${col == 3u32}
-                            on:click=${cx.on(Msg.MoveCard { id, to: next_col })}>&gt;</button>
-                  </div>
-                </article>
-                """
+                kanban_card(id, c.title.clone(), c.owner.clone(), c.prio, c.col, editing, draft, mut cx)
             }
 
             .CardMenu { id } => {
                 let .Some(c) = a.cards.get(mut cx, id) else { return bite.none() }
-                let col = c.col
                 let open = a.menu_open.of(mut cx)
-                let target_col = if col == 3u32 { 0u32 } else { col + 1u32 }
-                let action_lbl = if col == 3u32 { "Reopen + tag" } else { "Advance + tag" }
-
-                bite.html"""
-                <div class="card-menu">
-                  <button type="button" class="Button ghost small menu-btn"
-                          aria-expanded=${if open { "true" } else { "false" }}
-                          on:click=${cx.on(Msg.ToggleMenu)}>...</button>
-                  ${if open {
-                      bite.html"""
-                      <div class="card-pop">
-                        <button type="button" class="Button ghost small"
-                                on:click=${cx.on(Msg.MoveAndTag { id, to: target_col })}>${action_lbl}</button>
-                        <button type="button" class="Button danger small"
-                                on:click=${cx.on(Msg.DeleteCard { id })}>Delete</button>
-                      </div>
-                      """
-                  } else { bite.none() }}
-                </div>
-                """
+                card_menu(id, c.col, open, mut cx)
             }
         }
     }
@@ -385,7 +274,6 @@ impl bite.Ui<Node> for KanbanApp {
                 a.menu_open.set(mut cx, !cur)
             }
             .MoveAndTag { id, to } => {
-                // Moves the card, edits its title, AND closes the menu in one atomic flush!
                 if a.cards.peek(id) is .Some(c) {
                     let next_title = "${c.title} [${col_name(to)}]"
                     a.cards.put_grouped(mut cx, id, to.to_u64(), Card { title: move next_title, owner: c.owner.clone(), prio: c.prio, col: to })
@@ -448,3 +336,4 @@ pub fn root(flag: u32) -> u32 {
     }
     0x4b41_4e32u32
 }
+

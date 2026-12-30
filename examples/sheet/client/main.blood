@@ -1,0 +1,304 @@
+namespace ex_sheet
+
+@derive(Eq, bind.Pack, bite.Schema)
+pub struct DisplayCell {
+    pub shown: str
+    pub kind: u8
+    pub hit: bool
+}
+
+@derive(Copy, Eq, bind.Pack, bite.Schema)
+pub enum Node {
+    Root
+    Row { r: u32 }
+    CellView { idx: u32 }
+}
+
+@derive(Copy, Eq, bind.Pack, bite.Schema)
+pub enum Msg {
+    SelectCell { idx: u32 }
+    Draft
+    CommitBar
+    LoadPreset { preset: u32 }
+    ClearAll
+}
+
+@derive(bind.Pack, bite.Schema)
+pub struct SheetApp {
+    pub display: bite.Store<DisplayCell>
+    pub selected: bite.Cell<u32>
+    pub draft: bite.Cell<str>
+    pub preset: bite.Cell<u32>
+    pub patched: bite.Cell<str>
+    pub note: bite.Cell<str>
+    pub input_ref: bite.DomRef
+    pub raws: Vec<str>
+    pub hits: Vec<u64>
+}
+
+priv fn build_grid(raws: Vec<str>) -> Vec<Cell> {
+    let cells: Vec<Cell> = []
+    let changed: Vec<u64> = []
+    for i in 0u64..raws.len() {
+        let c = empty_cell()
+        if !raws[i].is_empty() {
+            set_raw(mut c, raws[i].clone())
+            changed.push(i)
+        }
+        cells.push(move c)
+    }
+    let _ = recalc(mut cells, changed)
+    cells
+}
+
+priv fn preset_entries(preset: u32) -> Vec<(u32, u32, str)> {
+    if preset == 1u32 {
+        return [
+            (0u32, 0u32, "Service"), (0u32, 1u32, "Req/s"), (0u32, 2u32, "P99 ms"), (0u32, 3u32, "Err %"), (0u32, 4u32, "Score"),
+            (1u32, 0u32, "gateway"), (1u32, 1u32, "4200"), (1u32, 2u32, "18"), (1u32, 3u32, "0.08"), (1u32, 4u32, "=100-C2*0.4-D2*25"),
+            (2u32, 0u32, "auth"),    (2u32, 1u32, "1850"), (2u32, 2u32, "24"), (2u32, 3u32, "0.02"), (2u32, 4u32, "=100-C3*0.4-D3*25"),
+            (3u32, 0u32, "search"),  (3u32, 1u32, "2900"), (3u32, 2u32, "42"), (3u32, 3u32, "0.14"), (3u32, 4u32, "=100-C4*0.4-D4*25"),
+            (4u32, 0u32, "billing"), (4u32, 1u32, "640"),  (4u32, 2u32, "31"), (4u32, 3u32, "0.01"), (4u32, 4u32, "=100-C5*0.4-D5*25"),
+            (5u32, 0u32, "sync"),    (5u32, 1u32, "3100"), (5u32, 2u32, "27"), (5u32, 3u32, "0.05"), (5u32, 4u32, "=100-C6*0.4-D6*25"),
+            (7u32, 0u32, "Total"),   (7u32, 1u32, "=SUM(B2:B6)"), (7u32, 2u32, "=MAX(C2:C6)"), (7u32, 3u32, "=AVG(D2:D6)"), (7u32, 4u32, "=AVG(E2:E6)"),
+            (8u32, 0u32, "Count"),   (8u32, 1u32, "=COUNT(B2:B6)"),
+        ]
+    }
+    if preset == 2u32 {
+        let out: Vec<(u32, u32, str)> = [
+            (0u32, 0u32, "Seed"), (0u32, 1u32, "Step +3"), (0u32, 2u32, "Double"), (0u32, 3u32, "Running Sum"),
+            (1u32, 0u32, "10"), (1u32, 1u32, "=A2+3"), (1u32, 2u32, "=B2*2"), (1u32, 3u32, "=SUM(C2:C2)"),
+        ]
+        for r in 2u32..30u32 {
+            let prev = r
+            let cur = r + 1u32
+            out.push((r, 0u32, "=A${prev}+1"))
+            out.push((r, 1u32, "=A${cur}+3"))
+            out.push((r, 2u32, "=B${cur}*2"))
+            out.push((r, 3u32, "=D${prev}+C${cur}"))
+        }
+        out.push((31u32, 0u32, "Final"))
+        out.push((31u32, 3u32, "=D30"))
+        return out
+    }
+    [
+        (0u32, 0u32, "Category"), (0u32, 1u32, "Q1"), (0u32, 2u32, "Q2"), (0u32, 3u32, "Q3"), (0u32, 4u32, "Q4"), (0u32, 5u32, "Total"), (0u32, 6u32, "Avg"),
+        (1u32, 0u32, "Compute"),  (1u32, 1u32, "12400"), (1u32, 2u32, "13100"), (1u32, 3u32, "14800"), (1u32, 4u32, "15200"), (1u32, 5u32, "=SUM(B2:E2)"), (1u32, 6u32, "=AVG(B2:E2)"),
+        (2u32, 0u32, "Storage"),  (2u32, 1u32, "3200"),  (2u32, 2u32, "3450"),  (2u32, 3u32, "3900"),  (2u32, 4u32, "4100"),  (2u32, 5u32, "=SUM(B3:E3)"), (2u32, 6u32, "=AVG(B3:E3)"),
+        (3u32, 0u32, "Network"),  (3u32, 1u32, "1800"),  (3u32, 2u32, "1950"),  (3u32, 3u32, "2100"),  (3u32, 4u32, "2300"),  (3u32, 5u32, "=SUM(B4:E4)"), (3u32, 6u32, "=AVG(B4:E4)"),
+        (4u32, 0u32, "Tooling"),  (4u32, 1u32, "2400"),  (4u32, 2u32, "2400"),  (4u32, 3u32, "2650"),  (4u32, 4u32, "2800"),  (4u32, 5u32, "=SUM(B5:E5)"), (4u32, 6u32, "=AVG(B5:E5)"),
+        (6u32, 0u32, "Subtotal"), (6u32, 1u32, "=SUM(B2:B5)"), (6u32, 2u32, "=SUM(C2:C5)"), (6u32, 3u32, "=SUM(D2:D5)"), (6u32, 4u32, "=SUM(E2:E5)"), (6u32, 5u32, "=SUM(F2:F5)"), (6u32, 6u32, "=AVG(B7:E7)"),
+        (7u32, 0u32, "Buffer 10%"), (7u32, 5u32, "=F7*0.1"),
+        (8u32, 0u32, "Grand Total"), (8u32, 5u32, "=F7+F8"),
+    ]
+}
+
+priv fn apply_preset(mut a: SheetApp, mut cx: bite.Cx, preset: u32) {
+    let total_cells = (ROWS * COLS).to_u64()
+    for i in 0u64..total_cells { a.raws[i] = "" }
+    let entries = preset_entries(preset)
+    for e in entries {
+        let idx = (e.0 * COLS + e.1).to_u64()
+        if idx < total_cells { a.raws[idx] = e.2.clone() }
+    }
+    let cells = build_grid(a.raws.clone())
+    let patched = 0u64
+    a.hits.clear()
+    for i in 0u64..total_cells {
+        let text = show(cells[i].val)
+        let kind = cells[i].val.kind
+        let next = DisplayCell { shown: move text, kind, hit: false }
+        let changed = match a.display.peek(i) {
+            .Some(prev) => prev != next
+            .None => true
+        }
+        if changed {
+            a.display.put(mut cx, i, move next)
+            patched += 1u64
+        }
+    }
+    a.preset.set(mut cx, preset)
+    let sel = a.selected.peek().to_u64()
+    a.draft.set(mut cx, a.raws[sel].clone())
+    a.patched.set(mut cx, "${patched} / ${total_cells} cells patched")
+    let label = if preset == 0u32 { "Budget" } else if preset == 1u32 { "Metrics" } else { "Chain stress" }
+    a.note.set(mut cx, "Loaded ${label}. Click any cell or edit A2 to watch dependent formulas cascade.")
+}
+
+priv fn SheetApp.new() -> SheetApp {
+    let cs = bite.Cells.new()
+    let display: bite.Store<DisplayCell> = cs.store()
+    let selected = cs.cell(9u32) // B2
+    let draft = cs.cell("")
+    let preset = cs.cell(0u32)
+    let patched = cs.cell("")
+    let note = cs.cell("")
+    let input_ref = cs.dom_ref()
+    let raws: Vec<str> = []
+    for _ in 0u32..ROWS * COLS { raws.push("") }
+    let app = SheetApp { display, selected, draft, preset, patched, note, input_ref, raws: move raws, hits: [] }
+    let cx = bite.Cx.new(0u32, 0u32, bite.LocalStore.new())
+    apply_preset(mut app, mut cx, 0u32)
+    app
+}
+
+impl bite.Ui<Node> for SheetApp {
+    fn view(a: Self, node: Node, mut cx: bite.Cx) -> bite.View {
+        match node {
+            .Root => {
+                let preset = a.preset.get(mut cx)
+                let patched = a.patched.get(mut cx)
+                let note = a.note.get(mut cx)
+                let sel = a.selected.get(mut cx)
+                let draft = a.draft.get(mut cx)
+                let row_ids: Vec<u32> = []
+                for r in 0u32..ROWS { row_ids.push(r) }
+                bite.html"""
+                <section class="Sheet">
+                  ${sheet_toolbar(preset, patched, note, mut cx)}
+                  ${formula_bar(sel, draft, a.input_ref, mut cx)}
+                  ${sheet_grid(row_ids)}
+                </section>
+                """
+            }
+            .Row { r } => {
+                let base = r * COLS
+                let row_num = r + 1u32
+                bite.html"""
+                <tr>
+                  <th class="rowhead" scope="row">${row_num}</th>
+                  ${bite.child(Node.CellView { idx: base + 0u32 })}
+                  ${bite.child(Node.CellView { idx: base + 1u32 })}
+                  ${bite.child(Node.CellView { idx: base + 2u32 })}
+                  ${bite.child(Node.CellView { idx: base + 3u32 })}
+                  ${bite.child(Node.CellView { idx: base + 4u32 })}
+                  ${bite.child(Node.CellView { idx: base + 5u32 })}
+                  ${bite.child(Node.CellView { idx: base + 6u32 })}
+                  ${bite.child(Node.CellView { idx: base + 7u32 })}
+                </tr>
+                """
+            }
+            .CellView { idx } => {
+                let sel = a.selected.get(mut cx)
+                let dc = a.display.get(mut cx, idx.to_u64()) ?? DisplayCell { shown: "", kind: K_EMPTY, hit: false }
+                sheet_cell(idx, dc.shown, dc.kind, sel == idx, dc.hit, mut cx)
+            }
+        }
+    }
+
+    fn on(mut a: Self, _node: Node, msg: [u8], ev: bite.Event, mut cx: bite.Cx) {
+        let .Some(m) = bite.unpack<Msg>(msg) else { return }
+        match m {
+            .SelectCell { idx } => {
+                if idx < ROWS * COLS {
+                    a.selected.set(mut cx, idx)
+                    a.draft.set(mut cx, a.raws[idx.to_u64()].clone())
+                    cx.focus(a.input_ref)
+                }
+            }
+            .Draft => {
+                if ev is .Input { text, .. } { a.draft.set(mut cx, text.clone()) }
+            }
+            .CommitBar => {
+                cx.prevent_default()
+                let sel = a.selected.peek()
+                let idx = sel.to_u64()
+                let next_raw = trim_ascii_local(a.draft.peek())
+                // Clear previous highlights
+                for prev in a.hits {
+                    if a.display.peek(prev) is .Some(d) && d.hit {
+                        a.display.put(mut cx, prev, DisplayCell { shown: d.shown.clone(), kind: d.kind, hit: false })
+                    }
+                }
+                a.hits.clear()
+                let cells = build_grid(a.raws.clone())
+                a.raws[idx] = next_raw.clone()
+                set_raw(mut cells[idx], next_raw)
+                let done = recalc(mut cells, [idx])
+                let patched = 0u64
+                for k in done {
+                    let text = show(cells[k].val)
+                    let kind = cells[k].val.kind
+                    let changed = match a.display.peek(k) {
+                        .Some(prev) => prev.shown != text || prev.kind != kind
+                        .None => true
+                    }
+                    if changed {
+                        a.display.put(mut cx, k, DisplayCell { shown: move text, kind, hit: true })
+                        a.hits.push(k)
+                        patched += 1u64
+                    }
+                }
+                let total_cells = (ROWS * COLS).to_u64()
+                a.draft.set(mut cx, a.raws[idx].clone())
+                a.patched.set(mut cx, "${patched} / ${total_cells} cells patched")
+                a.note.set(mut cx, "Edited ${cell_name(sel)}, recalculated ${done.len()} dependent cells.")
+            }
+            .LoadPreset { preset } => apply_preset(mut a, mut cx, preset)
+            .ClearAll => {
+                let total_cells = (ROWS * COLS).to_u64()
+                let patched = 0u64
+                a.hits.clear()
+                for i in 0u64..total_cells {
+                    a.raws[i] = ""
+                    if a.display.peek(i) is .Some(prev) && (!prev.shown.is_empty() || prev.hit || prev.kind != K_EMPTY) {
+                        a.display.put(mut cx, i, DisplayCell { shown: "", kind: K_EMPTY, hit: false })
+                        patched += 1u64
+                    }
+                }
+                a.preset.set(mut cx, 3u32)
+                a.draft.set(mut cx, "")
+                a.patched.set(mut cx, "${patched} / ${total_cells} cells patched")
+                a.note.set(mut cx, "Cleared all cells.")
+            }
+        }
+    }
+}
+
+priv fn schema() -> u64 {
+    bite.combine_schema(SheetApp.schema_hash(), bite.combine_schema(Node.schema_hash(), Msg.schema_hash()))
+}
+
+@export("bite_open")
+pub fn bite_open() -> u64 { bite.host_open<SheetApp, Node>(SheetApp.new(), Node.Root, schema()) }
+
+@export("bite_init")
+pub fn bite_init(handle: u64, mut out: [u8]) -> u32 { bite.host_init<SheetApp, Node>(handle, mut out) }
+
+@export("bite_flush")
+pub fn bite_flush(handle: u64, mut out: [u8]) -> u32 { bite.host_flush<SheetApp, Node>(handle, mut out) }
+
+@export("bite_event")
+pub fn bite_event(handle: u64, owner: u32, gen: u32, inst: u32, slot: u32, kind: u32, payload: [u8], mut out: [u8]) -> u32 {
+    bite.host_event<SheetApp, Node>(handle, owner, gen, inst, slot, kind, payload, mut out)
+}
+
+@export("bite_export_state")
+pub fn bite_export_state(handle: u64, mut out: [u8]) -> u32 {
+    bite.host_export_state<SheetApp, Node>(handle, mut out)
+}
+
+@export("bite_import_state")
+pub fn bite_import_state(handle: u64, data: [u8], mut out: [u8]) -> u32 {
+    bite.host_import_state<SheetApp, Node>(handle, data, mut out)
+}
+
+@export("bite_close")
+pub fn bite_close(handle: u64) -> u32 { bite.host_close<SheetApp, Node>(handle) }
+
+@export("bite_root")
+pub fn root(flag: u32) -> u32 {
+    if flag == 0x5348_5432u32 {
+        let h = bite_open()
+        let inp: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+        let out: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+        let _ = bite_init(h, mut out)
+        let _ = bite_flush(h, mut out)
+        let _ = bite_event(h, 0u32, 0u32, 0u32, 0u32, 0u32, inp, mut out)
+        let _ = bite_export_state(h, mut out)
+        let _ = bite_import_state(h, inp, mut out)
+        let _ = bite_close(h)
+    }
+    0x5348_5432u32
+}
+

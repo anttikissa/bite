@@ -1,0 +1,33 @@
+namespace ex_kanban
+
+pub fn kanban_card(id: u64, title: str, owner: str, prio: u32, col: u32, editing: bool, draft: str, mut cx: bite.Cx) -> bite.View {
+    let prev_col = if col > 0u32 { col - 1u32 } else { 0u32 }
+    let next_col = if col < 3u32 { col + 1u32 } else { 3u32 }
+
+    bite.html"""
+    <article class="KanbanCard" data-card-id=${id} ${bite.ux_drag(id)}>
+      ${if editing {
+          bite.html"""
+          <form class="edit" on:submit=${cx.on(Msg.SaveEdit { id })}>
+            <input type="text" prop:value=${draft} on:input=${cx.on(Msg.EditDraft)}>
+            <button type="submit">Save</button>
+          </form>
+          """
+      } else {
+          bite.html"<div class='name' on:click=${cx.on(Msg.ToggleEdit)}>${title}</div>"
+      }}
+      <div class="foot">
+        <span class="badge" class:p0=${prio == 0u32} class:p1=${prio == 1u32} class:p2=${prio == 2u32}>${prio_label(prio)}</span>
+        <span class="owner">${owner}</span>
+        ${bite.child(Node.CardMenu { id })}
+        <button type="button" class="move" aria-label="Move left"
+                disabled=${col == 0u32}
+                on:click=${cx.on(Msg.MoveCard { id, to: prev_col })}>&lt;</button>
+        <button type="button" class="move" aria-label="Move right"
+                disabled=${col == 3u32}
+                on:click=${cx.on(Msg.MoveCard { id, to: next_col })}>&gt;</button>
+      </div>
+    </article>
+    """
+}
+

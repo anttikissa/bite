@@ -35,6 +35,83 @@ priv fn showcase_targets(root: str) -> Vec<bite.server.WasmTarget> {
             dir: bite.server.join_path(root, "examples/slack"),
             build_out: bite.server.join_path(root, "dist/examples/slack.wasm"),
         },
+        bite.server.WasmTarget {
+            route: "/wasm/examples/auth.wasm",
+            file: bite.server.join_path(root, "dist/examples/auth.wasm"),
+            entry: "ex_auth.client.main",
+            dir: bite.server.join_path(root, "examples/auth"),
+            build_out: bite.server.join_path(root, "dist/examples/auth.wasm"),
+        },
+        bite.server.WasmTarget {
+            route: "/wasm/examples/bench.wasm",
+            file: bite.server.join_path(root, "dist/examples/bench.wasm"),
+            entry: "ex_bench.root",
+            dir: bite.server.join_path(root, "examples/bench"),
+            build_out: bite.server.join_path(root, "dist/examples/bench.wasm"),
+        },
+        bite.server.WasmTarget {
+            route: "/wasm/examples/kanban_stats.wasm",
+            file: bite.server.join_path(root, "dist/examples/kanban_stats.wasm"),
+            entry: "ex_kanban_stats.root",
+            dir: bite.server.join_path(root, "examples/kanban_stats"),
+            build_out: bite.server.join_path(root, "dist/examples/kanban_stats.wasm"),
+        },
+        bite.server.WasmTarget {
+            route: "/wasm/examples/orderbook.wasm",
+            file: bite.server.join_path(root, "dist/examples/orderbook.wasm"),
+            entry: "ex_orderbook.root",
+            dir: bite.server.join_path(root, "examples/orderbook"),
+            build_out: bite.server.join_path(root, "dist/examples/orderbook.wasm"),
+        },
+        bite.server.WasmTarget {
+            route: "/wasm/examples/outline.wasm",
+            file: bite.server.join_path(root, "dist/examples/outline.wasm"),
+            entry: "ex_outline.root",
+            dir: bite.server.join_path(root, "examples/outline"),
+            build_out: bite.server.join_path(root, "dist/examples/outline.wasm"),
+        },
+        bite.server.WasmTarget {
+            route: "/wasm/examples/sheet.wasm",
+            file: bite.server.join_path(root, "dist/examples/sheet.wasm"),
+            entry: "ex_sheet.root",
+            dir: bite.server.join_path(root, "examples/sheet"),
+            build_out: bite.server.join_path(root, "dist/examples/sheet.wasm"),
+        },
+        bite.server.WasmTarget {
+            route: "/wasm/examples/datagrid.wasm",
+            file: bite.server.join_path(root, "dist/examples/datagrid.wasm"),
+            entry: "ex_datagrid.root",
+            dir: bite.server.join_path(root, "examples/datagrid"),
+            build_out: bite.server.join_path(root, "dist/examples/datagrid.wasm"),
+        },
+        bite.server.WasmTarget {
+            route: "/wasm/examples/collab.wasm",
+            file: bite.server.join_path(root, "dist/examples/collab.wasm"),
+            entry: "ex_collab.root",
+            dir: bite.server.join_path(root, "examples/collab"),
+            build_out: bite.server.join_path(root, "dist/examples/collab.wasm"),
+        },
+        bite.server.WasmTarget {
+            route: "/wasm/examples/apilab.wasm",
+            file: bite.server.join_path(root, "dist/examples/apilab.wasm"),
+            entry: "ex_apilab.root",
+            dir: bite.server.join_path(root, "examples/apilab"),
+            build_out: bite.server.join_path(root, "dist/examples/apilab.wasm"),
+        },
+        bite.server.WasmTarget {
+            route: "/wasm/examples/logs.wasm",
+            file: bite.server.join_path(root, "dist/examples/logs.wasm"),
+            entry: "ex_logs.root",
+            dir: bite.server.join_path(root, "examples/logs"),
+            build_out: bite.server.join_path(root, "dist/examples/logs.wasm"),
+        },
+        bite.server.WasmTarget {
+            route: "/wasm/examples/monitor.wasm",
+            file: bite.server.join_path(root, "dist/examples/monitor.wasm"),
+            entry: "ex_monitor.root",
+            dir: bite.server.join_path(root, "examples/monitor"),
+            build_out: bite.server.join_path(root, "dist/examples/monitor.wasm"),
+        },
     ]
 }
 
@@ -473,6 +550,34 @@ pub fn main() -> u8 {
             })
         } else {
             std.sys.Stdio.eprintln("bite showcase: ${slack_bin} not found (run `./build.sh` to enable Slack backend)")
+        }
+
+        let auth_port: u16 = if port < 65534u16 { port + 2u16 } else { port - 2u16 }
+        let auth_bin = bite.server.join_path(root, "dist/examples/auth-server")
+        let auth_db = bite.server.join_path(root, ".bite/auth.db")
+        if bite.server.file_exists(auth_bin) {
+            let a_args: Vec<str> = [
+                "--prod",
+                "--port", "${auth_port}",
+                "--root", bite.server.join_path(root, "examples/auth"),
+                "--db", auth_db,
+                "--no-watch-wasm",
+            ]
+            processes.push(bite.server.ProcessSpec {
+                name: "auth-api",
+                program: auth_bin,
+                args: a_args,
+                cwd: root.clone(),
+                restart_backoff_ms: 500u64,
+                max_backoff_ms: 5000u64,
+                stop_timeout_ms: 2000u64,
+            })
+            proxies.push(bite.server.ProxyRule {
+                prefix: "/api/auth",
+                upstream: "http://127.0.0.1:${auth_port}",
+            })
+        } else {
+            std.sys.Stdio.eprintln("bite showcase: ${auth_bin} not found (run `./build.sh` to enable Auth backend)")
         }
 
         let cfg = bite.server.Config {

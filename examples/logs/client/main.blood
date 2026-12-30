@@ -1,0 +1,369 @@
+namespace ex_logs
+
+priv const ARCHIVE_SIZE: u32 = 10000u32
+priv const WINDOW_MAX: u32 = 200u32
+
+@derive(Eq, bind.Pack, bite.Schema)
+pub struct LogEntry {
+    pub id: u32
+    pub time: str
+    pub level: u32
+    pub service: str
+    pub ms: u32
+    pub msg: str
+}
+
+@derive(Copy, Eq, bind.Pack, bite.Schema)
+pub enum Node {
+    Root
+    Row { id: u32 }
+}
+
+@derive(Copy, Eq, bind.Pack, bite.Schema)
+pub enum Msg {
+    SetLevel { level: u32 }
+    SetRate { rate: u32 }
+    Search
+    Older
+    Newer
+    OpenRow { id: u32 }
+    CloseDetail
+    LiveTick
+}
+
+@derive(bind.Pack, bite.Schema)
+pub struct LogsApp {
+    pub store: bite.Store<LogEntry>
+    pub visible: bite.Cell<Vec<u32>>
+    pub level: bite.Cell<u32>
+    pub rate: bite.Cell<u32>
+    pub query: bite.Cell<str>
+    pub total_match: bite.Cell<u32>
+    pub window_end: bite.Cell<u32>
+    pub open_id: bite.Cell<u32>
+    pub open_entry: bite.Cell<Option<LogEntry>>
+    pub archive: Vec<LogEntry>
+    pub matched: Vec<u32>
+    pub next_id: u32
+    pub seed: u64
+    pub timer_req: u32
+}
+
+pub fn level_label(l: u32) -> str {
+    match l {
+        1u32 => "INFO"
+        2u32 => "WARN"
+        3u32 => "ERROR"
+        _ => "ALL"
+    }
+}
+
+priv fn two(n: u32) -> str { if n < 10u32 { "0${n}" } else { "${n}" } }
+
+priv fn fmt_ts(sec_off: u32) -> str {
+    let total = 36000u32 + sec_off
+    let hh = (total / 3600u32) % 24u32
+    let mm = (total / 60u32) % 60u32
+    let ss = total % 60u32
+    "2026-12-30 ${two(hh)}:${two(mm)}:${two(ss)}"
+}
+
+priv fn make_entry(id: u32, seed: u64) -> (LogEntry, u64) {
+    let sx = seed ^ (seed << 13u64)
+    sx = sx ^ (sx >> 7u64)
+    let s = sx ^ (sx << 17u64)
+    let svcs = ["gateway", "auth", "billing", "search", "sync", "sqlite", "worker", "edge"]
+    let msgs = [
+        "Request completed cleanly",
+        "Cache hit on session lookup",
+        "Stream chunk flushed to client",
+        "Retry scheduled after upstream timeout",
+        "Connection pool saturation warning",
+        "SQLite WAL checkpoint finished",
+        "Upstream returned 503 during failover",
+        "Signature verified on incoming webhook",
+    ]
+    let roll = ((s >> 16u64) % 100u64).to_u32()
+    let lvl = if roll < 76u32 { 1u32 } else if roll < 92u32 { 2u32 } else { 3u32 }
+    let svc = svcs[((s >> 24u64) % 8u64)]
+    let msg = msgs[((s >> 32u64) % 8u64)]
+    let ms = 2u32 + (((s >> 40u64) % 240u64).to_u32())
+    (LogEntry {
+        id,
+        time: fmt_ts(id),
+        level: lvl,
+        service: svc.clone(),
+        ms,
+        msg: "${msg} (req=${id})",
+    }, s)
+}
+
+priv fn contains_ci(hay: str, needle: str) -> bool {
+    if needle.is_empty() { return true }
+    let hn = hay.len()
+    let nn = needle.len()
+    if nn > hn { return false }
+    let lim = hn - nn + 1u64
+    for i in 0u64..lim {
+        let ok = true
+        for j in 0u64..nn {
+            let a = hay.byte(i + j)
+            let b = needle.byte(j)
+            let al = if a >= 65u8 && a <= 90u8 { a + 32u8 } else { a }
+            let bl = if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+            if al != bl { ok = false; break }
+        }
+        if ok { return true }
+    }
+    false
+}
+
+priv fn matches_filter(e: LogEntry, lvl: u32, q: str) -> bool {
+    if lvl != 0u32 && e.level != lvl { return false }
+    if q.is_empty() { return true }
+    contains_ci(e.msg, q) || contains_ci(e.service, q)
+}
+
+priv fn sync_window(mut a: LogsApp, mut cx: bite.Cx) {
+    let total = a.matched.len().to_u32()
+    let end = a.window_end.peek()
+    if end > total { end = total }
+    if end == 0u32 && total > 0u32 { end = total }
+    let start = if end > WINDOW_MAX { end - WINDOW_MAX } else { 0u32 }
+    a.window_end.set(mut cx, end)
+    let vis: Vec<u32> = []
+    for i in start.to_u64()..end.to_u64() {
+        let arch_i = a.matched[i].to_u64()
+        let entry = a.archive[arch_i].clone()
+        let id = entry.id
+        a.store.put(mut cx, id.to_u64(), move entry)
+        vis.push(id)
+    }
+    a.visible.set(mut cx, move vis)
+}
+
+priv fn rebuild_matches(mut a: LogsApp, mut cx: bite.Cx) {
+    let lvl = a.level.peek()
+    let q = a.query.peek()
+    let m: Vec<u32> = []
+    for i in 0u64..a.archive.len() {
+        if matches_filter(a.archive[i], lvl, q) { m.push(i.to_u32()) }
+    }
+    let tot = m.len().to_u32()
+    a.matched = move m
+    a.total_match.set(mut cx, tot)
+    a.window_end.set(mut cx, tot)
+    sync_window(mut a, mut cx)
+}
+
+priv fn LogsApp.new() -> LogsApp {
+    let cs = bite.Cells.new()
+    let archive: Vec<LogEntry> = []
+    let seed = 0x243f_6a88_85a3_08d3u64
+    for i in 0u32..ARCHIVE_SIZE {
+        let (e, next_s) = make_entry(i + 1u32, seed)
+        seed = next_s
+        archive.push(move e)
+    }
+    let app = LogsApp {
+        store: cs.store(),
+        visible: cs.cell([]),
+        level: cs.cell(0u32),
+        rate: cs.cell(0u32),
+        query: cs.cell(""),
+        total_match: cs.cell(0u32),
+        window_end: cs.cell(0u32),
+        open_id: cs.cell(0u32),
+        open_entry: cs.cell(.None),
+        archive: move archive,
+        matched: [],
+        next_id: ARCHIVE_SIZE + 1u32,
+        seed,
+        timer_req: 0u32,
+    }
+    let cx = bite.Cx.new(0u32, 0u32, bite.LocalStore.new())
+    rebuild_matches(mut app, mut cx)
+    app
+}
+
+impl bite.Ui<Node> for LogsApp {
+    fn view(a: Self, node: Node, mut cx: bite.Cx) -> bite.View {
+        match node {
+            .Root => {
+                let vis = a.visible.get(mut cx)
+                let lvl = a.level.get(mut cx)
+                let rate = a.rate.get(mut cx)
+                let q = a.query.get(mut cx)
+                let tot = a.total_match.get(mut cx)
+                let end = a.window_end.get(mut cx)
+                let start = if end > WINDOW_MAX { end - WINDOW_MAX } else { 0u32 }
+                let open = a.open_entry.get(mut cx)
+                let has_open = open is .Some(_)
+                let shown = vis.len()
+
+                bite.html"""
+                <section class="Logs">
+                  ${logs_toolbar(tot, shown, lvl, rate, q, mut cx)}
+                  <div class="frame" class:closed=${!has_open}>
+                    <div class="viewport">
+                      <div class="pager">
+                        <button type="button" disabled=${start == 0u32} on:click=${cx.on(Msg.Older)}>Load older 100</button>
+                        <span class="info">Window ${start + 1u32}–${end} / ${tot}</span>
+                        <button type="button" disabled=${end >= tot} on:click=${cx.on(Msg.Newer)}>Load newer 100</button>
+                      </div>
+                      <div class="rows">
+                        ${if vis.is_empty() {
+                            bite.html"<div class='empty'>No logs match the current filters.</div>"
+                        } else {
+                            bite.html"${bite.each(vis, { id => id.to_u64() }, { id => Node.Row { id } })}"
+                        }}
+                      </div>
+                    </div>
+                    ${match open {
+                        .Some(r) => log_detail(r, mut cx)
+                        .None => bite.none()
+                    }}
+                  </div>
+                </section>
+                """
+            }
+            .Row { id } => {
+                let .Some(r) = a.store.get(mut cx, id.to_u64()) else { return bite.none() }
+                let oid = a.open_id.get(mut cx)
+                log_row(r.clone(), oid == id, mut cx)
+            }
+        }
+    }
+
+    fn on(mut a: Self, _node: Node, msg: [u8], ev: bite.Event, mut cx: bite.Cx) {
+        let .Some(m) = bite.unpack<Msg>(msg) else { return }
+        match m {
+            .SetLevel { level } => {
+                a.level.set(mut cx, level)
+                rebuild_matches(mut a, mut cx)
+            }
+            .SetRate { rate } => {
+                if a.timer_req != 0u32 {
+                    cx.abort(a.timer_req)
+                    a.timer_req = 0u32
+                }
+                a.rate.set(mut cx, rate)
+                if rate > 0u32 {
+                    let ms = if rate == 2u32 { 150u32 } else { 700u32 }
+                    a.timer_req = cx.timer(ms, cx.on(Msg.LiveTick))
+                }
+            }
+            .Search => {
+                if ev is .Input { text, .. } {
+                    a.query.set(mut cx, text.clone())
+                    rebuild_matches(mut a, mut cx)
+                }
+            }
+            .Older => {
+                let end = a.window_end.peek()
+                let next = if end > WINDOW_MAX + 100u32 { end - 100u32 } else { WINDOW_MAX }
+                a.window_end.set(mut cx, next)
+                sync_window(mut a, mut cx)
+            }
+            .Newer => {
+                let tot = a.matched.len().to_u32()
+                let end = a.window_end.peek() + 100u32
+                a.window_end.set(mut cx, if end > tot { tot } else { end })
+                sync_window(mut a, mut cx)
+            }
+            .OpenRow { id } => {
+                if a.open_id.peek() == id {
+                    a.open_id.set(mut cx, 0u32)
+                    a.open_entry.set(mut cx, .None)
+                } else if a.store.peek(id.to_u64()) is .Some(r) {
+                    a.open_id.set(mut cx, id)
+                    a.open_entry.set(mut cx, .Some(LogEntry { id: r.id, time: r.time.clone(), level: r.level, service: r.service.clone(), ms: r.ms, msg: r.msg.clone() }))
+                }
+            }
+            .CloseDetail => {
+                a.open_id.set(mut cx, 0u32)
+                a.open_entry.set(mut cx, .None)
+            }
+            .LiveTick => {
+                let rate = a.rate.peek()
+                if rate == 0u32 { return }
+                let batch = if rate == 2u32 { 4u32 } else { 1u32 }
+                let lvl = a.level.peek()
+                let q = a.query.peek()
+                let was_at_tail = a.window_end.peek() == a.matched.len().to_u32()
+                for _ in 0u32..batch {
+                    let id = a.next_id
+                    a.next_id += 1u32
+                    let (e, next_s) = make_entry(id, a.seed)
+                    a.seed = next_s
+                    let arch_i = a.archive.len().to_u32()
+                    let ok = matches_filter(e, lvl, q)
+                    a.archive.push(move e)
+                    if ok { a.matched.push(arch_i) }
+                }
+                let tot = a.matched.len().to_u32()
+                a.total_match.set(mut cx, tot)
+                if was_at_tail {
+                    a.window_end.set(mut cx, tot)
+                    sync_window(mut a, mut cx)
+                }
+                let ms = if rate == 2u32 { 150u32 } else { 700u32 }
+                a.timer_req = cx.timer(ms, cx.on(Msg.LiveTick))
+            }
+        }
+    }
+}
+
+priv fn schema() -> u64 {
+    bite.combine_schema(LogsApp.schema_hash(), bite.combine_schema(Node.schema_hash(), Msg.schema_hash()))
+}
+
+@export("bite_open")
+pub fn bite_open() -> u64 { bite.host_open<LogsApp, Node>(LogsApp.new(), Node.Root, schema()) }
+
+@export("bite_init")
+pub fn bite_init(handle: u64, mut out: [u8]) -> u32 { bite.host_init<LogsApp, Node>(handle, mut out) }
+
+@export("bite_flush")
+pub fn bite_flush(handle: u64, mut out: [u8]) -> u32 { bite.host_flush<LogsApp, Node>(handle, mut out) }
+
+@export("bite_event")
+pub fn bite_event(handle: u64, owner: u32, gen: u32, inst: u32, slot: u32, kind: u32, payload: [u8], mut out: [u8]) -> u32 {
+    bite.host_event<LogsApp, Node>(handle, owner, gen, inst, slot, kind, payload, mut out)
+}
+
+@export("bite_async")
+pub fn bite_async(handle: u64, req_id: u32, kind: u32, status: u32, payload: [u8], mut out: [u8]) -> u32 {
+    bite.host_async<LogsApp, Node>(handle, req_id, kind, status, payload, mut out)
+}
+
+@export("bite_export_state")
+pub fn bite_export_state(handle: u64, mut out: [u8]) -> u32 {
+    bite.host_export_state<LogsApp, Node>(handle, mut out)
+}
+
+@export("bite_import_state")
+pub fn bite_import_state(handle: u64, data: [u8], mut out: [u8]) -> u32 {
+    bite.host_import_state<LogsApp, Node>(handle, data, mut out)
+}
+
+@export("bite_close")
+pub fn bite_close(handle: u64) -> u32 { bite.host_close<LogsApp, Node>(handle) }
+
+@export("bite_root")
+pub fn root(flag: u32) -> u32 {
+    if flag == 0x4c4f_4732u32 {
+        let h = bite_open()
+        let inp: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+        let out: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+        let _ = bite_init(h, mut out)
+        let _ = bite_flush(h, mut out)
+        let _ = bite_event(h, 0u32, 0u32, 0u32, 0u32, 0u32, inp, mut out)
+        let _ = bite_async(h, 0u32, 0u32, 0u32, inp, mut out)
+        let _ = bite_export_state(h, mut out)
+        let _ = bite_import_state(h, inp, mut out)
+        let _ = bite_close(h)
+    }
+    0x4c4f_4732u32
+}
+

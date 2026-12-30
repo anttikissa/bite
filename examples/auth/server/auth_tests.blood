@@ -1,0 +1,111 @@
+namespace ex_auth.server
+
+test "User agents distinguish browsers and devices" {
+    let phone = device("Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) Version/18.3.1 Mobile/15E148 Safari/604.1")
+    assert phone.phone && phone.name == "iPhone" && phone.os == "iOS 18.3" && phone.browser == "Safari"
+    let pad = device("Mozilla/5.0 (iPad; CPU OS 17_4) FxiOS/100.0 Safari/604.1")
+    assert !pad.phone && pad.name == "iPad" && pad.os == "iOS 17.4" && pad.browser == "Firefox"
+    let android = device("Mozilla/5.0 (Linux; Android) Chrome/118.0 Safari/537.36 EdgA/118.0")
+    assert android.phone && android.name == "Android" && android.browser == "Edge"
+    assert device("Mozilla/5.0 (CrOS) Chrome/127.0 OPR/66").browser == "Opera"
+    assert device("Mozilla/5.0 (CrOS) Chrome/127.0").name == "Chromebook"
+    assert device("Mozilla/5.0 (Macintosh) Chrome/118").name == "Mac"
+    assert device("Mozilla/5.0 (Windows) Firefox/121").name == "Windows"
+    assert device("Mozilla/5.0 (Linux) Chrome/118").browser == "Chrome"
+    assert device("curl/8.2.1").name == "curl"
+}
+
+test "Argon2id uses independent salts and rejects wrong passwords" {
+    provide { std.sys.Host } {
+        let hash = hash_password("test1234")?
+        assert hash != hash_password("test1234")?
+        assert verify_password("test1234", hash)
+        assert !verify_password("test1235", hash)
+        assert !verify_password("test1234", "invalid")
+    }
+}
+
+priv fn cookie(res: http.TestRes) -> str {
+    let header = ""
+    for h in res.headers {
+        if h.0.eq_ignore_ascii_case("Set-Cookie") { header = h.1.clone() }
+    }
+    assert header.contains("HttpOnly") && header.contains("SameSite=Lax")
+    header.split(";")[0u64].clone()
+}
+
+priv fn post(path: str, data: str, token: str) -> http.TestReq {
+    http.TestReq.post(path).header("Cookie", token).header("Content-Type", "application/json").body_text(data)
+}
+
+test "Auth routes deny guests, isolate devices, rotate passwords and share item changes" {
+    let cfg = bite.server.Config {}
+    provide {
+        std.sys.Host,
+        sql.sqlite.Memory,
+        http.SseHub.Memory(http.SseHubConfig { max_pending_per_conn: 128u64, max_topics: 64u64, max_topics_per_conn: 3u64 }),
+        AuthAppRoutes,
+        bite.server.DevWatch.Live(cfg.clone()),
+        bite.server.BiteExchange(cfg),
+    } {
+        initialize()?
+        let srv = http.TestServer.new()?
+        assert srv.get("/api/auth/me").status == 200u16
+        assert srv.get("/api/auth/items").status == 401u16
+        assert srv.get("/api/auth/devices").status == 401u16
+        assert srv.get("/api/auth/events").status == 401u16
+        assert srv.call(http.TestReq.post("/api/auth/password")).status == 401u16
+        assert srv.call(http.TestReq.post("/api/auth/items")).status == 401u16
+        let demo = srv.call(post("/api/auth/login", "{\"identity\":\"alice@example.com\",\"password\":\"demo1234\"}", ""))
+        assert demo.status == 200u16
+        let alice = cookie(demo)
+        let signup = "{\"username\":\"bob\",\"email\":\"bob@example.com\",\"password\":\"password1\"}"
+        let first = srv.call(post("/api/auth/signup", signup, "").header("User-Agent", "curl/8.1"))
+        assert first.status == 200u16
+        let bob = cookie(first)
+        assert srv.call(post("/api/auth/signup", signup, "")).status == 409u16
+        let me = srv.call(http.TestReq.get("/api/auth/me").header("Cookie", bob))
+        assert me.body_text()?.contains("bob")
+        let observer = http.ConnId { slot: 1u32, gen: 1u32 }
+        assert http.SseHub.subscribe(observer, "auth:user:2")
+        let login = "{\"identity\":\"bob\",\"password\":\"password1\"}"
+        let second = srv.call(post("/api/auth/login", login, "").header("User-Agent", "Mozilla/5.0 (Windows) Chrome/117"))
+        assert second.status == 200u16
+        assert http.SseHub.drain_pending().len() == 1u64
+        let other = cookie(second)
+        assert other != bob
+        let _ = sql.exec("UPDATE sessions SET last_used_at='2000-01-01 00:00:00' WHERE id=2", [])?
+        let devices = srv.call(http.TestReq.get("/api/auth/devices").header("Cookie", bob))
+        let list = std.json.decode<Vec<ex_auth.common.Device>>(devices.body_text()?)?
+        assert list.len() == 2u64 && list[0u64].id == 2i64
+        assert list[0u64].device_name == "curl" && list[1u64].device_browser == "Chrome"
+        assert list[0u64].created_at.len() == 19u64 && list[0u64].last_used_at.len() == 19u64
+        assert list[0u64].last_used_at != "2000-01-01 00:00:00"
+        assert http.SseHub.subscribe(observer, "auth:session:3")
+        assert srv.call(http.TestReq.delete("/api/auth/devices/3").header("Cookie", alice)).status == 404u16
+        assert srv.call(http.TestReq.delete("/api/auth/devices/3").header("Cookie", bob)).status == 200u16
+        assert http.SseHub.drain_pending().len() == 2u64
+        assert srv.call(http.TestReq.get("/api/auth/items").header("Cookie", other)).status == 401u16
+        let third = cookie(srv.call(post("/api/auth/login", login, "")))
+        let password = "{\"current\":\"password1\",\"password\":\"password2\",\"revoke\":true}"
+        assert srv.call(post("/api/auth/password", password, bob)).status == 200u16
+        assert srv.call(post("/api/auth/password", password, bob)).status == 403u16
+        assert srv.call(http.TestReq.get("/api/auth/items").header("Cookie", third)).status == 401u16
+        assert srv.call(post("/api/auth/login", login, "")).status == 401u16
+        let fourth = cookie(srv.call(post("/api/auth/login", login.replace("password1", "password2"), "")))
+        assert srv.call(http.TestReq.delete("/api/auth/devices/others").header("Cookie", bob)).status == 200u16
+        assert srv.call(http.TestReq.get("/api/auth/items").header("Cookie", fourth)).status == 401u16
+        let _ = http.SseHub.drain_pending()
+        assert http.SseHub.subscribe(observer, "auth:items")
+        let draft = "{\"title\":\"Agenda\",\"category\":\"Team\",\"body\":\"Lunch\"}"
+        assert srv.call(post("/api/auth/items", draft, bob)).status == 200u16
+        assert srv.call(http.TestReq.get("/api/auth/items").header("Cookie", alice)).body_text()?.contains("Lunch")
+        assert srv.call(http.TestReq.put("/api/auth/items/1").header("Cookie", alice).body_text(draft.replace("Lunch", "Dinner"))).status == 200u16
+        assert srv.call(http.TestReq.get("/api/auth/items").header("Cookie", bob)).body_text()?.contains("Dinner")
+        assert srv.call(http.TestReq.delete("/api/auth/items/1").header("Cookie", bob)).status == 200u16
+        assert srv.call(http.TestReq.get("/api/auth/items").header("Cookie", alice)).body_text()? == "[]"
+        assert http.SseHub.drain_pending().len() == 3u64
+        assert srv.call(post("/api/auth/logout", "", bob)).status == 200u16
+        assert srv.call(http.TestReq.get("/api/auth/devices").header("Cookie", bob)).status == 401u16
+    }
+}

@@ -1,0 +1,43 @@
+namespace ex_monitor
+
+priv fn zone_opt(val: str, label: str) -> bite.View {
+    bite.html"<option value=${val}>${label}</option>"
+}
+
+pub fn monitor_toolbar(running: bool, filter: u32, zone: str, query: str, shown: u64, mut cx: bite.Cx) -> bite.View {
+    let zones = [
+        zone_opt("all", "All regions"),
+        zone_opt("us-east", "us-east"),
+        zone_opt("eu-west", "eu-west"),
+        zone_opt("ap-south", "ap-south"),
+        zone_opt("sa-east", "sa-east"),
+    ]
+    bite.html"""
+    <header class="MonitorToolbar">
+      <div class="top">
+        <div class="lead">
+          <h1>Service Fleet Monitor</h1>
+          <div class="sub">120 live nodes updated surgically via Store&lt;ServiceNode&gt; (${shown} visible)</div>
+        </div>
+        <button type="button" class="stream" class:running=${running} on:click=${cx.on(Msg.ToggleStream)}>
+          ${if running { "Pause telemetry" } else { "Start telemetry" }}
+        </button>
+      </div>
+      <div class="controls">
+        <div class="left">
+          <input class="search" type="search" placeholder="Search service..."
+                 aria-label="Search services" prop:value=${query} on:input=${cx.on(Msg.Search)}>
+          <select class="zone" aria-label="Region" prop:value=${zone} on:change=${cx.on(Msg.SetZone)}>
+            ${bite.each_view(zones, { v => v.clone() })}
+          </select>
+        </div>
+        <div class="group" role="group" aria-label="Status filter">
+          <button type="button" class:active=${filter == 0u32} on:click=${cx.on(Msg.SetFilter { filter: 0u32 })}>All</button>
+          <button type="button" class:active=${filter == 1u32} on:click=${cx.on(Msg.SetFilter { filter: 1u32 })}>Degraded</button>
+          <button type="button" class:active=${filter == 2u32} on:click=${cx.on(Msg.SetFilter { filter: 2u32 })}>Healthy</button>
+        </div>
+      </div>
+    </header>
+    """
+}
+

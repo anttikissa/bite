@@ -1,0 +1,273 @@
+namespace ex_datagrid
+
+@derive(Copy, Eq, bind.Pack, bite.Schema)
+pub enum Node {
+    Root
+    Row { id: u32 }
+}
+
+@derive(Copy, Eq, bind.Pack, bite.Schema)
+pub enum Msg {
+    Search
+    SetDept { dept: u32 }
+    Sort { col: u32 }
+    SetPage { page: u32 }
+    RaiseSalary { id: u32 }
+    SetScore { id: u32 }
+    CycleStatus { id: u32 }
+}
+
+@derive(bind.Pack, bite.Schema)
+pub struct DataGridApp {
+    pub rows: bite.Store<Employee>
+    pub visible: bite.Cell<Vec<u32>>
+    pub query: bite.Cell<str>
+    pub dept: bite.Cell<u32>
+    pub sort1: bite.Cell<u32>
+    pub desc1: bite.Cell<bool>
+    pub sort2: bite.Cell<u32>
+    pub desc2: bite.Cell<bool>
+    pub page: bite.Cell<u32>
+    pub total: bite.Cell<u32>
+    pub sum_salary: bite.Cell<u64>
+    pub sum_score: bite.Cell<u64>
+    pub status: bite.Cell<str>
+    pub emps: Vec<Employee>
+    pub matched: Vec<u32>
+}
+
+priv fn parse_u32_simple(s: str) -> u32 {
+    let n = 0u32
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if b >= 48u8 && b <= 57u8 { n = n * 10u32 + (b - 48u8).to_u32() }
+    }
+    n
+}
+
+priv fn last_page_of(total: u32) -> u32 {
+    if total == 0u32 { 1u32 } else { (total + PAGE_SIZE - 1u32) / PAGE_SIZE }
+}
+
+priv fn sync_page(mut a: DataGridApp, mut cx: bite.Cx) {
+    let lp = last_page_of(a.matched.len().to_u32())
+    let p = a.page.peek()
+    if p < 1u32 { p = 1u32 }
+    if p > lp { p = lp }
+    a.page.set(mut cx, p)
+    let start = ((p - 1u32) * PAGE_SIZE).to_u64()
+    let end = start + PAGE_SIZE.to_u64()
+    if end > a.matched.len() { end = a.matched.len() }
+    let vis: Vec<u32> = []
+    for i in start..end {
+        let emp_idx = a.matched[i].to_u64()
+        let e = a.emps[emp_idx].clone()
+        let id = e.id
+        a.rows.put(mut cx, id.to_u64(), move e)
+        vis.push(id)
+    }
+    a.visible.set(mut cx, move vis)
+}
+
+priv fn rebuild_query(mut a: DataGridApp, mut cx: bite.Cx) {
+    let q = a.query.peek()
+    let d = a.dept.peek()
+    let matched: Vec<u32> = []
+    let sal: u64 = 0u64
+    let sc: u64 = 0u64
+    for i in 0u64..a.emps.len() {
+        let e = a.emps[i]
+        if d != 0u32 && e.dept != d { continue }
+        if !q.is_empty() {
+            let id_s = "${e.id}"
+            let st_s = status_name(e.status)
+            if !contains_ci(e.name, q) && !contains_ci(e.role, q) && !contains_ci(st_s, q) && !contains_ci(id_s, q) {
+                continue
+            }
+        }
+        matched.push(i.to_u32())
+        sal += e.salary.to_u64()
+        sc += e.score.to_u64()
+    }
+    sort_indices(a.emps, mut matched, a.sort1.peek(), a.desc1.peek(), a.sort2.peek(), a.desc2.peek())
+    let tot = matched.len().to_u32()
+    a.matched = move matched
+    a.total.set(mut cx, tot)
+    a.sum_salary.set(mut cx, sal)
+    a.sum_score.set(mut cx, sc)
+    sync_page(mut a, mut cx)
+}
+
+priv fn DataGridApp.new() -> DataGridApp {
+    let cs = bite.Cells.new()
+    let rows: bite.Store<Employee> = cs.store()
+    let visible: bite.Cell<Vec<u32>> = cs.cell([])
+    let query = cs.cell("")
+    let dept = cs.cell(0u32)
+    let sort1 = cs.cell(0u32)
+    let desc1 = cs.cell(false)
+    let sort2 = cs.cell(0u32)
+    let desc2 = cs.cell(false)
+    let page = cs.cell(1u32)
+    let total = cs.cell(0u32)
+    let sum_salary = cs.cell(0u64)
+    let sum_score = cs.cell(0u64)
+    let status = cs.cell("Click a header to sort; previous column breaks ties")
+    let emps = generate_employees()
+    let app = DataGridApp {
+        rows, visible, query, dept, sort1, desc1, sort2, desc2, page, total,
+        sum_salary, sum_score, status, emps: move emps, matched: [],
+    }
+    let cx = bite.Cx.new(0u32, 0u32, bite.LocalStore.new())
+    rebuild_query(mut app, mut cx)
+    app
+}
+
+impl bite.Ui<Node> for DataGridApp {
+    fn view(a: Self, node: Node, mut cx: bite.Cx) -> bite.View {
+        match node {
+            .Root => {
+                let q = a.query.get(mut cx)
+                let d = a.dept.get(mut cx)
+                let tot = a.total.get(mut cx)
+                let sal = a.sum_salary.get(mut cx)
+                let sc = a.sum_score.get(mut cx)
+                let avg_sal = if tot > 0u32 { sal / tot.to_u64() } else { 0u64 }
+                let avg_sc = if tot > 0u32 { sc / tot.to_u64() } else { 0u64 }
+                let page = a.page.get(mut cx)
+                let lp = last_page_of(tot)
+                let status = a.status.get(mut cx)
+                let s1 = a.sort1.get(mut cx)
+                let d1 = a.desc1.get(mut cx)
+                let s2 = a.sort2.get(mut cx)
+                let d2 = a.desc2.get(mut cx)
+                let vis = a.visible.get(mut cx)
+
+                bite.html"""
+                <section class="DataGrid">
+                  ${grid_toolbar(q, d, tot, avg_sal, avg_sc, mut cx)}
+                  ${grid_pager(page, lp, status, mut cx)}
+                  ${grid_table(vis, s1, d1, s2, d2, mut cx)}
+                </section>
+                """
+            }
+            .Row { id } => {
+                let .Some(emp) = a.rows.get(mut cx, id.to_u64()) else { return bite.none() }
+                grid_row(emp.clone(), mut cx)
+            }
+        }
+    }
+
+    fn on(mut a: Self, _node: Node, msg: [u8], ev: bite.Event, mut cx: bite.Cx) {
+        let .Some(m) = bite.unpack<Msg>(msg) else { return }
+        match m {
+            .Search => {
+                if ev is .Input { text, .. } {
+                    a.query.set(mut cx, text.clone())
+                    a.page.set(mut cx, 1u32)
+                    rebuild_query(mut a, mut cx)
+                }
+            }
+            .SetDept { dept } => {
+                a.dept.set(mut cx, dept)
+                a.page.set(mut cx, 1u32)
+                rebuild_query(mut a, mut cx)
+            }
+            .Sort { col } => {
+                if a.sort1.peek() == col {
+                    a.desc1.set(mut cx, !a.desc1.peek())
+                } else {
+                    a.sort2.set(mut cx, a.sort1.peek())
+                    a.desc2.set(mut cx, a.desc1.peek())
+                    a.sort1.set(mut cx, col)
+                    a.desc1.set(mut cx, false)
+                }
+                a.page.set(mut cx, 1u32)
+                rebuild_query(mut a, mut cx)
+            }
+            .SetPage { page } => {
+                a.page.set(mut cx, page)
+                sync_page(mut a, mut cx)
+            }
+            .RaiseSalary { id } => {
+                let idx = (id - 1u32).to_u64()
+                if idx < a.emps.len() {
+                    a.emps[idx].salary += 1000u32
+                    a.rows.put(mut cx, id.to_u64(), a.emps[idx].clone())
+                    a.sum_salary.set(mut cx, a.sum_salary.peek() + 1000u64)
+                    a.status.set(mut cx, "Raised employee #${id} salary by $1,000")
+                }
+            }
+            .SetScore { id } => {
+                if ev is .Change { text, .. } {
+                    let idx = (id - 1u32).to_u64()
+                    if idx < a.emps.len() {
+                        let next = parse_u32_simple(text)
+                        if next > 100u32 { next = 100u32 }
+                        let old = a.emps[idx].score
+                        a.emps[idx].score = next
+                        a.rows.put(mut cx, id.to_u64(), a.emps[idx].clone())
+                        a.sum_score.set(mut cx, a.sum_score.peek() - old.to_u64() + next.to_u64())
+                        a.status.set(mut cx, "Updated employee #${id} score to ${next}")
+                    }
+                }
+            }
+            .CycleStatus { id } => {
+                let idx = (id - 1u32).to_u64()
+                if idx < a.emps.len() {
+                    a.emps[idx].status = (a.emps[idx].status + 1u32) % 4u32
+                    a.rows.put(mut cx, id.to_u64(), a.emps[idx].clone())
+                    a.status.set(mut cx, "Set employee #${id} to ${status_name(a.emps[idx].status)}")
+                }
+            }
+        }
+    }
+}
+
+priv fn schema() -> u64 {
+    bite.combine_schema(DataGridApp.schema_hash(), bite.combine_schema(Node.schema_hash(), Msg.schema_hash()))
+}
+
+@export("bite_open")
+pub fn bite_open() -> u64 { bite.host_open<DataGridApp, Node>(DataGridApp.new(), Node.Root, schema()) }
+
+@export("bite_init")
+pub fn bite_init(handle: u64, mut out: [u8]) -> u32 { bite.host_init<DataGridApp, Node>(handle, mut out) }
+
+@export("bite_flush")
+pub fn bite_flush(handle: u64, mut out: [u8]) -> u32 { bite.host_flush<DataGridApp, Node>(handle, mut out) }
+
+@export("bite_event")
+pub fn bite_event(handle: u64, owner: u32, gen: u32, inst: u32, slot: u32, kind: u32, payload: [u8], mut out: [u8]) -> u32 {
+    bite.host_event<DataGridApp, Node>(handle, owner, gen, inst, slot, kind, payload, mut out)
+}
+
+@export("bite_export_state")
+pub fn bite_export_state(handle: u64, mut out: [u8]) -> u32 {
+    bite.host_export_state<DataGridApp, Node>(handle, mut out)
+}
+
+@export("bite_import_state")
+pub fn bite_import_state(handle: u64, data: [u8], mut out: [u8]) -> u32 {
+    bite.host_import_state<DataGridApp, Node>(handle, data, mut out)
+}
+
+@export("bite_close")
+pub fn bite_close(handle: u64) -> u32 { bite.host_close<DataGridApp, Node>(handle) }
+
+@export("bite_root")
+pub fn root(flag: u32) -> u32 {
+    if flag == 0x4461_7432u32 {
+        let h = bite_open()
+        let inp: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+        let out: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+        let _ = bite_init(h, mut out)
+        let _ = bite_flush(h, mut out)
+        let _ = bite_event(h, 0u32, 0u32, 0u32, 0u32, 0u32, inp, mut out)
+        let _ = bite_export_state(h, mut out)
+        let _ = bite_import_state(h, inp, mut out)
+        let _ = bite_close(h)
+    }
+    0x4461_7432u32
+}
+

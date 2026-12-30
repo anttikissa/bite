@@ -1,0 +1,62 @@
+namespace ex_auth.server
+
+@derive(sql.Row)
+struct Account { id: i64, username: str, password_hash: str }
+
+@derive(sql.Row)
+struct Session { id: i64, user_id: i64 }
+
+@derive(sql.Row)
+struct Username { username: str }
+
+priv fn username(s: Session) -> str needs { sql.Db } fails { sql.Error } {
+    sql.query_one<Username>("SELECT username FROM users WHERE id=?", [sql.int(s.user_id)])?.username
+}
+
+@derive(sql.Row)
+struct Id { id: i64 }
+
+pub fn initialize() needs { sql.Db, std.sys.Random } fails { sql.Error, CryptoError } {
+    let _ = sql.exec("CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, username TEXT UNIQUE COLLATE NOCASE NOT NULL, email TEXT UNIQUE COLLATE NOCASE NOT NULL, password_hash TEXT NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP)", [])?
+    let _ = sql.exec("CREATE TABLE IF NOT EXISTS sessions(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), token_hash TEXT UNIQUE NOT NULL, user_agent TEXT, device_name TEXT, device_os TEXT, device_browser TEXT, is_phone INTEGER, created_at TEXT DEFAULT CURRENT_TIMESTAMP, last_used_at TEXT DEFAULT CURRENT_TIMESTAMP, revoked_at TEXT)", [])?
+    let _ = sql.exec("CREATE INDEX IF NOT EXISTS active_sessions ON sessions(user_id) WHERE revoked_at IS NULL", [])?
+    let _ = sql.exec("CREATE TABLE IF NOT EXISTS shared_items(id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, body TEXT, category TEXT, author_name TEXT, updated_at TEXT DEFAULT CURRENT_TIMESTAMP, created_at TEXT DEFAULT CURRENT_TIMESTAMP)", [])?
+    if sql.query_opt<Id>("SELECT id FROM users LIMIT 1", [])? is .None {
+        let _ = sql.exec("INSERT INTO users(username,email,password_hash) VALUES('alice','alice@example.com',?)", [sql.text(hash_password("demo1234")?)])?
+    }
+}
+
+priv fn current_session(req: http.Request) -> Option<Session> needs { sql.Db } fails { sql.Error } {
+    let cookies = req.header("Cookie") ?? ""
+    for pair in cookies.split(";") {
+        let c = pair.trim()
+        if !c.starts_with("bite_auth=") { continue }
+        let hash = sha256_str_hex(c[10u64..c.len()])
+        return sql.returning_opt<Session>("UPDATE sessions SET last_used_at=CURRENT_TIMESTAMP WHERE token_hash=? AND revoked_at IS NULL RETURNING id,user_id", [sql.text(hash)])?
+    }
+    .None
+}
+
+priv fn sign_in(user: Account, ua: str) -> http.Response needs { sql.Db, std.sys.Random, http.SseHub } fails { sql.Error, CryptoError } {
+    let token = session_token()?
+    let d = device(ua)
+    let phone = if d.phone { 1i64 } else { 0i64 }
+    let session = sql.returning_one<Id>("INSERT INTO sessions(user_id,token_hash,user_agent,device_name,device_os,device_browser,is_phone) VALUES(?,?,?,?,?,?,?) RETURNING id", [sql.int(user.id), sql.text(sha256_str_hex(token)), sql.text(ua), sql.text(d.name), sql.text(d.os), sql.text(d.browser), sql.int(phone)])?
+    let _ = http.SseHub.publish("auth:user:${user.id}", http.SseFrame.data("device_login"))
+    let me = ex_auth.common.Me { id: session.id, username: user.username.clone() }
+    http.Response.json(200u16, me).with_header("Set-Cookie", "bite_auth=${token}; Path=/api/auth; HttpOnly; SameSite=Lax")
+}
+
+priv fn revoke(s: Session, target: str) -> Vec<Id> needs { sql.Db } fails { sql.Error } {
+    if target == "others" {
+        return sql.returning_all<Id>("UPDATE sessions SET revoked_at=CURRENT_TIMESTAMP WHERE user_id=? AND id<>? AND revoked_at IS NULL RETURNING id", [sql.int(s.user_id), sql.int(s.id)])?
+    }
+    sql.returning_all<Id>("UPDATE sessions SET revoked_at=CURRENT_TIMESTAMP WHERE user_id=? AND id=? AND revoked_at IS NULL RETURNING id", [sql.int(s.user_id), sql.text(target)])?
+}
+
+priv fn notify_revoked(s: Session, revoked: Vec<Id>) needs { http.SseHub } {
+    for r in revoked {
+        let _ = http.SseHub.publish("auth:session:${r.id}", http.SseFrame.data("session_revoked"))
+    }
+    let _ = http.SseHub.publish("auth:user:${s.user_id}", http.SseFrame.data("devices"))
+}

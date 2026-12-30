@@ -30,17 +30,29 @@ if [ "${1:-}" = "--unminified" ]; then
   UNMINIFIED=1
 fi
 
-blood check pkg/bite/ pkg/bite.server/ server/ examples/todo/ examples/kanban/ examples/editor/ examples/slack/
+blood check pkg/bite/ pkg/bite.server/ server/ examples/todo/ examples/kanban/ examples/editor/ examples/slack/ examples/auth/ examples/bench/ examples/kanban_stats/ examples/orderbook/ examples/outline/ examples/sheet/ examples/datagrid/ examples/collab/ examples/apilab/ examples/logs/ examples/monitor/
 
-# Pure native Blood CLI/showcase server + standalone Slack full-stack server (zero JS runtime required).
+# Pure native Blood CLI/showcase server + standalone full-stack servers (zero JS runtime required).
 blood build bite_server.main -o dist/bite-server
 blood build ex_slack.server.main -o dist/examples/slack-server
+blood build ex_auth.server.main -o dist/examples/auth-server
 
 TARGETS="
 ex_todo.root:dist/examples/todo
 ex_kanban.root:dist/examples/kanban
 ex_editor.root:dist/examples/editor
 ex_slack.client.main:dist/examples/slack
+ex_auth.client.main:dist/examples/auth
+ex_bench.root:dist/examples/bench
+ex_kanban_stats.root:dist/examples/kanban_stats
+ex_orderbook.root:dist/examples/orderbook
+ex_outline.root:dist/examples/outline
+ex_sheet.root:dist/examples/sheet
+ex_datagrid.root:dist/examples/datagrid
+ex_collab.root:dist/examples/collab
+ex_apilab.root:dist/examples/apilab
+ex_logs.root:dist/examples/logs
+ex_monitor.root:dist/examples/monitor
 "
 
 ALL_FILES="dist/bite.js"

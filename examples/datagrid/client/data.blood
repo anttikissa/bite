@@ -1,0 +1,165 @@
+namespace ex_datagrid
+
+pub const TOTAL_ROWS: u32 = 10000u32
+pub const PAGE_SIZE: u32 = 50u32
+
+@derive(Eq, bind.Pack, bite.Schema)
+pub struct Employee {
+    pub id: u32
+    pub name: str
+    pub dept: u32
+    pub role: str
+    pub salary: u32
+    pub score: u32
+    pub status: u32
+}
+
+pub fn dept_name(d: u32) -> str {
+    match d {
+        1u32 => "Engineering"
+        2u32 => "Design"
+        3u32 => "Operations"
+        4u32 => "Sales"
+        5u32 => "Data"
+        _ => "All"
+    }
+}
+
+pub fn status_name(s: u32) -> str {
+    match s {
+        0u32 => "active"
+        1u32 => "review"
+        2u32 => "remote"
+        _ => "leave"
+    }
+}
+
+priv fn xorshift64(s: u64) -> u64 {
+    let x = s ^ (s << 13u64)
+    x = x ^ (x >> 7u64)
+    x ^ (x << 17u64)
+}
+
+pub fn generate_employees() -> Vec<Employee> {
+    let firsts = ["Aino", "Mika", "Sanna", "Jussi", "Noora", "Olli", "Kaisa", "Eero", "Linnea", "Tomi", "Hanna", "Ville", "Ilona", "Mikko", "Elina", "Antti"]
+    let lasts = ["Korhonen", "Virtanen", "Makinen", "Nieminen", "Laine", "Heikkinen", "Koskinen", "Jarvinen", "Lehtonen", "Salonen", "Heinonen", "Rantanen", "Tuominen", "Kinnunen", "Lahtinen", "Niemi"]
+    let roles_eng = ["Systems Engineer", "Compiler Engineer", "Runtime Lead", "Infra Engineer"]
+    let roles_des = ["Product Designer", "Design Systems", "UX Researcher", "Brand Designer"]
+    let roles_ops = ["Site Reliability", "Release Manager", "Security Ops", "Cloud Architect"]
+    let roles_sal = ["Account Exec", "Solutions Lead", "Enterprise AE", "Partner Manager"]
+    let roles_dat = ["Data Scientist", "Analytics Lead", "ML Engineer", "BI Engineer"]
+
+    let out: Vec<Employee> = []
+    let seed: u64 = 0x9e37_79b9_7f4a_7c15u64
+    for i in 0u32..TOTAL_ROWS {
+        seed = xorshift64(seed)
+        let f = firsts[((seed >> 16u64) % 16u64)]
+        let l = lasts[((seed >> 24u64) % 16u64)]
+        let d = (((seed >> 32u64) % 5u64) + 1u64).to_u32()
+        let ri = ((seed >> 40u64) % 4u64)
+        let role = match d {
+            1u32 => roles_eng[ri]
+            2u32 => roles_des[ri]
+            3u32 => roles_ops[ri]
+            4u32 => roles_sal[ri]
+            _ => roles_dat[ri]
+        }
+        let salary = 68000u32 + (((seed >> 44u64) % 140u64).to_u32()) * 1000u32
+        let score = 45u32 + (((seed >> 52u64) % 56u64).to_u32())
+        let status = (((seed >> 58u64) % 4u64)).to_u32()
+        out.push(Employee {
+            id: i + 1u32,
+            name: "${f} ${l}",
+            dept: d,
+            role: role.clone(),
+            salary,
+            score,
+            status,
+        })
+    }
+    out
+}
+
+pub fn contains_ci(hay: str, needle: str) -> bool {
+    if needle.is_empty() { return true }
+    let hn = hay.len()
+    let nn = needle.len()
+    if nn > hn { return false }
+    let lim = hn - nn + 1u64
+    for i in 0u64..lim {
+        let ok = true
+        for j in 0u64..nn {
+            let a = hay.byte(i + j)
+            let b = needle.byte(j)
+            let al = if a >= 65u8 && a <= 90u8 { a + 32u8 } else { a }
+            let bl = if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+            if al != bl { ok = false; break }
+        }
+        if ok { return true }
+    }
+    false
+}
+
+priv fn cmp_str(a: str, b: str) -> i32 {
+    let n = if a.len() < b.len() { a.len() } else { b.len() }
+    for i in 0u64..n {
+        let x = a.byte(i)
+        let y = b.byte(i)
+        if x < y { return -1i32 }
+        if x > y { return 1i32 }
+    }
+    if a.len() < b.len() { -1i32 } else if a.len() > b.len() { 1i32 } else { 0i32 }
+}
+
+priv fn cmp_col(a: Employee, b: Employee, col: u32, desc: bool) -> i32 {
+    let c = match col {
+        1u32 => cmp_str(a.name, b.name)
+        2u32 => if a.dept < b.dept { -1i32 } else if a.dept > b.dept { 1i32 } else { 0i32 }
+        3u32 => if a.salary < b.salary { -1i32 } else if a.salary > b.salary { 1i32 } else { 0i32 }
+        4u32 => if a.score < b.score { -1i32 } else if a.score > b.score { 1i32 } else { 0i32 }
+        _ => if a.id < b.id { -1i32 } else if a.id > b.id { 1i32 } else { 0i32 }
+    }
+    if desc { 0i32 - c } else { c }
+}
+
+priv fn cmp_emp(a: Employee, b: Employee, s1: u32, d1: bool, s2: u32, d2: bool) -> i32 {
+    let c = cmp_col(a, b, s1, d1)
+    if c != 0i32 { return c }
+    let c2 = cmp_col(a, b, s2, d2)
+    if c2 != 0i32 { return c2 }
+    if a.id < b.id { -1i32 } else if a.id > b.id { 1i32 } else { 0i32 }
+}
+
+pub fn sort_indices(emps: Vec<Employee>, mut idx: Vec<u32>, s1: u32, d1: bool, s2: u32, d2: bool) {
+    let n = idx.len()
+    if n <= 1u64 { return }
+    let stack_lo: Vec<u64> = [0u64]
+    let stack_hi: Vec<u64> = [n - 1u64]
+    while !stack_lo.is_empty() {
+        let lo = stack_lo.pop() ?? 0u64
+        let hi = stack_hi.pop() ?? 0u64
+        if lo >= hi { continue }
+        let mid = lo + (hi - lo) / 2u64
+        let piv = idx[mid]
+        let i = lo
+        let j = hi
+        while i <= j {
+            while cmp_emp(emps[idx[i].to_u64()], emps[piv.to_u64()], s1, d1, s2, d2) < 0i32 { i += 1u64 }
+            while cmp_emp(emps[idx[j].to_u64()], emps[piv.to_u64()], s1, d1, s2, d2) > 0i32 {
+                if j == 0u64 { break }
+                j -= 1u64
+            }
+            if i <= j {
+                let tmp = idx[i]
+                idx[i] = idx[j]
+                idx[j] = tmp
+                i += 1u64
+                if j == 0u64 { break }
+                j -= 1u64
+            }
+        }
+        if lo < j { stack_lo.push(lo); stack_hi.push(j) }
+        if i < hi { stack_lo.push(i); stack_hi.push(hi) }
+    }
+}
+

@@ -253,12 +253,58 @@ priv fn scan_client_blood(cfg: Config) -> Vec<(str, i64)> needs { std.sys.Fs } {
     scan_dir_mtimes(cfg.root, ".blood")
 }
 
+priv fn showcase_css_example_dir(file: str) -> str {
+    if file == "Slack.css" { "slack" }
+    else if file == "Auth.css" { "auth" }
+    else if file == "Todo.css" { "todo" }
+    else if file == "Kanban.css" { "kanban" }
+    else if file == "Bench.css" { "bench" }
+    else if file == "KanbanStats.css" { "kanban_stats" }
+    else if file == "Orderbook.css" { "orderbook" }
+    else if file == "Outline.css" { "outline" }
+    else if file == "Sheet.css" { "sheet" }
+    else if file == "DataGrid.css" { "datagrid" }
+    else if file == "Collab.css" { "collab" }
+    else if file == "ApiLab.css" { "apilab" }
+    else if file == "Logs.css" { "logs" }
+    else if file == "Monitor.css" { "monitor" }
+    else { "" }
+}
+
+priv fn showcase_css_href_for_path(root: str, path: str) -> str {
+    let pairs = [
+        ("examples/slack", "/styles/Slack.css"),
+        ("examples/auth", "/styles/Auth.css"),
+        ("examples/todo", "/styles/Todo.css"),
+        ("examples/kanban_stats", "/styles/KanbanStats.css"),
+        ("examples/kanban", "/styles/Kanban.css"),
+        ("examples/bench", "/styles/Bench.css"),
+        ("examples/orderbook", "/styles/Orderbook.css"),
+        ("examples/outline", "/styles/Outline.css"),
+        ("examples/sheet", "/styles/Sheet.css"),
+        ("examples/datagrid", "/styles/DataGrid.css"),
+        ("examples/collab", "/styles/Collab.css"),
+        ("examples/apilab", "/styles/ApiLab.css"),
+        ("examples/logs", "/styles/Logs.css"),
+        ("examples/monitor", "/styles/Monitor.css"),
+    ]
+    for p in pairs {
+        let pfx = join_path(root, p.0)
+        if path.starts_with(pfx) { return p.1.clone() }
+    }
+    let base = join_path(root, "host")
+    if path.starts_with(base) {
+        return path[base.len()..path.len()].clone()
+    }
+    "/styles.css"
+}
+
 priv fn watch_css_files(cfg: Config) -> Vec<(str, i64)> needs { std.sys.Fs } {
     if cfg.prod { return [] }
     if cfg.showcase {
         let out = scan_dir_mtimes(join_path(cfg.root, "host/styles"), ".css")
-        let sl = scan_dir_mtimes(join_path(cfg.root, "examples/slack/client"), ".css")
-        for i in 0..sl.len() { out.push((sl[i].0.clone(), sl[i].1)) }
+        let exs = scan_dir_mtimes(join_path(cfg.root, "examples"), ".css")
+        for i in 0..exs.len() { out.push((exs[i].0.clone(), exs[i].1)) }
         return out
     }
     scan_dir_mtimes(cfg.root, ".css")
@@ -311,15 +357,7 @@ pub layer DevWatch.Live(cfg: Config): DevWatch needs { std.sys.Fs, std.sys.Proce
                 }
                 if dirty {
                     let href = if cfg.showcase {
-                        let base = join_path(cfg.root, "host")
-                        let sl_base = join_path(cfg.root, "examples/slack")
-                        if path.starts_with(sl_base) {
-                            "/styles/Slack.css"
-                        } else if path.starts_with(base) {
-                            path[base.len()..path.len()].clone()
-                        } else {
-                            "/styles.css"
-                        }
+                        showcase_css_href_for_path(cfg.root, path)
                     } else {
                         "/styles.css"
                     }
@@ -568,9 +606,10 @@ pub layer BiteExchange(cfg: Config): http.Exchange needs {
             if !is_safe_leaf(file, ".css") {
                 return http.Outcome.Reply(http.Response.text(404u16, "Not found"))
             }
-            if file == "Slack.css" {
-                let sl_root = join_path(cfg.root, "examples/slack")
-                let (bundled, _) = bundle_component_css(sl_root, "client/main.blood")
+            let ex_dir = showcase_css_example_dir(file)
+            if !ex_dir.is_empty() {
+                let ex_root = join_path(cfg.root, "examples/${ex_dir}")
+                let (bundled, _) = bundle_component_css(ex_root, "client/main.blood")
                 if !bundled.is_empty() {
                     return http.Outcome.Reply(http.Response {
                         status: 200u16,
@@ -629,7 +668,7 @@ pub layer BiteExchange(cfg: Config): http.Exchange needs {
                     "${rule.upstream}${path_s}?${q_s}"
                 }
                 let creq = http.ClientRequest.new(req.method(), target_url)
-                let fwd_hdrs: [str; 6] = ["cookie", "authorization", "content-type", "x-filename", "last-event-id", "accept"]
+                let fwd_hdrs: [str; 8] = ["cookie", "authorization", "content-type", "x-filename", "last-event-id", "accept", "user-agent", "sec-fetch-site"]
                 for hn in fwd_hdrs {
                     if req.header(hn) is .Some(hv) {
                         let backup = creq.clone()

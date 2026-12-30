@@ -1,0 +1,49 @@
+namespace ex_outline
+
+priv fn kind_opt(val: str, label: str) -> bite.View {
+    bite.html"<option value=${val}>${label}</option>"
+}
+
+pub fn outline_block(id: u64, b: Block, hidden: bool, mut cx: bite.Cx) -> bite.View {
+    let is_head = b.kind == "h1" || b.kind == "h2"
+    let is_todo = b.kind == "todo"
+    let fold_lbl = if b.folded { "Show" } else { "Hide" }
+    let opts = [
+        kind_opt("h1", "H1"),
+        kind_opt("h2", "H2"),
+        kind_opt("p", "Text"),
+        kind_opt("todo", "Todo"),
+        kind_opt("code", "Code"),
+    ]
+    let indent_str = "${b.indent}"
+
+    bite.html"""
+    <div class="OutlineBlock"
+         class:hidden=${hidden}
+         class:h1=${b.kind == "h1"}
+         class:h2=${b.kind == "h2"}
+         class:code=${b.kind == "code"}
+         class:done=${is_todo && b.done}
+         style:--indent=${indent_str}>
+      <select class="kind" aria-label="Block type" prop:value=${b.kind} on:change=${cx.on(Msg.SetKind { id })}>
+        ${bite.each_view(opts, { v => v.clone() })}
+      </select>
+      ${if is_head {
+          bite.html"<button type='button' class='fold' on:click=${cx.on(Msg.ToggleFold { id })}>${fold_lbl}</button>"
+      } else { bite.none() }}
+      ${if is_todo {
+          bite.html"<input type='checkbox' class='check' aria-label='Completed' prop:checked=${b.done} on:change=${cx.on(Msg.ToggleDone { id })}>"
+      } else { bite.none() }}
+      <input class="text" type="text" placeholder="Write a block..." aria-label="Block text"
+             prop:value=${b.text} on:input=${cx.on(Msg.EditText { id })}>
+      <div class="tools">
+        <button type="button" aria-label="Move up" on:click=${cx.on(Msg.Move { id, down: false })}>↑</button>
+        <button type="button" aria-label="Move down" on:click=${cx.on(Msg.Move { id, down: true })}>↓</button>
+        <button type="button" aria-label="Outdent" on:click=${cx.on(Msg.Indent { id, delta: -1i32 })}>←</button>
+        <button type="button" aria-label="Indent" on:click=${cx.on(Msg.Indent { id, delta: 1i32 })}>→</button>
+        <button type="button" class="remove" aria-label="Delete block" on:click=${cx.on(Msg.Delete { id })}>×</button>
+      </div>
+    </div>
+    """
+}
+

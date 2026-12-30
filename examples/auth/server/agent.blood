@@ -1,0 +1,43 @@
+namespace ex_auth.server
+
+pub struct Agent { pub name: str, pub os: str, pub browser: str, pub phone: bool }
+
+priv fn ios_version(ua: str, marker: str) -> str {
+    let pair = try { ua.split_once(marker)? } catch { _ => return "" }
+    let s = pair.after
+    let end = 0u64
+    let dot = false
+    while end < s.len() {
+        let b = s.byte(end)
+        if b == 46u8 || b == 95u8 {
+            if dot || end == 0u64 { break }
+            dot = true
+        } else if b < 48u8 || b > 57u8 { break }
+        end += 1u64
+    }
+    s[0u64..end].clone().replace("_", ".")
+}
+
+pub fn device(ua: str) -> Agent {
+    let name = if ua.contains("iPhone") { "iPhone" }
+        else if ua.contains("iPad") { "iPad" }
+        else if ua.contains("Android") { "Android" }
+        else if ua.contains("CrOS") { "Chromebook" }
+        else if ua.contains("Macintosh") { "Mac" }
+        else if ua.contains("Windows") { "Windows" }
+        else if ua.contains("Linux") { "Linux" }
+        else if !ua.starts_with("Mozilla/") && ua.contains("/") { ua.split("/")[0u64].clone() }
+        else { "Unknown device" }
+    let browser = if ua.contains("Edg/") || ua.contains("Edge/") || ua.contains("EdgA/") || ua.contains("EdgiOS/") { "Edge" }
+        else if ua.contains("OPR/") { "Opera" }
+        else if ua.contains("Firefox/") || ua.contains("FxiOS/") { "Firefox" }
+        else if ua.contains("Chrome/") || ua.contains("CriOS/") { "Chrome" }
+        else if ua.contains("Version/") && ua.contains("Safari/") { "Safari" }
+        else { "" }
+    let os = if name == "iPhone" || name == "iPad" {
+        let v = ios_version(ua, "Version/")
+        if v.is_empty() { v = ios_version(ua, "OS ") }
+        if v.is_empty() { "iOS" } else { "iOS ${v}" }
+    } else if name == "Mac" { "macOS" } else if name == "Chromebook" { "ChromeOS" } else { "" }
+    Agent { phone: name == "iPhone" || name == "Android", name, os, browser }
+}
