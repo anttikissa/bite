@@ -1,0 +1,109 @@
+/// Pure-SSR interactive app page with explicit tap-to-launch WASM (strictly no hydration).
+namespace bite_server
+
+pub fn render_app_page(app: AppMeta, all_apps: [AppMeta], build_id: str) -> str {
+    let wasm_url = "/wasm/examples/${app.key}.wasm?v=${build_id}"
+    let src_url = "${REPO_URL}/blob/main/${app.src}"
+    let robots = if app.index { "index,follow" } else { "noindex,follow" }
+    let fullbleed_flag = if app.fullbleed { "1" } else { "0" }
+    let options = bite.each_view(all_apps, { item =>
+        bite.html"<option value=${item.path}>${item.name}</option>"
+    })
+    let highlights = bite.each_view(app.highlights, { line =>
+        bite.html"<li>${line}</li>"
+    })
+    let api_pills = bite.each_view(app.apis, { api =>
+        let href = resolve_ref_link(api, "")
+        if href.is_empty() {
+            bite.html"<span class=\"api-pill\"><code>${api}</code></span>"
+        } else {
+            bite.html"<a class=\"api-pill\" href=${href}><code>${api}</code></a>"
+        }
+    })
+    let agent_note = if app.key == "snack" {
+        bite.html"<a class=\"Button ghost\" href=\"/snack/llms.txt\">Agent HTTP guide</a>"
+    } else {
+        bite.none()
+    }
+
+    let body = bite.html"""
+    <div class="status-strip" aria-hidden="true"></div>
+    <header class="Header" id="app-header">
+      <nav class="nav" aria-label="Bite app bar">
+        <div class="row">
+          <a class="back-apps" href="/">
+            <img class="brand-logo" src="/logo.png" alt="" width="20" height="20">
+            <span>Bite</span>
+          </a>
+          <span class="crumb-sep" aria-hidden="true">/</span>
+          <select class="app-select" id="app-select" prop:value=${app.path} aria-label="Switch app">
+            ${options}
+          </select>
+          <div class="row-spacer"></div>
+          <span class="stat" id="stat">SSR ready</span>
+          <div class="actions">
+            <a class="bar-link src-link" href=${src_url} target="_blank" rel="noopener">Source</a>
+            <button type="button" class="bar-link hmr-btn" id="hmr-btn" hidden>HMR</button>
+            <a class="bar-link gh-link" href="/docs/reference">Reference</a>
+          </div>
+        </div>
+      </nav>
+    </header>
+
+    <main id="root"
+      data-app=${app.key}
+      data-title=${app.name}
+      data-wasm=${wasm_url}
+      data-mount=${app.path}
+      data-style=${app.style}
+      data-fullbleed=${fullbleed_flag}
+      data-subpaths=${if app.subpaths { "1" } else { "0" }}
+      data-src=${src_url}>
+      <section class="AppPage">
+        <div class="card">
+          <div class="head">
+            <span class="icon" aria-hidden="true">${bite.raw_html(app.icon_svg)}</span>
+            <div class="titles">
+              <span class="eyebrow">Bite WebAssembly Showcase · No Hydration</span>
+              <h1>${app.name}</h1>
+            </div>
+          </div>
+          <p class="lead">${app.description}</p>
+          <ul class="highlights">${highlights}</ul>
+          <div class="apis" aria-label="Bite APIs used">
+            <span class="apis-label">Bite APIs used:</span>
+            <div class="apis-list">${api_pills}</div>
+          </div>
+          <div class="actions">
+            <button type="button" class="Button" data-launch-app>Open interactive app</button>
+            <a class="Button ghost" href=${src_url} target="_blank" rel="noopener">View Blood source</a>
+            ${agent_note}
+          </div>
+          <p class="foot">This page is server-rendered by Bite with zero WASM downloaded. Tapping <strong>Open interactive app</strong> fetches <code>${app.key}.wasm</code> and mounts a fresh client app without hydration.</p>
+          <div class="launch-err" id="launch-err" hidden></div>
+        </div>
+        <nav class="subnav" aria-label="More Bite pages">
+          <a href="/">All Bite apps</a>
+          <a href="/docs">Learn Bite</a>
+          <a href="/docs/reference">API Reference</a>
+          <a href="/recipes">Recipes</a>
+          <a href="/benchmarks">Benchmarks</a>
+        </nav>
+      </section>
+    </main>
+    <div id="err-overlay" hidden></div>
+    """
+
+    render_document(DocMeta {
+        title: "${app.name} — Bite",
+        description: app.description.clone(),
+        canonical_url: "${PUBLIC_ORIGIN}${app.path}",
+        image_url: "${PUBLIC_ORIGIN}/logo.png",
+        robots,
+        surface: app.surface.clone(),
+        theme: app.theme.clone(),
+        app_attr: app.key.clone(),
+        extra_styles: ["/styles/Header.css", "/styles/AppPage.css"],
+        module_script: "/showcase.js",
+    }, body)
+}

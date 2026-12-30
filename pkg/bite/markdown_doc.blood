@@ -1,0 +1,526 @@
+/// Safe Markdown document renderer for SSR pages (README, guides, benchmarks).
+/// Renders headings with stable IDs, paragraphs, blockquotes, nested lists,
+/// fenced code blocks, dividers, and GFM tables without raw HTML pass-through.
+namespace bite
+
+pub struct MarkdownHeading {
+    pub level: u8
+    pub id: str
+    pub text: str
+}
+
+pub struct MarkdownDoc {
+    pub html: str
+    pub headings: Vec<MarkdownHeading>
+}
+
+@derive(Copy)
+priv struct ListFrame {
+    indent: u64
+    ordered: bool
+}
+
+priv fn is_safe_doc_url(u: str) -> bool {
+    if u.is_empty() { return false }
+    for i in 0..u.len() {
+        if u.byte(i) <= 32u8 { return false }
+    }
+    if u.starts_with("https://") || u.starts_with("http://") || u.starts_with("#") { return true }
+    u.starts_with("/") && !u.starts_with("//") && !u.starts_with("/\\")
+}
+
+priv fn slugify_heading(text: str, mut used: Vec<str>) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    let prev_dash = false
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        let lo = if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+        if (lo >= 97u8 && lo <= 122u8) || (lo >= 48u8 && lo <= 57u8) {
+            out.push_byte(lo)
+            prev_dash = false
+        } else if (lo == 32u8 || lo == 45u8 || lo == 95u8) && !prev_dash && !out.is_empty() {
+            out.push_byte(45u8)
+            prev_dash = true
+        }
+    }
+    let raw = std.text.from_utf8_lossy(out.view_of())
+    let base = if raw.ends_with("-") { raw[0u64..(raw.len() - 1u64)].clone() } else { raw }
+    let candidate = if base.is_empty() { "section" } else { base }
+    if !used.contains(candidate) {
+        used.push(candidate.clone())
+        return candidate
+    }
+    let n = 2u64
+    while true {
+        let next = "${candidate}-${n}"
+        if !used.contains(next) {
+            used.push(next.clone())
+            return next
+        }
+        n += 1u64
+    }
+    candidate
+}
+
+priv fn strip_md_inline_syntax(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i = 0u64
+    let n = s.len()
+    while i < n {
+        let b = s.byte(i)
+        if b == 96u8 || b == 42u8 || b == 126u8 {
+            i += 1u64
+            continue
+        }
+        if b == 91u8 {
+            let close = std.text.find_byte_in(s, i + 1u64, n, 93u8)
+            if close + 1u64 < n && s.byte(close + 1u64) == 40u8 {
+                let end = std.text.find_byte_in(s, close + 2u64, n, 41u8)
+                if end < n {
+                    out.push_str(strip_md_inline_syntax(s[(i + 1u64)..close].clone()))
+                    i = end + 1u64
+                    continue
+                }
+            }
+        }
+        out.push_byte(b)
+        i += 1u64
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Renders inline Markdown with links supporting formatted labels (e.g. `[`code`](url)`),
+/// and optionally turns matching inline code tokens into reference pill links.
+priv fn render_doc_inline(mut out: std.bytes.Bytes, s: str, rewrite_url: str -> str, code_link: str -> str, in_link: bool) {
+    let i = 0u64
+    let n = s.len()
+    while i < n {
+        let b = s.byte(i)
+        // Inline code span `...`
+        if b == 96u8 {
+            let end = std.text.find_byte_in(s, i + 1u64, n, 96u8)
+            if end < n {
+                let tok = s[(i + 1u64)..end]
+                let ref_href = if in_link { "" } else { code_link(tok.clone()) }
+                if !ref_href.is_empty() && is_safe_doc_url(ref_href) {
+                    out.push_str("<a class=\"ref-pill\" href=\"")
+                    push_html_escaped(mut out, ref_href)
+                    out.push_str("\"><code>")
+                    push_html_escaped(mut out, tok)
+                    out.push_str("</code></a>")
+                } else {
+                    out.push_str("<code>")
+                    push_html_escaped(mut out, tok)
+                    out.push_str("</code>")
+                }
+                i = end + 1u64
+                continue
+            }
+        }
+        // Markdown link [label](url)
+        if b == 91u8 {
+            let close = find_matching_bracket(s, i + 1u64)
+            if close < n && close + 1u64 < n && s.byte(close + 1u64) == 40u8 {
+                let end = std.text.find_byte_in(s, close + 2u64, n, 41u8)
+                if end < n {
+                    let raw_url = s[(close + 2u64)..end].trim().clone()
+                    let url = rewrite_url(raw_url)
+                    if is_safe_doc_url(url) {
+                        out.push_str("<a href=\"")
+                        push_html_escaped(mut out, url)
+                        if url.starts_with("http://") || url.starts_with("https://") {
+                            out.push_str("\" target=\"_blank\" rel=\"noopener noreferrer")
+                        }
+                        out.push_str("\">")
+                        render_doc_inline(mut out, s[(i + 1u64)..close].clone(), rewrite_url, code_link, true)
+                        out.push_str("</a>")
+                        i = end + 1u64
+                        continue
+                    }
+                }
+            }
+        }
+        // Bold **...**
+        if b == 42u8 && i + 1u64 < n && s.byte(i + 1u64) == 42u8 {
+            if find_str_from(s, i + 2u64, "**") is .Some(end) {
+                out.push_str("<strong>")
+                render_doc_inline(mut out, s[(i + 2u64)..end].clone(), rewrite_url, code_link, in_link)
+                out.push_str("</strong>")
+                i = end + 2u64
+                continue
+            }
+        }
+        // Strikethrough ~~...~~
+        if b == 126u8 && i + 1u64 < n && s.byte(i + 1u64) == 126u8 {
+            if find_str_from(s, i + 2u64, "~~") is .Some(end) {
+                out.push_str("<del>")
+                render_doc_inline(mut out, s[(i + 2u64)..end].clone(), rewrite_url, code_link, in_link)
+                out.push_str("</del>")
+                i = end + 2u64
+                continue
+            }
+        }
+        // Italic *...*
+        if b == 42u8 && i + 1u64 < n && s.byte(i + 1u64) != 32u8 {
+            let end = std.text.find_byte_in(s, i + 1u64, n, 42u8)
+            if end < n && end > i + 1u64 {
+                out.push_str("<em>")
+                render_doc_inline(mut out, s[(i + 1u64)..end].clone(), rewrite_url, code_link, in_link)
+                out.push_str("</em>")
+                i = end + 1u64
+                continue
+            }
+        }
+        // Backslash escape for ASCII punctuation
+        if b == 92u8 && i + 1u64 < n && s.byte(i + 1u64) < 128u8 {
+            push_escaped_byte(mut out, s.byte(i + 1u64))
+            i += 2u64
+            continue
+        }
+        push_escaped_byte(mut out, b)
+        i += 1u64
+    }
+}
+
+priv fn push_escaped_byte(mut out: std.bytes.Bytes, b: u8) {
+    if b == 38u8 { out.push_str("&amp;") }
+    else if b == 60u8 { out.push_str("&lt;") }
+    else if b == 62u8 { out.push_str("&gt;") }
+    else if b == 34u8 { out.push_str("&quot;") }
+    else { out.push_byte(b) }
+}
+
+priv fn bytes_match_at(s: str, at: u64, needle: str) -> bool {
+    let m = needle.len()
+    if at + m > s.len() { return false }
+    for k in 0..m {
+        if s.byte(at + k) != needle.byte(k) { return false }
+    }
+    true
+}
+
+priv fn find_matching_bracket(s: str, start: u64) -> u64 {
+    let n = s.len()
+    let i = start
+    let in_code = false
+    while i < n {
+        let b = s.byte(i)
+        if b == 96u8 { in_code = !in_code }
+        else if !in_code && b == 93u8 { return i }
+        i += 1u64
+    }
+    n
+}
+
+priv fn find_str_from(s: str, start: u64, needle: str) -> Option<u64> {
+    let n = s.len()
+    let m = needle.len()
+    if m == 0u64 || start + m > n { return .None }
+    let i = start
+    let in_code = false
+    while i + m <= n {
+        if s.byte(i) == 96u8 {
+            in_code = !in_code
+            i += 1u64
+            continue
+        }
+        if !in_code && bytes_match_at(s, i, needle) { return .Some(i) }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn leading_spaces(line: str) -> u64 {
+    let i = 0u64
+    while i < line.len() && line.byte(i) == 32u8 { i += 1u64 }
+    i
+}
+
+priv fn parse_heading(line: str) -> Option<(u8, str)> {
+    let t = line.trim()
+    let lvl = 0u64
+    while lvl < t.len() && lvl < 6u64 && t.byte(lvl) == 35u8 { lvl += 1u64 }
+    if lvl == 0u64 || lvl >= t.len() || t.byte(lvl) != 32u8 { return .None }
+    .Some((lvl.to_u8(), t[(lvl + 1u64)..t.len()].trim().clone()))
+}
+
+priv fn is_hr_line(line: str) -> bool {
+    let t = line.trim()
+    if t.len() < 3u64 { return false }
+    let ch = t.byte(0u64)
+    if ch != 45u8 && ch != 42u8 && ch != 95u8 { return false }
+    let count = 0u64
+    for i in 0..t.len() {
+        let b = t.byte(i)
+        if b == ch { count += 1u64 }
+        else if b != 32u8 { return false }
+    }
+    count >= 3u64
+}
+
+priv fn parse_list_item(line: str) -> Option<(u64, bool, str)> {
+    let ind = leading_spaces(line)
+    let rest = line[ind..line.len()]
+    if rest.len() >= 2u64 && (rest.byte(0u64) == 45u8 || rest.byte(0u64) == 42u8) && rest.byte(1u64) == 32u8 {
+        return .Some((ind, false, rest[2u64..rest.len()].trim().clone()))
+    }
+    let p = 0u64
+    while p < rest.len() && rest.byte(p) >= 48u8 && rest.byte(p) <= 57u8 { p += 1u64 }
+    if p > 0u64 && p + 1u64 < rest.len() && rest.byte(p) == 46u8 && rest.byte(p + 1u64) == 32u8 {
+        return .Some((ind, true, rest[(p + 2u64)..rest.len()].trim().clone()))
+    }
+    .None
+}
+
+priv fn split_table_cells(line: str) -> Vec<str> {
+    let t = line.trim().clone()
+    let s = if t.starts_with("|") { t[1u64..t.len()].clone() } else { t }
+    let inner = if s.ends_with("|") { s[0u64..(s.len() - 1u64)].clone() } else { s }
+    let cells: Vec<str> = []
+    let start = 0u64
+    let in_code = false
+    let i = 0u64
+    while i < inner.len() {
+        let b = inner.byte(i)
+        if b == 96u8 { in_code = !in_code }
+        else if b == 92u8 && i + 1u64 < inner.len() { i += 2u64; continue }
+        else if !in_code && b == 124u8 {
+            cells.push(inner[start..i].trim().clone())
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    cells.push(inner[start..inner.len()].trim().clone())
+    cells
+}
+
+priv fn parse_table_aligns(line: str) -> Option<Vec<str>> {
+    let t = line.trim()
+    if !t.contains("|") { return .None }
+    let cells = split_table_cells(t)
+    if cells.is_empty() { return .None }
+    let aligns: Vec<str> = []
+    for c in cells {
+        let ct = c.trim()
+        if ct.is_empty() { return .None }
+        let left = ct.starts_with(":")
+        let right = ct.ends_with(":")
+        let dashes = 0u64
+        for j in 0..ct.len() {
+            let b = ct.byte(j)
+            if b == 45u8 { dashes += 1u64 }
+            else if b == 58u8 && (j == 0u64 || j + 1u64 == ct.len()) {}
+            else { return .None }
+        }
+        if dashes == 0u64 { return .None }
+        if left && right { aligns.push("center") }
+        else if right { aligns.push("right") }
+        else { aligns.push("") }
+    }
+    .Some(aligns)
+}
+
+priv fn close_all_lists(mut stack: Vec<ListFrame>, mut out: std.bytes.Bytes) {
+    while stack.try_pop() is .Some(frame) {
+        out.push_str(if frame.ordered { "</li></ol>" } else { "</li></ul>" })
+    }
+}
+
+priv fn flush_paragraph(mut para: Vec<str>, mut out: std.bytes.Bytes, rewrite_url: str -> str, code_link: str -> str) {
+    if para.is_empty() { return }
+    out.push_str("<p>")
+    for i in 0..para.len() {
+        if i > 0u64 { out.push_byte(32u8) }
+        render_doc_inline(mut out, para[i], rewrite_url, code_link, false)
+    }
+    out.push_str("</p>")
+    para.clear()
+}
+
+/// Renders a Markdown document into safe semantic HTML plus an extracted heading list.
+pub fn render_markdown_doc(md: str, rewrite_url: str -> str) -> MarkdownDoc {
+    render_markdown_doc_linked(md, rewrite_url, { _ => "" })
+}
+
+/// Renders a Markdown document while turning matching inline code tokens into reference links.
+pub fn render_markdown_doc_linked(md: str, rewrite_url: str -> str, code_link: str -> str) -> MarkdownDoc {
+    let lines = md.split("\n")
+    let out = std.bytes.Bytes.with_capacity(md.len() + 512u64)
+    let headings: Vec<MarkdownHeading> = []
+    let used_slugs: Vec<str> = []
+    let para: Vec<str> = []
+    let lists: Vec<ListFrame> = []
+
+    let i = 0u64
+    let n = lines.len()
+    while i < n {
+        let raw_line = lines[i]
+        let line = if raw_line.ends_with("\r") { raw_line[0u64..(raw_line.len() - 1u64)].clone() } else { raw_line.clone() }
+        let trimmed = line.trim()
+
+        // Blank line
+        if trimmed.is_empty() {
+            flush_paragraph(mut para, mut out, rewrite_url, code_link)
+            close_all_lists(mut lists, mut out)
+            i += 1u64
+            continue
+        }
+
+        // Fenced code block ```lang
+        if trimmed.starts_with("```") {
+            flush_paragraph(mut para, mut out, rewrite_url, code_link)
+            close_all_lists(mut lists, mut out)
+            let lang = trimmed[3u64..trimmed.len()].trim().clone()
+            out.push_str("<pre><code")
+            if !lang.is_empty() {
+                out.push_str(" class=\"lang-")
+                push_html_escaped(mut out, lang)
+                out.push_byte(34u8)
+            }
+            out.push_byte(62u8)
+            i += 1u64
+            let first_code = true
+            while i < n {
+                let cl_raw = lines[i]
+                let cl = if cl_raw.ends_with("\r") { cl_raw[0u64..(cl_raw.len() - 1u64)].clone() } else { cl_raw.clone() }
+                if cl.trim().starts_with("```") { i += 1u64; break }
+                if !first_code { out.push_byte(10u8) }
+                first_code = false
+                push_html_escaped(mut out, cl)
+                i += 1u64
+            }
+            out.push_str("</code></pre>")
+            continue
+        }
+
+        // Heading
+        if parse_heading(line) is .Some((lvl, text)) {
+            flush_paragraph(mut para, mut out, rewrite_url, code_link)
+            close_all_lists(mut lists, mut out)
+            let plain = strip_md_inline_syntax(text)
+            let id = slugify_heading(plain, mut used_slugs)
+            headings.push(MarkdownHeading { level: lvl, id: id.clone(), text: plain })
+            out.push_str("<h${lvl} id=\"")
+            push_html_escaped(mut out, id)
+            out.push_str("\">")
+            render_doc_inline(mut out, text, rewrite_url, code_link, true)
+            out.push_str("</h${lvl}>")
+            i += 1u64
+            continue
+        }
+
+        // Horizontal rule
+        if is_hr_line(line) {
+            flush_paragraph(mut para, mut out, rewrite_url, code_link)
+            close_all_lists(mut lists, mut out)
+            out.push_str("<hr>")
+            i += 1u64
+            continue
+        }
+
+        // Blockquote
+        if trimmed.starts_with(">") {
+            flush_paragraph(mut para, mut out, rewrite_url, code_link)
+            close_all_lists(mut lists, mut out)
+            out.push_str("<blockquote><p>")
+            let first_q = true
+            while i < n {
+                let ql_raw = lines[i]
+                let ql = (if ql_raw.ends_with("\r") { ql_raw[0u64..(ql_raw.len() - 1u64)] } else { ql_raw }).trim()
+                if !ql.starts_with(">") { break }
+                let body = ql[1u64..ql.len()].trim().clone()
+                if !first_q { out.push_byte(32u8) }
+                first_q = false
+                render_doc_inline(mut out, body, rewrite_url, code_link, false)
+                i += 1u64
+            }
+            out.push_str("</p></blockquote>")
+            continue
+        }
+
+        // GFM table
+        if trimmed.contains("|") && i + 1u64 < n {
+            let next_raw = lines[i + 1u64]
+            let next_line = if next_raw.ends_with("\r") { next_raw[0u64..(next_raw.len() - 1u64)].clone() } else { next_raw.clone() }
+            if parse_table_aligns(next_line) is .Some(aligns) {
+                flush_paragraph(mut para, mut out, rewrite_url, code_link)
+                close_all_lists(mut lists, mut out)
+                let headers = split_table_cells(trimmed)
+                out.push_str("<div class=\"table-wrap\"><table><thead><tr>")
+                for ci in 0..headers.len() {
+                    let align = if ci < aligns.len() { aligns[ci] } else { "" }
+                    if align.is_empty() { out.push_str("<th>") }
+                    else { out.push_str("<th style=\"text-align:${align}\">") }
+                    render_doc_inline(mut out, headers[ci], rewrite_url, code_link, false)
+                    out.push_str("</th>")
+                }
+                out.push_str("</tr></thead><tbody>")
+                i += 2u64
+                while i < n {
+                    let rl_raw = lines[i]
+                    let rl = (if rl_raw.ends_with("\r") { rl_raw[0u64..(rl_raw.len() - 1u64)] } else { rl_raw }).trim()
+                    if rl.is_empty() || !rl.contains("|") { break }
+                    let row = split_table_cells(rl)
+                    out.push_str("<tr>")
+                    for ci in 0..row.len() {
+                        let align = if ci < aligns.len() { aligns[ci] } else { "" }
+                        if align.is_empty() { out.push_str("<td>") }
+                        else { out.push_str("<td style=\"text-align:${align}\">") }
+                        render_doc_inline(mut out, row[ci], rewrite_url, code_link, false)
+                        out.push_str("</td>")
+                    }
+                    out.push_str("</tr>")
+                    i += 1u64
+                }
+                out.push_str("</tbody></table></div>")
+                continue
+            }
+        }
+
+        // List item (unordered or ordered, with nesting)
+        if parse_list_item(line) is .Some((ind, ordered, text)) {
+            flush_paragraph(mut para, mut out, rewrite_url, code_link)
+            if lists.is_empty() {
+                out.push_str(if ordered { "<ol><li>" } else { "<ul><li>" })
+                lists.push(ListFrame { indent: ind, ordered })
+            } else {
+                while lists.len() > 1u64 && lists[lists.len() - 1u64].indent > ind {
+                    if lists.try_pop() is .Some(frame) {
+                        out.push_str(if frame.ordered { "</li></ol>" } else { "</li></ul>" })
+                    }
+                }
+                let top = lists[lists.len() - 1u64]
+                if ind > top.indent {
+                    out.push_str(if ordered { "<ol><li>" } else { "<ul><li>" })
+                    lists.push(ListFrame { indent: ind, ordered })
+                } else if top.ordered != ordered {
+                    let _ = lists.try_pop()
+                    out.push_str(if top.ordered { "</li></ol>" } else { "</li></ul>" })
+                    out.push_str(if ordered { "<ol><li>" } else { "<ul><li>" })
+                    lists.push(ListFrame { indent: ind, ordered })
+                } else {
+                    out.push_str("</li><li>")
+                }
+            }
+            render_doc_inline(mut out, text, rewrite_url, code_link, false)
+            i += 1u64
+            continue
+        }
+
+        // Continuation line inside list or normal paragraph
+        if !lists.is_empty() {
+            out.push_byte(32u8)
+            render_doc_inline(mut out, trimmed, rewrite_url, code_link, false)
+        } else {
+            para.push(trimmed.clone())
+        }
+        i += 1u64
+    }
+
+    flush_paragraph(mut para, mut out, rewrite_url, code_link)
+    close_all_lists(mut lists, mut out)
+    MarkdownDoc {
+        html: std.text.from_utf8_lossy(out.view_of())
+        headings
+    }
+}

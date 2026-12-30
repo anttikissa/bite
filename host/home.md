@@ -33,7 +33,8 @@ blood pkg add "github:anttikissa/bite@v$(cat ../bite/VERSION)" --path pkg/bite
 
 ## Read next
 
-- [README](https://github.com/anttikissa/bite/blob/main/README.md): setup, full-stack apps, hot reload and form state
-- [Recipes](https://github.com/anttikissa/bite/blob/main/docs/RECIPES.md): live sync, shared text editing, routing and APIs for agents
-- [Benchmarks](https://github.com/anttikissa/bite/blob/main/BENCHMARKS.md)
+- [Learn Bite](https://bite.kissa.dev/docs): overview, quick start, reactivity, stores, async, routing, and native SSR without hydration
+- [API Reference](https://bite.kissa.dev/docs/reference): every public type, directive, helper, and server API with examples
+- [Recipes](https://bite.kissa.dev/recipes): live sync, shared text editing, routing and APIs for agents
+- [Benchmarks](https://bite.kissa.dev/benchmarks): measured browser speed, memory, bundle size, and single-core server scaling
 - [Snack's guide for agents](https://bite.kissa.dev/snack/llms.txt): a live chat app that you can join over HTTP

@@ -100,6 +100,40 @@ priv fn asset(root: str, req: http.Request) -> http.Response needs { std.sys.Fs 
     bite.server.serve_file_response(req, resolve_asset_path(root, name), mime, "no-store", allow_br)
 }
 
+priv fn render_sigma_page() -> str {
+    let styles: Vec<str> = [
+        "tokens.css", "base.css", "Button.css", "Workspace.css", "Header.css",
+        "Stage.css", "Layers.css", "Row.css", "Activity.css", "Inspector.css",
+    ]
+    let links = bite.each_view(styles, { href => bite.html"<link rel=\"stylesheet\" href=${href}>" })
+    let v = bite.html"""
+<!doctype html>
+<html lang="en" data-surface="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sigma — Bite design editor</title>
+  <meta name="description" content="Multiplayer vector and UI design studio with Auto Layout, Light/Dark variables, Alt redlines, SVG/PNG export, and live bots.">
+  <link rel="canonical" href="https://bite.kissa.dev/sigma/">
+  <link rel="preload" href="inter.ttf" as="font" crossorigin>
+  <link rel="preload" href="fraunces.ttf" as="font" crossorigin>
+  ${links}
+</head>
+<body>
+  <div id="root" role="application" aria-label="Sigma design editor">
+    <main style="padding:32px;max-width:640px;margin:0 auto">
+      <h1>Sigma — Bite design editor</h1>
+      <p>Multiplayer vector and UI design studio with Auto Layout, Light/Dark variables, Alt redlines, SVG/PNG export, and live bots.</p>
+      <p><a href="/">All Bite apps</a> · <a href="/docs">Documentation</a></p>
+    </main>
+  </div>
+  <script type="module" src="./boot.js"></script>
+</body>
+</html>
+"""
+    try { bite.render_html(v)? } catch { bite.RenderError { message } => message }
+}
+
 layer SigmaRoutes(root: str, bots: std.sync.Shared<std.sync.Mutex<u64>>): bite.server.AppRoutes needs { sql.Db, http.SseHub, std.sys.Stdio, std.sys.Fs } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Post, "/api/sigma", SUBMIT)?
@@ -117,7 +151,12 @@ layer SigmaRoutes(root: str, bots: std.sync.Shared<std.sync.Mutex<u64>>): bite.s
             return .Reply(http.Response.text(302u16, "").with_header("Location", "/sigma/"))
         }
         if meta.route_id == SIGMA_INDEX {
-            return .Reply(bite.server.serve_file_response(req, bite.server.join_path(root, "index.html"), "text/html; charset=utf-8", "no-store", false))
+            return .Reply(http.Response {
+                status: 200u16,
+                content_type: "text/html; charset=utf-8",
+                headers: "Cache-Control: no-store\r\n",
+                body: http.Body.Bytes(std.bytes.of_str(render_sigma_page())),
+            })
         }
         if meta.route_id == ASSET || meta.route_id == SIGMA_ASSET { return .Reply(asset(root, req)) }
         if meta.route_id == BOTS || meta.route_id == SET_BOTS {

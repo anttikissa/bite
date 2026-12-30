@@ -1,0 +1,209 @@
+/// Pure-SSR 3-column documentation and API reference shell (Solid-2-style, zero JS).
+namespace bite_server
+
+pub struct DocPageSpec {
+    pub version: str
+    pub entry: DocEntry
+    pub nav_entries: Vec<DocEntry>
+    pub raw_markdown: str
+}
+
+pub fn rewrite_doc_url(raw: str) -> str {
+    let u = raw.trim()
+    if u.is_empty() { return "" }
+    if u.starts_with("https://") || u.starts_with("http://") || u.starts_with("/") || u.starts_with("#") {
+        return u.clone()
+    }
+    if u == "BENCHMARKS.md" { return "/benchmarks" }
+    if u.starts_with("BENCHMARKS.md#") { return "/benchmarks${u[13u64..u.len()]}" }
+    if u == "docs/RECIPES.md" || u == "RECIPES.md" { return "/recipes" }
+    if u.starts_with("docs/RECIPES.md#") { return "/recipes${u[15u64..u.len()]}" }
+    if u.starts_with("RECIPES.md#") { return "/recipes${u[10u64..u.len()]}" }
+    if u == "README.md" || u == "../README.md" { return "/docs" }
+    if u.starts_with("README.md#") { return "/docs${u[9u64..u.len()]}" }
+    if u.starts_with("../README.md#") { return "/docs${u[12u64..u.len()]}" }
+    let clean = if u.starts_with("../") { u[3u64..u.len()].clone() }
+        else if u.starts_with("./") { u[2u64..u.len()].clone() }
+        else { u.clone() }
+    "${REPO_URL}/blob/main/${clean}"
+}
+
+priv struct NavGroup {
+    name: str
+    items: Vec<DocEntry>
+}
+
+priv fn group_nav_entries(entries: [DocEntry]) -> Vec<NavGroup> {
+    let groups: Vec<NavGroup> = []
+    for e in entries {
+        if !groups.is_empty() && groups[groups.len() - 1u64].name == e.group {
+            groups[groups.len() - 1u64].items.push(e.clone())
+        } else {
+            groups.push(NavGroup { name: e.group.clone(), items: [e.clone()] })
+        }
+    }
+    groups
+}
+
+priv fn view_nav_tree(tab: str, current_path: str, entries: [DocEntry]) -> bite.View {
+    let groups = group_nav_entries(entries)
+    let group_views = bite.each_view(groups, { g =>
+        let item_views = bite.each_view(g.items, { item =>
+            let is_cur = item.path == current_path
+            let cur_attr = if is_cur { bite.Hole.Text { s: "page" } } else { bite.empty() }
+            bite.html"""
+            <li>
+              <a class="side-link" class:active=${is_cur} aria-current=${cur_attr} href=${item.path}>${item.title}</a>
+            </li>
+            """
+        })
+        if g.name.is_empty() {
+            bite.html"<ul class=\"side-list top-list\">${item_views}</ul>"
+        } else {
+            bite.html"""
+            <div class="side-group">
+              <div class="side-group-title">${g.name}</div>
+              <ul class="side-list">${item_views}</ul>
+            </div>
+            """
+        }
+    })
+    bite.html"""
+    <div class="side-tabs" role="tablist" aria-label="Documentation sections">
+      <a class="side-tab" class:active=${tab == "learn"} href="/docs">Learn</a>
+      <a class="side-tab" class:active=${tab == "reference"} href="/docs/reference">Reference</a>
+    </div>
+    <nav class="side-nav" aria-label="Documentation navigation">
+      ${group_views}
+    </nav>
+    """
+}
+
+priv fn view_prev_next(current_path: str, entries: [DocEntry]) -> bite.View {
+    let idx = 0u64
+    let found = for i in 0..entries.len() {
+        if entries[i].path == current_path { idx = i; break true }
+    } else {
+        false
+    }
+    if !found { return bite.none() }
+    let prev_v = if idx > 0u64 {
+        let p = entries[idx - 1u64]
+        bite.html"""
+        <a class="pager-link prev" href=${p.path}>
+          <span class="pager-dir">Previous</span>
+          <span class="pager-title">${p.title}</span>
+        </a>
+        """
+    } else {
+        bite.html"<span></span>"
+    }
+    let next_v = if idx + 1u64 < entries.len() {
+        let n = entries[idx + 1u64]
+        bite.html"""
+        <a class="pager-link next" href=${n.path}>
+          <span class="pager-dir">Next</span>
+          <span class="pager-title">${n.title}</span>
+        </a>
+        """
+    } else {
+        bite.html"<span></span>"
+    }
+    bite.html"""
+    <nav class="pager" aria-label="Page navigation">
+      ${prev_v}
+      ${next_v}
+    </nav>
+    """
+}
+
+pub fn render_doc_page(spec: DocPageSpec) -> str {
+    let cur_path = spec.entry.path.clone()
+    let doc = bite.render_markdown_doc_linked(
+        spec.raw_markdown,
+        { u => rewrite_doc_url(u) },
+        { tok => resolve_ref_link(tok, cur_path) },
+    )
+    let toc: Vec<bite.MarkdownHeading> = []
+    for h in doc.headings {
+        if h.level == 2u8 || h.level == 3u8 { toc.push(h.clone()) }
+    }
+    let topbar_active = if spec.entry.path == "/benchmarks" { "benchmarks" }
+        else if spec.entry.tab == "reference" { "reference" }
+        else { "learn" }
+    let topbar = view_site_topbar(spec.version, topbar_active)
+    let side_tree = view_nav_tree(spec.entry.tab, spec.entry.path, spec.nav_entries)
+    let mobile_tree = view_nav_tree(spec.entry.tab, spec.entry.path, spec.nav_entries)
+    let pager = view_prev_next(spec.entry.path, spec.nav_entries)
+    let eyebrow = if spec.entry.group.is_empty() {
+        if spec.entry.tab == "reference" { "Reference" } else { "Learn" }
+    } else {
+        spec.entry.group.clone()
+    }
+    let src_url = "${REPO_URL}/blob/main/${spec.entry.file}"
+    let toc_links = bite.each_view(toc, { h =>
+        let href = "#${h.id}"
+        bite.html"<a class=\"toc-link\" class:sub=${h.level == 3u8} href=${href}>${h.text}</a>"
+    })
+    let toc_section = if toc.is_empty() {
+        bite.none()
+    } else {
+        bite.html"""
+        <div class="toc-block">
+          <div class="toc-title">On this page</div>
+          <nav aria-label="On this page">${toc_links}</nav>
+        </div>
+        """
+    }
+
+    let body = bite.html"""
+    <div class="DocPage">
+      ${topbar}
+      <details class="nav-drawer">
+        <summary>Browse ${if spec.entry.tab == "reference" { "Reference" } else { "Learn" }} docs (${spec.entry.title})</summary>
+        <div class="drawer-body">${mobile_tree}</div>
+      </details>
+      <div class="layout">
+        <aside class="sidebar" aria-label="Documentation sidebar">
+          ${side_tree}
+        </aside>
+        <main class="content">
+          <article class="prose">
+            <div class="doc-kicker">${eyebrow}</div>
+            ${bite.raw_html(doc.html)}
+          </article>
+          ${pager}
+        </main>
+        <aside class="toc" aria-label="Page outline">
+          ${toc_section}
+          <div class="contribute">
+            <div class="toc-title">Contribute</div>
+            <a href=${src_url} target="_blank" rel="noopener">Edit this page on GitHub ↗</a>
+            <a href="https://blood-lang.org" target="_blank" rel="noopener">Blood language docs ↗</a>
+          </div>
+        </aside>
+      </div>
+    </div>
+    """
+
+    let page_title = if spec.entry.path == "/docs" {
+        "Documentation — Bite"
+    } else if spec.entry.tab == "reference" && spec.entry.path != "/docs/reference" {
+        "${spec.entry.title} — Bite Reference"
+    } else {
+        "${spec.entry.title} — Bite"
+    }
+
+    render_document(DocMeta {
+        title: page_title,
+        description: spec.entry.description.clone(),
+        canonical_url: "${PUBLIC_ORIGIN}${spec.entry.path}",
+        image_url: "${PUBLIC_ORIGIN}/logo.png",
+        robots: "index,follow",
+        surface: "dark",
+        theme: "#09090b",
+        app_attr: "",
+        extra_styles: ["/styles/Landing.css", "/styles/DocPage.css"],
+        module_script: "",
+    }, body)
+}

@@ -1,0 +1,52 @@
+# Selector
+
+O(1) active-selection signal for lists and tables. When the selected ID changes, Bite wakes only the previously selected row and the newly selected row instead of every row in the list.
+
+> **Compared to Solid 2 and React:**
+> - [Solid `createSelector`](https://docs.solidjs.com/reference/solid-js/reactivity/create-selector): exact equivalent.
+> - React: avoids passing `selectedId` down through every row or writing custom `React.memo` comparators.
+
+## Type signature
+
+```blood
+pub struct Selector
+
+pub fn Selector.new(cell: u32, val: Option<u64>) -> Selector
+pub fn Selector.is_selected(s: Selector, mut cx: Cx, id: u64) -> bool
+pub fn Selector.get(s: Selector, mut cx: Cx) -> Option<u64>
+pub fn Selector.peek(s: Selector) -> Option<u64>
+pub fn Selector.set(mut s: Selector, mut cx: Cx, next: Option<u64>)
+```
+
+## Methods
+
+- `s.is_selected(mut cx, id)` — returns whether `id` is currently selected and subscribes this owner **only** to selection transitions involving `id`.
+- `s.get(mut cx)` — returns the current `Option<u64>` and subscribes to every selection change (use for a detail panel that needs to know which item is active).
+- `s.peek()` — reads the current selection without subscribing.
+- `s.set(mut cx, next)` — updates the selection. If unchanged, does nothing. Otherwise wakes only the old ID's subscriber, the new ID's subscriber, and any `s.get` reader.
+
+## Example
+
+```blood
+// Inside each of 1,000 table rows (only 2 rows rerun on click!):
+.Row { id } => {
+    let active = a.selected.is_selected(mut cx, id)
+    bite.html"""
+    <tr class:selected=${active} on:click=${cx.on(Msg.Select { id })}>
+      <td>${id}</td>
+    </tr>
+    """
+}
+
+// Inside Ui.on:
+.Select { id } => a.selected.set(mut cx, .Some(id))
+```
+
+## Caveats
+
+- Allocate with `Cells.selector()`.
+- Calling `s.get(mut cx) == .Some(id)` inside a row defeats the O(1) optimization — always call `s.is_selected(mut cx, id)` inside repeated items.
+
+## Related
+
+- `Cell<T>`, `Store<T>`, `bite.each`, `Cells`

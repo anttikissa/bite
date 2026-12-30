@@ -1,0 +1,56 @@
+# Local<T>
+
+Per-component-instance reactive state scoped to one mounted owner generation. Each mounted instance of a child `Node` gets its own independent value.
+
+> **Compared to React, Solid, and Vue:**
+> - [React `useState`](https://react.dev/reference/react/useState) inside a child component: every mounted instance gets private state that resets when unmounted.
+> - Unlike React or Solid closures, Bite keeps the `Local<T>` key handle on your app struct (allocated once via `Cells.local()`), while the runtime stores each instance's value inside `LocalStore` keyed by `(owner, gen, cell)`.
+
+## Type signature
+
+```blood
+pub struct Local<T> { pub cell: u32 }
+
+pub fn Local.new<T>(cell: u32) -> Local<T>
+pub fn Local.of<T: bind.Pack + std.Default>(l: Local<T>, mut cx: Cx) -> T
+pub fn Local.set<T: bind.Pack>(l: Local<T>, mut cx: Cx, v: T)
+```
+
+## Methods
+
+- `l.of(mut cx)` — returns the current owner's value (or `Default.default()` on first read) and subscribes this owner.
+- `l.set(mut cx, v)` — updates only the current owner's value and wakes only this owner.
+
+## Example
+
+```blood
+@derive(bind.Pack, bite.Schema)
+pub struct BoardApp {
+    pub menu_open: bite.Local<bool>
+}
+
+// Inside Node.Card { id }:
+let open = a.menu_open.of(mut cx)
+bite.html"""
+<article class="Card">
+  <button on:click=${cx.on(Msg.ToggleMenu)}>Menu</button>
+  ${if open { bite.html"<div class='dropdown'>Actions</div>" } else { bite.none() }}
+</article>
+"""
+
+// Inside Ui.on:
+.ToggleMenu => {
+    let cur = a.menu_open.of(mut cx)
+    a.menu_open.set(mut cx, !cur)
+}
+```
+
+## Lifecycle & adoption
+
+- **Reordering or cross-column moves (`bite.each` + `Store.move_grouped`):** `Local<T>` state is preserved automatically alongside the DOM node.
+- **Disposal:** When an owner unmounts, Bite drops its local entries cleanly.
+- **Hot reload (HMR):** Ephemeral local UI state resets on a fresh runtime reload, while app-level `Cell<T>` and `Store<T>` state is restored via `bind.Pack`.
+
+## Related
+
+- `Cell<T>`, `Store<T>`, `Cells`, `bite.each`, `bite.child`

@@ -1,0 +1,246 @@
+/// Tests for native HTML rendering of stateless views and mounted Bite apps.
+namespace bite
+
+@derive(Copy, Eq, bind.Pack)
+priv enum SsrNode {
+    Root
+    Row { id: u64 }
+    Opt { val: u64 }
+    Child
+}
+
+@derive(bind.Pack)
+priv struct SsrApp {
+    pub title: Cell<str>
+    pub items: Store<str>
+    pub picked: Cell<str>
+    pub boundary: Boundary
+    pub suspend_child: Cell<bool>
+    pub fail_child: Cell<bool>
+    pub theme: Context<str>
+    pub show_portal: Cell<bool>
+}
+
+priv fn SsrApp.new() -> SsrApp {
+    let cs = Cells.new()
+    let title = cs.cell("Hello <Bite> & \"Friends\"")
+    let items: Store<str> = cs.store()
+    let picked = cs.cell("two")
+    let boundary = cs.boundary()
+    let suspend_child = cs.cell(false)
+    let fail_child = cs.cell(false)
+    let theme: Context<str> = cs.context()
+    let show_portal = cs.cell(false)
+    let cx = Cx.new(0u32, 0u32, LocalStore.new())
+    items.put(mut cx, 1u64, "First & Best")
+    items.put(mut cx, 2u64, "Second <Row>")
+    SsrApp { title, items, picked, boundary, suspend_child, fail_child, theme, show_portal }
+}
+
+impl Ui<SsrNode> for SsrApp {
+    fn view(a: Self, node: SsrNode, mut cx: Cx) -> View {
+        match node {
+            .Root => {
+                let heading = a.title.get(mut cx).clone()
+                let picked = a.picked.get(mut cx).clone()
+                let path = cx.url().path.clone()
+                let ids = a.items.ids(mut cx)
+                let body = a.theme.provide(mut cx, "dark", { _ => bite.html"<div>${bite.child(SsrNode.Child)}</div>" })
+                let wrapped = a.boundary.show(
+                    mut cx,
+                    body,
+                    bite.html"<p class='loading'>Loading...</p>",
+                    { err, _ => bite.html"<p class='err'>${err.clone()}</p>" }
+                )
+                let port = if a.show_portal.get(mut cx) {
+                    bite.portal("#modal", SsrNode.Child)
+                } else {
+                    bite.empty()
+                }
+                bite.html"""
+                <article class="Card" data-path=${path}>
+                  <h1>${heading}</h1>
+                  <ul>${bite.each(ids, { id => id }, { id => SsrNode.Row { id } })}</ul>
+                  <select prop:value=${picked}>
+                    ${bite.child(SsrNode.Opt { val: 1u64 })}
+                    ${bite.child(SsrNode.Opt { val: 2u64 })}
+                    <option>three</option>
+                  </select>
+                  ${wrapped}
+                  ${port}
+                </article>
+                """
+            }
+            .Row { id } => {
+                let txt = match a.items.get(mut cx, id) {
+                    .Some(s) => s.to_owned()
+                    .None => ""
+                }
+                bite.html"<li class='row' class:even=${id == 2u64} on:click=${cx.on(id)}>${txt}</li>"
+            }
+            .Opt { val } => {
+                if val == 1u64 {
+                    bite.html"<option value='one'>One</option>"
+                } else {
+                    bite.html"<option value='two'>Two</option>"
+                }
+            }
+            .Child => {
+                if a.fail_child.get(mut cx) {
+                    return bite.html"${bite.failed("boom")}"
+                }
+                if a.suspend_child.get(mut cx) {
+                    return bite.html"${bite.suspend()}"
+                }
+                let t = a.theme.get(mut cx) ?? "light"
+                bite.html"<span data-theme=${t}>Ready</span>"
+            }
+        }
+    }
+
+    fn on(mut _a: Self, _node: SsrNode, _msg: [u8], _ev: Event, mut _cx: Cx) {}
+}
+
+test "render_html escapes text, attributes, classes, styles, void and raw tags" {
+    let cs = Cells.new()
+    let r = cs.dom_ref()
+    let cx = Cx.new(0u32, 1u32, LocalStore.new())
+    let items: Vec<str> = ["a", "b"]
+    let v = bite.html"""
+    <!doctype html>
+    <div class="Box base" class:active=${true} class:base=${false} style="color: red; margin: 0" style:color=${"blue"} style:margin=${""} data-x=${"1\"2'3&<>"} hidden=${false} disabled=${true} ${r} on:click=${cx.on(1u32)}>
+      <input type="checkbox" prop:checked=${true} prop:disabled=${false} prop:value=${"hi & \"bye\""} />
+      <textarea prop:value=${"\nline1\n<tag>"}></textarea>
+      <pre>${"\nfirst\nsecond"}</pre>
+      <svg viewBox="0 0 10 10"><path d="M0 0L10 10"/></svg>
+      ${bite.each_view(items, |x| bite.html"<span>${x}</span>")}
+      ${bite.raw_html("<em>ok</em>")}
+    </div>
+    """
+    let html = render_html(v)?
+    assert(html.contains("<!doctype html>"))
+    assert(html.contains("class=\"Box active\""))
+    assert(html.contains("style=\"color:blue\""))
+    assert(html.contains("data-x=\"1&quot;2&#39;3&amp;&lt;&gt;\""))
+    assert(!html.contains("hidden"))
+    assert(html.contains(" disabled"))
+    assert(!html.contains("on:click"))
+    assert(html.contains("<input type=\"checkbox\" checked value=\"hi &amp; &quot;bye&quot;\">"))
+    assert(html.contains("<textarea>\n\nline1\n&lt;tag&gt;</textarea>"))
+    assert(html.contains("<pre>\n\nfirst\nsecond</pre>"))
+    assert(html.contains("<svg viewBox=\"0 0 10 10\"><path d=\"M0 0L10 10\"/></svg>"))
+    assert(html.contains("<span>a</span><span>b</span>"))
+    assert(html.contains("<em>ok</em>"))
+}
+
+test "render_html rejects partial attrs, dynamic script, unsupported prop, and kids" {
+    let v_script = bite.html"<script>const x = ${1u32};</script>"
+    let bad_script = try { let _ = render_html(v_script)?; false } catch { RenderError { .. } => true }
+    assert(bad_script)
+
+    let v_prop = bite.html"<div prop:innerHTML=${"x"}></div>"
+    let bad_prop = try { let _ = render_html(v_prop)?; false } catch { RenderError { .. } => true }
+    assert(bad_prop)
+
+    let v_kids = bite.html"<div>${bite.child(1u32)}</div>"
+    let bad_kids = try { let _ = render_html(v_kids)?; false } catch { RenderError { .. } => true }
+    assert(bad_kids)
+
+    let v_partial = bite.html"<a href='/x/${"y"}'>hi</a>"
+    let bad_partial = try { let _ = render_html(v_partial)?; false } catch { RenderError { .. } => true }
+    assert(bad_partial)
+}
+
+test "render_html selects text-only option via select prop:value" {
+    let v = bite.html"""
+    <select prop:value=${"Beta"}>
+      <option>Alpha</option>
+      <option>Beta</option>
+    </select>
+    """
+    let html = render_html(v)?
+    assert(html.contains("<option>Alpha</option>"))
+    assert(html.contains("<option selected>Beta</option>"))
+}
+
+test "render_app renders kids, context, select across child components, and boundaries" {
+    let app = SsrApp.new()
+    let html = render_app<SsrApp, SsrNode>(app, SsrNode.Root, "/docs/intro")?
+    assert(html.contains("data-path=\"/docs/intro\""))
+    assert(html.contains("<h1>Hello &lt;Bite&gt; &amp; \"Friends\"</h1>"))
+    assert(html.contains("<li class=\"row\">First &amp; Best</li>"))
+    assert(html.contains("<li class=\"row even\">Second &lt;Row&gt;</li>"))
+    assert(html.contains("<option value=\"one\">One</option>"))
+    assert(html.contains("<option value=\"two\" selected>Two</option>"))
+    assert(html.contains("<span data-theme=\"dark\">Ready</span>"))
+    assert(!html.contains("Loading..."))
+
+    // Pending boundary suppresses parked body and emits loading fallback.
+    let app_pend = SsrApp.new()
+    let cx = Cx.new(0u32, 0u32, LocalStore.new())
+    app_pend.suspend_child.set(mut cx, true)
+    let html_pend = render_app<SsrApp, SsrNode>(app_pend, SsrNode.Root, "/")?
+    assert(html_pend.contains("<p class=\"loading\">Loading...</p>"))
+    assert(!html_pend.contains("data-theme=\"dark\""))
+
+    // Error boundary emits error fallback.
+    let app_err = SsrApp.new()
+    app_err.fail_child.set(mut cx, true)
+    let html_err = render_app<SsrApp, SsrNode>(app_err, SsrNode.Root, "/")?
+    assert(html_err.contains("<p class=\"err\">boom</p>"))
+    assert(!html_err.contains("data-theme=\"dark\""))
+
+    // Visible portal returns explicit RenderError.
+    let app_port = SsrApp.new()
+    app_port.show_portal.set(mut cx, true)
+    let port_failed = try { let _ = render_app<SsrApp, SsrNode>(app_port, SsrNode.Root, "/")?; false } catch { RenderError { .. } => true }
+    assert(port_failed)
+}
+
+test "render_markdown_doc handles headings, nested lists, code, tables, and safe link rewriting" {
+    let md = """
+# Bite Guide
+
+See [Benchmarks](BENCHMARKS.md) and [`RECIPES`](docs/RECIPES.md) and [bad](javascript:alert(1)).
+
+- Top item
+  - Nested **bold** and `code`
+- Second item
+
+| App | Size |
+|---|---:|
+| `todo` | **40 KB** |
+
+```blood
+let x = "<script>"
+```
+
+---
+"""
+    let doc = render_markdown_doc(md, { u =>
+        if u == "BENCHMARKS.md" { "/benchmarks" }
+        else if u == "docs/RECIPES.md" { "/recipes" }
+        else { u.clone() }
+    })
+    assert(doc.headings.len() == 1u64)
+    assert(doc.headings[0u64].id == "bite-guide")
+    assert(doc.html.contains("<h1 id=\"bite-guide\">Bite Guide</h1>"))
+    assert(doc.html.contains("<a href=\"/benchmarks\">Benchmarks</a>"))
+    assert(doc.html.contains("<a href=\"/recipes\"><code>RECIPES</code></a>"))
+    assert(!doc.html.contains("<a href=\"javascript:"))
+    assert(doc.html.contains("<ul><li>Top item<ul><li>Nested <strong>bold</strong> and <code>code</code></li></ul></li><li>Second item</li></ul>"))
+    assert(doc.html.contains("<table><thead><tr><th>App</th><th style=\"text-align:right\">Size</th></tr></thead>"))
+    assert(doc.html.contains("<td style=\"text-align:right\"><strong>40 KB</strong></td>"))
+    assert(doc.html.contains("<pre><code class=\"lang-blood\">let x = &quot;&lt;script&gt;&quot;</code></pre>"))
+    assert(doc.html.contains("<hr>"))
+
+    let linked = render_markdown_doc_linked("Use `Cell<T>` — päivä 😀 **bold** inside `bite.each`.", { u => u.clone() }, { tok =>
+        if tok == "Cell<T>" { "/docs/reference/cell" }
+        else if tok == "bite.each" { "/docs/reference/each" }
+        else { "" }
+    })
+    assert(linked.html.contains("päivä 😀"))
+    assert(linked.html.contains("<strong>bold</strong>"))
+    assert(linked.html.contains("<a class=\"ref-pill\" href=\"/docs/reference/cell\"><code>Cell&lt;T&gt;</code></a>"))
+    assert(linked.html.contains("<a class=\"ref-pill\" href=\"/docs/reference/each\"><code>bite.each</code></a>"))
+}

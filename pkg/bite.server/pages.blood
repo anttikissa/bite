@@ -26,6 +26,8 @@ pub struct PublicPage {
     pub vars: Vec<(str, str)> = []
     /// Text below the title for agents that ask for `text/markdown`. Defaults to `description`.
     pub markdown: str = ""
+    /// Complete server-rendered HTML document for this page. When set, served directly without an HTML template.
+    pub html: str = ""
 }
 
 /// Weight that an `Accept` header gives to exactly this media type. Zero when not listed.
@@ -52,8 +54,12 @@ priv fn wants_markdown(req: http.Request) -> bool {
 /// The home page also lists the other public pages, so an agent can find its way from there.
 priv fn page_markdown(page: PublicPage, cfg: Config) -> str {
     let out = std.bytes.Bytes.with_capacity(2048u64)
-    let text = if page.markdown.is_empty() { page.description } else { page.markdown }
-    out.push_str("# ${page.title}\n\n${text.trim()}\n")
+    let text = if page.markdown.is_empty() { page.description.trim() } else { page.markdown.trim() }
+    if text.starts_with("# ") {
+        out.push_str("${text}\n")
+    } else {
+        out.push_str("# ${page.title}\n\n${text}\n")
+    }
     if page.path == "/" && page.kind != "missing" {
         out.push_str("\n## Pages\n\n")
         for p in cfg.pages {
@@ -86,15 +92,23 @@ priv fn page_covers(raw_base: str, subpaths: bool, path: str) -> bool {
     path == base || (subpaths && path.starts_with("${base}/"))
 }
 
-priv fn find_page(pages: Vec<PublicPage>, raw_path: str) -> Option<PublicPage> {
+priv fn find_page_index(pages: [PublicPage], raw_path: str) -> Option<u64> {
     let path = without_end_slash(raw_path)
-    for p in pages {
-        if page_covers(p.path, p.subpaths, path) { return .Some(p.clone()) }
+    for i in 0..pages.len() {
+        let p = pages[i]
+        if page_covers(p.path, p.subpaths, path) { return .Some(i) }
         for a in p.aliases {
-            if page_covers(a, p.subpaths, path) { return .Some(p.clone()) }
+            if page_covers(a, p.subpaths, path) { return .Some(i) }
         }
     }
     .None
+}
+
+priv fn find_page(pages: [PublicPage], raw_path: str) -> Option<PublicPage> {
+    match find_page_index(pages, raw_path) {
+        .Some(i) => .Some(pages[i].clone())
+        .None => .None
+    }
 }
 
 priv fn missing_page() -> PublicPage {
@@ -172,24 +186,60 @@ priv fn markdown_reply(status: u16, page: PublicPage, cfg: Config) -> http.Respo
 
 /// The page listed at exactly this address, ignoring aliases and subpaths. A proxied server
 /// renders its own HTML, so only its listed page gets Markdown from here.
-priv fn page_at(pages: Vec<PublicPage>, path: str) -> Option<PublicPage> {
-    for p in pages {
-        if page_covers(p.path, false, without_end_slash(path)) { return .Some(p.clone()) }
+priv fn page_at_index(pages: [PublicPage], path: str) -> Option<u64> {
+    let norm = without_end_slash(path)
+    for i in 0..pages.len() {
+        if page_covers(pages[i].path, false, norm) { return .Some(i) }
     }
     .None
 }
 
-/// Answers a page request from `cfg.pages`. `template` is the author's unfilled HTML.
-priv fn serve_page(cfg: Config, req: http.Request, template: str, path: str) -> http.Response {
+priv fn page_at(pages: [PublicPage], path: str) -> Option<PublicPage> {
+    match page_at_index(pages, path) {
+        .Some(i) => .Some(pages[i].clone())
+        .None => .None
+    }
+}
+
+/// Serves a dynamically rendered Bite SSR document with matching Markdown negotiation and `Vary: Accept`.
+pub fn html_page_response(status: u16, page: PublicPage, cfg: Config, req: http.Request) -> http.Response {
+    if wants_markdown(req) { return markdown_reply(status, page, cfg) }
+    page_reply(status, "text/html; charset=utf-8", "Vary: Accept\r\n", page.html)
+}
+
+/// Answers a page request from `cfg.pages`. Uses `page.html` directly when set,
+/// and falls back to `index.html` template substitution only for legacy pages.
+priv fn serve_page(
+    cfg: Config,
+    req: http.Request,
+    prod_cache: std.sync.Shared<std.sync.Mutex<Vec<CachedAsset>>>,
+    path: str
+) -> http.Response needs { std.sys.Fs } {
     if !cfg.public_origin.is_empty() {
         if path == "/robots.txt" { return page_reply(200u16, "text/plain; charset=utf-8", "", robots_txt(cfg)) }
         if path == "/sitemap.xml" { return page_reply(200u16, "application/xml; charset=utf-8", "", sitemap_xml(cfg)) }
     }
-    if path == "/llms.txt" && find_page(cfg.pages, "/") is .Some(home) { return markdown_reply(200u16, home, cfg) }
-    let (status, page): (u16, PublicPage) = match find_page(cfg.pages, path) {
-        .Some(p) => (200u16, p),
-        .None => (404u16, missing_page()),
+    if path == "/llms.txt" && find_page_index(cfg.pages, "/") is .Some(home_i) {
+        return markdown_reply(200u16, cfg.pages[home_i], cfg)
     }
-    if wants_markdown(req) { return markdown_reply(status, page, cfg) }
-    page_reply(status, "text/html; charset=utf-8", "Vary: Accept\r\n", render_page(template, page, cfg))
+    match find_page_index(cfg.pages, path) {
+        .Some(idx) => {
+            let page = cfg.pages[idx]
+            if wants_markdown(req) { return markdown_reply(200u16, page, cfg) }
+            if !page.html.is_empty() {
+                return page_reply(200u16, "text/html; charset=utf-8", "Vary: Accept\r\n", page.html)
+            }
+            let tpl = page_template(prod_cache, cfg)
+            page_reply(200u16, "text/html; charset=utf-8", "Vary: Accept\r\n", render_page(tpl, page, cfg))
+        }
+        .None => {
+            let mp = missing_page()
+            if wants_markdown(req) { return markdown_reply(404u16, mp, cfg) }
+            if !cfg.missing_html.is_empty() {
+                return page_reply(404u16, "text/html; charset=utf-8", "Vary: Accept\r\n", cfg.missing_html)
+            }
+            let tpl = page_template(prod_cache, cfg)
+            page_reply(404u16, "text/html; charset=utf-8", "Vary: Accept\r\n", render_page(tpl, mp, cfg))
+        }
+    }
 }

@@ -94,24 +94,39 @@ Bite was born on 2026-12-28. Because version numbers track Blood compiler releas
 - **Standalone WASM and thin JS host:** Apps compile to freestanding WebAssembly modules driven by `host/bite.js` in dev and pre-minified `host/bite.min.js` (`11.2 KB` Brotli) in prod, with zero JS runtime needed for users.
 - **Blood `pkg/http` dev/prod server:** `bite` runs on Blood's first-party `http` package with HMR, Brotli, `--proxy`, and SSE via `http.SseHub`.
 
-## Client rendering
+## Native SSR without hydration
 
-Bite renders in the browser with WebAssembly. It has no server components and no hydration, so there is no second render that can disagree with the first.
+Bite separates server-side HTML rendering from interactive WebAssembly mounting. You choose one mode per page, with no hydration layer and no mismatch bugs.
 
-To give each public address its own title, link preview and loading screen, list your pages in `bite.server.Config`:
+- **Pure SSR (`bite.render_html` and `bite.render_app`):** Render Bite views or initialized `bite.Ui` apps straight to HTML on the server at native Blood speed. Content and documentation pages ship complete HTML with zero JavaScript and zero WebAssembly.
+- **Interactive WebAssembly:** Interactive pages can show a complete Bite SSR page first and mount a fresh WebAssembly app on tap (or directly on deep routes), replacing `#root` wholesale with zero hydration markers.
+
+Attach rendered documents to `bite.server.Config` using `PublicPage.html` and `Config.missing_html`:
 
 ```blood
 pages: [
-    bite.server.PublicPage { path: "/", title: "My app", description: "What it does." },
-    bite.server.PublicPage { path: "/chat", title: "Chat", description: "Talk to your team.", subpaths: true },
+    bite.server.PublicPage {
+        path: "/",
+        title: "My app",
+        description: "What it does.",
+        html: bite.render_html(view_home())?,
+    },
+    bite.server.PublicPage {
+        path: "/chat",
+        title: "Chat",
+        description: "Talk to your team.",
+        subpaths: true,
+        html: bite.render_html(view_chat_page())?,
+    },
 ],
+missing_html: bite.render_html(view_not_found())?,
 public_origin: "https://example.com",
 ```
 
-- Everyone gets the same HTML, crawlers included. The app replaces the loading screen when it starts.
-- Your own `index.html` controls how the page looks. Bite fills in `{{page.title}}`, `{{page.description}}`, `{{page.url}}` and the other values.
-- Bite serves `/robots.txt` and `/sitemap.xml` from the list, and answers unknown addresses with 404.
-- Agents that send `Accept: text/markdown` get each page as Markdown. `/llms.txt` introduces the app and links to its pages. Set `markdown` on a page to write the text yourself.
+- People and crawlers receive the same complete HTML response on every route.
+- Standalone apps can still use a static `index.html` with `{{page.*}}` placeholders when `PublicPage.html` is empty.
+- Bite serves `/robots.txt` and `/sitemap.xml` from `pages`, and answers unknown addresses with status 404.
+- Agents that send `Accept: text/markdown` receive each page as Markdown. `/llms.txt` introduces the site and lists its public pages.
 - Set `index: false` to ask search engines to skip a page. This does not protect private data.
 
 ## Install

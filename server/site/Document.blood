@@ -1,0 +1,67 @@
+/// Shared HTML document wrapper rendered natively by Bite SSR.
+namespace bite_server
+
+pub struct DocMeta {
+    pub title: str
+    pub description: str
+    pub canonical_url: str
+    pub image_url: str
+    pub robots: str
+    pub surface: str
+    pub theme: str
+    pub app_attr: str
+    pub extra_styles: Vec<str>
+    pub module_script: str
+}
+
+pub fn render_document(meta: DocMeta, body: bite.View) -> str {
+    let style_links = bite.each_view(meta.extra_styles, { href =>
+        bite.html"<link rel=\"stylesheet\" href=${href}>"
+    })
+    let script_view = if meta.module_script.is_empty() {
+        bite.none()
+    } else {
+        bite.html"<script type=\"module\" src=${meta.module_script}></script>"
+    }
+    let app_hole = if meta.app_attr.is_empty() {
+        bite.empty()
+    } else {
+        bite.Hole.Text { s: meta.app_attr.clone() }
+    }
+    let view = bite.html"""
+<!doctype html>
+<html lang="en" data-app=${app_hole} data-surface=${meta.surface}>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+  <meta name="theme-color" content=${meta.theme}>
+  <title>${meta.title}</title>
+  <meta name="description" content=${meta.description}>
+  <meta name="robots" content=${meta.robots}>
+  <meta name="google-site-verification" content="RQHDDAgdTIqRLnlJ9moTmRizmbkgeBCjet5aDccGHoQ">
+  <link rel="canonical" href=${meta.canonical_url}>
+  <meta property="og:site_name" content="Bite">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content=${meta.title}>
+  <meta property="og:description" content=${meta.description}>
+  <meta property="og:url" content=${meta.canonical_url}>
+  <meta property="og:image" content=${meta.image_url}>
+  <meta name="twitter:card" content="summary">
+  <link rel="icon" type="image/png" href="/logo.png">
+  <link rel="stylesheet" href="/styles/tokens.css">
+  <link rel="stylesheet" href="/styles/base.css">
+  <link rel="stylesheet" href="/styles/Button.css">
+  ${style_links}
+</head>
+<body>
+  ${body}
+  ${script_view}
+</body>
+</html>
+"""
+    try {
+        bite.render_html(view)?
+    } catch {
+        bite.RenderError { message } => "<!doctype html><html><body><h1>Render error</h1><p>${message}</p></body></html>"
+    }
+}

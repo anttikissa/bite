@@ -1,0 +1,73 @@
+# Store<T>
+
+Reactive keyed record collection (`u64 -> T`) with optional grouped ID lists. Tracks reads per row ID, per group ID, and on the global ID list so editing one row wakes only the component showing that row.
+
+> **Compared to Solid 2, React, and Redux:**
+> - [Solid `createStore`](https://docs.solidjs.com/concepts/stores): fine-grained nested updates without re-rendering siblings. Bite's `Store<T>` is normalized by `u64` ID and includes first-class grouped collections for kanban boards, channels, and folders.
+> - Redux Toolkit `createEntityAdapter`: similar normalized ID + lookup model, with reactive tracking built in.
+
+## Type signature
+
+```blood
+pub struct Store<T>
+
+pub fn Store.new<T>(cell: u32) -> Store<T>
+pub fn Store.get<T>(s: Store<T>, mut cx: Cx, id: u64) -> Option<view T>
+pub fn Store.peek<T>(s: Store<T>, id: u64) -> Option<view T>
+pub fn Store.ids<T>(s: Store<T>, mut cx: Cx) -> Vec<u64>
+pub fn Store.peek_ids<T>(s: Store<T>) -> Vec<u64>
+pub fn Store.len<T>(s: Store<T>, mut cx: Cx) -> u64
+pub fn Store.put<T>(mut s: Store<T>, mut cx: Cx, id: u64, move row: T)
+pub fn Store.put_grouped<T>(mut s: Store<T>, mut cx: Cx, id: u64, group: u64, move row: T)
+pub fn Store.put_grouped_sorted<T>(mut s: Store<T>, mut cx: Cx, id: u64, group: u64, move row: T)
+pub fn Store.group_ids<T>(s: Store<T>, mut cx: Cx, group: u64) -> Vec<u64>
+pub fn Store.peek_group_ids<T>(s: Store<T>, group: u64) -> Vec<u64>
+pub fn Store.move_grouped<T>(mut s: Store<T>, mut cx: Cx, id: u64, dest_group: u64, before_id: u64)
+pub fn Store.modify<T>(mut s: Store<T>, mut cx: Cx, id: u64, f: (mut T) -> ())
+pub fn Store.swap_order<T>(mut s: Store<T>, mut cx: Cx, a: u64, b: u64)
+pub fn Store.remove<T>(mut s: Store<T>, mut cx: Cx, id: u64)
+pub fn Store.clear_group<T>(mut s: Store<T>, mut cx: Cx, group: u64)
+pub fn Store.clear<T>(mut s: Store<T>, mut cx: Cx)
+```
+
+## Reading methods
+
+- `s.get(mut cx, id)` — subscribes only to row `id` and returns `Option<view T>` (a zero-copy [Blood view](https://blood-lang.org)).
+- `s.peek(id)` — reads row `id` without subscribing.
+- `s.ids(mut cx)` / `s.len(mut cx)` — subscribes to structural changes (inserts, removals, swaps) of the global ID list.
+- `s.group_ids(mut cx, group)` — subscribes only to the ID list of `group`.
+
+## Writing methods
+
+- `s.put(mut cx, id, move row)` — inserts or replaces row `id`.
+- `s.put_grouped(mut cx, id, group, move row)` — inserts/updates row `id` and appends it to `group` if new.
+- `s.put_grouped_sorted(mut cx, id, group, move row)` — same, maintaining ascending `id` order inside `group`.
+- `s.move_grouped(mut cx, id, dest_group, before_id)` — moves row `id` to `dest_group` right before `before_id` (or at the end if `before_id == 0u64`). Paired with `bite.each`, Bite adopts the live DOM node across containers without remounting.
+- `s.modify(mut cx, id, { mut row => ... })` — mutates row `id` in place and wakes only subscribers of `id`.
+- `s.swap_order(mut cx, a, b)` — swaps two IDs in the global order list.
+- `s.remove(mut cx, id)` / `s.clear_group(mut cx, group)` / `s.clear(mut cx)` — deletes rows and wakes affected lists.
+
+## Example
+
+```blood
+// Parent column subscribes only to its column's ID list:
+let ids = a.cards.group_ids(mut cx, col_id)
+bite.html"<section>${bite.each(ids, { id => id }, { id => Node.Card { id } })}</section>"
+
+// Card owner subscribes only to its own row:
+let .Some(card) = a.cards.get(mut cx, id) else { return bite.none() }
+let title = card.title.clone()
+bite.html"<article class='Card'>${title}</article>"
+
+// Moving a card to another column adopts its DOM + Local<T> state:
+a.cards.move_grouped(mut cx, card_id, next_col, 0u64)
+```
+
+## Common problems
+
+- **Returning a borrowed field directly to `bite.html`:** Because `Store.get` returns `Option<view T>`, copy strings or values you interpolate (`let title = card.title.clone()`).
+- **Calling `Store.get` for every item inside the parent view:** That subscribes the parent to every row. Delegate row rendering to a child `Node` mounted via `bite.each`.
+
+## Related
+
+- `Cells`, `bite.each`, `Selector`, `Local<T>`, `Memo<T>`

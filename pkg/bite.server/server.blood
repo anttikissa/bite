@@ -19,6 +19,7 @@ pub const ROUTE_BITE_WEB_JS: u32 = 11u32
 pub const ROUTE_BITE_WORKLET_JS: u32 = 12u32
 pub const ROUTE_BRIDGE_JS: u32 = 13u32
 pub const ROUTE_CLIENT_JS: u32 = 14u32
+pub const ROUTE_SHOWCASE_JS: u32 = 15u32
 pub const ROUTE_PROXY_BASE: u32 = 20u32
 pub const ROUTE_PROXY_STRIDE: u32 = 10u32
 /// Route IDs >= `ROUTE_APP_BASE` are reserved for the host app's `AppRoutes` service.
@@ -50,6 +51,8 @@ pub struct Config {
     pub watch_wasm: bool = true
     /// Public pages. When empty, every unknown address serves the same HTML with status 200.
     pub pages: Vec<PublicPage> = []
+    /// Complete server-rendered HTML document for 404 responses when `pages` is non-empty.
+    pub missing_html: str = ""
     /// Trusted public address without a trailing slash, for canonical links and the sitemap.
     pub public_origin: str = ""
     /// Version in WASM addresses, so the preload and the mount share one download.
@@ -613,6 +616,8 @@ priv fn watch_css_files(cfg: Config) -> Vec<(str, i64)> needs { std.sys.Fs } {
     if cfg.prod { return [] }
     if cfg.showcase {
         let out = scan_dir_mtimes(join_path(cfg.root, "host/styles"), ".css")
+        let site_css = scan_dir_mtimes(join_path(cfg.root, "server/site"), ".css")
+        for i in 0..site_css.len() { out.push((site_css[i].0.clone(), site_css[i].1)) }
         let exs = scan_dir_mtimes(join_path(cfg.root, "examples"), ".css")
         for i in 0..exs.len() { out.push((exs[i].0.clone(), exs[i].1)) }
         return out
@@ -754,6 +759,7 @@ pub layer BiteExchange(cfg: Config): http.Exchange needs {
         b.add(.Get, "/logo.png", ROUTE_LOGO)?
         b.add(.Get, "/__hmr", ROUTE_HMR, http.RoutePolicy { route_kind: .Sse })?
         if cfg.showcase {
+            b.add(.Get, "/showcase.js", ROUTE_SHOWCASE_JS)?
             b.add(.Get, "/styles/{file}", ROUTE_STYLES_FILE)?
             b.add(.Get, "/wasm/examples/{file}", ROUTE_WASM_EXAMPLE)?
         } else {
@@ -843,6 +849,13 @@ pub layer BiteExchange(cfg: Config): http.Exchange needs {
             return http.Outcome.Reply(serve_cached_file(prod_cache, cfg.prod, req, p, "text/javascript; charset=utf-8", cc, cfg.prod))
         }
 
+        if rid == ROUTE_SHOWCASE_JS && cfg.showcase {
+            let js_path = resolve_host_asset(cfg, "showcase.js")
+            if js_path.is_empty() { return http.Outcome.Reply(http.Response.text(404u16, "Not found")) }
+            let cc = if cfg.prod { "public, max-age=300" } else { "no-store" }
+            return http.Outcome.Reply(serve_cached_file(prod_cache, cfg.prod, req, js_path, "text/javascript; charset=utf-8", cc, false))
+        }
+
         if rid == ROUTE_LOGO {
             let p_host = join_path(cfg.root, "host/logo.png")
             let p_local = join_path(cfg.root, "logo.png")
@@ -852,17 +865,17 @@ pub layer BiteExchange(cfg: Config): http.Exchange needs {
         }
 
         if rid == ROUTE_INDEX {
-            if wants_markdown(req) {
-                let md_meta = http.RequestMeta {
+            if wants_markdown(req) || !req.query().is_empty() {
+                let app_meta = http.RequestMeta {
                     request_id: meta.request_id,
                     start_ns: meta.start_ns,
                     conn_id: meta.conn_id,
                     route_id: ROUTE_APP_BASE,
                 }
-                let md_out = AppRoutes.handle(md_meta, mut req, body)
-                match move md_out {
+                let app_out = AppRoutes.handle(app_meta, mut req, body)
+                match move app_out {
                     .Reply(resp) => {
-                        if resp.status == 200u16 {
+                        if resp.status >= 200u16 && resp.status < 400u16 {
                             return http.Outcome.Reply(move resp)
                         }
                     }
@@ -870,7 +883,7 @@ pub layer BiteExchange(cfg: Config): http.Exchange needs {
                 }
             }
             if !cfg.pages.is_empty() {
-                return http.Outcome.Reply(serve_page(cfg, req, page_template(prod_cache, cfg), "/"))
+                return http.Outcome.Reply(serve_page(cfg, req, prod_cache, "/"))
             }
             let html_path = resolve_index_html(cfg)
             if !html_path.is_empty() {
@@ -895,6 +908,12 @@ pub layer BiteExchange(cfg: Config): http.Exchange needs {
                 if serve_cached_css_bundle(prod_cache, cfg.prod, req, ex_root, "client/main.blood") is .Some(resp) {
                     return http.Outcome.Reply(move resp)
                 }
+            }
+            let site_base = join_path(cfg.root, "server/site")
+            let site_p = join_path(site_base, file)
+            if is_contained_file(site_base, site_p) {
+                let cc = if cfg.prod { "public, max-age=300" } else { "no-store" }
+                return http.Outcome.Reply(serve_cached_file(prod_cache, cfg.prod, req, site_p, "text/css; charset=utf-8", cc, false))
             }
             let base = join_path(cfg.root, "host/styles")
             let p = join_path(base, file)
@@ -942,7 +961,9 @@ pub layer BiteExchange(cfg: Config): http.Exchange needs {
             if idx < cfg.proxies.len() {
                 let rule = cfg.proxies[idx]
                 let path_s = std.text.from_utf8_lossy(req.path())
-                if wants_markdown(req) && page_at(cfg.pages, path_s) is .Some(p) { return http.Outcome.Reply(markdown_reply(200u16, p, cfg)) }
+                if wants_markdown(req) && page_at_index(cfg.pages, path_s) is .Some(pi) {
+                    return http.Outcome.Reply(markdown_reply(200u16, cfg.pages[pi], cfg))
+                }
                 let q_s = std.text.from_utf8_lossy(req.query())
                 let target_url = if q_s.is_empty() {
                     "${rule.upstream}${path_s}"
@@ -977,7 +998,7 @@ pub layer BiteExchange(cfg: Config): http.Exchange needs {
                 return http.Outcome.Reply(http.Response.text(404u16, "Not found"))
             }
             if !cfg.pages.is_empty() {
-                return http.Outcome.Reply(serve_page(cfg, req, page_template(prod_cache, cfg), path_s))
+                return http.Outcome.Reply(serve_page(cfg, req, prod_cache, path_s))
             }
             let html_path = resolve_index_html(cfg)
             if !html_path.is_empty() {

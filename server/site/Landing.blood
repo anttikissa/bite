@@ -1,0 +1,225 @@
+/// Pure-SSR landing page for bite.kissa.dev, rendered natively by Bite with zero JS or WASM.
+namespace bite_server
+
+priv fn blood_version_short(version: str) -> str {
+    let parts = version.split(".")
+    if parts.len() >= 3u64 {
+        "${parts[0u64]}.${parts[1u64]}.${parts[2u64]}"
+    } else {
+        version.clone()
+    }
+}
+
+priv fn view_code_example(blood_ver: str) -> bite.View {
+    let snippet = """
+<span class="attr">@derive</span>(<span class="ty">bind.Pack</span>, <span class="ty">bite.Schema</span>)
+<span class="kw">pub struct</span> <span class="ty">Counter</span> { <span class="kw">pub</span> count: <span class="ty">bite.Cell</span>&lt;<span class="ty">i64</span>&gt; }
+
+<span class="kw">impl</span> <span class="ty">bite.Ui</span>&lt;<span class="ty">Node</span>&gt; <span class="kw">for</span> <span class="ty">Counter</span> {
+  <span class="kw">fn</span> view(a: <span class="ty">Self</span>, _n: <span class="ty">Node</span>, <span class="kw">mut</span> cx: <span class="ty">bite.Cx</span>) -&gt; <span class="ty">bite.View</span> {
+    <span class="kw">let</span> n = a.count.get(<span class="kw">mut</span> cx)
+    <span class="fn">bite.html</span><span class="str">\"\"\"
+    &lt;div class="Counter"&gt;
+      &lt;strong&gt;$${n}&lt;/strong&gt;
+      &lt;button on:click=$${cx.on(Msg.Inc)}&gt;+1&lt;/button&gt;
+      &lt;button on:click=$${cx.on(Msg.Reset)}&gt;Reset&lt;/button&gt;
+    &lt;/div&gt;
+    \"\"\"</span>
+  }
+  <span class="kw">fn</span> on(<span class="kw">mut</span> a: <span class="ty">Self</span>, _n: <span class="ty">Node</span>, msg: [<span class="ty">u8</span>], _ev: <span class="ty">bite.Event</span>, <span class="kw">mut</span> cx: <span class="ty">bite.Cx</span>) {
+    <span class="kw">match</span> bite.unpack&lt;<span class="ty">Msg</span>&gt;(msg) {
+      .Some(.Inc) =&gt; a.count.set(<span class="kw">mut</span> cx, a.count.peek() + <span class="num">1</span>)
+      .Some(.Reset) =&gt; a.count.set(<span class="kw">mut</span> cx, <span class="num">0</span>)
+      .None =&gt; {}
+    }
+  }
+}
+"""
+    bite.html"""
+    <div class="code" aria-label="Bite component example in Blood">
+      <div class="code-head">
+        <span>client/main.blood</span>
+        <span class="code-tag">Blood ${blood_ver}</span>
+      </div>
+      <pre><code>${bite.raw_html(snippet)}</code></pre>
+      <div class="code-foot">Run <code>bite dev</code> — compiles to zero-import WASM and hot-reloads state on save.</div>
+    </div>
+    """
+}
+
+priv fn view_featured_card(app: AppMeta) -> bite.View {
+    let cls = "app-card featured-${app.key}"
+    let route_label = if app.path.ends_with("/") && app.path.len() > 1u64 {
+        app.path[0u64..(app.path.len() - 1u64)].clone()
+    } else {
+        app.path.clone()
+    }
+    bite.html"""
+    <a class=${cls} href=${app.path}>
+      <div class="card-top">
+        <span class="app-icon" aria-hidden="true">${bite.raw_html(app.icon_svg)}</span>
+        <span class="app-route">${route_label} <span class="arrow">↗</span></span>
+      </div>
+      <h3>${app.name}</h3>
+      <p>${app.description}</p>
+    </a>
+    """
+}
+
+priv fn view_bento_card(app: AppMeta) -> bite.View {
+    bite.html"""
+    <a class="bento-item" href=${app.path}>
+      <div class="item-head">
+        <span class="item-title">
+          <span class="mini-icon" aria-hidden="true">${bite.raw_html(app.icon_svg)}</span>
+          <h3>${app.name}</h3>
+        </span>
+        <span class="item-route">${app.path}</span>
+      </div>
+      <p>${app.description}</p>
+    </a>
+    """
+}
+
+pub fn render_landing_page(version: str, apps: [AppMeta]) -> str {
+    let blood_ver = blood_version_short(version)
+    let featured: Vec<AppMeta> = []
+    let others: Vec<AppMeta> = []
+    for app in apps {
+        if app.featured { featured.push(app.clone()) }
+        else { others.push(app.clone()) }
+    }
+    let topbar = view_site_topbar(version, "home")
+    let code_box = view_code_example(blood_ver)
+    let featured_cards = bite.each_view(featured, { app => view_featured_card(app) })
+    let bento_cards = bite.each_view(others, { app => view_bento_card(app) })
+    let total = apps.len()
+    let other_count = others.len()
+
+    let body = bite.html"""
+    <main class="Launcher" id="launcher" aria-label="Bite overview and applications">
+      <div class="Landing">
+        ${topbar}
+
+        <div class="hero">
+          <div class="copy">
+            <span class="eyebrow">Blood ${blood_ver} · Native SSR &amp; Zero-Import WASM</span>
+            <h1>Squeeze every last drop of performance out of your web app.</h1>
+            <p class="lead">Bite is a Solid-style reactive DOM framework for <a href="https://blood-lang.org" target="_blank" rel="noopener">Blood</a> WebAssembly and native server-side HTML rendering. Hold state in <a href="/docs/reference/cell"><code>Cell&lt;T&gt;</code></a> and <a href="/docs/reference/store"><code>Store&lt;T&gt;</code></a>, build templates with <a href="/docs/reference/html"><code>bite.html</code></a>, and serve everything from <a href="/docs/reference/server-config"><code>bite.server</code></a>.</p>
+            <p class="note">Content pages render natively via <a href="/docs/reference/ssr"><code>bite.render_html</code></a> with zero JavaScript. Interactive apps compile to zero-import WASM using <a href="/docs/reference/each"><code>bite.each</code></a>, <a href="/docs/reference/query"><code>Query&lt;K, T&gt;</code></a>, and <a href="/docs/reference/boundary"><code>Boundary</code></a> — with no hydration.</p>
+            <div class="actions">
+              <a class="Button" href="/docs">Learn Bite</a>
+              <a class="Button ghost" href="/docs/reference">API Reference</a>
+              <a class="Button ghost" href="#demos">Explore ${total} apps</a>
+            </div>
+          </div>
+          ${code_box}
+        </div>
+
+        <div class="metrics" aria-label="Measured benchmarks">
+          <div class="metric">
+            <span class="metric-val">33% less RAM</span>
+            <span class="metric-desc">Tracks Solid 2 on keyed DOM speed across 1,000 rows.</span>
+          </div>
+          <div class="metric">
+            <span class="metric-val">43.4 KB</span>
+            <span class="metric-desc">Brotli hello-world floor with zero WASM imports.</span>
+          </div>
+          <div class="metric">
+            <span class="metric-val">2.2 ms p99</span>
+            <span class="metric-desc">1,000 live SQLite+SSE users on one ARM core.</span>
+          </div>
+          <div class="metric">
+            <span class="metric-val">2.8 MB idle</span>
+            <span class="metric-desc">18.5 MB server RAM under 1,000 live connections.</span>
+          </div>
+        </div>
+
+        <div class="section" id="demos">
+          <div class="section-head">
+            <h2>Flagship full-stack apps</h2>
+            <span class="meta">Real Blood servers, SQLite persistence, and live SSE streaming</span>
+          </div>
+          <div class="featured-grid">
+            ${featured_cards}
+          </div>
+        </div>
+
+        <div class="section">
+          <div class="section-head">
+            <h2>Interactive showcases</h2>
+            <span class="meta">${other_count} focused zero-import WASM apps</span>
+          </div>
+          <div class="bento-grid">
+            ${bento_cards}
+          </div>
+        </div>
+
+        <div class="section" id="documentation">
+          <div class="section-head">
+            <h2>Learn &amp; API Reference</h2>
+            <span class="meta">Served directly by Bite native SSR — zero JavaScript</span>
+          </div>
+          <div class="bento-grid">
+            <a class="bento-item" href="/docs">
+              <div class="item-head">
+                <span class="item-title">
+                  <span class="mini-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 016.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 014 19.5v-15A2.5 2.5 0 016.5 2z"/></svg></span>
+                  <h3>Learn Bite</h3>
+                </span>
+                <span class="item-route">/docs</span>
+              </div>
+              <p>Step-by-step guides covering Quick start, Reactivity, Components, Stores, Async, Routing, SSR without hydration, and Styling — compared directly to Solid 2 and React.</p>
+            </a>
+
+            <a class="bento-item" href="/docs/reference">
+              <div class="item-head">
+                <span class="item-title">
+                  <span class="mini-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg></span>
+                  <h3>API Reference</h3>
+                </span>
+                <span class="item-route">/docs/reference</span>
+              </div>
+              <p>Every public type, directive, helper, and server API with exact Blood signatures, runnable examples, caveats, and framework comparisons.</p>
+            </a>
+
+            <a class="bento-item" href="/recipes">
+              <div class="item-head">
+                <span class="item-title">
+                  <span class="mini-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h6a4 4 0 014 4v14a3 3 0 00-3-3H2z"/><path d="M22 3h-6a4 4 0 00-4 4v14a3 3 0 013-3h7z"/></svg></span>
+                  <h3>Recipes &amp; Patterns</h3>
+                </span>
+                <span class="item-route">/recipes</span>
+              </div>
+              <p>Practical guides for routing, Suspense, stores, SSE streaming, operational transformation, SQLite persistence, and agent APIs.</p>
+            </a>
+
+            <a class="bento-item" href="/benchmarks">
+              <div class="item-head">
+                <span class="item-title">
+                  <span class="mini-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 20V10M12 20V4M6 20v-6"/></svg></span>
+                  <h3>Benchmarks</h3>
+                </span>
+                <span class="item-route">/benchmarks</span>
+              </div>
+              <p>Measured browser DOM speed, heap memory, Brotli transfer sizes, and single-core ARM server data against Solid 2, React 19, and Bun.</p>
+            </a>
+          </div>
+        </div>
+      </div>
+    </main>
+    """
+
+    render_document(DocMeta {
+        title: "Bite — Squeeze every last drop of performance out of your web app",
+        description: "Solid-style reactive DOM framework and native SSR for Blood WebAssembly. Write your UI, browser compute, and real-time server in one language.",
+        canonical_url: "${PUBLIC_ORIGIN}/",
+        image_url: "${PUBLIC_ORIGIN}/logo.png",
+        robots: "index,follow",
+        surface: "dark",
+        theme: "#09090b",
+        app_attr: "",
+        extra_styles: ["/styles/Landing.css"],
+        module_script: "",
+    }, body)
+}
