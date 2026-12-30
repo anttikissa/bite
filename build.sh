@@ -34,10 +34,10 @@ blood check pkg/bite/ pkg/bite.server/ server/ examples/todo/ examples/kanban/ e
 blood lint
 
 # Pure native Blood CLI/showcase server + standalone full-stack servers (zero JS runtime required).
-blood build bite_server.main -o dist/bite-server
-blood build ex_snack.server.main -o dist/examples/snack-server
-blood build ex_auth.server.main -o dist/examples/auth-server
-blood build ex_sigma.server.main -o dist/examples/sigma-server
+blood build bite_server.main --lto full -o dist/bite-server
+blood build ex_snack.server.main --lto full -o dist/examples/snack-server
+blood build ex_auth.server.main --lto full -o dist/examples/auth-server
+blood build ex_sigma.server.main --lto full -o dist/examples/sigma-server
 
 TARGETS="
 ex_todo.root:dist/examples/todo
