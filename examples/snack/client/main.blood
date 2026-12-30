@@ -259,6 +259,8 @@ pub enum Msg {
     OpenDemoLightboxDraft
     StatsTimer
     StatsRes
+    ToggleStats
+    CloseStats
 }
 
 @derive(Copy, Eq, bind.Pack, bite.Schema, std.Json)
@@ -621,6 +623,7 @@ pub struct SnackApp {
     pub comp_unread_drawn: bite.Cell<bool>
     pub comp_unread_fading: bite.Cell<bool>
     pub server_stats: bite.Cell<ServerStats>
+    pub stats_open: bite.Cell<bool>
 }
 
 @derive(Eq, bind.Pack, bite.Schema)
@@ -822,6 +825,7 @@ pub fn SnackApp.new() -> SnackApp {
         comp_unread_drawn: c.cell<bool>(true)
         comp_unread_fading: c.cell<bool>(false)
         server_stats: c.cell<ServerStats>(ServerStats {})
+        stats_open: c.cell<bool>(false)
     }
 }
 
@@ -2628,6 +2632,13 @@ impl bite.Ui<Node> for SnackApp {
                     }
                 }
             }
+            .ToggleStats => {
+                cx.stop_propagation()
+                a.stats_open.set(mut cx, !a.stats_open.peek())
+            }
+            .CloseStats => {
+                a.stats_open.set(mut cx, false)
+            }
             .PlatformRes => {
                 if ev is .Js { kind: .Done, data, .. } {
                     let p = bite.bytes_to_str(data)
@@ -2636,6 +2647,7 @@ impl bite.Ui<Node> for SnackApp {
             }
             .Navigate => {
                 if ev is .Navigate { url } {
+                    a.stats_open.set(mut cx, false)
                     a.apply_route(mut cx, url)
                 }
             }
@@ -2735,7 +2747,8 @@ impl bite.Ui<Node> for SnackApp {
                     // Escape closes overlays or marks active channel read
                     if bite.str_eq(key, "Escape") {
                         a.clear_tooltip(mut cx)
-                        if a.picker_msg.peek() != 0u64 || !a.user_card_name.peek().is_empty() {
+                        if a.stats_open.peek() || a.picker_msg.peek() != 0u64 || !a.user_card_name.peek().is_empty() {
+                            a.stats_open.set(mut cx, false)
                             a.picker_msg.set(mut cx, 0u64)
                             a.user_card_name.set(mut cx, "")
                             return
@@ -3657,6 +3670,7 @@ impl bite.Ui<Node> for SnackApp {
                 cx.query_viewport(Q_USER_VP)
             }
             .ClosePopovers => {
+                a.stats_open.set(mut cx, false)
                 a.picker_msg.set(mut cx, 0u64)
                 a.user_card_name.set(mut cx, "")
             }

@@ -38,22 +38,26 @@ priv fn fmt_reset_secs(secs: u64) -> str {
 
 pub fn view_server_stats(a: SnackApp, mut cx: bite.Cx) -> bite.View {
     let s = a.server_stats.get(mut cx)
+    let open = a.stats_open.get(mut cx)
     let mem = fmt_mem_kb(s.rss_kb)
     let cpu = fmt_cpu_tenths(s.cpu_tenths)
-    let pill_label = if s.rss_kb > 0u64 { "${mem} · ${cpu}" } else { "Server" }
+    let pill_label = if s.rss_kb > 0u64 { "${mem} · ${cpu} CPU" } else { "Server" }
     let total_bytes = fmt_bytes_short(s.bytes_in + s.bytes_out)
     let rate = "${fmt_bytes_short(s.bytes_per_sec)}/s"
     let conns = "${s.active_conns} active"
     let activity = "${s.bots} bots · ${s.changes_per_sec}/s"
     let reset_str = fmt_reset_secs(s.reset_in_secs)
     bite.html"""
-    <div class="ServerStats" aria-label="Server telemetry">
-      <button type="button" class="pill" tabindex="0">${pill_label}</button>
-      <div class="popover" role="tooltip">
+    <div class="ServerStats" class:open=${open} aria-label="Server telemetry">
+      <button type="button" class="pill" aria-expanded=${if open { "true" } else { "false" }} on:click=${cx.on(Msg.ToggleStats)}>${pill_label}</button>
+      ${if open {
+          bite.html"<div class='backdrop' on:click=${cx.on(Msg.CloseStats)}></div>"
+      } else { bite.none() }}
+      <div class="popover" role="tooltip" on:click=${cx.on(Msg.StopProp)}>
         <strong>Snack Server</strong>
         <dl>
           <dt>Memory</dt><dd>${mem}</dd>
-          <dt>CPU</dt><dd>${cpu}</dd>
+          <dt>CPU</dt><dd>${cpu} (1 core)</dd>
           <dt>Connections</dt><dd>${conns}</dd>
           <dt>Transferred</dt><dd>${total_bytes}</dd>
           <dt>Throughput</dt><dd>${rate}</dd>

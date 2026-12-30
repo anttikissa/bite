@@ -230,16 +230,22 @@ function stage({el,emit,signal}) {
     if(auto)fit();else schedule();
   }
   function placeText() {
-    const [x,y,bw,bh]=device(bounds(typing.id)),t=typing.el;
+    const l=layer(typing.id);
+    const [x,y,bw,bh]=l?device(bounds(typing.id)):typing.box;
+    const t=typing.el;
     const width=Math.min(w-24,Math.max(220,bw+36));
+    const maxH=window.visualViewport?Math.min(h,Math.max(120,window.visualViewport.height-68)):h;
     t.style.width=width+'px';t.style.left=clamp(x,12,w-width-12)+'px';
-    t.style.top=clamp(y>t.offsetHeight+22?y-t.offsetHeight-10:y+bh+10,8,h-t.offsetHeight-8)+'px';
+    t.style.top=clamp(y>t.offsetHeight+22?y-t.offsetHeight-10:y+bh+10,8,Math.max(8,maxH-t.offsetHeight-8))+'px';
   }
-  function editText(id) {
-    const l=layer(id);if(l?.kind!=='text'||!unlocked(id))return;
+  function editText(id,draft) {
+    const l=layer(id)||draft;if(l?.kind!=='text'||(layer(id)&&!unlocked(id)))return;
     typing?.el.blur();
-    const t=document.createElement('textarea');typing={id,el:t};
-    t.className='edit';t.value=l.text;t.rows=Math.min(5,l.text.split('\n').length);t.setAttribute('aria-label','Edit '+l.name);
+    const o=draft?origin(draft.parent):{x:0,y:0};
+    const fallbackBox=draft?[tx+(o.x+draft.x)*s,ty+(o.y+draft.y)*s,120,40]:[12,12,120,40];
+    const t=document.createElement('textarea');typing={id,el:t,box:fallbackBox};
+    const text=l.text||'';
+    t.className='edit';t.value=text;t.rows=Math.min(5,text.split('\n').length);t.setAttribute('aria-label','Edit '+(l.name||'Text'));
     el.parentElement.append(t);placeText();t.focus({preventScroll:true});t.setSelectionRange(t.value.length,t.value.length);
     t.oninput=()=>{t.rows=Math.min(5,t.value.split('\n').length);send('text',{id,text:t.value});};
     t.onkeydown=e=>{if(!e.isComposing&&(e.key==='Escape'||e.key==='Enter'&&!e.shiftKey)) {e.preventDefault();t.blur();}};
@@ -253,9 +259,12 @@ function stage({el,emit,signal}) {
     }
     schedule();
   }
-  function add(l) {
+  function add(l,syncText=false) {
     obj.commit([create(l)],[l.id]);tool('select');
-    if(l.kind==='text')queueMicrotask(()=>editText(l.id));
+    if(l.kind==='text') {
+      if(syncText)editText(l.id,l);
+      else queueMicrotask(()=>editText(l.id,l));
+    }
   }
   function finishPen(closed=false) {
     if(!pen||pen.points.length<2){tool('select');return;}
@@ -339,7 +348,19 @@ function stage({el,emit,signal}) {
     return {kind:'move',ids:obj.active(),copy:e.altKey?obj.snapshot():null};
   }
   const fingers=new Map();
-  let pending,tap=null;
+  let pending,tap=null,lastTap=null,pendingTouchEdit=null;
+  function runTouchEdit(e) {
+    if(!pendingTouchEdit)return;
+    const action=pendingTouchEdit;pendingTouchEdit=null;
+    e.preventDefault();
+    if(action.kind==='edit') {
+      select([action.id]);editText(action.id);
+    } else if(action.kind==='text-tool') {
+      const id=pick(action.p,s);
+      if(layer(id)?.kind==='text'){select([id]);editText(id);tool('select');}
+      else add(draftAt(action.p,'text'),true);
+    }
+  }
   function begin(e) {
     const p=world(e),g=gesture(e,p);if(!g)return;
     drag={...g,p,pid:e.pointerId,dx:0,dy:0};
@@ -357,11 +378,12 @@ function stage({el,emit,signal}) {
           tap.max=Math.max(tap.max,fingers.size);
           tap.starts.set(e.pointerId,{x:e.offsetX,y:e.offsetY});
         }
-        pending=null;
+        pending=null;lastTap=null;
         if(drag?.kind==='pen')pen.points.pop();
         if(drag)discardDrag();
       }
     } else if(!drag&&!fingers.size) {
+      if(mode==='text')e.preventDefault();
       begin(e);if(drag)el.setPointerCapture(e.pointerId);
     }
   });
@@ -471,7 +493,29 @@ function stage({el,emit,signal}) {
   }
   listen(el,'pointerup',e=>{
     fingers.delete(e.pointerId);
-    if(pending?.pointerId===e.pointerId){begin(pending);pending=null;}
+    if(pending?.pointerId===e.pointerId) {
+      const pTap=pending;pending=null;
+      if(mode==='text') {
+        pendingTouchEdit={kind:'text-tool',p:world(pTap)};
+        lastTap=null;
+      } else if(mode==='select') {
+        const now=Date.now(),p=world(pTap),id=pick(p,s),l=layer(id);
+        const isDouble=lastTap&&now-lastTap.t<400&&Math.hypot(pTap.offsetX-lastTap.x,pTap.offsetY-lastTap.y)<36;
+        if(isDouble&&l?.kind==='text'&&unlocked(id)) {
+          pendingTouchEdit={kind:'edit',id};
+          lastTap=null;
+        } else if(isDouble&&editable(l)) {
+          select([id]);tool('node');
+          lastTap=null;
+        } else {
+          begin(pTap);
+          lastTap={t:now,x:pTap.offsetX,y:pTap.offsetY,id};
+        }
+      } else {
+        lastTap=null;
+        begin(pTap);
+      }
+    }
     finish(e);
     if(e.pointerType==='touch'&&!fingers.size&&tap) {
       const done=tap;tap=null;
@@ -481,11 +525,13 @@ function stage({el,emit,signal}) {
       }
     }
   });
+  listen(el,'touchend',runTouchEdit,{passive:false});
+  listen(el,'click',runTouchEdit);
   function discardDrag(){drag=null;preview.clear();send('drag',{x:0,y:0});schedule();}
   function cancel(){discardDrag();tool('select');}
   listen(el,'pointercancel',e=>{
     fingers.delete(e.pointerId);
-    tap=null;
+    tap=null;pendingTouchEdit=null;
     if(pending?.pointerId===e.pointerId)pending=null;
     if(drag?.pid===e.pointerId)cancel();
   });
@@ -605,6 +651,7 @@ function stage({el,emit,signal}) {
   });
   listen(window,'pageshow',clearIosUndo);
   const observer=new ResizeObserver(resize);observer.observe(el);
+  if(window.visualViewport)listen(window.visualViewport,'resize',()=>{if(typing)placeText();});
   listen(matchMedia('(prefers-color-scheme: dark)'),'change',schedule);
   function patch(data) {
     const old=data.layers.map(l=>scene.layers.get(l.id));

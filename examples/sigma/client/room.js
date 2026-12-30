@@ -175,15 +175,34 @@ export function connect(root,send,signal,scene,onActor) {
       queueMicrotask(()=>actor='You');
     },1000/count);
   }
+  function setStatsOpen(open) {
+    if(!statsBox)return;
+    statsBox.classList.toggle('open',open);
+    const pill=statsBox.querySelector('.pill');
+    if(pill)pill.setAttribute('aria-expanded',open?'true':'false');
+  }
+  if(statsBox) {
+    const pill=statsBox.querySelector('.pill');
+    pill?.addEventListener('click',e=>{
+      e.stopPropagation();
+      setStatsOpen(!statsBox.classList.contains('open'));
+    },{signal});
+    document.addEventListener('pointerdown',e=>{
+      if(statsBox.classList.contains('open')&&!statsBox.contains(e.target))setStatsOpen(false);
+    },{signal});
+    window.addEventListener('keydown',e=>{
+      if(e.key==='Escape'&&statsBox.classList.contains('open'))setStatsOpen(false);
+    },{signal});
+  }
   function updateStats(s) {
     if(!statsBox)return;
     const pill=statsBox.querySelector('.pill');
     const cpu=(s.cpu_tenths/10).toFixed(1)+'%';
     const mem=fmtMemKb(s.rss_kb);
-    if(pill)pill.textContent=mem+' · '+cpu;
+    if(pill)pill.textContent=mem+' · '+cpu+' CPU';
     const set=(k,v)=>{const el=statsBox.querySelector('[data-stat="'+k+'"]');if(el)el.textContent=v;};
     set('mem',mem);
-    set('cpu',cpu);
+    set('cpu',cpu+' (1 core)');
     set('conns',String(s.active_conns)+' active');
     set('bytes',fmtBytes(s.bytes_in+s.bytes_out));
     set('rate',fmtBytes(s.bytes_per_sec)+'/s');

@@ -170,14 +170,14 @@ priv fn run_one_swarm_action(
     let ch_id = pick_swarm_channel(h)
     let kind = (h >> 16u64) % 100u64
 
-    if kind < 24u64 {
-        // Post a fresh message (with generated Blood art every ~30s so images appear live without burning CPU)
+    if kind < 1u64 {
+        // Post a fresh message (~1/sec workspace-wide so every channel stays calm and under 1000/hr)
         let text = swarm_short_msg(seq)
         let att_wire = ""
-        if (seq % 3000u64) == 0u64 {
-            let (bytes, mime, fname, _, _) = ex_snack.server.generate_bot_art(seq / 3000u64)
+        if (seq % 4000u64) < 100u64 && ((h >> 40u64) % 4u64) == 0u64 {
+            let (bytes, mime, fname, _, _) = ex_snack.server.generate_bot_art(seq / 100u64)
             if (try ex_snack.server.store_media_blob(blobs_dir, bytes, mime, fname, true)).ok() is .Some(v) {
-                att_wire = "${v.0}|${fname}|Live chart #${seq / 3000u64}"
+                att_wire = "${v.0}|${fname}|Live chart #${seq / 100u64}"
             }
         }
         if (try ex_snack.server.post_message_rich(ch_id, "", author, text, att_wire)).ok() is .Some((_, line)) {
@@ -186,9 +186,9 @@ priv fn run_one_swarm_action(
         return
     }
 
-    if kind < 60u64 {
-        // React to one of the latest 6 messages in this channel
-        let off = (h >> 24u64) % 6u64
+    if kind < 50u64 {
+        // React to one of the latest 10 messages in this channel (49% of traffic)
+        let off = (h >> 24u64) % 10u64
         let emojis: Vec<str> = ["🚀", "🔥", "👀", "🎉", "✅", "👍", "🙌", "⚡", "💡"]
         let em = emojis[(h >> 32u64) % emojis.len()].clone()
         let mid = pick_recent_message_id(ch_id, off)
@@ -200,27 +200,27 @@ priv fn run_one_swarm_action(
         return
     }
 
-    if kind < 80u64 {
-        // Add a thread reply to one of the latest 5 messages in this channel
-        let off = (h >> 24u64) % 5u64
+    if kind < 78u64 {
+        // Edit one of the latest 12 messages in place (28% of traffic)
+        let off = (h >> 24u64) % 12u64
         let mid = pick_recent_message_id(ch_id, off)
         if mid > 0u64 {
-            let reply_txt = swarm_reply_line(seq)
-            if (try ex_snack.server.add_reply_rich(1u64, ch_id, mid, author, reply_txt, false)).ok() is .Some((rline, _)) {
-                bite.server.metrics_record_sse(metrics, rline.len() + 12u64, true)
+            let next_txt = "${swarm_short_msg(seq)}${swarm_edit_suffix(seq)}"
+            if (try ex_snack.server.edit_message_rich(ch_id, mid, next_txt, "", false)).ok() is .Some(eline) {
+                bite.server.metrics_record_sse(metrics, eline.len() + 12u64, true)
             }
         }
         return
     }
 
     if kind < 90u64 {
-        // Edit a recent message in place (keep length crisp so repeated edits never grow unbounded)
+        // Add a thread reply to one of the latest 6 messages in this channel (12% of traffic)
         let off = (h >> 24u64) % 6u64
         let mid = pick_recent_message_id(ch_id, off)
         if mid > 0u64 {
-            let next_txt = "${swarm_short_msg(seq)}${swarm_edit_suffix(seq)}"
-            if (try ex_snack.server.edit_message_rich(ch_id, mid, next_txt, "", false)).ok() is .Some(eline) {
-                bite.server.metrics_record_sse(metrics, eline.len() + 12u64, true)
+            let reply_txt = swarm_reply_line(seq)
+            if (try ex_snack.server.add_reply_rich(1u64, ch_id, mid, author, reply_txt, false)).ok() is .Some((rline, _)) {
+                bite.server.metrics_record_sse(metrics, rline.len() + 12u64, true)
             }
         }
         return
