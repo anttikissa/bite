@@ -272,6 +272,7 @@ pub struct SlackApp {
     pub sse_sync: bite.SseSyncState
     pub sse_live: bite.Cell<bool>
     pub sse_req_id: u32
+    pub sse_ch: u64
     pub channels_open: bite.Cell<bool>
     pub dms_open: bite.Cell<bool>
     pub has_more: bite.Cell<bool>
@@ -405,6 +406,7 @@ pub fn SlackApp.new() -> SlackApp {
         sse_sync: bite.SseSyncState.new()
         sse_live: c.cell<bool>(true)
         sse_req_id: 0u32
+        sse_ch: 0u64
         channels_open: c.cell<bool>(true)
         dms_open: c.cell<bool>(true)
         has_more: c.cell<bool>(false)
@@ -879,6 +881,7 @@ priv fn SlackApp.start_sse(mut a: SlackApp, mut cx: bite.Cx, ch_id: u64) {
     if a.sse_req_id != 0u32 { cx.abort(a.sse_req_id) }
     let since = a.sse_sync.last_event_id
     let url = "/api/slack/events?channel=${ch_id}&since=${since}"
+    a.sse_ch = ch_id
     a.sse_req_id = cx.sse(url, cx.on(Msg.SseEvent))
     a.sse_framer.reset(a.sse_req_id)
 }
@@ -1084,6 +1087,7 @@ priv fn SlackApp.apply_record(mut a: SlackApp, mut cx: bite.Cx, raw_line: str, i
     if bite.str_eq(tag, "meta") && p.len() >= 4u64 {
         let cid = ex_slack.common.parse_u64_default(p[1u64], 1u64)
         a.active_ch.set(mut cx, cid)
+        if a.sse_ch != cid { a.start_sse(mut cx, cid) }
         a.has_more.set(mut cx, p[2u64] == "1")
         let old = ex_slack.common.parse_u64_default(p[3u64], 0u64)
         if a.oldest_id == 0u64 || (old > 0u64 && old < a.oldest_id) { a.oldest_id = old }
