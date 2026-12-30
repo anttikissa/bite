@@ -165,9 +165,9 @@ test "Slack v2 backend: Argon2id auth, pairing codes, SHA-256 blobs, rich edit, 
         assert rep_line.contains("Broadcasted thread answer")
         assert bcast_opt is .Some(_)
 
-        // 6. Hello-style unread tracking
+        // 6. Hello-style unread tracking (broadcasted reply after `mid` gives exact unread count = 1)
         let rd = set_channel_read(uid, 1u64, mid, true)
-        assert rd == "read\t1\t${mid}\t1"
+        assert rd == "read\t1\t${mid}\t1\t1"
 
         // 7. Concurrent multi-device OT draft sync converges on server
         let op_a = bite.ot_encode(bite.OtOp { segs: [bite.OtSeg.Insert { text: "Hello" }] })
@@ -208,5 +208,87 @@ test "Slack v2 backend: Argon2id auth, pairing codes, SHA-256 blobs, rich edit, 
         let evicted = enforce_blob_storage_budget(blobs, bsz1 + bsz2, bsz2)
         assert evicted >= 1u64
         assert !bite.server.file_exists(bite.server.join_path(blobs, bh1)) || !bite.server.file_exists(bite.server.join_path(blobs, bh2))
+    }
+}
+
+test "Slack 90+ unreads: windowed around-last-read open, after paging, progressive reads, and mark-all read" {
+    provide {
+        std.sys.Host,
+        sql.sqlite.Memory,
+        http.SseHub.Memory(http.SseHubConfig { max_pending_per_conn: 1024u64, max_topics: 1024u64, max_topics_per_conn: 64u64 }),
+        SlackStore.Sqlite(2u64),
+        ex_slack.routes.api.channels.Channels.Live,
+        ex_slack.routes.api.messages.Messages.Live,
+        ex_slack.routes.api.threads.Thread.Live,
+        ex_slack.routes.api.SlackApi.Live,
+        ex_slack.routes.api.SlackApi.Http.App,
+        http.Exchange.FromApp,
+    } {
+        let srv = http.TestServer.new()?
+        // Post 45 additional messages into channel 1 (which already has 60 seeded messages => 105 total).
+        let first_new_id: u64 = 0u64
+        let mid_read_id: u64 = 0u64
+        let last_new_id: u64 = 0u64
+        for i in 0u64..45u64 {
+            let (mid, _) = post_message_rich(1u64, "", "BiteBot", "Unread burst message #${i + 1u64}", "")?
+            if i == 0u64 { first_new_id = mid }
+            if i == 20u64 { mid_read_id = mid }
+            last_new_id = mid
+        }
+        // Mark unread from message 10 so channel 1 has 95+ unread messages!
+        let lr_start = 10u64
+        let r_mark = set_channel_read(1u64, 1u64, lr_start, true)
+        assert r_mark.starts_with("read\t1\t10\t1\t")
+        let p_mark = r_mark.split("\t")
+        let unread_start = ex_slack.common.parse_u64_default(p_mark[4u64], 0u64)
+        assert unread_start >= 95u64
+
+        // Open channel with ?open=1&limit=35: must center around last_read_id (10), NOT newest 35, and report has_newer=1!
+        let r_open = srv.get("/api/slack/messages?channel=1&open=1&user=1&limit=35")
+        assert r_open.status == 200u16
+        let open_txt = r_open.body_text()?
+        assert open_txt.contains("meta\t1\t1\t")
+        assert open_txt.contains("\t1\t")
+        assert open_txt.contains("read\t1\t10\t1\t${unread_start}")
+        assert open_txt.contains("msg\t10\t1\t")
+        assert open_txt.contains("msg\t11\t1\t")
+        assert !open_txt.contains("msg\t${last_new_id}\t1\t")
+
+        // Step forward with ?after=<newest_in_window>&limit=35 until reaching newest message
+        let meta_line = open_txt.split("\n")[0u64]
+        let mp = meta_line.split("\t")
+        assert mp.len() >= 6u64 && mp[4u64] == "1"
+        let cursor = ex_slack.common.parse_u64_default(mp[5u64], 0u64)
+        assert cursor > 11u64 && cursor < last_new_id
+        let steps: u64 = 0u64
+        let reached_end = false
+        while steps < 6u64 && !reached_end {
+            steps += 1u64
+            let r_next = srv.get("/api/slack/messages?channel=1&after=${cursor}&limit=35")
+            assert r_next.status == 200u16
+            let nt = r_next.body_text()?
+            let nm = nt.split("\n")[0u64].split("\t")
+            assert nm.len() >= 6u64
+            let next_cur = ex_slack.common.parse_u64_default(nm[5u64], 0u64)
+            assert next_cur > cursor
+            cursor = next_cur
+            if nm[4u64] == "0" { reached_end = true }
+        }
+        assert reached_end && cursor == last_new_id
+
+        // Progressive reading advances monotonically and ignores stale older read IDs
+        let r_prog1 = set_channel_read(1u64, 1u64, mid_read_id, false)
+        let u1 = ex_slack.common.parse_u64_default(r_prog1.split("\t")[4u64], 999u64)
+        assert u1 > 0u64 && u1 < unread_start
+        let r_stale = set_channel_read(1u64, 1u64, first_new_id, false)
+        let lr_stale = ex_slack.common.parse_u64_default(r_stale.split("\t")[2u64], 0u64)
+        assert lr_stale == mid_read_id
+
+        // Mark all read with last_read_id=0, marked_unread=false clears all remaining unreads up to MAX(id)
+        let r_all = set_channel_read(1u64, 1u64, 0u64, false)
+        let pa = r_all.split("\t")
+        assert ex_slack.common.parse_u64_default(pa[2u64], 0u64) == last_new_id
+        assert pa[3u64] == "0"
+        assert pa[4u64] == "0"
     }
 }

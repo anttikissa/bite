@@ -6,6 +6,10 @@ pub struct FeedQuery {
     pub channel: u64 = 0u64,
     pub slug: str = "",
     pub before: u64 = 0u64,
+    pub after: u64 = 0u64,
+    pub around: u64 = 0u64,
+    pub open: u64 = 0u64,
+    pub user: u64 = 0u64,
     pub limit: u64 = 25u64,
     pub delay: u64 = 0u64,
 }
@@ -23,7 +27,16 @@ pub service Messages {
 
 pub layer Messages.Live: Messages needs { ex_slack.server.SlackStore, sql.Db, std.sys.Clock, http.SseHub } {
     fn list(q: FeedQuery) -> str {
-        ex_slack.server.SlackStore.list_messages(q.channel, q.slug, q.before, q.limit)
+        ex_slack.server.SlackStore.list_messages_window(
+            q.user,
+            q.channel,
+            q.slug,
+            q.before,
+            q.after,
+            q.around,
+            q.open != 0u64,
+            q.limit,
+        )
     }
 
     fn send(raw: [u8]) -> str fails { ex_slack.server.SlackErr } {

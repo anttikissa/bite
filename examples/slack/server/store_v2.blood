@@ -743,18 +743,55 @@ pub fn add_reply_rich(
 }
 
 /// Hello-style channel read position update (`last_read_id` + sticky `marked_unread`).
+/// Passing `last_read_id == 0` with `marked_unread == false` marks the channel read up to its newest message.
+/// Progressive reads (`marked_unread == false`) never move `last_read_id` backwards.
 pub fn set_channel_read(user_id: u64, ch_id: u64, last_read_id: u64, marked_unread: bool) -> str needs { sql.Db, std.sys.Clock, http.SseHub } {
+    let uid = if user_id == 0u64 { 1u64 } else { user_id }
     let now_s: i64 = std.sys.Clock.wall().ns / 1_000_000_000i64
+    let eff_lr: i64 = if !marked_unread && last_read_id == 0u64 {
+        let max_rows = try {
+            run_query_rows(
+                .Auto,
+                "SELECT COALESCE(MAX(id), 0) FROM messages WHERE channel_id = ?",
+                [sql.int(ch_id.to_i64())],
+                0u64,
+            )?
+        } catch { _ => sql.Rows { columns: [], items: [] } }
+        if max_rows.items.len() > 0u64 { val_i64(max_rows.items[0u64], 0u64) } else { 0i64 }
+    } else if !marked_unread {
+        let cur_rows = try {
+            run_query_rows(
+                .Auto,
+                "SELECT last_read_id FROM channel_reads WHERE user_id = ? AND channel_id = ? LIMIT 1",
+                [sql.int(uid.to_i64()), sql.int(ch_id.to_i64())],
+                0u64,
+            )?
+        } catch { _ => sql.Rows { columns: [], items: [] } }
+        let cur_lr = if cur_rows.items.len() > 0u64 { val_i64(cur_rows.items[0u64], 0u64) } else { 0i64 }
+        let req_lr = last_read_id.to_i64()
+        if req_lr > cur_lr { req_lr } else { cur_lr }
+    } else {
+        last_read_id.to_i64()
+    }
     let _ = try sql.Db.run(
         .Auto,
         .Exec,
         "INSERT OR REPLACE INTO channel_reads(user_id, channel_id, last_read_id, marked_unread, updated_at) VALUES(?, ?, ?, ?, ?)",
-        [sql.int(user_id.to_i64()), sql.int(ch_id.to_i64()), sql.int(last_read_id.to_i64()), sql.int(if marked_unread { 1i64 } else { 0i64 }), sql.int(now_s)],
+        [sql.int(uid.to_i64()), sql.int(ch_id.to_i64()), sql.int(eff_lr), sql.int(if marked_unread { 1i64 } else { 0i64 }), sql.int(now_s)],
         0u64,
     )
+    let cnt_rows = try {
+        run_query_rows(
+            .Auto,
+            "SELECT COUNT(*) FROM messages m LEFT JOIN message_meta mm ON mm.message_id = m.id WHERE m.channel_id = ? AND COALESCE(mm.deleted, 0) = 0 AND m.id > ?",
+            [sql.int(ch_id.to_i64()), sql.int(eff_lr)],
+            0u64,
+        )?
+    } catch { _ => sql.Rows { columns: [], items: [] } }
+    let unread_cnt: i64 = if cnt_rows.items.len() > 0u64 { val_i64(cnt_rows.items[0u64], 0u64) } else { 0i64 }
     let mu = if marked_unread { "1" } else { "0" }
-    let line = "read\t${ch_id}\t${last_read_id}\t${mu}"
-    let _ = publish_change_sse(user_sse_topic(user_id), "read", ch_id, user_id, line.clone())
+    let line = "read\t${ch_id}\t${eff_lr}\t${mu}\t${unread_cnt}"
+    let _ = publish_change_sse(user_sse_topic(uid), "read", ch_id, uid, line.clone())
     line
 }
 

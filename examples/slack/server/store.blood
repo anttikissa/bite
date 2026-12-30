@@ -87,6 +87,7 @@ pub service SlackStore {
     fn list_channels(user_id: u64) -> str
     fn list_user_channel_ids(user_id: u64) -> Vec<u64>
     fn list_messages(ch_id: u64, slug: str, before_id: u64, limit: u64) -> str
+    fn list_messages_window(user_id: u64, ch_id: u64, slug: str, before_id: u64, after_id: u64, around_id: u64, open_unread: bool, limit: u64) -> str
     fn list_thread(ch_id: u64, parent_id: u64) -> str
     fn list_overview() -> str
     fn add_message(ch_id: u64, nonce: str, author: str, text: str) -> str fails { SlackErr }
@@ -226,6 +227,316 @@ priv fn do_toggle_react(ch_id: u64, msg_id: u64, raw_emoji: str) -> str needs { 
     res ?? fail SlackErr.NotFound { reason: "Message not found" }
 }
 
+priv fn resolve_channel_read_state(uid: u64, ch_id: u64) -> (i64, bool, i64) needs { sql.Db } fails { sql.Error } {
+    let ch_rows = run_query_rows(
+        .Auto,
+        "SELECT c.unread, cr.last_read_id, COALESCE(cr.marked_unread, 0), COALESCE((SELECT MAX(m.id) FROM messages m WHERE m.channel_id = c.id), 0) FROM channels c LEFT JOIN channel_reads cr ON cr.channel_id = c.id AND cr.user_id = ? WHERE c.id = ? LIMIT 1",
+        [sql.int(uid.to_i64()), sql.int(ch_id.to_i64())],
+        0u64,
+    )?
+    if ch_rows.items.len() == 0u64 { return (0i64, false, 0i64) }
+    let r = ch_rows.items[0u64]
+    let seed_unread = val_i64(r, 0u64)
+    let has_row = !(r.vals[1u64] is .Null)
+    let marked_unread = val_i64(r, 2u64) != 0i64
+    let max_mid = val_i64(r, 3u64)
+
+    let last_read: i64 = if has_row {
+        val_i64(r, 1u64)
+    } else if seed_unread > 0i64 {
+        let off_rows = run_query_rows(
+            .Auto,
+            "SELECT m.id FROM messages m LEFT JOIN message_meta mm ON mm.message_id = m.id WHERE m.channel_id = ? AND COALESCE(mm.deleted, 0) = 0 ORDER BY m.id DESC LIMIT 1 OFFSET ?",
+            [sql.int(ch_id.to_i64()), sql.int(seed_unread)],
+            0u64,
+        )?
+        if off_rows.items.len() > 0u64 { val_i64(off_rows.items[0u64], 0u64) } else { 0i64 }
+    } else {
+        max_mid
+    }
+
+    let unread_cnt: i64 = if has_row || seed_unread > 0i64 {
+        let cnt_rows = run_query_rows(
+            .Auto,
+            "SELECT COUNT(*) FROM messages m LEFT JOIN message_meta mm ON mm.message_id = m.id WHERE m.channel_id = ? AND COALESCE(mm.deleted, 0) = 0 AND m.id > ?",
+            [sql.int(ch_id.to_i64()), sql.int(last_read)],
+            0u64,
+        )?
+        if cnt_rows.items.len() > 0u64 { val_i64(cnt_rows.items[0u64], 0u64) } else { 0i64 }
+    } else {
+        0i64
+    }
+    (last_read, marked_unread, unread_cnt)
+}
+
+priv struct RawMsgRow {
+    id: i64
+    ch_id: i64
+    author: str
+    time_label: str
+    replies: i64
+    saved: i64
+    nonce: str
+    text: str
+    edited: i64
+    pinned: i64
+    deleted: i64
+    bcast_root: i64
+    bcast_prev: str
+}
+
+priv fn do_list_messages_window(
+    raw_user_id: u64,
+    raw_ch_id: u64,
+    raw_slug: str,
+    before_id: u64,
+    after_id: u64,
+    around_id: u64,
+    open_unread: bool,
+    raw_limit: u64,
+) -> str needs { sql.Db } {
+    let uid = if raw_user_id == 0u64 { 1u64 } else { raw_user_id }
+    let limit = if raw_limit == 0u64 { 25u64 } else if raw_limit > 100u64 { 100u64 } else { raw_limit }
+    let slug = clean_wire_field(raw_slug).trim().clone()
+    let base_select = "SELECT m.id, m.channel_id, m.author, m.time_label, m.replies, m.saved, m.nonce, m.text, m.edited, CASE WHEN p.message_id IS NOT NULL THEN 1 ELSE 0 END, COALESCE(mm.deleted, 0), COALESCE(mm.broadcast_root_id, 0), COALESCE(mm.broadcast_preview, '') FROM messages m LEFT JOIN pins p ON p.channel_id = m.channel_id AND p.message_id = m.id LEFT JOIN message_meta mm ON mm.message_id = m.id"
+
+    let res = try {
+        let ch_id = raw_ch_id
+        if ch_id == 0u64 && !slug.is_empty() {
+            let r_slug = run_query_rows(
+                .Auto,
+                "SELECT id FROM channels WHERE slug = ? OR name = ? LIMIT 1",
+                [sql.text(slug), sql.text(slug)],
+                STMT_RESOLVE_SLUG,
+            )?
+            if r_slug.items.len() == 0u64 {
+                return "notfound\t${slug}\n"
+            }
+            ch_id = val_i64(r_slug.items[0u64], 0u64).to_u64()
+        }
+        if ch_id == 0u64 { ch_id = 1u64 }
+
+        let eff_around = around_id
+        let from_start = false
+        let open_lr: i64 = 0i64
+        let open_mu = false
+        let open_unread_cnt: i64 = 0i64
+        if open_unread && before_id == 0u64 && after_id == 0u64 && around_id == 0u64 {
+            let (lr, mu, ucnt) = resolve_channel_read_state(uid, ch_id)?
+            open_lr = lr
+            open_mu = mu
+            open_unread_cnt = ucnt
+            if ucnt > 0i64 || mu {
+                if lr > 0i64 {
+                    eff_around = lr.to_u64()
+                } else {
+                    from_start = true
+                }
+            }
+        }
+
+        let ordered: Vec<RawMsgRow> = Vec.with_capacity(limit)
+        let has_more = false
+        let has_newer = false
+
+        if eff_around > 0u64 {
+            let before_lim: u64 = if limit > 12u64 { 8u64 } else { limit / 2u64 }
+            let b_rows = run_query_rows(
+                .Auto,
+                "${base_select} WHERE m.channel_id = ? AND m.id <= ? ORDER BY m.id DESC LIMIT ?",
+                [sql.int(ch_id.to_i64()), sql.int(eff_around.to_i64()), sql.int((before_lim + 1u64).to_i64())],
+                0u64,
+            )?
+            has_more = b_rows.items.len() > before_lim
+            let take_b = if has_more { before_lim } else { b_rows.items.len() }
+            let bi = take_b
+            while bi > 0u64 {
+                bi -= 1u64
+                let r = b_rows.items[bi]
+                ordered.push(RawMsgRow {
+                    id: val_i64(r, 0u64), ch_id: val_i64(r, 1u64), author: val_str(r, 2u64), time_label: val_str(r, 3u64),
+                    replies: val_i64(r, 4u64), saved: val_i64(r, 5u64), nonce: val_str(r, 6u64), text: val_str(r, 7u64),
+                    edited: val_i64(r, 8u64), pinned: val_i64(r, 9u64), deleted: val_i64(r, 10u64),
+                    bcast_root: val_i64(r, 11u64), bcast_prev: val_str(r, 12u64),
+                })
+            }
+
+            let after_lim: u64 = if limit > take_b { limit - take_b } else { 16u64 }
+            let a_rows = run_query_rows(
+                .Auto,
+                "${base_select} WHERE m.channel_id = ? AND m.id > ? ORDER BY m.id ASC LIMIT ?",
+                [sql.int(ch_id.to_i64()), sql.int(eff_around.to_i64()), sql.int((after_lim + 1u64).to_i64())],
+                0u64,
+            )?
+            has_newer = a_rows.items.len() > after_lim
+            let take_a = if has_newer { after_lim } else { a_rows.items.len() }
+            for ai in 0u64..take_a {
+                let r = a_rows.items[ai]
+                ordered.push(RawMsgRow {
+                    id: val_i64(r, 0u64), ch_id: val_i64(r, 1u64), author: val_str(r, 2u64), time_label: val_str(r, 3u64),
+                    replies: val_i64(r, 4u64), saved: val_i64(r, 5u64), nonce: val_str(r, 6u64), text: val_str(r, 7u64),
+                    edited: val_i64(r, 8u64), pinned: val_i64(r, 9u64), deleted: val_i64(r, 10u64),
+                    bcast_root: val_i64(r, 11u64), bcast_prev: val_str(r, 12u64),
+                })
+            }
+        } else if after_id > 0u64 || from_start {
+            let a_rows = run_query_rows(
+                .Auto,
+                "${base_select} WHERE m.channel_id = ? AND m.id > ? ORDER BY m.id ASC LIMIT ?",
+                [sql.int(ch_id.to_i64()), sql.int(after_id.to_i64()), sql.int((limit + 1u64).to_i64())],
+                0u64,
+            )?
+            has_newer = a_rows.items.len() > limit
+            let take_a = if has_newer { limit } else { a_rows.items.len() }
+            for ai in 0u64..take_a {
+                let r = a_rows.items[ai]
+                ordered.push(RawMsgRow {
+                    id: val_i64(r, 0u64), ch_id: val_i64(r, 1u64), author: val_str(r, 2u64), time_label: val_str(r, 3u64),
+                    replies: val_i64(r, 4u64), saved: val_i64(r, 5u64), nonce: val_str(r, 6u64), text: val_str(r, 7u64),
+                    edited: val_i64(r, 8u64), pinned: val_i64(r, 9u64), deleted: val_i64(r, 10u64),
+                    bcast_root: val_i64(r, 11u64), bcast_prev: val_str(r, 12u64),
+                })
+            }
+        } else if before_id > 0u64 {
+            let msg_rows = run_query_rows(
+                .Auto,
+                "${base_select} WHERE m.channel_id = ? AND m.id < ? ORDER BY m.id DESC LIMIT ?",
+                [sql.int(ch_id.to_i64()), sql.int(before_id.to_i64()), sql.int((limit + 1u64).to_i64())],
+                0u64,
+            )?
+            has_more = msg_rows.items.len() > limit
+            let take_n = if has_more { limit } else { msg_rows.items.len() }
+            let idx = take_n
+            while idx > 0u64 {
+                idx -= 1u64
+                let r = msg_rows.items[idx]
+                ordered.push(RawMsgRow {
+                    id: val_i64(r, 0u64), ch_id: val_i64(r, 1u64), author: val_str(r, 2u64), time_label: val_str(r, 3u64),
+                    replies: val_i64(r, 4u64), saved: val_i64(r, 5u64), nonce: val_str(r, 6u64), text: val_str(r, 7u64),
+                    edited: val_i64(r, 8u64), pinned: val_i64(r, 9u64), deleted: val_i64(r, 10u64),
+                    bcast_root: val_i64(r, 11u64), bcast_prev: val_str(r, 12u64),
+                })
+            }
+        } else {
+            let msg_rows = run_query_rows(
+                .Auto,
+                "${base_select} WHERE m.channel_id = ? ORDER BY m.id DESC LIMIT ?",
+                [sql.int(ch_id.to_i64()), sql.int((limit + 1u64).to_i64())],
+                0u64,
+            )?
+            has_more = msg_rows.items.len() > limit
+            let take_n = if has_more { limit } else { msg_rows.items.len() }
+            let idx = take_n
+            while idx > 0u64 {
+                idx -= 1u64
+                let r = msg_rows.items[idx]
+                ordered.push(RawMsgRow {
+                    id: val_i64(r, 0u64), ch_id: val_i64(r, 1u64), author: val_str(r, 2u64), time_label: val_str(r, 3u64),
+                    replies: val_i64(r, 4u64), saved: val_i64(r, 5u64), nonce: val_str(r, 6u64), text: val_str(r, 7u64),
+                    edited: val_i64(r, 8u64), pinned: val_i64(r, 9u64), deleted: val_i64(r, 10u64),
+                    bcast_root: val_i64(r, 11u64), bcast_prev: val_str(r, 12u64),
+                })
+            }
+        }
+
+        let take_n = ordered.len()
+        let oldest_id: i64 = if take_n > 0u64 { ordered[0u64].id } else { 0i64 }
+        let newest_id: i64 = if take_n > 0u64 { ordered[take_n - 1u64].id } else { 0i64 }
+
+        let rx_map: std.Map<i64, str> = std.Map.new<i64, str>()
+        let att_map: std.Map<i64, str> = std.Map.new<i64, str>()
+        if take_n > 0u64 {
+            let rx_rows = run_query_rows(
+                .Auto,
+                "SELECT message_id, emoji, count, mine FROM reactions WHERE message_id >= ? AND message_id <= ? ORDER BY message_id, emoji",
+                [sql.int(oldest_id), sql.int(newest_id)],
+                STMT_RX_RANGE,
+            )?
+            let cur_mid: i64 = -1i64
+            let acc = std.bytes.Bytes.with_capacity(64u64)
+            for i in 0u64..rx_rows.items.len() {
+                let rr = rx_rows.items[i]
+                let mid = val_i64(rr, 0u64)
+                if mid != cur_mid {
+                    if cur_mid >= 0i64 {
+                        rx_map.insert(cur_mid, std.text.from_utf8_lossy(acc.view_of()))
+                        acc.clear()
+                    }
+                    cur_mid = mid
+                } else {
+                    acc.push_byte(44u8)
+                }
+                let em = val_str(rr, 1u64)
+                let cnt = val_i64(rr, 2u64)
+                let mine_s = if val_i64(rr, 3u64) != 0i64 { "1" } else { "0" }
+                acc.push_str("${em}:${cnt}:${mine_s}")
+            }
+            if cur_mid >= 0i64 {
+                rx_map.insert(cur_mid, std.text.from_utf8_lossy(acc.view_of()))
+            }
+
+            let att_rows = run_query_rows(
+                .Auto,
+                "SELECT a.message_id, a.blob_hash, a.filename, a.alt, COALESCE(b.width, 0), COALESCE(b.height, 0) FROM message_attachments a LEFT JOIN blobs b ON b.hash = a.blob_hash WHERE a.message_id >= ? AND a.message_id <= ? ORDER BY a.message_id, a.pos ASC",
+                [sql.int(oldest_id), sql.int(newest_id)],
+                0u64,
+            )?
+            let cur_aid: i64 = -1i64
+            let aacc = std.bytes.Bytes.with_capacity(128u64)
+            for i in 0u64..att_rows.items.len() {
+                let ar = att_rows.items[i]
+                let mid = val_i64(ar, 0u64)
+                if mid != cur_aid {
+                    if cur_aid >= 0i64 {
+                        att_map.insert(cur_aid, std.text.from_utf8_lossy(aacc.view_of()))
+                        aacc.clear()
+                    }
+                    cur_aid = mid
+                } else {
+                    aacc.push_byte(44u8)
+                }
+                aacc.push_str("${val_str(ar, 1u64)}|${val_str(ar, 2u64)}|${val_str(ar, 3u64)}|${val_i64(ar, 4u64)}|${val_i64(ar, 5u64)}")
+            }
+            if cur_aid >= 0i64 {
+                att_map.insert(cur_aid, std.text.from_utf8_lossy(aacc.view_of()))
+            }
+        }
+
+        let has_more_s = if has_more { "1" } else { "0" }
+        let has_newer_s = if has_newer { "1" } else { "0" }
+        let body = std.bytes.Bytes.with_capacity(4096u64)
+        body.push_str("meta\t${ch_id}\t${has_more_s}\t${oldest_id}\t${has_newer_s}\t${newest_id}\n")
+        if open_unread && before_id == 0u64 && after_id == 0u64 && around_id == 0u64 {
+            let mu_s = if open_mu { "1" } else { "0" }
+            body.push_str("read\t${ch_id}\t${open_lr}\t${mu_s}\t${open_unread_cnt}\n")
+        }
+        for i in 0u64..take_n {
+            let r = ordered[i]
+            let mid = r.id
+            let rx_wire = rx_map.get_cloned(mid) ?? ""
+            let att_wire = att_map.get_cloned(mid) ?? ""
+            let base_line = format_msg_line(
+                mid,
+                r.ch_id,
+                r.author.clone(),
+                r.time_label.clone(),
+                rx_wire,
+                r.replies,
+                r.saved,
+                r.nonce.clone(),
+                r.text.clone(),
+            )
+            let bp = clean_wire_field(r.bcast_prev.clone())
+            body.push_str("${base_line}\t${r.edited}\t${r.pinned}\t${r.deleted}\t${r.bcast_root}\t${bp}\t${att_wire}\n")
+        }
+        std.text.from_utf8_lossy(body.view_of())
+    }
+    match move res {
+        .Ok(s) => s,
+        .Err(_) => "meta\t1\t0\t0\t0\t0\n",
+    }
+}
+
 priv fn new_sim_seq() -> std.sync.Atomic<u64> {
     std.sync.Atomic.new<u64>(0u64)
 }
@@ -240,7 +551,7 @@ pub layer SlackStore.Sqlite(seed_users: u64): SlackStore needs { sql.Db, std.sys
             ensure_user_channels(uid)?
             let rows = run_query_rows(
                 .Auto,
-                "SELECT c.id, c.slug, c.kind, c.name, c.topic, c.unread, c.presence, COALESCE(cr.last_read_id, 0), COALESCE(cr.marked_unread, 0), (SELECT COUNT(*) FROM pins p WHERE p.channel_id = c.id), (SELECT COUNT(*) FROM messages m WHERE m.channel_id = c.id AND m.id > COALESCE(cr.last_read_id, 0) AND cr.last_read_id IS NOT NULL) FROM user_channels uc JOIN channels c ON c.id = uc.channel_id LEFT JOIN channel_reads cr ON cr.channel_id = c.id AND cr.user_id = ? WHERE uc.user_id = ? ORDER BY c.id",
+                "SELECT c.id, c.slug, c.kind, c.name, c.topic, c.unread, c.presence, cr.last_read_id, COALESCE(cr.marked_unread, 0), (SELECT COUNT(*) FROM pins p WHERE p.channel_id = c.id), (SELECT COUNT(*) FROM messages m LEFT JOIN message_meta mm ON mm.message_id = m.id WHERE m.channel_id = c.id AND COALESCE(mm.deleted, 0) = 0 AND m.id > COALESCE(cr.last_read_id, 0) AND cr.last_read_id IS NOT NULL), COALESCE((SELECT MAX(m.id) FROM messages m WHERE m.channel_id = c.id), 0) FROM user_channels uc JOIN channels c ON c.id = uc.channel_id LEFT JOIN channel_reads cr ON cr.channel_id = c.id AND cr.user_id = ? WHERE uc.user_id = ? ORDER BY c.id",
                 [sql.int(uid.to_i64()), sql.int(uid.to_i64())],
                 0u64,
             )?
@@ -254,16 +565,37 @@ pub layer SlackStore.Sqlite(seed_users: u64): SlackStore needs { sql.Db, std.sys
                 let topic = val_str(r, 4u64)
                 let seed_unread = val_i64(r, 5u64)
                 let presence = val_str(r, 6u64)
-                let last_read = val_i64(r, 7u64)
+                let has_read_row = !(r.vals[7u64] is .Null)
                 let marked_unread = val_i64(r, 8u64)
                 let pin_cnt = val_i64(r, 9u64)
                 let dyn_unread = val_i64(r, 10u64)
-                let unread = if last_read > 0i64 {
-                    if dyn_unread > 0i64 { dyn_unread } else if marked_unread != 0i64 { 1i64 } else { 0i64 }
-                } else if marked_unread != 0i64 {
-                    if seed_unread > 0i64 { seed_unread } else { 1i64 }
+                let max_mid = val_i64(r, 11u64)
+
+                let last_read: i64 = if has_read_row {
+                    val_i64(r, 7u64)
+                } else if seed_unread > 0i64 {
+                    let off_rows = run_query_rows(
+                        .Auto,
+                        "SELECT m.id FROM messages m LEFT JOIN message_meta mm ON mm.message_id = m.id WHERE m.channel_id = ? AND COALESCE(mm.deleted, 0) = 0 ORDER BY m.id DESC LIMIT 1 OFFSET ?",
+                        [sql.int(id), sql.int(seed_unread)],
+                        0u64,
+                    )?
+                    if off_rows.items.len() > 0u64 { val_i64(off_rows.items[0u64], 0u64) } else { 0i64 }
                 } else {
-                    seed_unread
+                    max_mid
+                }
+                let unread: i64 = if has_read_row {
+                    dyn_unread
+                } else if seed_unread > 0i64 {
+                    let cnt_rows = run_query_rows(
+                        .Auto,
+                        "SELECT COUNT(*) FROM messages m LEFT JOIN message_meta mm ON mm.message_id = m.id WHERE m.channel_id = ? AND COALESCE(mm.deleted, 0) = 0 AND m.id > ?",
+                        [sql.int(id), sql.int(last_read)],
+                        0u64,
+                    )?
+                    if cnt_rows.items.len() > 0u64 { val_i64(cnt_rows.items[0u64], 0u64) } else { seed_unread }
+                } else {
+                    0i64
                 }
                 body.push_str("ch\t${id}\t${slug}\t${kind}\t${name}\t${topic}\t${unread}\t${presence}\t${last_read}\t${marked_unread}\t${pin_cnt}\n")
             }
@@ -299,142 +631,20 @@ pub layer SlackStore.Sqlite(seed_users: u64): SlackStore needs { sql.Db, std.sys
     }
 
     fn list_messages(raw_ch_id: u64, raw_slug: str, before_id: u64, raw_limit: u64) -> str {
-        let limit = if raw_limit == 0u64 { 25u64 } else if raw_limit > 100u64 { 100u64 } else { raw_limit }
-        let slug = clean_wire_field(raw_slug).trim().clone()
-        let res = try {
-            let ch_id = raw_ch_id
-            if ch_id == 0u64 && !slug.is_empty() {
-                let r_slug = run_query_rows(
-                    .Auto,
-                    "SELECT id FROM channels WHERE slug = ? OR name = ? LIMIT 1",
-                    [sql.text(slug), sql.text(slug)],
-                    STMT_RESOLVE_SLUG,
-                )?
-                if r_slug.items.len() == 0u64 {
-                    return "notfound\t${slug}\n"
-                }
-                ch_id = val_i64(r_slug.items[0u64], 0u64).to_u64()
-            }
-            if ch_id == 0u64 { ch_id = 1u64 }
+        do_list_messages_window(1u64, raw_ch_id, raw_slug, before_id, 0u64, 0u64, false, raw_limit)
+    }
 
-            let fetch_n = limit + 1u64
-            let msg_rows = if before_id == 0u64 {
-                run_query_rows(
-                    .Auto,
-                    "SELECT m.id, m.channel_id, m.author, m.time_label, m.replies, m.saved, m.nonce, m.text, m.edited, CASE WHEN p.message_id IS NOT NULL THEN 1 ELSE 0 END, COALESCE(mm.deleted, 0), COALESCE(mm.broadcast_root_id, 0), COALESCE(mm.broadcast_preview, '') FROM messages m LEFT JOIN pins p ON p.channel_id = m.channel_id AND p.message_id = m.id LEFT JOIN message_meta mm ON mm.message_id = m.id WHERE m.channel_id = ? ORDER BY m.id DESC LIMIT ?",
-                    [sql.int(ch_id.to_i64()), sql.int(fetch_n.to_i64())],
-                    0u64,
-                )?
-            } else {
-                run_query_rows(
-                    .Auto,
-                    "SELECT m.id, m.channel_id, m.author, m.time_label, m.replies, m.saved, m.nonce, m.text, m.edited, CASE WHEN p.message_id IS NOT NULL THEN 1 ELSE 0 END, COALESCE(mm.deleted, 0), COALESCE(mm.broadcast_root_id, 0), COALESCE(mm.broadcast_preview, '') FROM messages m LEFT JOIN pins p ON p.channel_id = m.channel_id AND p.message_id = m.id LEFT JOIN message_meta mm ON mm.message_id = m.id WHERE m.channel_id = ? AND m.id < ? ORDER BY m.id DESC LIMIT ?",
-                    [sql.int(ch_id.to_i64()), sql.int(before_id.to_i64()), sql.int(fetch_n.to_i64())],
-                    0u64,
-                )?
-            }
-
-            let total_got = msg_rows.items.len()
-            let has_more = total_got > limit
-            let take_n = if has_more { limit } else { total_got }
-            let oldest_id: i64 = if take_n > 0u64 { val_i64(msg_rows.items[take_n - 1u64], 0u64) } else { 0i64 }
-            let newest_id: i64 = if take_n > 0u64 { val_i64(msg_rows.items[0u64], 0u64) } else { 0i64 }
-
-            // Fetch all reactions & attachments for the returned ID window in single PK range scans.
-            let rx_map: std.Map<i64, str> = std.Map.new<i64, str>()
-            let att_map: std.Map<i64, str> = std.Map.new<i64, str>()
-            if take_n > 0u64 {
-                let rx_rows = run_query_rows(
-                    .Auto,
-                    "SELECT message_id, emoji, count, mine FROM reactions WHERE message_id >= ? AND message_id <= ? ORDER BY message_id, emoji",
-                    [sql.int(oldest_id), sql.int(newest_id)],
-                    STMT_RX_RANGE,
-                )?
-                let cur_mid: i64 = -1i64
-                let acc = std.bytes.Bytes.with_capacity(64u64)
-                for i in 0u64..rx_rows.items.len() {
-                    let rr = rx_rows.items[i]
-                    let mid = val_i64(rr, 0u64)
-                    if mid != cur_mid {
-                        if cur_mid >= 0i64 {
-                            rx_map.insert(cur_mid, std.text.from_utf8_lossy(acc.view_of()))
-                            acc.clear()
-                        }
-                        cur_mid = mid
-                    } else {
-                        acc.push_byte(44u8)
-                    }
-                    let em = val_str(rr, 1u64)
-                    let cnt = val_i64(rr, 2u64)
-                    let mine_s = if val_i64(rr, 3u64) != 0i64 { "1" } else { "0" }
-                    acc.push_str("${em}:${cnt}:${mine_s}")
-                }
-                if cur_mid >= 0i64 {
-                    rx_map.insert(cur_mid, std.text.from_utf8_lossy(acc.view_of()))
-                }
-
-                let att_rows = run_query_rows(
-                    .Auto,
-                    "SELECT a.message_id, a.blob_hash, a.filename, a.alt, COALESCE(b.width, 0), COALESCE(b.height, 0) FROM message_attachments a LEFT JOIN blobs b ON b.hash = a.blob_hash WHERE a.message_id >= ? AND a.message_id <= ? ORDER BY a.message_id, a.pos ASC",
-                    [sql.int(oldest_id), sql.int(newest_id)],
-                    0u64,
-                )?
-                let cur_aid: i64 = -1i64
-                let aacc = std.bytes.Bytes.with_capacity(128u64)
-                for i in 0u64..att_rows.items.len() {
-                    let ar = att_rows.items[i]
-                    let mid = val_i64(ar, 0u64)
-                    if mid != cur_aid {
-                        if cur_aid >= 0i64 {
-                            att_map.insert(cur_aid, std.text.from_utf8_lossy(aacc.view_of()))
-                            aacc.clear()
-                        }
-                        cur_aid = mid
-                    } else {
-                        aacc.push_byte(44u8)
-                    }
-                    aacc.push_str("${val_str(ar, 1u64)}|${val_str(ar, 2u64)}|${val_str(ar, 3u64)}|${val_i64(ar, 4u64)}|${val_i64(ar, 5u64)}")
-                }
-                if cur_aid >= 0i64 {
-                    att_map.insert(cur_aid, std.text.from_utf8_lossy(aacc.view_of()))
-                }
-            }
-
-            let has_more_s = if has_more { "1" } else { "0" }
-            let body = std.bytes.Bytes.with_capacity(4096u64)
-            body.push_str("meta\t${ch_id}\t${has_more_s}\t${oldest_id}\n")
-            // Emit in ascending chronological order (msg_rows is DESC).
-            let idx = take_n
-            while idx > 0u64 {
-                idx -= 1u64
-                let r = msg_rows.items[idx]
-                let mid = val_i64(r, 0u64)
-                let rx_wire = rx_map.get_cloned(mid) ?? ""
-                let att_wire = att_map.get_cloned(mid) ?? ""
-                let base_line = format_msg_line(
-                    mid,
-                    val_i64(r, 1u64),
-                    val_str(r, 2u64),
-                    val_str(r, 3u64),
-                    rx_wire,
-                    val_i64(r, 4u64),
-                    val_i64(r, 5u64),
-                    val_str(r, 6u64),
-                    val_str(r, 7u64),
-                )
-                let ed = val_i64(r, 8u64)
-                let pn = val_i64(r, 9u64)
-                let dl = val_i64(r, 10u64)
-                let br = val_i64(r, 11u64)
-                let bp = clean_wire_field(val_str(r, 12u64))
-                body.push_str("${base_line}\t${ed}\t${pn}\t${dl}\t${br}\t${bp}\t${att_wire}\n")
-            }
-            std.text.from_utf8_lossy(body.view_of())
-        }
-        match move res {
-            .Ok(s) => s,
-            .Err(_) => "meta\t1\t0\t0\n",
-        }
+    fn list_messages_window(
+        raw_user_id: u64,
+        raw_ch_id: u64,
+        raw_slug: str,
+        before_id: u64,
+        after_id: u64,
+        around_id: u64,
+        open_unread: bool,
+        raw_limit: u64,
+    ) -> str {
+        do_list_messages_window(raw_user_id, raw_ch_id, raw_slug, before_id, after_id, around_id, open_unread, raw_limit)
     }
 
     fn list_overview() -> str {

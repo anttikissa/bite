@@ -79,9 +79,22 @@ pub layer SlackAppRoutes(bot_interval_ms: u64, blobs_dir: str): bite.server.AppR
             let .Some(tbl) = tbl_opt else {
                 return http.Outcome.Reply(http.Response.text(500u16, "Slack API table not registered"))
             }
-            let is_post_msg = req.method() == .Post && std.text.from_utf8_lossy(req.path()) == "/api/slack/messages"
+            let req_path = std.text.from_utf8_lossy(req.path())
+            let is_post_msg = req.method() == .Post && req_path == "/api/slack/messages"
+            let is_get_msgs_open = req.method() == .Get && req_path == "/api/slack/messages" && query_u64_param(req, "open") != 0u64 && query_u64_param(req, "user") == 0u64
+            let is_get_channels = req.method() == .Get && req_path == "/api/slack/channels" && query_u64_param(req, "user") == 0u64
             let raw_post_body = if is_post_msg { std.text.from_utf8_lossy(req.body_bytes()) } else { "" }
-            let req_auth = if is_post_msg { resolve_request_auth(req) } else { AuthCtx.guest() }
+            let req_auth = if is_post_msg || is_get_msgs_open || is_get_channels { resolve_request_auth(req) } else { AuthCtx.guest() }
+            if is_get_channels {
+                return http.Outcome.Reply(http.Response.text(200u16, SlackStore.list_channels(req_auth.user_id)))
+            }
+            if is_get_msgs_open {
+                let ch_q = query_u64_param(req, "channel")
+                let slug_q = query_str_param(req, "slug")
+                let lim_q = query_u64_param(req, "limit")
+                let body_txt = SlackStore.list_messages_window(req_auth.user_id, ch_q, slug_q, 0u64, 0u64, 0u64, true, lim_q)
+                return http.Outcome.Reply(http.Response.text(200u16, body_txt))
+            }
             if is_post_msg {
                 if req_auth.read_only {
                     return http.Outcome.Reply(http.Response.text(403u16, "Read-only agent token"))
@@ -97,13 +110,23 @@ pub layer SlackAppRoutes(bot_interval_ms: u64, blobs_dir: str): bite.server.AppR
             let res = ex_slack.routes.api.SlackApi.Http.handle(mut at)
             req = http.At.into_request(move at)
 
-            // Clear sender's OT draft and trigger immediate BiteBot response so the workspace feels alive!
+            // Clear sender's OT draft, advance sender's read position past their own message,
+            // and trigger immediate BiteBot response so the workspace feels alive!
             if is_post_msg && res.status == 200u16 {
                 let parts = raw_post_body.split("\t")
                 if parts.len() >= 4u64 {
                     let ch_id = ex_slack.common.parse_u64_default(parts[0u64], 1u64)
                     clear_draft(req_auth.user_id, "ch:${ch_id}")
                     let sender = if !parts[2u64].trim().is_empty() { parts[2u64].clone() } else { req_auth.display_name.clone() }
+                    let posted_line = std.text.from_utf8_lossy(res.body.as_bytes())
+                    let pl_parts = posted_line.split("\t")
+                    let is_self_post = sender == req_auth.display_name || sender == req_auth.username || sender == "You"
+                    if is_self_post && pl_parts.len() >= 2u64 && pl_parts[0u64] == "msg" {
+                        let posted_id = ex_slack.common.parse_u64_default(pl_parts[1u64], 0u64)
+                        if posted_id > 0u64 {
+                            let _ = set_channel_read(req_auth.user_id, ch_id, posted_id, false)
+                        }
+                    }
                     ex_slack.server.workers.reply_to_user_message(bot_state, blobs_dir, ch_id, sender, parts[3u64])
                 }
             }

@@ -49,12 +49,20 @@ pub enum Msg {
     ToastTimer
     LoadOlder
     OlderRes
+    NewerRes
     OlderSpinnerTimer
     ToggleChannelsOpen
     ToggleDmsOpen
     FeedScroll
+    FeedWatch
     FeedResize
     JumpBottom
+    JumpUnreadLine
+    ReadRes
+    ReadPauseTimer
+    DividerSettleTimer
+    DividerFadeTimer
+    EnterGlowTimer
     // Composer & OT Drafts
     DraftBeforeInput
     DraftInput
@@ -341,6 +349,10 @@ pub struct SlackApp {
     pub requested_slug: bite.Cell<str>
     pub missing_slug: bite.Cell<str>
     pub channel_divider_id: bite.Cell<u64>
+    pub channel_has_divider: bite.Cell<bool>
+    pub divider_drawn: bite.Cell<bool>
+    pub divider_fading: bite.Cell<bool>
+    pub live_enter_id: bite.Cell<u64>
     pub feed_query: bite.Query<u64, u64>
     pub thread_query: bite.Query<u64, u64>
     pub sse_sync: bite.SseSyncState
@@ -350,18 +362,34 @@ pub struct SlackApp {
     pub channels_open: bite.Cell<bool>
     pub dms_open: bite.Cell<bool>
     pub has_more: bite.Cell<bool>
+    pub has_newer: bite.Cell<bool>
     pub oldest_id: u64
+    pub newest_id: u64
     pub loading_older: bite.Cell<bool>
     pub loading_older_vis: bite.Cell<bool>
+    pub loading_newer: bite.Cell<bool>
     pub older_spinner_timer: u32
     pub feed_opening: bool
+    pub clear_on_feed_res: bool
+    pub pending_open_scroll: u8
     pub at_bottom: bool
+    pub show_jump: bite.Cell<bool>
     pub feed_top: f32
     pub last_scroll_height: f32
     pub last_client_height: f32
     pub unread_below: bite.Cell<u32>
     pub prev_scroll_top: f32
     pub prev_scroll_height: f32
+    pub read_inflight: bool
+    pub read_want_ch: u64
+    pub read_want_id: u64
+    pub read_pause_active: bool
+    pub read_pause_from: u64
+    pub read_pause_timer: u32
+    pub touch_active: bool
+    pub settle_timer: u32
+    pub fade_timer: u32
+    pub enter_glow_timer: u32
     pub nonce_seq: u64
     pub client_id: str
     // Composer + OT Drafts + Local Undo
@@ -520,6 +548,10 @@ pub fn SlackApp.new() -> SlackApp {
         requested_slug: c.cell<str>("")
         missing_slug: c.cell<str>("")
         channel_divider_id: c.cell<u64>(0u64)
+        channel_has_divider: c.cell<bool>(false)
+        divider_drawn: c.cell<bool>(false)
+        divider_fading: c.cell<bool>(false)
+        live_enter_id: c.cell<u64>(0u64)
         feed_query: c.query<u64, u64>()
         thread_query: c.query<u64, u64>()
         sse_sync: bite.SseSyncState.new()
@@ -529,18 +561,34 @@ pub fn SlackApp.new() -> SlackApp {
         channels_open: c.cell<bool>(true)
         dms_open: c.cell<bool>(true)
         has_more: c.cell<bool>(false)
+        has_newer: c.cell<bool>(false)
         oldest_id: 0u64
+        newest_id: 0u64
         loading_older: c.cell<bool>(false)
         loading_older_vis: c.cell<bool>(false)
+        loading_newer: c.cell<bool>(false)
         older_spinner_timer: 0u32
         feed_opening: true
+        clear_on_feed_res: true
+        pending_open_scroll: 1u8
         at_bottom: true
+        show_jump: c.cell<bool>(false)
         feed_top: 0.0f32
         last_scroll_height: 0.0f32
         last_client_height: 0.0f32
         unread_below: c.cell<u32>(0u32)
         prev_scroll_top: 0.0f32
         prev_scroll_height: 0.0f32
+        read_inflight: false
+        read_want_ch: 0u64
+        read_want_id: 0u64
+        read_pause_active: false
+        read_pause_from: 0u64
+        read_pause_timer: 0u32
+        touch_active: false
+        settle_timer: 0u32
+        fade_timer: 0u32
+        enter_glow_timer: 0u32
         nonce_seq: 1u64
         client_id: "c1"
         draft: c.cell<str>("")
@@ -1330,6 +1378,41 @@ priv fn SlackApp.do_edit_redo(mut a: SlackApp, mut cx: bite.Cx) {
     a.edit_undo.push(move op)
 }
 
+priv fn SlackApp.cancel_unread_timers(mut a: SlackApp, mut cx: bite.Cx) {
+    if a.read_pause_timer != 0u32 { cx.abort(a.read_pause_timer); a.read_pause_timer = 0u32 }
+    if a.settle_timer != 0u32 { cx.abort(a.settle_timer); a.settle_timer = 0u32 }
+    if a.fade_timer != 0u32 { cx.abort(a.fade_timer); a.fade_timer = 0u32 }
+    a.read_pause_active = false
+    a.read_pause_from = 0u64
+}
+
+priv fn SlackApp.start_divider_fade(mut a: SlackApp, mut cx: bite.Cx) {
+    if !a.channel_has_divider.peek() { return }
+    if a.settle_timer != 0u32 { cx.abort(a.settle_timer); a.settle_timer = 0u32 }
+    if a.fade_timer != 0u32 { cx.abort(a.fade_timer); a.fade_timer = 0u32 }
+    a.divider_fading.set(mut cx, true)
+    a.fade_timer = cx.timer(210u32, cx.on(Msg.DividerFadeTimer))
+}
+
+priv fn SlackApp.schedule_bottom_settle(mut a: SlackApp, mut cx: bite.Cx) {
+    if a.settle_timer != 0u32 { cx.abort(a.settle_timer); a.settle_timer = 0u32 }
+    if a.touch_active || a.feed_opening || !a.at_bottom || a.has_newer.peek() { return }
+    if !a.channel_has_divider.peek() || a.divider_fading.peek() { return }
+    let ch = a.active_ch.peek()
+    if a.channels.peek(ch) is .Some(c) {
+        if c.unread == 0u32 && !c.marked_unread {
+            a.settle_timer = cx.timer(150u32, cx.on(Msg.DividerSettleTimer))
+        }
+    }
+}
+
+priv fn SlackApp.trigger_load_newer(mut a: SlackApp, mut cx: bite.Cx) {
+    if a.loading_newer.peek() || !a.has_newer.peek() || a.newest_id == 0u64 { return }
+    a.loading_newer.set(mut cx, true)
+    let ch = a.active_ch.peek()
+    let _ = cx.fetch_get("/api/slack/messages?channel=${ch}&after=${a.newest_id}&limit=35", cx.on(Msg.NewerRes))
+}
+
 priv fn SlackApp.load_channel_in_tab(mut a: SlackApp, mut cx: bite.Cx, ch_id: u64, slug: str, target_tab: u8) {
     a.active_tab.set(mut cx, target_tab)
     a.missing_slug.set(mut cx, "")
@@ -1337,20 +1420,36 @@ priv fn SlackApp.load_channel_in_tab(mut a: SlackApp, mut cx: bite.Cx, ch_id: u6
     a.picker_msg.set(mut cx, 0u64)
     a.user_card_name.set(mut cx, "")
     a.typing_user.set(mut cx, "")
+    a.cancel_unread_timers(mut cx)
     a.feed_opening = true
+    a.clear_on_feed_res = true
+    a.pending_open_scroll = 1u8
     a.oldest_id = 0u64
+    a.newest_id = 0u64
+    a.has_more.set(mut cx, false)
+    a.has_newer.set(mut cx, false)
     a.loading_older.set(mut cx, false)
     a.loading_older_vis.set(mut cx, false)
+    a.loading_newer.set(mut cx, false)
     if a.older_spinner_timer != 0u32 { cx.abort(a.older_spinner_timer); a.older_spinner_timer = 0u32 }
     a.at_bottom = true
+    a.show_jump.set(mut cx, false)
     a.feed_top = 0.0f32
     a.last_scroll_height = 0.0f32
     a.unread_below.set(mut cx, 0u32)
+    a.divider_drawn.set(mut cx, false)
+    a.divider_fading.set(mut cx, false)
+    cx.dom_call(a.feed_ref, "setFeedForward", "0")
 
     if ch_id > 0u64 {
         a.active_ch.set(mut cx, ch_id)
         if a.channels.peek(ch_id) is .Some(c) {
-            a.channel_divider_id.set(mut cx, if c.unread > 0u32 || c.marked_unread { c.last_read_id } else { 0u64 })
+            let has_un = c.unread > 0u32 || c.marked_unread
+            a.channel_has_divider.set(mut cx, has_un)
+            a.channel_divider_id.set(mut cx, if has_un { c.last_read_id } else { 0u64 })
+        } else {
+            a.channel_has_divider.set(mut cx, false)
+            a.channel_divider_id.set(mut cx, 0u64)
         }
         // Load any existing OT-synced draft for this channel
         let scope = "ch:${ch_id}"
@@ -1373,12 +1472,15 @@ priv fn SlackApp.load_channel_in_tab(mut a: SlackApp, mut cx: bite.Cx, ch_id: u6
         a.ot_inflight = false
         a.ot_inflight_op = StringHolder { value: "" }
         a.ot_pending_op = StringHolder { value: "" }
+    } else {
+        a.channel_has_divider.set(mut cx, false)
+        a.channel_divider_id.set(mut cx, 0u64)
     }
 
     let url = if ch_id > 0u64 {
-        "/api/slack/messages?channel=${ch_id}&limit=30"
+        "/api/slack/messages?channel=${ch_id}&open=1&limit=35"
     } else {
-        "/api/slack/messages?slug=${url_encode_leaf(slug)}&limit=30"
+        "/api/slack/messages?slug=${url_encode_leaf(slug)}&open=1&limit=35"
     }
     let req_id = cx.stream_get(url, cx.on(Msg.FeedRes))
     a.feed_framer.reset(req_id)
@@ -1394,19 +1496,81 @@ priv fn SlackApp.load_channel(mut a: SlackApp, mut cx: bite.Cx, ch_id: u64, slug
 
 priv fn SlackApp.mark_current_channel_read(mut a: SlackApp, mut cx: bite.Cx) {
     let ch = a.active_ch.peek()
-    let ids = a.messages.peek_group_ids(ch)
-    if ids.is_empty() { return }
-    let newest = ids[ids.len() - 1u64]
-    if newest >= TEMP_ID_BASE { return }
+    a.cancel_unread_timers(mut cx)
+    a.read_want_id = 0u64
+    a.read_want_ch = 0u64
+    let had_divider = a.channel_has_divider.peek()
     if a.channels.peek(ch) is .Some(c0) {
-        if c0.unread == 0u32 && !c0.marked_unread && c0.last_read_id >= newest { return }
+        if c0.unread == 0u32 && !c0.marked_unread {
+            if had_divider { a.start_divider_fade(mut cx) }
+            return
+        }
+        let next_lr = if a.newest_id > c0.last_read_id { a.newest_id } else { c0.last_read_id }
         let c1 = Channel {
             id: c0.id, slug: c0.slug.clone(), kind: c0.kind.clone(), name: c0.name.clone(),
             topic: c0.topic.clone(), unread: 0u32, presence: c0.presence.clone(),
-            last_read_id: newest, marked_unread: false, pin_count: c0.pin_count,
+            last_read_id: next_lr, marked_unread: false, pin_count: c0.pin_count,
         }
         a.channels.put(mut cx, ch, move c1)
-        let _ = cx.fetch(bite.METHOD_PUT, "/api/slack/channels/${ch}/read", "${newest}\t0", cx.on(Msg.MutRes))
+    }
+    if had_divider { a.start_divider_fade(mut cx) }
+    // Sending last_read_id = 0 with marked_unread = 0 tells the server to mark up to SQLite's MAX(id).
+    a.read_inflight = true
+    let _ = cx.fetch(bite.METHOD_PUT, "/api/slack/channels/${ch}/read", "0\t0", cx.on(Msg.ReadRes))
+}
+
+priv fn SlackApp.advance_read_to(mut a: SlackApp, mut cx: bite.Cx, target_id: u64, deliberate: bool, is_forward: bool) {
+    if target_id == 0u64 || target_id >= TEMP_ID_BASE || a.feed_opening { return }
+    let ch = a.active_ch.peek()
+    let .Some(c0) = a.channels.peek(ch) else { return }
+    if c0.unread == 0u32 && !c0.marked_unread { return }
+    if target_id <= c0.last_read_id && !c0.marked_unread { return }
+
+    // Honor the 3-second grace period after manual Mark as unread.
+    if a.read_pause_active {
+        if !is_forward && target_id < a.read_pause_from { return }
+        if !is_forward && !deliberate && target_id == a.read_pause_from { return }
+        if a.read_pause_timer != 0u32 { cx.abort(a.read_pause_timer); a.read_pause_timer = 0u32 }
+        a.read_pause_active = false
+        a.read_pause_from = 0u64
+    }
+
+    let eff_lr = if target_id > c0.last_read_id { target_id } else { c0.last_read_id }
+    let newly_read: u32 = 0u32
+    let ids = a.messages.peek_group_ids(ch)
+    for mid in ids {
+        if mid > c0.last_read_id && mid <= eff_lr && mid < TEMP_ID_BASE {
+            if a.messages.peek(mid) is .Some(m) {
+                if !m.deleted { newly_read += 1u32 }
+            }
+        }
+    }
+    let next_unread: u32 = if !a.has_newer.peek() && a.newest_id > 0u64 && eff_lr >= a.newest_id {
+        0u32
+    } else if c0.unread > newly_read {
+        c0.unread - newly_read
+    } else {
+        0u32
+    }
+    let c1 = Channel {
+        id: c0.id, slug: c0.slug.clone(), kind: c0.kind.clone(), name: c0.name.clone(),
+        topic: c0.topic.clone(), unread: next_unread, presence: c0.presence.clone(),
+        last_read_id: eff_lr, marked_unread: false, pin_count: c0.pin_count,
+    }
+    a.channels.put(mut cx, ch, move c1)
+
+    if a.read_inflight {
+        if a.read_want_ch != ch || eff_lr > a.read_want_id {
+            a.read_want_ch = ch
+            a.read_want_id = eff_lr
+        }
+    } else {
+        a.read_inflight = true
+        let _ = cx.fetch(bite.METHOD_PUT, "/api/slack/channels/${ch}/read", "${eff_lr}\t0", cx.on(Msg.ReadRes))
+    }
+
+    if next_unread == 0u32 && !a.has_newer.peek() && a.at_bottom {
+        a.schedule_bottom_settle(mut cx)
     }
 }
 
@@ -1593,9 +1757,28 @@ priv fn SlackApp.apply_record(mut a: SlackApp, mut cx: bite.Cx, raw_line: str, i
         let cid = ex_slack.common.parse_u64_default(p[1u64], 1u64)
         a.active_ch.set(mut cx, cid)
         if a.sse_ch != cid { a.start_sse(mut cx, cid) }
-        a.has_more.set(mut cx, p[2u64] == "1")
-        let old = ex_slack.common.parse_u64_default(p[3u64], 0u64)
-        if a.oldest_id == 0u64 || (old > 0u64 && old < a.oldest_id) { a.oldest_id = old }
+        if a.clear_on_feed_res {
+            a.clear_on_feed_res = false
+            a.messages.clear_group(mut cx, cid)
+            a.oldest_id = 0u64
+            a.newest_id = 0u64
+            a.has_more.set(mut cx, p[2u64] == "1")
+            let has_n = p.len() >= 5u64 && p[4u64] == "1"
+            a.has_newer.set(mut cx, has_n)
+            a.oldest_id = ex_slack.common.parse_u64_default(p[3u64], 0u64)
+            if p.len() >= 6u64 { a.newest_id = ex_slack.common.parse_u64_default(p[5u64], 0u64) }
+        } else {
+            let old = ex_slack.common.parse_u64_default(p[3u64], 0u64)
+            let new_id = if p.len() >= 6u64 { ex_slack.common.parse_u64_default(p[5u64], 0u64) } else { 0u64 }
+            if a.loading_newer.peek() {
+                let has_n = p.len() >= 5u64 && p[4u64] == "1"
+                a.has_newer.set(mut cx, has_n)
+                if new_id > a.newest_id { a.newest_id = new_id }
+            } else {
+                a.has_more.set(mut cx, p[2u64] == "1")
+                if a.oldest_id == 0u64 || (old > 0u64 && old < a.oldest_id) { a.oldest_id = old }
+            }
+        }
         return true
     }
 
@@ -1617,14 +1800,34 @@ priv fn SlackApp.apply_record(mut a: SlackApp, mut cx: bite.Cx, raw_line: str, i
                 }
             }
         }
+        let author = p[3u64].clone()
         let edited = p.len() >= 11u64 && p[10u64] == "1"
         let pinned = p.len() >= 12u64 && p[11u64] == "1"
         let deleted = p.len() >= 13u64 && p[12u64] == "1"
         let bcast_root = if p.len() >= 14u64 { ex_slack.common.parse_u64_default(p[13u64], 0u64) } else { 0u64 }
         let bcast_prev = if p.len() >= 15u64 { p[14u64].clone() } else { "" }
         let atts = if p.len() >= 16u64 { parse_attachments(p[15u64]) } else { [] }
+        let me_name = a.me_display_name.peek()
+        let is_mine = bite.str_eq(author, me_name) || bite.str_eq(author, "You")
+        let is_new = a.messages.peek(id) is .None
+        let is_active = cid == a.active_ch.peek()
+        // When viewing an older window (90+ unreads), keep the live message out of the rendered
+        // slice so there is no gap, while still updating the unread count badge.
+        if is_live && is_new && is_active && a.has_newer.peek() {
+            if !is_mine && !deleted {
+                if a.channels.peek(cid) is .Some(c0) {
+                    let c1 = Channel {
+                        id: c0.id, slug: c0.slug.clone(), kind: c0.kind.clone(), name: c0.name.clone(),
+                        topic: c0.topic.clone(), unread: c0.unread + 1u32, presence: c0.presence.clone(),
+                        last_read_id: c0.last_read_id, marked_unread: c0.marked_unread, pin_count: c0.pin_count,
+                    }
+                    a.channels.put(mut cx, cid, move c1)
+                }
+            }
+            return true
+        }
         let msg = ChatMsg {
-            id, channel: cid, author: p[3u64].clone(), time: p[4u64].clone(),
+            id, channel: cid, author: author.clone(), time: p[4u64].clone(),
             reactions: parse_reactions(p[5u64]),
             replies: ex_slack.common.parse_u64_default(p[6u64], 0u64).to_u32(),
             saved: p[7u64] == "1", nonce, pending: false,
@@ -1632,22 +1835,44 @@ priv fn SlackApp.apply_record(mut a: SlackApp, mut cx: bite.Cx, raw_line: str, i
             edited, pinned, deleted, broadcast_root_id: bcast_root,
             broadcast_preview: bcast_prev, attachments: move atts,
         }
-        let is_new = a.messages.peek(id) is .None
         a.messages.put_grouped_sorted(mut cx, id, cid, move msg)
-        if is_live && is_new {
-            if cid == a.active_ch.peek() {
+        if is_active && id < TEMP_ID_BASE && id > a.newest_id { a.newest_id = id }
+        if is_live && is_new && !deleted {
+            if is_active {
+                if !is_mine {
+                    if a.channels.peek(cid) is .Some(c0) {
+                        if !a.channel_has_divider.peek() {
+                            a.channel_divider_id.set(mut cx, c0.last_read_id)
+                            a.channel_has_divider.set(mut cx, true)
+                            a.divider_drawn.set(mut cx, false)
+                            a.divider_fading.set(mut cx, false)
+                        } else if a.divider_fading.peek() {
+                            if a.fade_timer != 0u32 { cx.abort(a.fade_timer); a.fade_timer = 0u32 }
+                            a.divider_fading.set(mut cx, false)
+                        }
+                        let c1 = Channel {
+                            id: c0.id, slug: c0.slug.clone(), kind: c0.kind.clone(), name: c0.name.clone(),
+                            topic: c0.topic.clone(), unread: c0.unread + 1u32, presence: c0.presence.clone(),
+                            last_read_id: c0.last_read_id, marked_unread: c0.marked_unread, pin_count: c0.pin_count,
+                        }
+                        a.channels.put(mut cx, cid, move c1)
+                    }
+                    a.live_enter_id.set(mut cx, id)
+                    if a.enter_glow_timer != 0u32 { cx.abort(a.enter_glow_timer) }
+                    a.enter_glow_timer = cx.timer(1300u32, cx.on(Msg.EnterGlowTimer))
+                }
                 if a.at_bottom {
-                    cx.query_rect(Q_SCROLL_BOTTOM, a.feed_ref)
-                } else {
-                    a.unread_below.set(mut cx, a.unread_below.peek() + 1u32)
+                    cx.dom_call(a.feed_ref, "scrollToBottom", "smooth")
                 }
-            } else if a.channels.peek(cid) is .Some(c0) {
-                let c1 = Channel {
-                    id: c0.id, slug: c0.slug.clone(), kind: c0.kind.clone(), name: c0.name.clone(),
-                    topic: c0.topic.clone(), unread: c0.unread + 1u32, presence: c0.presence.clone(),
-                    last_read_id: c0.last_read_id, marked_unread: c0.marked_unread, pin_count: c0.pin_count,
+            } else if !is_mine {
+                if a.channels.peek(cid) is .Some(c0) {
+                    let c1 = Channel {
+                        id: c0.id, slug: c0.slug.clone(), kind: c0.kind.clone(), name: c0.name.clone(),
+                        topic: c0.topic.clone(), unread: c0.unread + 1u32, presence: c0.presence.clone(),
+                        last_read_id: c0.last_read_id, marked_unread: c0.marked_unread, pin_count: c0.pin_count,
+                    }
+                    a.channels.put(mut cx, cid, move c1)
                 }
-                a.channels.put(mut cx, cid, move c1)
             }
         }
         return true
@@ -1790,13 +2015,29 @@ priv fn SlackApp.apply_record(mut a: SlackApp, mut cx: bite.Cx, raw_line: str, i
         let cid = ex_slack.common.parse_u64_default(p[1u64], 0u64)
         let lr = ex_slack.common.parse_u64_default(p[2u64], 0u64)
         let mu = p[3u64] == "1"
+        let has_cnt = p.len() >= 5u64
+        let cnt = if has_cnt { ex_slack.common.parse_u64_default(p[4u64], 0u64).to_u32() } else if mu { 1u32 } else { 0u32 }
         if a.channels.peek(cid) is .Some(c0) {
             let c1 = Channel {
                 id: c0.id, slug: c0.slug.clone(), kind: c0.kind.clone(), name: c0.name.clone(),
-                topic: c0.topic.clone(), unread: if mu { 1u32 } else { 0u32 },
+                topic: c0.topic.clone(), unread: cnt,
                 presence: c0.presence.clone(), last_read_id: lr, marked_unread: mu, pin_count: c0.pin_count,
             }
             a.channels.put(mut cx, cid, move c1)
+        }
+        if cid == a.active_ch.peek() {
+            if a.feed_opening {
+                let has_un = cnt > 0u32 || mu
+                a.channel_has_divider.set(mut cx, has_un)
+                a.channel_divider_id.set(mut cx, if has_un { lr } else { 0u64 })
+                a.divider_fading.set(mut cx, false)
+            } else if mu {
+                a.channel_has_divider.set(mut cx, true)
+                a.channel_divider_id.set(mut cx, lr)
+                a.divider_fading.set(mut cx, false)
+            } else if cnt == 0u32 && !mu && !a.has_newer.peek() && a.at_bottom {
+                a.schedule_bottom_settle(mut cx)
+            }
         }
         return true
     }
@@ -1957,7 +2198,6 @@ impl bite.Ui<Node> for SlackApp {
         let thread_pid = a.thread_parent.get(mut cx)
         let theme = a.pref_theme.get(mut cx)
         let toast = a.toast.get(mut cx)
-        let unread_below = a.unread_below.get(mut cx)
         let root_cls = if a.in_showcase { "Slack in-showcase" } else { "Slack" }
 
         bite.html"""
@@ -1992,10 +2232,6 @@ impl bite.Ui<Node> for SlackApp {
           } else { bite.none() }}
 
           ${view_mobile_nav(a, mut cx)}
-
-          ${if unread_below > 0u32 && (tab == TAB_CHANNEL || tab == TAB_HOME || tab == TAB_DMS) {
-              bite.html"<button type='button' class='jump' on:click=${cx.on(Msg.JumpBottom)}>↓ ${unread_below} new</button>"
-          } else { bite.none() }}
 
           ${view_emoji_popover(a, mut cx)}
           ${view_user_card_popover(a, mut cx)}
@@ -2227,9 +2463,15 @@ impl bite.Ui<Node> for SlackApp {
                             return
                         }
                         if !editing {
-                            a.mark_current_channel_read(mut cx)
-                            a.channel_divider_id.set(mut cx, 0u64)
-                            a.show_toast(mut cx, "Marked channel read")
+                            let ch = a.active_ch.peek()
+                            let has_un = match a.channels.peek(ch) {
+                                .Some(c) => c.unread > 0u32 || c.marked_unread
+                                .None => false
+                            }
+                            if has_un || a.channel_has_divider.peek() {
+                                cx.prevent_default()
+                                a.mark_current_channel_read(mut cx)
+                            }
                         }
                         return
                     }
@@ -2362,7 +2604,29 @@ impl bite.Ui<Node> for SlackApp {
                             for line in lines { let _ = a.apply_record(mut cx, line, false) }
                             let cid = a.active_ch.peek()
                             let _ = a.feed_query.resolve(mut cx, req_id, cid)
-                            cx.query_rect(Q_SCROLL_BOTTOM, a.feed_ref)
+                            let mode = a.pending_open_scroll
+                            a.pending_open_scroll = 0u8
+                            if mode == 2u8 {
+                                a.feed_opening = false
+                                a.at_bottom = true
+                                a.show_jump.set(mut cx, false)
+                                cx.dom_call(a.feed_ref, "setFeedForward", "1")
+                                cx.dom_call(a.feed_ref, "scrollToBottom", "smooth")
+                                if a.newest_id > 0u64 {
+                                    a.advance_read_to(mut cx, a.newest_id, true, true)
+                                }
+                            } else if mode == 3u8 {
+                                a.feed_opening = false
+                                a.at_bottom = false
+                                cx.dom_call(a.feed_ref, "scrollToChild", ".UnreadLine > .line|64|smooth")
+                            } else if a.channel_has_divider.peek() {
+                                a.feed_opening = false
+                                a.at_bottom = false
+                                cx.dom_call(a.feed_ref, "setFeedForward", "0")
+                                cx.dom_call(a.feed_ref, "scrollToChild", ".UnreadLine > .line|64|auto")
+                            } else {
+                                cx.query_rect(Q_SCROLL_BOTTOM, a.feed_ref)
+                            }
                             if a.pending_thread_id != 0u64 {
                                 let pid = a.pending_thread_id
                                 a.pending_thread_id = 0u64
@@ -2481,32 +2745,151 @@ impl bite.Ui<Node> for SlackApp {
                     cx.query_rect(Q_AFTER_PREPEND, a.feed_ref)
                 }
             }
+            .NewerRes => {
+                if ev is .Net { kind: .Done, data, .. } {
+                    let txt = bite.bytes_to_str(data)
+                    for line in txt.split("\n") { let _ = a.apply_record(mut cx, line, false) }
+                }
+                a.loading_newer.set(mut cx, false)
+            }
             .ToggleChannelsOpen => { a.channels_open.set(mut cx, !a.channels_open.peek()) }
             .ToggleDmsOpen => { a.dms_open.set(mut cx, !a.dms_open.peek()) }
             .FeedScroll => {
                 if ev is .Scroll { top, height, client_height, .. } {
                     a.clear_tooltip(mut cx)
                     let dist = height - (top + client_height)
-                    // Content can grow before this event arrives. Only an upward scroll leaves the bottom.
-                    a.at_bottom = dist < 48.0f32 || (a.at_bottom && top >= a.feed_top)
+                    // Only stay anchored at bottom when no newer messages exist below.
+                    a.at_bottom = !a.has_newer.peek() && (dist < 40.0f32 || (a.at_bottom && top >= a.feed_top))
+                    a.show_jump.set(mut cx, a.has_newer.peek() || dist > 140.0f32)
                     a.feed_top = top
                     a.last_scroll_height = height
                     a.last_client_height = client_height
-                    if a.at_bottom {
-                        a.unread_below.set(mut cx, 0u32)
-                        a.mark_current_channel_read(mut cx)
-                    }
                     if !a.feed_opening && height > client_height + 40.0f32 && top < 320.0f32 && a.has_more.peek() && !a.loading_older.peek() && a.oldest_id > 0u64 {
                         a.trigger_load_older(mut cx)
+                    }
+                    if !a.feed_opening && dist < 280.0f32 && a.has_newer.peek() && !a.loading_newer.peek() && a.newest_id > 0u64 {
+                        a.trigger_load_newer(mut cx)
+                    }
+                }
+            }
+            .FeedWatch => {
+                if ev is .Js { kind: .Data, data, .. } {
+                    if bite.decode_feed_watch(data) is .Some(info) {
+                        if info.kind == bite.FEED_EV_PROGRESS {
+                            a.at_bottom = !a.has_newer.peek() && info.at_bottom
+                            a.show_jump.set(mut cx, a.has_newer.peek() || info.dist_px > 140.0f32)
+                            if info.msg_id > 0u64 {
+                                a.advance_read_to(mut cx, info.msg_id, info.deliberate, info.forward)
+                            }
+                            if info.at_bottom && !a.has_newer.peek() {
+                                a.schedule_bottom_settle(mut cx)
+                            }
+                        } else if info.kind == bite.FEED_EV_STOP {
+                            if a.settle_timer != 0u32 && !info.at_bottom {
+                                cx.abort(a.settle_timer)
+                                a.settle_timer = 0u32
+                            }
+                        } else if info.kind == bite.FEED_EV_TOUCH_START {
+                            a.touch_active = true
+                            if a.settle_timer != 0u32 { cx.abort(a.settle_timer); a.settle_timer = 0u32 }
+                        } else if info.kind == bite.FEED_EV_TOUCH_END {
+                            a.touch_active = false
+                            a.at_bottom = !a.has_newer.peek() && info.at_bottom
+                            if info.at_bottom && !a.has_newer.peek() {
+                                a.schedule_bottom_settle(mut cx)
+                            }
+                        } else if info.kind == bite.FEED_EV_INTERACT {
+                            if info.msg_id > 0u64 {
+                                a.advance_read_to(mut cx, info.msg_id, info.deliberate, false)
+                            }
+                        }
                     }
                 }
             }
             .FeedResize => {
-                if a.at_bottom { cx.set_scroll(a.feed_ref, 999999u32, 0u32) }
+                if a.at_bottom && !a.has_newer.peek() && !a.feed_opening {
+                    cx.dom_call(a.feed_ref, "scrollToBottom", "auto")
+                }
             }
             .JumpBottom => {
-                cx.query_rect(Q_SCROLL_BOTTOM, a.feed_ref)
-                a.mark_current_channel_read(mut cx)
+                let ch = a.active_ch.peek()
+                if a.has_newer.peek() {
+                    a.clear_on_feed_res = true
+                    a.pending_open_scroll = 2u8
+                    a.loading_newer.set(mut cx, false)
+                    let req_id = cx.stream_get("/api/slack/messages?channel=${ch}&limit=35", cx.on(Msg.FeedRes))
+                    a.feed_framer.reset(req_id)
+                    a.feed_query.start(mut cx, ch, req_id)
+                } else {
+                    a.at_bottom = true
+                    a.show_jump.set(mut cx, false)
+                    cx.dom_call(a.feed_ref, "setFeedForward", "1")
+                    cx.dom_call(a.feed_ref, "scrollToBottom", "smooth")
+                    if a.newest_id > 0u64 {
+                        a.advance_read_to(mut cx, a.newest_id, true, true)
+                    }
+                }
+            }
+            .JumpUnreadLine => {
+                if !a.channel_has_divider.peek() { return }
+                let ch = a.active_ch.peek()
+                let div_id = a.channel_divider_id.peek()
+                let in_window = !a.has_more.peek() || (a.oldest_id > 0u64 && a.oldest_id <= div_id)
+                if in_window {
+                    cx.dom_call(a.feed_ref, "scrollToChild", ".UnreadLine > .line|64|smooth")
+                } else {
+                    a.clear_on_feed_res = true
+                    a.pending_open_scroll = 3u8
+                    let url = if div_id > 0u64 {
+                        "/api/slack/messages?channel=${ch}&around=${div_id}&limit=35"
+                    } else {
+                        "/api/slack/messages?channel=${ch}&open=1&limit=35"
+                    }
+                    let req_id = cx.stream_get(url, cx.on(Msg.FeedRes))
+                    a.feed_framer.reset(req_id)
+                    a.feed_query.start(mut cx, ch, req_id)
+                }
+            }
+            .ReadRes => {
+                a.read_inflight = false
+                if ev is .Net { kind: .Done, data, .. } {
+                    let txt = bite.bytes_to_str(data)
+                    for line in txt.split("\n") { let _ = a.apply_record(mut cx, line, false) }
+                }
+                if a.read_want_id > 0u64 && !a.read_pause_active {
+                    let wch = a.read_want_ch
+                    let wid = a.read_want_id
+                    a.read_want_ch = 0u64
+                    a.read_want_id = 0u64
+                    a.read_inflight = true
+                    let _ = cx.fetch(bite.METHOD_PUT, "/api/slack/channels/${wch}/read", "${wid}\t0", cx.on(Msg.ReadRes))
+                }
+            }
+            .ReadPauseTimer => {
+                a.read_pause_timer = 0u32
+                a.read_pause_active = false
+                a.read_pause_from = 0u64
+            }
+            .DividerSettleTimer => {
+                a.settle_timer = 0u32
+                if a.touch_active || !a.at_bottom || a.has_newer.peek() || !a.channel_has_divider.peek() { return }
+                let ch = a.active_ch.peek()
+                if a.channels.peek(ch) is .Some(c) {
+                    if c.unread == 0u32 && !c.marked_unread {
+                        a.start_divider_fade(mut cx)
+                    }
+                }
+            }
+            .DividerFadeTimer => {
+                a.fade_timer = 0u32
+                a.channel_has_divider.set(mut cx, false)
+                a.channel_divider_id.set(mut cx, 0u64)
+                a.divider_fading.set(mut cx, false)
+                a.divider_drawn.set(mut cx, false)
+            }
+            .EnterGlowTimer => {
+                a.enter_glow_timer = 0u32
+                a.live_enter_id.set(mut cx, 0u64)
             }
             // Composer + OT Drafts + Local Undo
             .DraftBeforeInput => {
@@ -2817,15 +3200,36 @@ impl bite.Ui<Node> for SlackApp {
                 a.ac_mode.set(mut cx, 0u8)
                 a.ac_query.set(mut cx, "")
                 a.ac_idx.set(mut cx, 0u32)
+                a.cancel_unread_timers(mut cx)
+                if a.channel_has_divider.peek() { a.start_divider_fade(mut cx) }
+                if a.channels.peek(ch) is .Some(c0) {
+                    let c1 = Channel {
+                        id: c0.id, slug: c0.slug.clone(), kind: c0.kind.clone(), name: c0.name.clone(),
+                        topic: c0.topic.clone(), unread: 0u32, presence: c0.presence.clone(),
+                        last_read_id: if a.newest_id > c0.last_read_id { a.newest_id } else { c0.last_read_id },
+                        marked_unread: false, pin_count: c0.pin_count,
+                    }
+                    a.channels.put(mut cx, ch, move c1)
+                }
                 cx.query_rect(Q_SCROLL_BOTTOM, a.feed_ref)
                 let body = "${ch}\t${nonce}\t${author}\t${escape_wire_text(trimmed)}\t${att_wire}"
                 let _ = cx.fetch_post("/api/slack/messages", body, cx.on(Msg.SendRes { temp_id }))
             }
             .SendRes { temp_id } => {
                 if ev is .Net { kind: .Done, data, .. } {
-                    let txt = bite.bytes_to_str(data)
-                    for line in txt.split("\n") { let _ = a.apply_record(mut cx, line, false) }
+                    let was_windowed = a.has_newer.peek()
                     a.messages.remove(mut cx, temp_id)
+                    if was_windowed {
+                        let ch = a.active_ch.peek()
+                        a.clear_on_feed_res = true
+                        a.pending_open_scroll = 2u8
+                        let req_id = cx.stream_get("/api/slack/messages?channel=${ch}&limit=35", cx.on(Msg.FeedRes))
+                        a.feed_framer.reset(req_id)
+                        a.feed_query.start(mut cx, ch, req_id)
+                    } else {
+                        let txt = bite.bytes_to_str(data)
+                        for line in txt.split("\n") { let _ = a.apply_record(mut cx, line, false) }
+                    }
                 } else if ev is .Net { kind: .Error, data, .. } {
                     a.messages.remove(mut cx, temp_id)
                     a.show_toast(mut cx, "Send failed: ${bite.bytes_to_str(data)}")
@@ -2883,14 +3287,39 @@ impl bite.Ui<Node> for SlackApp {
             .MarkUnreadFrom { id } => {
                 let ch = a.active_ch.peek()
                 let lr = if id > 0u64 { id - 1u64 } else { 0u64 }
+                a.cancel_unread_timers(mut cx)
+                a.read_want_id = 0u64
+                a.read_want_ch = 0u64
+                cx.dom_call(a.feed_ref, "setFeedForward", "0")
                 a.channel_divider_id.set(mut cx, lr)
-                let _ = cx.fetch(bite.METHOD_PUT, "/api/slack/channels/${ch}/read", "${lr}\t1", cx.on(Msg.MutRes))
-                a.show_toast(mut cx, "Marked unread from message #${id}")
+                a.channel_has_divider.set(mut cx, true)
+                a.divider_fading.set(mut cx, false)
+                a.divider_drawn.set(mut cx, true)
+                a.read_pause_active = true
+                a.read_pause_from = id
+                a.read_pause_timer = cx.timer(3000u32, cx.on(Msg.ReadPauseTimer))
+                // Optimistically update local unread count until the server returns the exact SQLite count.
+                if a.channels.peek(ch) is .Some(c0) {
+                    let est: u32 = 0u32
+                    let ids = a.messages.peek_group_ids(ch)
+                    for mid in ids {
+                        if mid > lr && mid < TEMP_ID_BASE {
+                            if a.messages.peek(mid) is .Some(m) {
+                                if !m.deleted { est += 1u32 }
+                            }
+                        }
+                    }
+                    let c1 = Channel {
+                        id: c0.id, slug: c0.slug.clone(), kind: c0.kind.clone(), name: c0.name.clone(),
+                        topic: c0.topic.clone(), unread: if est > 0u32 { est } else { 1u32 },
+                        presence: c0.presence.clone(), last_read_id: lr, marked_unread: true, pin_count: c0.pin_count,
+                    }
+                    a.channels.put(mut cx, ch, move c1)
+                }
+                let _ = cx.fetch(bite.METHOD_PUT, "/api/slack/channels/${ch}/read", "${lr}\t1", cx.on(Msg.ReadRes))
             }
             .MarkChannelRead => {
                 a.mark_current_channel_read(mut cx)
-                a.channel_divider_id.set(mut cx, 0u64)
-                a.show_toast(mut cx, "Marked channel read")
             }
             .CopyMsgLink { id } => {
                 let ch = a.active_ch.peek()

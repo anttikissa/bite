@@ -1,7 +1,17 @@
 /// Message component composing Avatar, Markdown body, Gallery, Reactions, MessageActions, and MessageEditor.
 namespace ex_slack.client
 
-pub fn view_message(a: SlackApp, id: u64, grouped: bool, show_new_line: bool, mut cx: bite.Cx) -> bite.View {
+pub fn view_message(
+    a: SlackApp,
+    id: u64,
+    grouped: bool,
+    show_new_line: bool,
+    is_unread: bool,
+    is_entering: bool,
+    line_drawn: bool,
+    line_fading: bool,
+    mut cx: bite.Cx,
+) -> bite.View {
     let .Some(m) = a.messages.get(mut cx, id) else { return bite.none() }
     let editing_id = a.editing_msg.get(mut cx)
     let is_editing = editing_id == id
@@ -19,11 +29,11 @@ pub fn view_message(a: SlackApp, id: u64, grouped: bool, show_new_line: bool, mu
     }
 
     bite.html"""
-    <div data-msg-id=${"${id}"}>
+    <div class="msg-slot">
       ${if show_new_line {
-          bite.html"<div class='unread-line'><button type='button' on:click=${cx.on(Msg.MarkChannelRead)}>New messages · Mark read</button></div>"
+          view_unread_line(line_drawn, line_fading, mut cx)
       } else { bite.none() }}
-      <article class=${cls} class:pinned=${m.pinned} class:pending=${m.pending} class:deleted=${m.deleted}>
+      <article class=${cls} data-msg-id=${"${id}"} class:unread=${is_unread && !m.deleted} class:enter=${is_entering} class:pinned=${m.pinned} class:pending=${m.pending} class:deleted=${m.deleted}>
         ${if !is_editing { view_message_actions(m, can_edit, mut cx) } else { bite.none() }}
 
         <div class="gutter">

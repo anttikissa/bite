@@ -544,6 +544,24 @@ pub fn Store.clear<T>(mut s: Store<T>, mut cx: Cx) {
     cx.wrote(Dep { cell: s.cell, key: ORDER_KEY })
 }
 
+/// Drops all rows belonging to one group so windowed feeds can swap slices cleanly without gaps.
+pub fn Store.clear_group<T>(mut s: Store<T>, mut cx: Cx, group: u64) {
+    let gids = s.peek_group_ids(group)
+    if gids.is_empty() { return }
+    for id in gids {
+        let pos = bsearch_u64(s.keys, id)
+        if pos < s.keys.len() && s.keys[pos] == id {
+            let _ = try s.keys.remove_copy(pos)
+            let _ = s.values.try_remove(pos)
+        }
+        s.order.retain({ x => x != id })
+        s.row_group.retain({ rg => rg.0 != id })
+    }
+    s.groups.retain({ g => g.0 != group })
+    cx.wrote(Dep { cell: s.cell, key: GROUP_BASE + group })
+    cx.wrote(Dep { cell: s.cell, key: ORDER_KEY })
+}
+
 /// Swaps two positions in `Store.order` in O(1) without touching individual row subscriptions.
 pub fn Store.swap_order<T>(mut s: Store<T>, mut cx: Cx, a: u64, b: u64) {
     if a < s.order.len() && b < s.order.len() && a != b {
