@@ -8,7 +8,7 @@ pub fn view_channel_stage(a: ex_snack.client.SnackApp, mut cx: bite.Cx) -> bite.
         <main class="stage" ${a.stage_ref}>
           <header class="ChannelHeader">
             <div class="left">
-              <a class="back" href=${a.href("/")} aria-label="Back to Home">‹</a>
+              <a class="back" href=${a.href("/")} data-transition="slide-out" aria-label="Back to Home">‹</a>
               <div class="titles">
                 <div class="row"><h2 class="title"># ${missing}</h2></div>
                 <p class="topic">Channel not found</p>
@@ -38,56 +38,58 @@ pub fn view_channel_stage(a: ex_snack.client.SnackApp, mut cx: bite.Cx) -> bite.
     let ch_slug = match cur_ch { .Some(c) => c.slug.clone(), .None => "c7k9m2x" }
     let pin_count = match cur_ch { .Some(c) => c.pin_count, .None => 0u32 }
     let ch_unread = match cur_ch { .Some(c) => c.unread, .None => 0u32 }
-    let has_divider = a.channel_has_divider.get(mut cx)
-    let divider_read_id = a.channel_divider_id.get(mut cx)
-    let ch_last_read = match cur_ch { .Some(c) => c.last_read_id, .None => divider_read_id }
-    let ch_marked_unread = match cur_ch { .Some(c) => c.marked_unread, .None => has_divider }
-    let divider_drawn = a.divider_drawn.get(mut cx)
-    let divider_fading = a.divider_fading.get(mut cx)
-    let entering_id = a.live_enter_id.get(mut cx)
     let q_state = a.feed_query.state(mut cx)
     let has_more = a.has_more.get(mut cx)
     let has_newer = a.has_newer.get(mut cx)
     let loading_older_vis = a.loading_older_vis.get(mut cx)
     let loading_newer = a.loading_newer.get(mut cx)
     let show_jump = a.show_jump.get(mut cx) || has_newer
-    let ids = a.messages.group_ids(mut cx, active)
 
-    // Precompute consecutive-author grouping, Hello-style "New" unread divider, and live unread tint
-    let grouped_flags: Vec<bool> = Vec.with_capacity(ids.len())
-    let new_line_flags: Vec<bool> = Vec.with_capacity(ids.len())
-    let unread_flags: Vec<bool> = Vec.with_capacity(ids.len())
-    let prev_author = ""
-    let prev_time = ""
-    let placed_new = false
-    let can_place_line = has_divider && (!has_more || (ids.len() > 0u64 && ids[0u64] <= divider_read_id))
-    let ch_has_unreads = ch_unread > 0u32 || ch_marked_unread
-    for i in 0u64..ids.len() {
-        let mid = ids[i]
-        let is_grp = false
-        let show_new = false
-        let is_unr = false
-        if a.messages.get(mut cx, mid) is .Some(m) {
-            if !placed_new && can_place_line && !m.deleted && mid > divider_read_id {
-                show_new = true
-                placed_new = true
+    // Memoize consecutive-author grouping, Hello-style "New" unread divider, and unread tint
+    let layout = a.feed_layout.get(mut cx, { mut cx =>
+        let act = a.active_ch.get(mut cx)
+        let ch = a.channels.get(mut cx, act)
+        let ch_unr = match ch { .Some(c) => c.unread, .None => 0u32 }
+        let has_div = a.channel_has_divider.get(mut cx)
+        let div_read_id = a.channel_divider_id.get(mut cx)
+        let last_read = match ch { .Some(c) => c.last_read_id, .None => div_read_id }
+        let marked_unr = match ch { .Some(c) => c.marked_unread, .None => has_div }
+        let more = a.has_more.get(mut cx)
+        let ids = a.messages.group_ids(mut cx, act)
+        let out: Vec<ex_snack.client.FeedRowMeta> = Vec.with_capacity(ids.len())
+        let prev_author = ""
+        let prev_time = ""
+        let placed_new = false
+        let can_place_line = has_div && (!more || (ids.len() > 0u64 && ids[0u64] <= div_read_id))
+        let ch_has_unreads = ch_unr > 0u32 || marked_unr
+        for i in 0u64..ids.len() {
+            let mid = ids[i]
+            let is_grp = false
+            let show_new = false
+            let is_unr = false
+            if a.messages.get(mut cx, mid) is .Some(m) {
+                if !placed_new && can_place_line && !m.deleted && mid > div_read_id {
+                    show_new = true
+                    placed_new = true
+                }
+                if ch_has_unreads && !m.deleted && !m.pending && mid > last_read {
+                    is_unr = true
+                }
+                if !show_new && !m.deleted && !prev_author.is_empty() && bite.str_eq(m.author, prev_author) && bite.str_eq(m.time, prev_time) && m.broadcast_root_id == 0u64 {
+                    is_grp = true
+                }
+                prev_author = if m.deleted { "" } else { m.author.clone() }
+                prev_time = m.time.clone()
             }
-            if ch_has_unreads && !m.deleted && !m.pending && mid > ch_last_read {
-                is_unr = true
-            }
-            if !show_new && !m.deleted && !prev_author.is_empty() && bite.str_eq(m.author, prev_author) && bite.str_eq(m.time, prev_time) && m.broadcast_root_id == 0u64 {
-                is_grp = true
-            }
-            prev_author = if m.deleted { "" } else { m.author.clone() }
-            prev_time = m.time.clone()
+            out.push(ex_snack.client.FeedRowMeta {
+                id: mid,
+                grouped: is_grp,
+                show_new_line: show_new,
+                is_unread: is_unr,
+            })
         }
-        grouped_flags.push(is_grp)
-        new_line_flags.push(show_new)
-        unread_flags.push(is_unr)
-    }
-
-    let idxs: Vec<u64> = []
-    for i in 0u64..ids.len() { idxs.push(i) }
+        out
+    })
 
     bite.html"""
     <main class="stage" ${a.stage_ref}>
@@ -119,20 +121,12 @@ pub fn view_channel_stage(a: ex_snack.client.SnackApp, mut cx: bite.Cx) -> bite.
             <div class="divider"><span>Today</span></div>
 
             <div class="messages-list">
-              ${bite.each_view(idxs, |i| {
-                  let mid = ids[i]
-                  ex_snack.client.view_message(
-                      a,
-                      mid,
-                      grouped_flags[i],
-                      new_line_flags[i],
-                      unread_flags[i],
-                      entering_id == mid,
-                      divider_drawn,
-                      divider_fading,
-                      mut cx,
-                  )
-              })}
+              ${bite.each(layout, { r => r.id }, { r => ex_snack.client.Node.MessageRow {
+                  id: r.id,
+                  grouped: r.grouped,
+                  show_new_line: r.show_new_line,
+                  is_unread: r.is_unread,
+              } })}
             </div>
 
             ${if has_newer {
@@ -150,7 +144,7 @@ pub fn view_channel_stage(a: ex_snack.client.SnackApp, mut cx: bite.Cx) -> bite.
         } else { bite.none() }}
       </div>
 
-      ${ex_snack.client.view_composer(a, mut cx)}
+      ${bite.child(ex_snack.client.Node.Composer)}
     </main>
     """
 }
@@ -170,7 +164,7 @@ pub fn view_overview_page(a: ex_snack.client.SnackApp, title: str, subtitle: str
     <main class="stage Drafts">
       <header class="ChannelHeader">
         <div class="left">
-          <a class="back" href=${a.href("/")} aria-label="Back">‹</a>
+          <a class="back" href=${a.href("/")} data-transition="slide-out" aria-label="Back">‹</a>
           <div class="titles">
             <div class="row"><h2 class="title">${title}</h2></div>
             <p class="topic">${subtitle}</p>

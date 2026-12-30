@@ -251,41 +251,6 @@
     let currentKey = null;
     let handle = null;
     let loadSeq = 0;
-    let slideSeq = 0;
-
-    function snackDepth(urlStr) {
-      const p = (urlStr || "/").split("?")[0].split("#")[0].replace(/\/+$/, "") || "/";
-      if (/^\/(?:(?:snack|slack)\/)?channel\/[^/]+\/thread\/[^/]+$/.test(p)) return 2;
-      if (/^\/(?:(?:snack|slack)\/)?channels?\/[^/]+$/.test(p)) return 1;
-      if (/^\/(?:(?:snack|slack)\/)?(threads|drafts|dms|activity|later|search)(\/[^/]+)?$/.test(p)) return 1;
-      return 0;
-    }
-
-    function runSnackSlide(fromUrl, toUrl, update) {
-      if (
-        !document.startViewTransition ||
-        !matchMedia("(max-width: 820px)").matches ||
-        !matchMedia("(prefers-reduced-motion: no-preference)").matches
-      ) {
-        update();
-        return;
-      }
-      const from = snackDepth(fromUrl);
-      const to = snackDepth(toUrl);
-      const dir = to > from ? "in" : to < from ? "out" : "";
-      if (!dir) {
-        update();
-        return;
-      }
-      const seq = ++slideSeq;
-      document.documentElement.dataset.slide = dir;
-      const vt = document.startViewTransition(() => {
-        update();
-      });
-      vt.finished.finally(() => {
-        if (seq === slideSeq) delete document.documentElement.dataset.slide;
-      });
-    }
 
     function isLegacySnackPath(p) {
       return p.startsWith("/channel/") || p === "/dms" || p.startsWith("/dms/") || p === "/activity" || p === "/later" || p === "/threads" || p === "/drafts" || p === "/search";
@@ -387,7 +352,6 @@
         shouldHandleLink(dest) {
           return resolveAppFromPath(dest.pathname) === key;
         },
-        onNavigateTransition: key === "snack" ? runSnackSlide : undefined,
         onTiming({ event, syncMs, paintMs }) {
           stat.textContent = `${app.title} · ${event} ${syncMs.toFixed(2)} ms sync / ${paintMs.toFixed(2)} ms paint`;
         },

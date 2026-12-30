@@ -550,7 +550,7 @@ export async function mountModule(url, rootEl, opts = {}) {
   // Apply all writes before measuring layout. The resume export can request
   // another measurement, but a bounded number of synchronous rounds keeps a
   // layout feedback loop from trapping an event inside this handler forever.
-  function runBatch(call, domEv = null, queryRound = 0) {
+  function runBatch(call, domEv = null, queryRound = 0, skipTransition = false) {
     if (!ready()) return;
     try {
       const copy = readOutput(call, flush);
@@ -563,13 +563,13 @@ export async function mountModule(url, rootEl, opts = {}) {
             const resBuf = runMeasureQueries(queries);
             runBatch((op, oc) => withIn(resBuf, (ip, il) =>
               state.ex.bite_resume(state.handle, ip, il, op, oc)
-            ), domEv, queryRound + 1);
+            ), domEv, queryRound + 1, true);
           }
         } catch (err) {
           showCrashBanner(err);
         }
       };
-      if (queryRound === 0 && copy.byteLength >= 16) {
+      if (!skipTransition && queryRound === 0 && copy.byteLength >= 16) {
         const flags = new DataView(copy.buffer, copy.byteOffset, 16).getUint32(4, true);
         if (flags & FLAG_VIEW_TRANSITION) {
           if (flags & FLAG_PREVENT_DEFAULT) domEv?.preventDefault?.();
@@ -1772,19 +1772,19 @@ export async function mountModule(url, rootEl, opts = {}) {
     const targetUrl = nextUrl || "/";
     const prevUrl = lastUrl;
     lastUrl = targetUrl;
-    const run = () => {
+    const run = (skipVt = false) => {
       if (!ready()) return;
       runBatch((op, oc) => withIn(TE.encode(targetUrl), (ip, il) =>
         state.ex.bite_navigate(state.handle, ip, il, op, oc)
-      ));
+      ), null, 0, skipVt);
     };
-    if (nativeTransition) { run(); return; }
+    if (nativeTransition) { run(true); return; }
     if (typeof opts.onNavigateTransition === "function") {
-      opts.onNavigateTransition(prevUrl, targetUrl, run, transition);
+      opts.onNavigateTransition(prevUrl, targetUrl, () => run(true), transition);
     } else if (transition !== "none" && (transition !== null || opts.transitions)) {
       const name = transition || (typeof opts.transitions === "string" ? opts.transitions : "");
-      runViewTransition(name, run);
-    } else run();
+      runViewTransition(name, () => run(true));
+    } else run(false);
   }
 
   function onPopState(ev) {

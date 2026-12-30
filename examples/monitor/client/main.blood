@@ -33,17 +33,22 @@ pub enum Msg {
     CloseLogs
 }
 
+@derive(Eq, bind.Pack, bite.Schema)
+pub struct FleetKpis {
+    pub total_rps: u64
+    pub max_p99: u32
+    pub healthy: u32
+    pub degraded: u32
+}
+
 @derive(bind.Pack, bite.Schema)
 pub struct MonitorApp {
     pub nodes: bite.Store<ServiceNode>
+    pub kpis: bite.Memo<FleetKpis>
     pub running: bite.Cell<bool>
     pub filter: bite.Cell<u32>
     pub zone: bite.Cell<str>
     pub query: bite.Cell<str>
-    pub total_rps: bite.Cell<u64>
-    pub max_p99: bite.Cell<u32>
-    pub healthy: bite.Cell<u32>
-    pub degraded: bite.Cell<u32>
     pub logs_open: bite.Cell<bool>
     pub logs_title: bite.Cell<str>
     pub logs_loading: bite.Cell<bool>
@@ -72,25 +77,6 @@ priv fn contains_ci(hay: str, needle: str) -> bool {
         if ok { return true }
     }
     false
-}
-
-priv fn recompute_kpis(mut a: MonitorApp, mut cx: bite.Cx) {
-    let rps = 0u64
-    let mp = 0u32
-    let ok = 0u32
-    let deg = 0u32
-    for i in 1u32..NODE_COUNT + 1u32 {
-        if a.nodes.peek(i.to_u64()) is .Some(n) {
-            rps += n.rps.to_u64()
-            if n.p99 > mp { mp = n.p99 }
-            if n.status == 0u32 { ok += 1u32 }
-            else if n.status == 1u32 { deg += 1u32 }
-        }
-    }
-    a.total_rps.set(mut cx, rps)
-    a.max_p99.set(mut cx, mp)
-    a.healthy.set(mut cx, ok)
-    a.degraded.set(mut cx, deg)
 }
 
 priv fn xorshift64(s: u64) -> u64 {
@@ -125,16 +111,13 @@ priv fn MonitorApp.new() -> MonitorApp {
             rps,
         })
     }
-    let app = MonitorApp {
+    MonitorApp {
         nodes,
+        kpis: cs.memo<FleetKpis>(),
         running: cs.cell(false),
         filter: cs.cell(0u32),
         zone: cs.cell("all"),
         query: cs.cell(""),
-        total_rps: cs.cell(0u64),
-        max_p99: cs.cell(0u32),
-        healthy: cs.cell(0u32),
-        degraded: cs.cell(0u32),
         logs_open: cs.cell(false),
         logs_title: cs.cell(""),
         logs_loading: cs.cell(false),
@@ -144,8 +127,6 @@ priv fn MonitorApp.new() -> MonitorApp {
         tick_req: 0u32,
         logs_req: 0u32,
     }
-    recompute_kpis(mut app, mut cx)
-    app
 }
 
 impl bite.Ui<Node> for MonitorApp {
@@ -156,10 +137,21 @@ impl bite.Ui<Node> for MonitorApp {
                 let filter = a.filter.get(mut cx)
                 let zone = a.zone.get(mut cx)
                 let query = a.query.get(mut cx)
-                let total_rps = a.total_rps.get(mut cx)
-                let max_p99 = a.max_p99.get(mut cx)
-                let healthy = a.healthy.get(mut cx)
-                let degraded = a.degraded.get(mut cx)
+                let kpis = a.kpis.get(mut cx, { mut cx =>
+                    let rps = 0u64
+                    let mp = 0u32
+                    let ok = 0u32
+                    let deg = 0u32
+                    for i in 1u32..NODE_COUNT + 1u32 {
+                        if a.nodes.get(mut cx, i.to_u64()) is .Some(n) {
+                            rps += n.rps.to_u64()
+                            if n.p99 > mp { mp = n.p99 }
+                            if n.status == 0u32 { ok += 1u32 }
+                            else if n.status == 1u32 { deg += 1u32 }
+                        }
+                    }
+                    FleetKpis { total_rps: rps, max_p99: mp, healthy: ok, degraded: deg }
+                })
                 let logs_open = a.logs_open.get(mut cx)
                 let logs_title = a.logs_title.get(mut cx)
                 let logs_loading = a.logs_loading.get(mut cx)
@@ -179,7 +171,7 @@ impl bite.Ui<Node> for MonitorApp {
                 bite.html"""
                 <section class="Monitor">
                   ${monitor_toolbar(running, filter, zone, query, shown, mut cx)}
-                  ${monitor_kpis(total_rps, max_p99, healthy, degraded)}
+                  ${monitor_kpis(kpis.total_rps, kpis.max_p99, kpis.healthy, kpis.degraded)}
                   <div class="layout" class:closed=${!logs_open}>
                     <div class="tablewrap">
                       <table>
@@ -242,7 +234,6 @@ impl bite.Ui<Node> for MonitorApp {
                         })
                     }
                 }
-                recompute_kpis(mut a, mut cx)
                 a.tick_req = cx.timer(220u32, cx.on(Msg.TelemetryTick))
             }
             .SetFilter { filter } => a.filter.set(mut cx, filter)
@@ -250,19 +241,17 @@ impl bite.Ui<Node> for MonitorApp {
             .Search => { if ev is .Input { text, .. } { a.query.set(mut cx, text.clone()) } }
             .Restart { id } => {
                 if a.nodes.peek(id.to_u64()) is .Some(n) {
-                                        a.nodes.put(mut cx, id.to_u64(), ServiceNode {
+                    a.nodes.put(mut cx, id.to_u64(), ServiceNode {
                         id: n.id, name: n.name.clone(), zone: n.zone.clone(), status: 2u32, cpu: 0u32, p99: 0u32, rps: 0u32,
                     })
-                    recompute_kpis(mut a, mut cx)
                     let _ = cx.timer(1100u32, cx.on(Msg.RestartDone { id }))
                 }
             }
             .RestartDone { id } => {
                 if a.nodes.peek(id.to_u64()) is .Some(n) {
-                                        a.nodes.put(mut cx, id.to_u64(), ServiceNode {
+                    a.nodes.put(mut cx, id.to_u64(), ServiceNode {
                         id: n.id, name: n.name.clone(), zone: n.zone.clone(), status: 0u32, cpu: 24u32, p99: 19u32, rps: 420u32,
                     })
-                    recompute_kpis(mut a, mut cx)
                 }
             }
             .OpenLogs { id } => {

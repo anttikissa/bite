@@ -7,16 +7,16 @@ pub fn view_message(
     grouped: bool,
     show_new_line: bool,
     is_unread: bool,
-    is_entering: bool,
-    line_drawn: bool,
-    line_fading: bool,
     mut cx: bite.Cx,
 ) -> bite.View {
     let .Some(m) = a.messages.get(mut cx, id) else { return bite.none() }
-    let editing_id = a.editing_msg.get(mut cx)
-    let is_editing = editing_id == id
-    let compact = a.pref_compact.get(mut cx)
-    let me_name = a.me_display_name.get(mut cx)
+    let is_editing = a.editing_msg.is_selected(mut cx, id)
+    let is_entering = a.live_enter.is_selected(mut cx, id)
+    let line_drawn = if show_new_line { a.divider_drawn.get(mut cx) } else { false }
+    let line_fading = if show_new_line { a.divider_fading.get(mut cx) } else { false }
+    let ws = a.ws_ctx.get_or(mut cx, WorkspaceCtx.fallback())
+    let compact = ws.compact
+    let me_name = ws.me_display_name
     let can_edit = !m.pending && (bite.str_eq(m.author, me_name) || bite.str_eq(m.author, "You"))
     let pres = user_presence_of(a, mut cx, m.author)
     let body_html = if m.deleted { "" } else { render_snack_markdown(m.text) }

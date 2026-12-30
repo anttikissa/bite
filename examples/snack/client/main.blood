@@ -27,6 +27,51 @@ pub const TAB_SEARCH: u8 = 7u8
 @derive(Copy, Eq, bind.Pack, bite.Schema)
 pub enum Node {
     Workspace
+    Sidebar
+    ChannelStage
+    TabStage { tab: u8 }
+    MessageRow { id: u64, grouped: bool, show_new_line: bool, is_unread: bool }
+    Composer
+    ThreadPane { parent_id: u64 }
+    Overlays
+    Tooltip
+}
+
+@derive(Eq, bind.Pack, bite.Schema)
+pub struct WorkspaceCtx {
+    pub me_display_name: str
+    pub me_presence: str
+    pub me_status_emoji: str
+    pub me_status_text: str
+    pub me_is_anon: bool
+    pub compact: bool
+    pub theme: str
+}
+
+pub fn WorkspaceCtx.fallback() -> WorkspaceCtx {
+    WorkspaceCtx {
+        me_display_name: "You",
+        me_presence: "online",
+        me_status_emoji: "",
+        me_status_text: "",
+        me_is_anon: true,
+        compact: false,
+        theme: "dark",
+    }
+}
+
+@derive(Eq, bind.Pack, bite.Schema)
+pub struct SidebarLists {
+    pub ch_ids: Vec<u64>
+    pub dm_ids: Vec<u64>
+}
+
+@derive(Eq, bind.Pack, bite.Schema)
+pub struct FeedRowMeta {
+    pub id: u64
+    pub grouped: bool
+    pub show_new_line: bool
+    pub is_unread: bool
 }
 
 @derive(Eq, bind.Pack, bite.Schema)
@@ -352,7 +397,12 @@ pub struct SnackApp {
     pub channel_has_divider: bite.Cell<bool>
     pub divider_drawn: bite.Cell<bool>
     pub divider_fading: bite.Cell<bool>
-    pub live_enter_id: bite.Cell<u64>
+    pub live_enter: bite.Selector
+    pub ws_ctx: bite.Context<WorkspaceCtx>
+    pub sidebar_lists: bite.Memo<SidebarLists>
+    pub feed_layout: bite.Memo<Vec<FeedRowMeta>>
+    pub route_depth: u8
+    pub route_ready: bool
     pub feed_query: bite.Query<u64, u64>
     pub thread_query: bite.Query<u64, u64>
     pub sse_sync: bite.SseSyncState
@@ -416,7 +466,7 @@ pub struct SnackApp {
     pub typing_user: bite.Cell<str>
     pub typing_timer_id: u32
     // Inline Message Edit
-    pub editing_msg: bite.Cell<u64>
+    pub editing_msg: bite.Selector
     pub edit_text: bite.Cell<str>
     pub edit_sel_start: u32
     pub edit_sel_end: u32
@@ -551,7 +601,12 @@ pub fn SnackApp.new() -> SnackApp {
         channel_has_divider: c.cell<bool>(false)
         divider_drawn: c.cell<bool>(false)
         divider_fading: c.cell<bool>(false)
-        live_enter_id: c.cell<u64>(0u64)
+        live_enter: c.selector()
+        ws_ctx: c.context<WorkspaceCtx>()
+        sidebar_lists: c.memo<SidebarLists>()
+        feed_layout: c.memo<Vec<FeedRowMeta>>()
+        route_depth: 0u8
+        route_ready: false
         feed_query: c.query<u64, u64>()
         thread_query: c.query<u64, u64>()
         sse_sync: bite.SseSyncState.new()
@@ -613,7 +668,7 @@ pub fn SnackApp.new() -> SnackApp {
         ac_idx: c.cell<u32>(0u32)
         typing_user: c.cell<str>("")
         typing_timer_id: 0u32
-        editing_msg: c.cell<u64>(0u64)
+        editing_msg: c.selector()
         edit_text: c.cell<str>("")
         edit_sel_start: 0u32
         edit_sel_end: 0u32
@@ -1416,7 +1471,7 @@ priv fn SnackApp.trigger_load_newer(mut a: SnackApp, mut cx: bite.Cx) {
 priv fn SnackApp.load_channel_in_tab(mut a: SnackApp, mut cx: bite.Cx, ch_id: u64, slug: str, target_tab: u8) {
     a.active_tab.set(mut cx, target_tab)
     a.missing_slug.set(mut cx, "")
-    a.editing_msg.set(mut cx, 0u64)
+    a.editing_msg.clear(mut cx)
     a.picker_msg.set(mut cx, 0u64)
     a.user_card_name.set(mut cx, "")
     a.typing_user.set(mut cx, "")
@@ -1574,6 +1629,13 @@ priv fn SnackApp.advance_read_to(mut a: SnackApp, mut cx: bite.Cx, target_id: u6
     }
 }
 
+priv fn snack_route_depth(rel_path: str) -> u8 {
+    let p = rel_path.trim()
+    if p.is_empty() || bite.str_eq(p, "/") { return 0u8 }
+    if p.contains("/thread/") { return 2u8 }
+    1u8
+}
+
 priv fn SnackApp.apply_route(mut a: SnackApp, mut cx: bite.Cx, u: bite.Url) {
     a.clear_tooltip(mut cx)
     if u.path == "/snack" || u.path.starts_with("/snack/") {
@@ -1582,6 +1644,16 @@ priv fn SnackApp.apply_route(mut a: SnackApp, mut cx: bite.Cx, u: bite.Url) {
         a.base_path = "/slack"
     }
     let rel_path = ex_snack.common.strip_base_path(a.base_path, u.path)
+    let next_depth = snack_route_depth(rel_path)
+    if a.route_ready {
+        if next_depth > a.route_depth {
+            cx.view_transition("slide-in")
+        } else if next_depth < a.route_depth {
+            cx.view_transition("slide-out")
+        }
+    }
+    a.route_depth = next_depth
+    a.route_ready = true
     let rel_url = bite.Url.parse(rel_path.clone())
 
     if bite.str_eq(rel_path, "/search") {
@@ -1857,7 +1929,7 @@ priv fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, i
                         }
                         a.channels.put(mut cx, cid, move c1)
                     }
-                    a.live_enter_id.set(mut cx, id)
+                    a.live_enter.set(mut cx, .Some(id))
                     if a.enter_glow_timer != 0u32 { cx.abort(a.enter_glow_timer) }
                     a.enter_glow_timer = cx.timer(1300u32, cx.on(Msg.EnterGlowTimer))
                 }
@@ -2193,61 +2265,92 @@ priv fn SnackApp.step_channel(mut a: SnackApp, mut cx: bite.Cx, dir: i8, unread_
 }
 
 impl bite.Ui<Node> for SnackApp {
-    fn view(a: Self, _node: Node, mut cx: bite.Cx) -> bite.View {
-        let tab = a.active_tab.get(mut cx)
-        let thread_pid = a.thread_parent.get(mut cx)
-        let theme = a.pref_theme.get(mut cx)
-        let toast = a.toast.get(mut cx)
-        let root_cls = if a.in_showcase { "Snack in-showcase" } else { "Snack" }
+    fn view(a: Self, node: Node, mut cx: bite.Cx) -> bite.View {
+        match node {
+            .Workspace => {
+                let tab = a.active_tab.get(mut cx)
+                let thread_pid = a.thread_parent.get(mut cx)
+                let toast = a.toast.get(mut cx)
+                let ws = WorkspaceCtx {
+                    me_display_name: a.me_display_name.get(mut cx),
+                    me_presence: a.me_presence.get(mut cx),
+                    me_status_emoji: a.me_status_emoji.get(mut cx),
+                    me_status_text: a.me_status_text.get(mut cx),
+                    me_is_anon: a.me_is_anon.get(mut cx),
+                    compact: a.pref_compact.get(mut cx),
+                    theme: a.pref_theme.get(mut cx),
+                }
+                let root_cls = if a.in_showcase { "Snack in-showcase" } else { "Snack" }
 
-        bite.html"""
-        <section
-          class=${root_cls}
-          class:home=${tab == TAB_HOME}
-          class:has-thread=${thread_pid != 0u64}
-          data-theme=${theme}
-          on:globalkey=${cx.on(Msg.GlobalKey)}
-          on:pointerup=${cx.on(Msg.AttDragCancel)}
-        >
-          ${view_sidebar(a, mut cx)}
+                a.ws_ctx.provide(mut cx, ws.clone(), { mut cx =>
+                    bite.html"""
+                    <section
+                      class=${root_cls}
+                      class:home=${tab == TAB_HOME}
+                      class:has-thread=${thread_pid != 0u64}
+                      data-theme=${ws.theme}
+                      on:globalkey=${cx.on(Msg.GlobalKey)}
+                      on:pointerup=${cx.on(Msg.AttDragCancel)}
+                    >
+                      ${bite.child(Node.Sidebar)}
 
-          ${if tab == TAB_SEARCH {
-              view_search_page(a, mut cx)
-          } else if tab == TAB_DRAFTS {
-              view_drafts(a, mut cx)
-          } else if tab == TAB_DMS {
-              view_dms_page(a, mut cx)
-          } else if tab == TAB_ACTIVITY {
-              view_activity_page(a, mut cx)
-          } else if tab == TAB_LATER {
-              ex_snack.routes.view_overview_page(a, "Later", "Messages you bookmarked to follow up on", true, false, mut cx)
-          } else if tab == TAB_THREADS {
-              view_threads_page(a, mut cx)
-          } else {
-              ex_snack.routes.view_channel_stage(a, mut cx)
-          }}
+                      ${if tab == TAB_CHANNEL || tab == TAB_HOME {
+                          bite.child(Node.ChannelStage)
+                      } else {
+                          bite.child(Node.TabStage { tab })
+                      }}
 
-          ${if thread_pid != 0u64 {
-              view_thread(a, thread_pid, mut cx)
-          } else { bite.none() }}
+                      ${if thread_pid != 0u64 {
+                          bite.child(Node.ThreadPane { parent_id: thread_pid })
+                      } else { bite.empty() }}
 
-          ${view_mobile_nav(a, mut cx)}
+                      ${view_mobile_nav(a, mut cx)}
+                      ${bite.child(Node.Overlays)}
+                      ${bite.child(Node.Tooltip)}
 
-          ${view_emoji_popover(a, mut cx)}
-          ${view_user_card_popover(a, mut cx)}
-          ${view_lightbox(a, mut cx)}
-          ${view_search(a, mut cx)}
-          ${view_quick_switcher(a, mut cx)}
-          ${view_settings(a, mut cx)}
-          ${view_channel_modal(a, mut cx)}
-          ${view_shortcuts(a, mut cx)}
-          ${view_tooltip(a, mut cx)}
-
-          ${if !toast.is_empty() {
-              bite.html"<div class='toast' role='status'>${toast}</div>"
-          } else { bite.none() }}
-        </section>
-        """
+                      ${if !toast.is_empty() {
+                          bite.html"<div class='toast' role='status'>${toast}</div>"
+                      } else { bite.none() }}
+                    </section>
+                    """
+                })
+            }
+            .Sidebar => view_sidebar(a, mut cx)
+            .ChannelStage => ex_snack.routes.view_channel_stage(a, mut cx)
+            .TabStage { tab } => {
+                if tab == TAB_SEARCH {
+                    view_search_page(a, mut cx)
+                } else if tab == TAB_DRAFTS {
+                    view_drafts(a, mut cx)
+                } else if tab == TAB_DMS {
+                    view_dms_page(a, mut cx)
+                } else if tab == TAB_ACTIVITY {
+                    view_activity_page(a, mut cx)
+                } else if tab == TAB_LATER {
+                    ex_snack.routes.view_overview_page(a, "Later", "Messages you bookmarked to follow up on", true, false, mut cx)
+                } else {
+                    view_threads_page(a, mut cx)
+                }
+            }
+            .MessageRow { id, grouped, show_new_line, is_unread } => {
+                view_message(a, id, grouped, show_new_line, is_unread, mut cx)
+            }
+            .Composer => view_composer(a, mut cx)
+            .ThreadPane { parent_id } => view_thread(a, parent_id, mut cx)
+            .Overlays => {
+                bite.html"""
+                ${view_emoji_popover(a, mut cx)}
+                ${view_user_card_popover(a, mut cx)}
+                ${view_lightbox(a, mut cx)}
+                ${view_search(a, mut cx)}
+                ${view_quick_switcher(a, mut cx)}
+                ${view_settings(a, mut cx)}
+                ${view_channel_modal(a, mut cx)}
+                ${view_shortcuts(a, mut cx)}
+                """
+            }
+            .Tooltip => view_tooltip(a, mut cx)
+        }
     }
 
     fn on(mut a: Self, _node: Node, msg_bytes: [u8], ev: bite.Event, mut cx: bite.Cx) {
@@ -2458,8 +2561,8 @@ impl bite.Ui<Node> for SnackApp {
                             a.shortcuts_open.set(mut cx, false)
                             return
                         }
-                        if a.editing_msg.peek() != 0u64 {
-                            a.editing_msg.set(mut cx, 0u64)
+                        if a.editing_msg.peek() is .Some(_) {
+                            a.editing_msg.clear(mut cx)
                             return
                         }
                         if !editing {
@@ -2495,7 +2598,7 @@ impl bite.Ui<Node> for SnackApp {
                             let end = bite.utf16_len(a.switcher_query.peek())
                             cx.focus_no_scroll(a.switcher_ref)
                             cx.set_selection(a.switcher_ref, end, end)
-                        } else if a.editing_msg.peek() != 0u64 {
+                        } else if a.editing_msg.peek() is .Some(_) {
                             if a.edit_preview.peek() { a.edit_preview.set(mut cx, false) }
                             let end = bite.utf16_len(a.edit_text.peek())
                             cx.focus_no_scroll(a.edit_ref)
@@ -2889,7 +2992,7 @@ impl bite.Ui<Node> for SnackApp {
             }
             .EnterGlowTimer => {
                 a.enter_glow_timer = 0u32
-                a.live_enter_id.set(mut cx, 0u64)
+                a.live_enter.clear(mut cx)
             }
             // Composer + OT Drafts + Local Undo
             .DraftBeforeInput => {
@@ -3330,7 +3433,7 @@ impl bite.Ui<Node> for SnackApp {
             }
             .StartEditMsg { id } => {
                 if a.messages.peek(id) is .Some(m) {
-                    a.editing_msg.set(mut cx, id)
+                    a.editing_msg.set(mut cx, .Some(id))
                     a.edit_text.set(mut cx, m.text.clone())
                     a.edit_atts.set(mut cx, m.attachments.clone())
                     a.edit_preview.set(mut cx, false)
@@ -3343,7 +3446,7 @@ impl bite.Ui<Node> for SnackApp {
                     cx.set_selection(a.edit_ref, end, end)
                 }
             }
-            .CancelEditMsg => { a.editing_msg.set(mut cx, 0u64) }
+            .CancelEditMsg => { a.editing_msg.clear(mut cx) }
             .EditBeforeInput => {
                 if ev is .Input { input_type, .. } {
                     if input_type == "historyUndo" { cx.prevent_default(); a.do_edit_undo(mut cx) }
@@ -3382,7 +3485,7 @@ impl bite.Ui<Node> for SnackApp {
                     if composing { return }
                     let cmd = (mods & (bite.MOD_CTRL | bite.MOD_META)) != 0u8
                     let shift = (mods & bite.MOD_SHIFT) != 0u8
-                    if bite.str_eq(key, "Escape") { cx.prevent_default(); a.editing_msg.set(mut cx, 0u64); return }
+                    if bite.str_eq(key, "Escape") { cx.prevent_default(); a.editing_msg.clear(mut cx); return }
                     if cmd && (bite.str_eq(key, "z") || bite.str_eq(key, "Z")) {
                         cx.prevent_default()
                         if shift { a.do_edit_redo(mut cx) } else { a.do_edit_undo(mut cx) }
@@ -3448,8 +3551,7 @@ impl bite.Ui<Node> for SnackApp {
                 a.edit_atts.set(mut cx, move next)
             }
             .SaveEditMsg => {
-                let mid = a.editing_msg.peek()
-                if mid == 0u64 { return }
+                let .Some(mid) = a.editing_msg.peek() else { return }
                 let ch = match a.messages.peek(mid) { .Some(m) => m.channel, .None => a.active_ch.peek() }
                 let txt = a.edit_text.peek().trim().clone()
                 let atts = a.edit_atts.peek()
@@ -3458,7 +3560,7 @@ impl bite.Ui<Node> for SnackApp {
                     return
                 }
                 let att_wire = format_attachments_wire(atts)
-                a.editing_msg.set(mut cx, 0u64)
+                a.editing_msg.clear(mut cx)
                 let _ = cx.fetch_post("/api/snack/edit", "${ch}\t${mid}\t${escape_wire_text(txt)}\t${att_wire}", cx.on(Msg.MutRes))
             }
             .DeleteMsg { id } => {
@@ -3556,17 +3658,19 @@ impl bite.Ui<Node> for SnackApp {
                 let ch = match a.messages.peek(id) { .Some(m) => m.channel, .None => a.active_ch.peek() }
                 a.thread_parent.set(mut cx, id)
                 a.reply_also_channel.set(mut cx, false)
+                a.route_depth = 2u8
                 let slug = match a.channels.peek(ch) { .Some(c) => c.slug.clone(), .None => "c7k9m2x" }
-                cx.navigate(a.ch_href(slug, id))
+                cx.navigate_transition(a.ch_href(slug, id), "slide-in")
                 let rid = cx.stream_get("/api/snack/thread?channel=${ch}&parent=${id}", cx.on(Msg.ThreadRes))
                 a.thread_framer.reset(rid)
                 a.thread_query.start(mut cx, id, rid)
             }
             .CloseThread => {
                 a.thread_parent.set(mut cx, 0u64)
+                a.route_depth = 1u8
                 let ch = a.active_ch.peek()
                 if a.channels.peek(ch) is .Some(c) {
-                    cx.navigate(a.ch_href(c.slug, 0u64))
+                    cx.navigate_transition(a.ch_href(c.slug, 0u64), "slide-out")
                 }
             }
             .ThreadRes => {

@@ -34,22 +34,22 @@ pub fn view_dms_page(a: SnackApp, mut cx: bite.Cx) -> bite.View {
     let sel_title = if !sel_user.title.is_empty() { sel_user.title.clone() } else { sel_topic.clone() }
 
     let msg_ids = a.messages.group_ids(mut cx, sel_cid)
-    let grouped_flags: Vec<bool> = Vec.with_capacity(msg_ids.len())
+    let dm_rows: Vec<FeedRowMeta> = Vec.with_capacity(msg_ids.len())
     let prev_author = ""
     let prev_time = ""
     for i in 0u64..msg_ids.len() {
+        let mid = msg_ids[i]
         let is_grp = false
-        if a.messages.get(mut cx, msg_ids[i]) is .Some(m) {
+        if a.messages.get(mut cx, mid) is .Some(m) {
             if !m.deleted && !prev_author.is_empty() && bite.str_eq(m.author, prev_author) && bite.str_eq(m.time, prev_time) {
                 is_grp = true
             }
             prev_author = if m.deleted { "" } else { m.author.clone() }
             prev_time = m.time.clone()
         }
-        grouped_flags.push(is_grp)
+        dm_rows.push(FeedRowMeta { id: mid, grouped: is_grp, show_new_line: false, is_unread: false })
     }
-    let midxs: Vec<u64> = []
-    for i in 0u64..msg_ids.len() { midxs.push(i) }
+    let me_name = a.ws_ctx.get_or(mut cx, WorkspaceCtx.fallback()).me_display_name
 
     bite.html"""
     <main class="stage DmsView">
@@ -57,7 +57,7 @@ pub fn view_dms_page(a: SnackApp, mut cx: bite.Cx) -> bite.View {
       <div class="list-pane">
         <header class="pane-head">
           <div class="top-row">
-            <a class="back" href=${a.href("/")} aria-label="Back">‹</a>
+            <a class="back" href=${a.href("/")} data-transition="slide-out" aria-label="Back">‹</a>
             <h2>Direct messages</h2>
             <div class="right">
               <label class="unreads-toggle">
@@ -95,7 +95,7 @@ pub fn view_dms_page(a: SnackApp, mut cx: bite.Cx) -> bite.View {
                     let has_un = c.unread > 0u32 || c.marked_unread
                     let prev = dm_preview_for(previews, cid)
                     let snippet = if !prev.text.is_empty() {
-                        if bite.str_eq(prev.author, "You") || bite.str_eq(prev.author, a.me_display_name.get(mut cx)) {
+                        if bite.str_eq(prev.author, "You") || bite.str_eq(prev.author, me_name) {
                             "You: ${prev.text}"
                         } else {
                             prev.text.clone()
@@ -158,14 +158,17 @@ pub fn view_dms_page(a: SnackApp, mut cx: bite.Cx) -> bite.View {
             <div class="divider"><span>Today</span></div>
 
             <div class="messages-list">
-              ${bite.each_view(midxs, |i| {
-                  view_message(a, msg_ids[i], grouped_flags[i], false, false, false, false, false, mut cx)
-              })}
+              ${bite.each(dm_rows, { r => r.id }, { r => Node.MessageRow {
+                  id: r.id,
+                  grouped: r.grouped,
+                  show_new_line: false,
+                  is_unread: false,
+              } })}
             </div>
           </div>
         </div>
 
-        ${view_composer(a, mut cx)}
+        ${bite.child(Node.Composer)}
       </section>
       </div>
     </main>
