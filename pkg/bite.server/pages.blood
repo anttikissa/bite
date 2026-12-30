@@ -1,0 +1,140 @@
+/// Public pages: titles, link previews, robots.txt, sitemap.xml and real 404s.
+/// People and crawlers get the same response: the author's `index.html` with its
+/// placeholders filled in. The app replaces the page's loading shell when it mounts,
+/// so nothing is rendered twice and nothing hydrates.
+///
+/// - `{{page.NAME}}` becomes an escaped value: `title`, `description`, `url`, `image`,
+///   `robots`, `kind`, `build`, or any name in `vars`. Quote it when used in an attribute.
+/// - `<!--page:KIND-->...<!--/page:KIND-->` stays live on pages of that kind. Other pages
+///   get it as an inert `<template data-page="KIND">` that the author's script can reuse.
+namespace bite.server
+
+pub struct PublicPage {
+    pub path: str
+    pub title: str
+    pub description: str
+    pub kind: str = "app"
+    pub image: str = "/logo.png"
+    /// Other addresses that open this page. Its canonical address stays `path`.
+    pub aliases: Vec<str> = []
+    /// Also serve everything below `path` and `aliases`, for apps with client-side routes.
+    pub subpaths: bool = false
+    /// `false` asks search engines to skip the page and leaves it out of the sitemap.
+    pub index: bool = true
+    pub vars: Vec<(str, str)> = []
+}
+
+priv fn escape_html(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 16u64)
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == 38u8 { out.push_str("&amp;") }
+        else if c == 60u8 { out.push_str("&lt;") }
+        else if c == 62u8 { out.push_str("&gt;") }
+        else if c == 34u8 { out.push_str("&quot;") }
+        else if c == 39u8 { out.push_str("&#39;") }
+        else { out.push_byte(c) }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn without_end_slash(path: str) -> str {
+    if path.len() > 1u64 && path.ends_with("/") { path[0u64..(path.len() - 1u64)].clone() } else { path.clone() }
+}
+
+priv fn page_covers(raw_base: str, subpaths: bool, path: str) -> bool {
+    let base = without_end_slash(raw_base)
+    path == base || (subpaths && path.starts_with("${base}/"))
+}
+
+priv fn find_page(pages: Vec<PublicPage>, raw_path: str) -> Option<PublicPage> {
+    let path = without_end_slash(raw_path)
+    for p in pages {
+        if page_covers(p.path, p.subpaths, path) { return .Some(p.clone()) }
+        for a in p.aliases {
+            if page_covers(a, p.subpaths, path) { return .Some(p.clone()) }
+        }
+    }
+    .None
+}
+
+priv fn missing_page() -> PublicPage {
+    PublicPage { path: "/", title: "Page not found", description: "There is no page at this address.", kind: "missing", index: false }
+}
+
+priv fn page_value(page: PublicPage, cfg: Config, name: str) -> str {
+    if name == "title" { return page.title.clone() }
+    if name == "description" { return page.description.clone() }
+    if name == "kind" { return page.kind.clone() }
+    if name == "url" { return "${cfg.public_origin}${page.path}" }
+    if name == "image" { return "${cfg.public_origin}${page.image}" }
+    if name == "robots" { return if page.index { "index,follow" } else { "noindex,follow" } }
+    if name == "build" { return cfg.build_id.clone() }
+    for v in page.vars {
+        if v.0 == name { return v.1.clone() }
+    }
+    ""
+}
+
+/// Fills every placeholder in one pass, so a value that looks like a placeholder stays text.
+priv fn render_page(template: str, page: PublicPage, cfg: Config) -> str {
+    let out = std.bytes.Bytes.with_capacity(template.len() + 1024u64)
+    let blocks = template.split("<!--page:")
+    for i in 0..blocks.len() {
+        if i == 0u64 { fill_values(mut out, blocks[i], page, cfg); continue }
+        let head = try { blocks[i].split_once("-->")? } catch { std.NotFound {} => continue }
+        let close = "<!--/page:${head.before}-->"
+        let body = try { head.after.split_once(close)? } catch { std.NotFound {} => continue }
+        let live = head.before == page.kind
+        if !live { out.push_str("<template data-page=\"${escape_html(head.before)}\">") }
+        fill_values(mut out, body.before, page, cfg)
+        if !live { out.push_str("</template>") }
+        fill_values(mut out, body.after, page, cfg)
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn fill_values(mut out: std.bytes.Bytes, text: str, page: PublicPage, cfg: Config) {
+    let parts = text.split("{{page.")
+    for i in 0..parts.len() {
+        if i == 0u64 { out.push_str(parts[i]); continue }
+        let kv = try { parts[i].split_once("}}")? } catch { std.NotFound {} => continue }
+        out.push_str(escape_html(page_value(page, cfg, kv.before)))
+        out.push_str(kv.after)
+    }
+}
+
+priv fn robots_txt(cfg: Config) -> str {
+    "User-agent: *\nAllow: /\n\nSitemap: ${cfg.public_origin}/sitemap.xml\n"
+}
+
+priv fn sitemap_xml(cfg: Config) -> str {
+    let out = std.bytes.Bytes.with_capacity(2048u64)
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n")
+    for p in cfg.pages {
+        if p.index { out.push_str("  <url><loc>${escape_html("${cfg.public_origin}${p.path}")}</loc></url>\n") }
+    }
+    out.push_str("</urlset>\n")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn page_reply(status: u16, content_type: str, extra_headers: str, text: str) -> http.Response {
+    http.Response {
+        status,
+        content_type: content_type.clone(),
+        headers: "Cache-Control: no-store\r\n${extra_headers}",
+        body: http.Body.Bytes(std.bytes.of_str(text)),
+    }
+}
+
+/// Answers a page request from `cfg.pages`. `template` is the author's unfilled HTML.
+priv fn serve_page(cfg: Config, template: str, path: str, extra_headers: str) -> http.Response {
+    if !cfg.public_origin.is_empty() {
+        if path == "/robots.txt" { return page_reply(200u16, "text/plain; charset=utf-8", "", robots_txt(cfg)) }
+        if path == "/sitemap.xml" { return page_reply(200u16, "application/xml; charset=utf-8", "", sitemap_xml(cfg)) }
+    }
+    match find_page(cfg.pages, path) {
+        .Some(p) => page_reply(200u16, "text/html; charset=utf-8", extra_headers, render_page(template, p, cfg)),
+        .None => page_reply(404u16, "text/html; charset=utf-8", extra_headers, render_page(template, missing_page(), cfg)),
+    }
+}

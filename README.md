@@ -96,7 +96,22 @@ Bite was born on 2026-12-28. Because version numbers track Blood compiler releas
 
 ## Client rendering
 
-Bite renders in the browser via WebAssembly instead of server-side rendering and hydration. Skipping hydration keeps the runtime simple and avoids server/client mismatches. Static HTML for search engines and social previews is planned separately for crawler user agents only.
+Bite renders in the browser with WebAssembly. It has no server components and no hydration, so there is no second render that can disagree with the first.
+
+To give each public address its own title, link preview and loading screen, list your pages in `bite.server.Config`:
+
+```blood
+pages: [
+    bite.server.PublicPage { path: "/", title: "My app", description: "What it does." },
+    bite.server.PublicPage { path: "/chat", title: "Chat", description: "Talk to your team.", subpaths: true },
+],
+public_origin: "https://example.com",
+```
+
+- Everyone gets the same HTML, crawlers included. The app replaces the loading screen when it starts.
+- Your own `index.html` controls how the page looks. Bite fills in `{{page.title}}`, `{{page.description}}`, `{{page.url}}` and the other values.
+- Bite serves `/robots.txt` and `/sitemap.xml` from the list, and answers unknown addresses with 404.
+- Set `index: false` to ask search engines to skip a page. This does not protect private data.
 
 ## Install
 

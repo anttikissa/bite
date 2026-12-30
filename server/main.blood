@@ -115,6 +115,64 @@ priv fn showcase_targets(root: str) -> Vec<bite.server.WasmTarget> {
     ]
 }
 
+const PUBLIC_ORIGIN: str = "https://bite.kissa.dev"
+
+priv fn app_page(app: str, name: str, path: str, style: str, src: str, surface: str, theme: str, description: str) -> bite.server.PublicPage {
+    bite.server.PublicPage {
+        path: path.clone(),
+        title: "${name} — Bite",
+        description: description.clone(),
+        vars: [
+            ("app", app.clone()),
+            ("heading", name.clone()),
+            ("module", "/wasm/examples/${app}.wasm"),
+            ("style", style.clone()),
+            ("src", src.clone()),
+            ("surface", surface.clone()),
+            ("theme", theme.clone()),
+        ],
+    }
+}
+
+/// Titles, descriptions and addresses that search engines and link previews see.
+/// Keep the apps in step with `APPS` in `host/index.html`.
+priv fn showcase_pages() -> Vec<bite.server.PublicPage> {
+    // Visitors write Snack's messages, so search engines are asked to skip all of it.
+    let snack = app_page("snack", "Snack", "/snack", "Snack.css", "examples/snack/client/main.blood", "dark", "#270c29", "Team chat with channels, direct messages, threads, reactions, and live updates.")
+    snack.index = false
+    snack.subpaths = true
+    snack.aliases = ["/slack", "/channel", "/dms", "/activity", "/later", "/threads", "/drafts", "/search", "/components"]
+    let auth = app_page("auth", "Auth & Devices", "/auth", "Auth.css", "examples/auth/client/main.blood", "light", "#f3f4f8", "SQLite accounts with Argon2id password hashing, guarded routes, live device sessions, and remote sign-out.")
+    auth.subpaths = true
+    let pages: Vec<bite.server.PublicPage> = [
+        bite.server.PublicPage {
+            path: "/",
+            title: "Bite — Squeeze every last drop of performance out of your web app",
+            description: "Solid-style reactive DOM framework for Blood WebAssembly. Write your UI, browser compute, and real-time server in one language, with no JavaScript in sight.",
+            kind: "home",
+            vars: [("surface", "dark"), ("theme", "#09090b")],
+        },
+        snack,
+        auth,
+        app_page("kanban", "Kanban", "/kanban", "Kanban.css", "examples/kanban/client/main.blood", "light", "#f3f4f6", "Multi-column board with drag between columns, live search, priority filters, and local card state."),
+        app_page("editor", "Markdown Editor", "/editor", "Editor.css", "examples/editor/Editor.blood", "light", "#faf7f2", "Markdown editor with a command menu at the caret, undo history, and live preview."),
+        app_page("todo", "Todo", "/todo", "Todo.css", "examples/todo/client/main.blood", "light", "#f2f5fa", "Reactive to-do list built with native Blood HTML templates and hot reload that keeps your state."),
+        app_page("sheet", "Spreadsheet", "/sheet", "Sheet.css", "examples/sheet/client/main.blood", "light", "#f4f7f5", "Spreadsheet with a formula parser, dependency tracking, and cycle detection in Blood WebAssembly."),
+        app_page("datagrid", "Employee Data Grid", "/datagrid", "DataGrid.css", "examples/datagrid/client/main.blood", "light", "#f8fafc", "10,000 employee rows that you can sort, filter, page through, and edit in the browser."),
+        app_page("orderbook", "Order Book", "/orderbook", "Orderbook.css", "examples/orderbook/client/main.blood", "dark", "#0b0e11", "Live bid and ask depth ladder with volume bars, spread, and a high-frequency tick simulation."),
+        app_page("collab", "Collaborative Editor", "/collab", "Collab.css", "examples/collab/client/main.blood", "light", "#eef1f5", "Shared text editor that merges simultaneous edits from up to 100 bots and keeps your caret in place."),
+        app_page("outline", "Markdown Outline", "/outline", "Outline.css", "examples/outline/client/main.blood", "light", "#fbfaf8", "Block outliner with section folding, indentation, and streamed imports."),
+        app_page("monitor", "Service Fleet Monitor", "/monitor", "Monitor.css", "examples/monitor/client/main.blood", "dark", "#0a101f", "120 live service nodes with restarts and streamed logs."),
+        app_page("logs", "Log Explorer", "/logs", "Logs.css", "examples/logs/client/main.blood", "dark", "#060709", "Browse more than 10,000 log lines with live streaming and detail inspection."),
+        app_page("apilab", "Stream Workbench", "/apilab", "ApiLab.css", "examples/apilab/client/main.blood", "dark", "#131316", "Inspect HTTP streams and server-sent events, with replay history and error handling."),
+        app_page("bench", "Table Benchmark", "/bench", "Bench.css", "examples/bench/client/main.blood", "light", "#f2f0ea", "Create, replace, update, swap, select, and clear tables of 1,000 and 10,000 rows."),
+        app_page("kanban_stats", "Kanban Stats", "/kanban-stats", "KanbanStats.css", "examples/kanban_stats/client/main.blood", "light", "#f6f7fb", "Live board statistics with column breakdown, priority mix, and throughput."),
+        // Sigma's own server answers this address. It is listed here for the sitemap.
+        bite.server.PublicPage { path: "/sigma/", title: "Sigma — Bite", description: "Multiplayer vector and UI design studio." },
+    ]
+    pages
+}
+
 priv fn scan_server_mtimes(layout: bite.server.AppLayout) -> Vec<(str, i64)> needs { std.sys.Fs } {
     let out: Vec<(str, i64)> = []
     if bite.server.dir_exists(layout.server_dir) {
@@ -628,6 +686,8 @@ pub fn main() -> u8 {
             proxies: proxies.clone(),
             processes: move processes,
             enable_tick: true,
+            pages: showcase_pages(),
+            public_origin: PUBLIC_ORIGIN,
         }
         try {
             bite.server.serve_static(move cfg)?
@@ -655,6 +715,9 @@ test "Showcase BiteExchange serves HTML, logo, and preserves 404 on unknown /api
         app_name: "Bite",
         bite_js_fallback: "host/bite.js",
         wasm_targets: showcase_targets("."),
+        pages: showcase_pages(),
+        public_origin: PUBLIC_ORIGIN,
+        build_id: "7",
     }
     provide {
         std.sys.Host,
@@ -673,5 +736,35 @@ test "Showcase BiteExchange serves HTML, logo, and preserves 404 on unknown /api
 
         let r_404 = srv.get("/api/missing")
         assert r_404.status == 404u16
+
+        // Browsers and crawlers get the same page, with its own title and address.
+        let todo = srv.get("/todo").body_text()?
+        assert todo.contains("<title>Todo — Bite</title>")
+        assert todo.contains("<link rel=\"canonical\" href=\"https://bite.kissa.dev/todo\">")
+        assert todo.contains("<link rel=\"preload\" href=\"/wasm/examples/todo.wasm?v=7\"")
+        assert !todo.contains("{{page.")
+        let bot = srv.call(http.TestReq.get("/todo").header("User-Agent", "Googlebot/2.1")).body_text()?
+        assert bot == todo
+
+        // Only the page itself is live. The landing page stays an inert template.
+        assert todo.contains("<template data-page=\"home\">")
+        assert !r_idx.body_text()?.contains("<template data-page=\"home\">")
+        assert (r_idx.header("vary") ?? "") == "Accept"
+
+        // Snack stays out of search results, including its old addresses.
+        assert r_spa.body_text()?.contains("content=\"noindex,follow\"")
+        assert srv.get("/nope").status == 404u16
+        assert srv.get("/todo/nope").status == 404u16
+        assert srv.get("/auth/login").status == 200u16
+        assert srv.get("/robots.txt").body_text()?.contains("Sitemap: https://bite.kissa.dev/sitemap.xml")
+        let map = srv.get("/sitemap.xml").body_text()?
+        assert map.contains("<loc>https://bite.kissa.dev/todo</loc>")
+        assert !map.contains("/snack")
+
+        // The page list and the browser's app list must name the same apps.
+        let shell = std.text.from_utf8_lossy(std.sys.Fs.read("host/index.html")?.view_of())
+        for p in showcase_pages() {
+            if p.kind == "app" && p.path != "/sigma/" { assert shell.contains("mount: \"${p.path}\"") }
+        }
     }
 }

@@ -296,3 +296,51 @@ test "prod mode caches static assets and CSS in memory, returns ETag and 304, an
         }
     }
 }
+
+test "render_page escapes values, fills them once, and keeps other page kinds inert" {
+    let cfg = Config { public_origin: "https://example.com" }
+    let page = PublicPage { path: "/a", title: "<b>\"Tom\" & 'Jo'</b>", description: "{{page.title}}" }
+    let html = render_page("<h1>{{page.title}}</h1><!--page:app--><p>{{page.description}}</p><!--/page:app--><!--page:home--><i>x</i><!--/page:home-->{{page.url}}{{page.unknown}}", page, cfg)
+    assert html == "<h1>&lt;b&gt;&quot;Tom&quot; &amp; &#39;Jo&#39;&lt;/b&gt;</h1><p>{{page.title}}</p><template data-page=\"home\"><i>x</i></template>https://example.com/a"
+}
+
+test "find_page matches trailing slashes, aliases and declared subpaths only" {
+    let pages: Vec<PublicPage> = [
+        PublicPage { path: "/", title: "Home", description: "" },
+        PublicPage { path: "/chat", title: "Chat", description: "", subpaths: true, aliases: ["/old"] },
+        PublicPage { path: "/todo", title: "Todo", description: "" },
+        PublicPage { path: "/slash/", title: "Slash", description: "" },
+    ]
+    assert find_page(pages, "/slash") is .Some(_)
+    assert find_page(pages, "/slash/") is .Some(_)
+    assert find_page(pages, "/todo/") is .Some(_)
+    assert find_page(pages, "/todo/x") is .None
+    assert find_page(pages, "/old/general") is .Some(_)
+    assert find_page(pages, "/chatty") is .None
+    assert find_page(pages, "/chat/a/b") is .Some(_)
+}
+
+test "default page fills in page details and preloads the same address that it mounts" {
+    provide { std.sys.Host } {
+        let cfg = Config {
+            root: "/tmp/hal-89-eur-default-page",
+            app_name: "Demo",
+            build_id: "42",
+            pages: [PublicPage { path: "/", title: "Demo & more", description: "Try it" }],
+        }
+        provide {
+            http.SseHub.Memory(http.SseHubConfig { max_pending_per_conn: 1024u64, max_topics: 1024u64, max_topics_per_conn: 64u64 }),
+            AppRoutes.Empty,
+            DevWatch.Live(cfg.clone()),
+            BiteExchange(cfg),
+        } {
+            let srv = http.TestServer.new()?
+            let html = srv.get("/").body_text()?
+            assert html.contains("<title>Demo &amp; more</title>")
+            assert html.contains("href=\"/app.wasm?v=42\"") && html.contains("mountModule(\"/app.wasm?v=42\"")
+            assert srv.get("/nope").status == 404u16
+            // Without a public address there is no sitemap to offer.
+            assert srv.get("/sitemap.xml").status == 404u16
+        }
+    }
+}

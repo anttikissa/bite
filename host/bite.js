@@ -411,6 +411,7 @@ export async function mountModule(url, rootEl, opts = {}) {
   const listeners = new AbortController();
   let lastUrl = pathOf(location);
   let batchSeq = 0;
+  let reloadSeq = 0;
 
   const state = {
     url,
@@ -1836,7 +1837,9 @@ export async function mountModule(url, rootEl, opts = {}) {
   // address after import, so the browser remains the source of routing state.
   async function boot(wasmUrl, savedState = null, preloaded = null) {
     const t0 = performance.now();
-    const { instance } = preloaded || await WebAssembly.instantiateStreaming(fetch(wasmUrl));
+    const { instance } = preloaded || await WebAssembly.instantiateStreaming(fetch(wasmUrl, { signal: opts.signal }));
+    // The page may have moved on during the download. Leave the root to its new owner.
+    if (!preloaded) opts.signal?.throwIfAborted();
     const ex = instance.exports;
     ex.__wasm_call_ctors?.();
     clearPortals();
@@ -1861,7 +1864,12 @@ export async function mountModule(url, rootEl, opts = {}) {
     state.version++;
   }
 
-  await boot(url, opts.initialSavedState || null);
+  try {
+    await boot(url, opts.initialSavedState || null);
+  } catch (err) {
+    listeners.abort();
+    throw err;
+  }
 
   return {
     state,
@@ -1878,7 +1886,9 @@ export async function mountModule(url, rootEl, opts = {}) {
     // Scroll offsets are browser state, independent of the serialized model.
     // Pair them by DomRef ID rather than node identity across the reboot.
     async hotReload(nextUrl) {
+      const seq = ++reloadSeq;
       const next = await WebAssembly.instantiateStreaming(fetch(nextUrl));
+      if (state.destroyed || seq !== reloadSeq) return;
       const saved = this.exportState();
       const savedScrolls = [];
       for (const [refId, el] of state.refs.entries()) {

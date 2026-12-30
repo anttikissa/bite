@@ -48,6 +48,13 @@ pub struct Config {
     pub processes: Vec<ProcessSpec> = []
     pub enable_tick: bool = false
     pub watch_wasm: bool = true
+    /// Public pages. When empty, every unknown address serves the same HTML with status 200.
+    pub pages: Vec<PublicPage> = []
+    /// Trusted public address without a trailing slash, for canonical links and the sitemap.
+    pub public_origin: str = ""
+    /// Version in WASM addresses, so the preload and the mount share one download.
+    /// `serve` fills it in at startup.
+    pub build_id: str = ""
 }
 
 /// Extension point implemented by each Bite app to mount its HTTP/SSE routes and periodic workers.
@@ -76,15 +83,22 @@ pub fn default_bite_js_fallback() -> str needs { std.sys.Env } {
     if home.is_empty() { "host/bite.js" } else { "${home}/.blood/share/bite/bite.js" }
 }
 
-priv fn default_app_html(title: str, has_styles_css: bool, has_bridge_js: bool) -> str {
+priv fn default_app_html(cfg: Config, title: str, has_styles_css: bool, has_bridge_js: bool) -> str {
+    let wasm_url = "/app.wasm?v=${cfg.build_id}"
+    let paged = !cfg.pages.is_empty()
+    let title_text = if paged { "{{page.title}}" } else { title }
+    let meta_tags = if paged {
+        "\n  <meta name=\"description\" content=\"{{page.description}}\">\n  <meta name=\"robots\" content=\"{{page.robots}}\">\n  <link rel=\"canonical\" href=\"{{page.url}}\">\n  <meta property=\"og:title\" content=\"{{page.title}}\">\n  <meta property=\"og:description\" content=\"{{page.description}}\">\n  <meta property=\"og:url\" content=\"{{page.url}}\">\n  <meta property=\"og:image\" content=\"{{page.image}}\">"
+    } else { "" }
+    let shell = if paged { "<h1>{{page.title}}</h1><p>{{page.description}}</p>" } else { "" }
     let css_tag = if has_styles_css { "\n  <link rel=\"stylesheet\" href=\"/styles.css\">" } else { "" }
     let bridge_imp = if has_bridge_js { "\n    import * as bridge from \"/bridge.js\";" } else { "" }
     let mount_call = if has_bridge_js {
-        "await mountModule(\"/app.wasm?v=\" + Date.now(), root, { bridge });"
+        "await mountModule(\"${wasm_url}\", root, { bridge });"
     } else {
-        "await mountModule(\"/app.wasm?v=\" + Date.now(), root);"
+        "await mountModule(\"${wasm_url}\", root);"
     }
-    "<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\">\n  <title>${title}</title>${css_tag}\n</head>\n<body>\n  <main id=\"root\"></main>\n  <div id=\"err-overlay\" hidden style=\"position:fixed;inset:16px;z-index:9999;padding:16px;border-radius:10px;background:#261217;color:#fda4af;border:1px solid #692e3f;font:13px/1.5 ui-monospace,monospace;white-space:pre-wrap;overflow:auto;\"></div>\n  <script type=\"module\">\n    import { mountModule, connectHmr } from \"/bite.js\";${bridge_imp}\n    const root = document.getElementById(\"root\");\n    const err = document.getElementById(\"err-overlay\");\n    const showErr = (m) => { err.hidden = !m; err.textContent = m || \"\"; };\n    let handle = ${mount_call}\n    window.__bite = handle;\n    connectHmr(async (msg) => {\n      if (msg.type === \"error\") { showErr(msg.message); return; }\n      if (msg.type === \"css\") {\n        showErr(\"\");\n        for (const href of msg.files) {\n          const link = document.querySelector('link[rel=\"stylesheet\"][href^=\"' + href + '\"]');\n          if (link) link.href = href + \"?t=\" + msg.ts;\n        }\n        return;\n      }\n      if (msg.type === \"wasm\" && handle) {\n        showErr(\"\");\n        await handle.hotReload(\"/app.wasm?v=\" + msg.version);\n      }\n    });\n  </script>\n</body>\n</html>\n"
+    "<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\">\n  <title>${title_text}</title>${meta_tags}${css_tag}\n  <link rel=\"preload\" href=\"${wasm_url}\" as=\"fetch\" type=\"application/wasm\" crossorigin>\n</head>\n<body>\n  <main id=\"root\">${shell}</main>\n  <div id=\"err-overlay\" hidden style=\"position:fixed;inset:16px;z-index:9999;padding:16px;border-radius:10px;background:#261217;color:#fda4af;border:1px solid #692e3f;font:13px/1.5 ui-monospace,monospace;white-space:pre-wrap;overflow:auto;\"></div>\n  <script type=\"module\">\n    import { mountModule, connectHmr } from \"/bite.js\";${bridge_imp}\n    const root = document.getElementById(\"root\");\n    const err = document.getElementById(\"err-overlay\");\n    const showErr = (m) => { err.hidden = !m; err.textContent = m || \"\"; };\n    let handle = ${mount_call}\n    window.__bite = handle;\n    connectHmr(async (msg) => {\n      if (msg.type === \"error\") { showErr(msg.message); return; }\n      if (msg.type === \"css\") {\n        showErr(\"\");\n        for (const href of msg.files) {\n          const link = document.querySelector('link[rel=\"stylesheet\"][href^=\"' + href + '\"]');\n          if (link) link.href = href + \"?t=\" + msg.ts;\n        }\n        return;\n      }\n      if (msg.type === \"wasm\" && handle) {\n        showErr(\"\");\n        await handle.hotReload(\"/app.wasm?v=\" + msg.version);\n      }\n    });\n  </script>\n</body>\n</html>\n"
 }
 
 priv fn resolve_bridge_js(cfg: Config) -> str needs { std.sys.Fs } {
@@ -400,13 +414,42 @@ priv fn serve_cached_default_html(
     let has_css = !css_bundle.is_empty() || !resolve_styles_css(cfg).is_empty()
     let has_bridge = !resolve_bridge_js(cfg).is_empty()
     let title = if cfg.app_name.is_empty() { "Bite App" } else { cfg.app_name }
-    let raw = std.bytes.of_str(default_app_html(title, has_css, has_bridge))
+    let raw = std.bytes.of_str(default_app_html(cfg, title, has_css, has_bridge))
     let etag = etag_for_bytes(raw.view_of())
     if cfg.prod {
         cache_insert(cache, key, raw, [], etag)
     }
     let empty_br2: Vec<u8> = []
     build_asset_response(req, move raw, move empty_br2, AssetMeta { etag, content_type: "text/html; charset=utf-8", cache_control: "no-store", extra_headers: extra_headers.clone() }, false)
+}
+
+/// Returns the unfilled page HTML: the author's `index.html`, or Bite's default page.
+priv fn page_template(cache: std.sync.Shared<std.sync.Mutex<Vec<CachedAsset>>>, cfg: Config) -> str needs { std.sys.Fs } {
+    if cfg.prod {
+        let hit: Option<str> = std.sync.Shared.with_mutex(cache, { list =>
+            for i in 0..list.len() {
+                if list[i].key == "page-template" { return .Some(std.text.from_utf8_lossy(list[i].raw.view_of())) }
+            }
+            .None
+        })
+        if hit is .Some(text) { return text }
+    }
+    let html_path = resolve_index_html(cfg)
+    let authored: Option<str> = if html_path.is_empty() {
+        .None
+    } else {
+        try { .Some(std.text.from_utf8_lossy(std.sys.Fs.read(html_path)?.view_of())) } catch { std.sys.IoError { .. } => .None }
+    }
+    let text = match move authored {
+        .Some(t) => move t,
+        .None => {
+            let (css_bundle, _) = bundle_component_css(cfg.root, "client/main.blood")
+            let has_css = !css_bundle.is_empty() || !resolve_styles_css(cfg).is_empty()
+            default_app_html(cfg, cfg.app_name, has_css, !resolve_bridge_js(cfg).is_empty())
+        }
+    }
+    if cfg.prod { cache_insert(cache, "page-template", std.bytes.of_str(text), [], "") }
+    text
 }
 
 /// A rebuild replaces the plain file first, so an older `.br` holds the previous build.
@@ -827,6 +870,9 @@ pub layer BiteExchange(cfg: Config): http.Exchange needs {
                     other => return move other
                 }
             }
+            if !cfg.pages.is_empty() {
+                return http.Outcome.Reply(serve_page(cfg, page_template(prod_cache, cfg), "/", "Vary: Accept\r\n"))
+            }
             let html_path = resolve_index_html(cfg)
             if !html_path.is_empty() {
                 return http.Outcome.Reply(serve_cached_file(prod_cache, cfg.prod, req, html_path, "text/html; charset=utf-8", "no-store", false))
@@ -930,6 +976,9 @@ pub layer BiteExchange(cfg: Config): http.Exchange needs {
             if path_s.starts_with("/api/") || path_s.starts_with("/wasm/") || path_s.starts_with("/styles/") || path_s.starts_with("/client/") {
                 return http.Outcome.Reply(http.Response.text(404u16, "Not found"))
             }
+            if !cfg.pages.is_empty() {
+                return http.Outcome.Reply(serve_page(cfg, page_template(prod_cache, cfg), path_s, ""))
+            }
             let html_path = resolve_index_html(cfg)
             if !html_path.is_empty() {
                 return http.Outcome.Reply(serve_cached_file(prod_cache, cfg.prod, req, html_path, "text/html; charset=utf-8", "no-store", false))
@@ -952,11 +1001,13 @@ pub layer BiteExchange(cfg: Config): http.Exchange needs {
 
 /// Runs a Bite server with `AppRoutes`, `http.SseHub`, optional HMR watcher, and supervised auxiliary processes.
 /// Callers `provide { http.SseHub, AppRoutes, ... }` around `serve` (or use `serve_with_hub` for the default hub).
-pub fn serve(move cfg: Config) needs {
+pub fn serve(move config: Config) needs {
     std.sys.Host,
     http.SseHub,
     AppRoutes,
 } fails { std.sys.IoError, http.RouteConflict } {
+    let cfg = move config
+    if cfg.build_id.is_empty() { cfg.build_id = "${std.sys.Clock.now() / 1000000u64}" }
     let mode_label = if cfg.prod { "prod" } else { "dev" }
     let kind_label = if cfg.showcase { "showcase" } else if cfg.app_name.is_empty() { "app" } else { "app:${cfg.app_name}" }
     std.sys.Stdio.eprintln("bite (${mode_label}, ${kind_label}) listening on http://127.0.0.1:${cfg.port}")
