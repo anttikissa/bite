@@ -29,7 +29,19 @@ export function objects(scene,send,selected) {
     for(const id of active())add(id,true);
     return result;
   }
-  function paste(items,dx=16,dy=16) {
+  function pasteOffset(items) {
+    const frames=items.filter(l=>l.top);
+    if(!frames.length||frames.some(l=>l.kind!=='frame'||l.parent))return 0;
+    const [x,y,w,h]=union(frames.map(l=>[l.at.x,l.at.y,l.w,l.h]));
+    let next=x+w+40;
+    const row=kids(0).map(layer).filter(l=>l.kind==='frame'&&visible(l.id)&&l.y<y+h&&l.y+l.h>y);
+    for(const l of row.sort((a,b)=>a.x-b.x)) {
+      if(l.x>=next+w+40)break;
+      next=Math.max(next,l.x+l.w+40);
+    }
+    return next-x;
+  }
+  function paste(items,dx=pasteOffset(items),dy=0) {
     const ids=[],changes=[],map=new Map();
     for(const item of items) {
       const {top,at,...l}=item;

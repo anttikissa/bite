@@ -319,7 +319,11 @@ function stage({el,emit,signal}) {
     const id=pick(world(e),s),l=layer(id);if(!l)return;
     select([id]);if(l.kind==='text')editText(id);else if(editable(l))tool('node');
   });
-  listen(el,'wheel',e=>{e.preventDefault();zoom(Math.exp(-e.deltaY*(e.ctrlKey?.012:.002)),e.offsetX,e.offsetY);},{passive:false});
+  listen(el,'wheel',e=>{
+    e.preventDefault();
+    if(e.ctrlKey)zoom(Math.exp(-e.deltaY*.012),e.offsetX,e.offsetY);
+    else {tx-=e.deltaX;ty-=e.deltaY;auto=false;schedule();}
+  },{passive:false});
   listen(root,'dragstart',e=>{const row=e.target.closest('.Row');if(row){dropId=+row.dataset.id;e.dataTransfer.setData('text/plain',row.innerText);}});
   listen(root,'dragover',e=>{if(dropId&&e.target.closest('.Layers,.Stage'))e.preventDefault();});
   listen(root,'dragend',()=>dropId=null);
