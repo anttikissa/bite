@@ -1,0 +1,27 @@
+namespace ex_vector
+
+priv fn branch(d: Document, parent: u64, depth: u64, collapsed: Vec<u64>, mut rows: Vec<(u64, u64)>) {
+    let children = d.siblings(parent)
+    for i in 0u64..children.len() {
+        let id = children[children.len() - 1u64 - i]
+        let .Some(l) = d.layers.peek(id) else { continue }
+        if l.deleted { continue }
+        rows.push((id, depth))
+        if (l.kind == "frame" || l.kind == "group") && !collapsed.contains(id) {
+            branch(d, id, depth + 1u64, collapsed, mut rows)
+        }
+    }
+}
+
+pub fn layers(a: Workspace, mut cx: bite.Cx) -> bite.View {
+    let _ = a.tree.get(mut cx)
+    let collapsed = a.collapsed.get(mut cx)
+    let rows: Vec<(u64, u64)> = []
+    branch(a.doc, 0u64, 0u64, collapsed, mut rows)
+    bite.html"""
+    <aside class="Layers">
+      <h2>Layers</h2>
+      ${bite.each(rows, { x => x.0 }, { x => Node.Row { id: x.0, depth: x.1 } })}
+    </aside>
+    """
+}

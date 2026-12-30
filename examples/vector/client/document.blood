@@ -1,0 +1,225 @@
+namespace ex_vector
+
+@derive(Copy, Eq, bind.Pack, bite.Schema, std.Json)
+pub struct Point {
+    pub x: f64
+    pub y: f64
+    pub ix: f64
+    pub iy: f64
+    pub ox: f64
+    pub oy: f64
+}
+
+@derive(Eq, bind.Pack, bite.Schema, std.Json)
+pub struct Layer {
+    pub id: u64 = 0u64
+    pub parent: u64 = 0u64
+    pub deleted: bool = false
+    pub locked: bool = false
+    pub points: Vec<Point> = []
+    pub closed: bool = true
+    pub stroke: str = "#172b42"
+    pub thickness: f64 = 0.0
+    pub radius: f64 = 0.0
+    pub opacity: f64 = 100.0
+    pub leading: f64 = 120.0
+    pub align: str = "left"
+    pub underline: bool = false
+    pub strike: bool = false
+    pub liga: bool = true
+    pub calt: bool = true
+    pub dlig: bool = false
+    pub name: str
+    pub kind: str
+    pub x: f64
+    pub y: f64
+    pub w: f64
+    pub h: f64
+    pub fill: str
+    pub text: str = ""
+    pub face: str = "Inter"
+    pub size: f64 = 32.0
+    pub weight: f64 = 500.0
+    pub tracking: f64 = 0.0
+    pub hidden: bool = false
+}
+
+priv fn shape(name: str, kind: str, x: f64, y: f64, w: f64, h: f64, fill: str) -> Layer {
+    Layer { name: name.clone(), kind: kind.clone(), x, y, w, h, fill: fill.clone() }
+}
+
+priv fn label(name: str, text: str, x: f64, y: f64, size: f64, tracking: f64, fill: str) -> Layer {
+    let l = shape(name, "text", x, y, 0.0, 0.0, fill)
+    l.text = text.clone()
+    l.size = size
+    l.tracking = tracking
+    l
+}
+
+pub fn poster() -> Vec<Layer> {
+    let title = label("Title", "Kajo", 36.0, 42.0, 172.0, -8.0, "#172b42")
+    title.face = "Fraunces"
+    let paper = "#fff3d8"
+    let rows: Vec<Layer> = [
+        shape("Poster", "frame", 0.0, 0.0, 640.0, 800.0, paper),
+        shape("Sun", "ellipse", 318.0, 226.0, 264.0, 264.0, "#ff562d"),
+        shape("Horizon", "pen", 0.0, 324.0, 640.0, 476.0, "#a5aedf"),
+        shape("Headland", "pen", 0.0, 404.0, 640.0, 396.0, "#3555b9"),
+        shape("Sea", "pen", 0.0, 484.0, 640.0, 316.0, "#172b42"),
+        shape("Ripples", "node", 0.0, 485.0, 640.0, 226.0, "#f6dab7"),
+        label("Location", "HELSINKI", 44.0, 30.0, 15.0, 2.0, "#172b42"),
+        label("Coordinates", "60° 10′ N   24° 56′ E", 425.0, 30.0, 15.0, 1.2, "#172b42"),
+        label("Edition", "KESÄYÖT", 44.0, 746.0, 17.0, 2.0, paper),
+        label("Number", "01   /   06", 496.0, 746.0, 17.0, 1.0, paper),
+        move title,
+    ]
+    for i in 0u64..rows.len() {
+        rows[i].id = i + 1u64
+        if i > 0u64 { rows[i].parent = 1u64 }
+    }
+    rows[5].closed = false
+    rows[5].thickness = 1.6
+    rows[5].stroke = "#f6dab7"
+    rows
+}
+
+@derive(Eq, bind.Pack, bite.Schema, std.Json)
+pub struct Change { pub id: u64, pub field: str, pub value: str }
+
+pub fn set(id: u64, field: str, move value: str) -> Change {
+    Change { id, field: field.clone(), value: move value }
+}
+
+@derive(bind.Pack, bite.Schema, std.Json)
+pub struct Batch {
+    pub serial: u64
+    pub changes: Vec<Change>
+}
+
+@derive(Copy, bind.Pack, bite.Schema)
+struct Placement { serial: u64, id: u64, parent: u64, index: u64, created: bool }
+
+@derive(bind.Pack, bite.Schema)
+pub struct Document {
+    pub layers: bite.Store<Layer>
+    pub children: bite.Store<Vec<u64>>
+    pub past: Vec<Batch>
+    pub future: Vec<Batch>
+    pub pending: Vec<Batch>
+    placements: Vec<Placement> = []
+    pub serial: u64
+}
+
+pub fn Document.new(mut cs: bite.Cells) -> Document {
+    let d = Document { layers: cs.store<Layer>(), children: cs.store<Vec<u64>>(), past: [], future: [], pending: [], serial: 0u64 }
+    let cx = bite.Cx.new(0u32, 0u32, bite.LocalStore.new())
+    for l in poster() { d.add_child(l.parent, l.id, mut cx); d.layers.put(mut cx, l.id, l.clone()) }
+    d
+}
+
+pub fn Document.siblings(d: Document, parent: u64) -> Vec<u64> {
+    if d.children.peek(parent) is .Some(ids) { return ids.to_owned() }
+    []
+}
+
+fn Document.add_child(mut d: Document, parent: u64, id: u64, mut cx: bite.Cx) {
+    let ids = d.siblings(parent)
+    ids.push(id)
+    d.children.put(mut cx, parent, move ids)
+}
+
+pub fn Document.allows(d: Document, id: u64, next: u64) -> bool {
+    let parent = next
+    while parent != 0u64 {
+        if parent == id { return false }
+        let .Some(l) = d.layers.peek(parent) else { return false }
+        if l.kind != "frame" && l.kind != "group" { return false }
+        parent = l.parent
+    }
+    true
+}
+
+pub fn Document.visible(d: Document, id: u64) -> bool {
+    let next = id
+    while next != 0u64 {
+        let .Some(l) = d.layers.peek(next) else { return false }
+        if l.deleted { return false }
+        next = l.parent
+    }
+    true
+}
+
+pub fn Document.apply(mut d: Document, op: Change, mut cx: bite.Cx) -> Option<Change> {
+    let id = op.id
+    let v = op.value
+    if op.field == "create" {
+        if id == 0u64 || d.layers.peek(id) is .Some(_) { return .None }
+        let .Some(row) = (try std.json.decode<Layer>(v)).ok() else { return .None }
+        if row.id != id || !d.allows(id, row.parent) { return .None }
+        d.add_child(row.parent, id, mut cx)
+        d.layers.put(mut cx, id, move row)
+        return .Some(set(id, "deleted", "true"))
+    }
+    let .Some(src) = d.layers.peek(id) else { return .None }
+    let l = src.to_owned()
+    let old = ""
+    match op.field {
+        "text" => {
+            let .Some(edit) = bite.ot_decode(v) else { return .None }
+            let text = bite.ot_apply(l.text, edit)
+            if text == l.text { return .None }
+            old = bite.ot_encode(bite.ot_diff(text, l.text))
+            l.text = move text
+        }
+        "parent" => {
+            let .Some(parent) = (try std.num.parse_u64(v)).ok() else { return .None }
+            if l.parent == parent || !d.allows(id, parent) { return .None }
+            old = "${l.parent}"
+            let ids = d.siblings(l.parent)
+            ids.retain({ x => x != id })
+            d.children.put(mut cx, l.parent, move ids)
+            d.add_child(parent, id, mut cx)
+            l.parent = parent
+        }
+        "points" => {
+            let .Some(points) = (try std.json.decode<Vec<Point>>(v)).ok() else { return .None }
+            old = std.json.encode(l.points)
+            l.points = move points
+        }
+        "name" => { old = l.name.clone(); l.name = v.clone() }
+        "fill" => { old = l.fill.clone(); l.fill = v.clone() }
+        "face" => { old = l.face.clone(); l.face = v.clone() }
+        "stroke" => { old = l.stroke.clone(); l.stroke = v.clone() }
+        "align" => { old = l.align.clone(); l.align = v.clone() }
+        "hidden" => { old = "${l.hidden}"; l.hidden = v == "true" }
+        "deleted" => { old = "${l.deleted}"; l.deleted = v == "true" }
+        "locked" => { old = "${l.locked}"; l.locked = v == "true" }
+        "closed" => { old = "${l.closed}"; l.closed = v == "true" }
+        "underline" => { old = "${l.underline}"; l.underline = v == "true" }
+        "strike" => { old = "${l.strike}"; l.strike = v == "true" }
+        "liga" => { old = "${l.liga}"; l.liga = v == "true" }
+        "dlig" => { old = "${l.dlig}"; l.dlig = v == "true" }
+        "calt" => { old = "${l.calt}"; l.calt = v == "true" }
+        _ => {
+            let .Some(n) = (try std.num.parse_f64(v)).ok() else { return .None }
+            if !std.f64.is_finite(n) { return .None }
+            match op.field {
+                "x" => { old = "${l.x}"; l.x = n }
+                "y" => { old = "${l.y}"; l.y = n }
+                "w" => { old = "${l.w}"; l.w = n }
+                "h" => { old = "${l.h}"; l.h = n }
+                "size" => { old = "${l.size}"; l.size = std.num.max(1.0, n) }
+                "weight" => { old = "${l.weight}"; l.weight = std.num.clamp(n, 100.0, 900.0) }
+                "tracking" => { old = "${l.tracking}"; l.tracking = n }
+                "leading" => { old = "${l.leading}"; l.leading = std.num.max(1.0, n) }
+                "opacity" => { old = "${l.opacity}"; l.opacity = std.num.clamp(n, 0.0, 100.0) }
+                "radius" => { old = "${l.radius}"; l.radius = std.num.max(0.0, n) }
+                "thickness" => { old = "${l.thickness}"; l.thickness = std.num.max(0.0, n) }
+                _ => return .None
+            }
+        }
+    }
+    if op.field != "text" && old == v { return .None }
+    d.layers.put(mut cx, id, move l)
+    .Some(set(id, op.field, move old))
+}

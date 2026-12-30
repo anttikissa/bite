@@ -1,0 +1,69 @@
+namespace ex_vector
+
+@derive(Copy, Eq, bind.Pack, bite.Schema)
+pub enum Node { Root, Tree, Inspector, Header, Row { id: u64, depth: u64 } }
+
+@derive(Eq, bind.Pack, bite.Schema)
+pub enum Msg {
+    Canvas
+    Change { field: str }
+    Toggle { id: u64, field: str, next: bool }
+    History { redo: bool }
+    Collapse { id: u64 }
+}
+
+@derive(bind.Pack, bite.Schema)
+pub struct Workspace {
+    pub doc: Document
+    pub selected: bite.Cell<Vec<u64>>
+    pub tree: bite.Cell<u64>
+    pub revision: bite.Cell<u64>
+    pub drag: bite.Cell<(f64, f64)>
+    pub collapsed: bite.Cell<Vec<u64>>
+    pub canvas: bite.DomRef
+}
+
+pub fn Workspace.new() -> Workspace {
+    let cs = bite.Cells.new()
+    Workspace {
+        doc: Document.new(mut cs)
+        selected: cs.cell<Vec<u64>>([11u64])
+        tree: cs.cell(0u64)
+        revision: cs.cell(0u64)
+        drag: cs.cell((0.0f64, 0.0f64))
+        collapsed: cs.cell<Vec<u64>>([])
+        canvas: cs.dom_ref()
+    }
+}
+
+pub fn icon(id: str) -> bite.View {
+    let source = "icons.svg#${id}"
+    bite.html"""
+    <svg aria-hidden="true" width="20" height="20"><use href=${source}></use></svg>
+    """
+}
+
+impl bite.Ui<Node> for Workspace {
+    fn view(a: Self, node: Node, mut cx: bite.Cx) -> bite.View {
+        match node {
+            .Root => bite.html"""
+            <main class="Workspace">
+              ${bite.child(Node.Header)}
+              ${bite.child(Node.Tree)}
+              ${stage(a, mut cx)}
+              ${bite.child(Node.Inspector)}
+              ${activity()}
+            </main>
+            """
+            .Header => header(a, mut cx)
+            .Row { id, depth } => row(a, id, depth, mut cx)
+            .Tree => layers(a, mut cx)
+            .Inspector => inspector(a, mut cx)
+        }
+    }
+
+    fn on(mut a: Self, _node: Node, msg: [u8], ev: bite.Event, mut cx: bite.Cx) {
+        let .Some(m) = bite.unpack<Msg>(msg) else { return }
+        a.dispatch(m, ev, mut cx)
+    }
+}

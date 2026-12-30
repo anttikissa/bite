@@ -1,0 +1,26 @@
+namespace ex_vector
+
+pub fn row(a: Workspace, id: u64, depth: u64, mut cx: bite.Cx) -> bite.View {
+    let .Some(l) = a.doc.layers.get(mut cx, id) else { return bite.none() }
+    let selected = a.selected.get(mut cx)
+    let collapsed = a.collapsed.get(mut cx)
+    let container = l.kind == "frame" || l.kind == "group"
+    let closed = collapsed.contains(id)
+    let arrow = if closed { "chevron-right" } else { "chevron-down" }
+    let eye = if l.hidden { "hidden" } else { "eye" }
+    let action = if l.hidden { "Show" } else { "Hide" }
+    let name = if l.kind == "text" && !l.text.is_empty() { l.text.clone() } else { l.name.clone() }
+    let indent = "padding-left: ${std.num.min(depth, 5u64) * 16u64}px"
+    let toggle = if container {
+        bite.html"""
+        <button title="Toggle layers" on:click=${cx.on(Msg.Collapse { id })}>${icon(arrow)}</button>
+        """
+    } else { bite.none() }
+    bite.html"""
+    <div class="Row" class:parent=${container} style=${indent} class:active=${selected.contains(id)} class:muted=${l.hidden} data-id=${"${id}"}>
+      ${toggle}
+      <button class="label" draggable="true" title=${name}>${icon(l.kind)}<span>${name}</span></button>
+      <button class="visibility" title=${action} on:click=${cx.on(Msg.Toggle { id, field: "hidden", next: !l.hidden })}>${icon(eye)}</button>
+    </div>
+    """
+}

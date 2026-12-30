@@ -1,0 +1,145 @@
+namespace ex_vector.server
+
+const SUBMIT: u32 = 3100u32
+const AFTER: u32 = 3101u32
+const EVENTS: u32 = 3102u32
+const ASSET: u32 = 3103u32
+const BOTS: u32 = 3104u32
+const SET_BOTS: u32 = 3105u32
+
+@derive(Copy, std.Json)
+struct BotCount { count: u64 }
+
+@derive(std.Json)
+struct Submission { base: i64, client: str, serial: i64, changes: Vec<ex_vector.Change> }
+
+@derive(std.Json)
+struct Record { rev: i64, client: str, serial: i64, changes: Vec<ex_vector.Change> }
+
+@derive(sql.Row)
+struct Stored { rev: i64, client: str, serial: i64, changes: str }
+
+@derive(Copy, sql.Row)
+struct Revision { rev: i64 }
+
+priv fn after(base: i64) -> Vec<Record> needs { sql.Db } fails { sql.Error, std.json.Bad } {
+    let rows = sql.query_as<Stored>("SELECT rev,client,serial,changes FROM edits WHERE rev>? ORDER BY rev", [sql.int(base)])?
+    let records: Vec<Record> = []
+    for row in rows {
+        records.push(Record { rev: row.rev, client: row.client.clone(), serial: row.serial, changes: std.json.decode<Vec<ex_vector.Change>>(row.changes)? })
+    }
+    records
+}
+
+priv fn submit(req: http.Request) -> http.Response needs { sql.Db, http.SseHub } fails { sql.Error, std.json.Bad } {
+    let form = std.json.decode<Submission>(std.text.from_utf8_lossy(req.body_bytes()))?
+    let head = sql.query_one<Revision>("SELECT coalesce(max(rev),0) AS rev FROM edits", [])?
+    if form.base < 0i64 || form.base > head.rev { return http.Response.text(409u16, "Invalid base revision.") }
+    let records = after(form.base)?
+    if sql.query_opt<Revision>("SELECT rev FROM edits WHERE client=? AND serial=?", [sql.text(form.client), sql.int(form.serial)])? is .Some(_) {
+        return http.Response.json(200u16, records)
+    }
+    for record in records {
+        for change in record.changes {
+            if change.field != "text" { continue }
+            let prior = change.clone()
+            for i in 0u64..form.changes.len() {
+                ex_vector.transform(mut prior, mut form.changes[i])
+            }
+        }
+    }
+    let row = sql.returning_one<Revision>("INSERT INTO edits(client,serial,changes) VALUES(?,?,?) RETURNING rev", [sql.text(form.client), sql.int(form.serial), sql.text(std.json.encode(form.changes))])?
+    let accepted = Record { rev: row.rev, client: form.client.clone(), serial: form.serial, changes: form.changes.clone() }
+    let _ = http.SseHub.publish("vector", http.SseFrame.data(std.json.encode(accepted)))
+    records.push(move accepted)
+    http.Response.json(200u16, records)
+}
+
+priv fn api(rid: u32, req: http.Request) -> http.Response needs { sql.Db, http.SseHub } fails { sql.Error, std.json.Bad } {
+    if rid == SUBMIT { return submit(req)? }
+    let .Some(base) = (try std.num.parse_i64(req.param(0u64) ?? "")).ok() else { return http.Response.text(400u16, "Invalid revision.") }
+    http.Response.json(200u16, after(base)?)
+}
+
+priv fn asset(root: str, req: http.Request) -> http.Response needs { std.sys.Fs } {
+    let name = req.param(0u64) ?? ""
+    let mime = if bite.server.is_safe_leaf(name, ".js") { "text/javascript" }
+        else if bite.server.is_safe_leaf(name, ".css") { "text/css" }
+        else if bite.server.is_safe_leaf(name, ".ttf") { "font/ttf" }
+        else if bite.server.is_safe_leaf(name, ".svg") { "image/svg+xml" }
+        else if name == "vector.wasm" { "application/wasm" }
+        else { return http.Response.text(404u16, "Not found.") }
+    bite.server.serve_file_response(req, bite.server.join_path(root, name), mime, "no-store", false)
+}
+
+layer VectorRoutes(root: str, bots: std.sync.Shared<std.sync.Mutex<u64>>): bite.server.AppRoutes needs { sql.Db, http.SseHub, std.sys.Stdio, std.sys.Fs } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Post, "/api/vector", SUBMIT)?
+        b.add(.Get, "/api/vector/after/{revision}", AFTER)?
+        b.add(.Get, "/api/vector/events", EVENTS, http.RoutePolicy { route_kind: .Sse })?
+        b.add(.Get, "/api/vector/bots", BOTS)?
+        b.add(.Post, "/api/vector/bots", SET_BOTS)?
+        b.add(.Get, "/{file}", ASSET)?
+    }
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if meta.route_id == ASSET { return .Reply(asset(root, req)) }
+        if meta.route_id == BOTS || meta.route_id == SET_BOTS {
+            if meta.route_id == SET_BOTS {
+                let .Some(form) = (try std.json.decode<BotCount>(std.text.from_utf8_lossy(req.body_bytes()))).ok() else { return .Reply(http.Response.text(400u16, "Invalid bot count.")) }
+                if form.count != 0u64 && form.count != 5u64 && form.count != 50u64 { return .Reply(http.Response.text(400u16, "Use 0, 5 or 50 bots.")) }
+                std.sync.Shared.with_mutex(bots, { mut count => count = form.count })
+            }
+            let current = std.sync.Shared.with_mutex(bots, { mut count => count })
+            return .Reply(http.Response.json(200u16, BotCount { count: current }).with_header("Cache-Control", "no-store"))
+        }
+        if meta.route_id == EVENTS {
+            if !http.SseHub.subscribe(meta.conn_id, "vector") { return .Reply(http.Response.text(503u16, "Cannot subscribe.")) }
+            return .Sse { head: http.ResponseHead {} }
+        }
+        let res = try { api(meta.route_id, req)? } catch {
+            std.json.Bad { .. } => http.Response.text(400u16, "Invalid request."),
+            err => {
+                std.sys.Stdio.eprintln("[vector] ${std.text.show(err)}")
+                http.Response.text(500u16, "Database error.")
+            }
+        }
+        .Reply(res.with_header("Cache-Control", "no-store"))
+    }
+    fn pull(_meta: http.RequestMeta, _flight: http.FlightId, mut _out: std.bytes.Bytes) -> http.PullStep { .Done }
+    fn on_tick(_now_ms: u64) {}
+    fn on_close(_meta: http.RequestMeta, _reason: http.StreamCloseReason) {}
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() == 2u64 && args[0u64] == "--worker" { return worker(bite.server.parse_u64_default(args[1u64], 4177u64).to_u16()) }
+        let cfg = bite.server.Config { app_name: "Kajo", client_entry: "ex_vector.root", watch_wasm: false }
+        let db = ""
+        let i = 0u64
+        while i + 1u64 < args.len() {
+            let value = args[i + 1u64]
+            if args[i] == "--root" { cfg.root = value.clone() }
+            else if args[i] == "--db" { db = value.clone() }
+            else if args[i] == "--port" { cfg.port = bite.server.parse_u64_default(value, 4177u64).to_u16() }
+            i += 1u64
+        }
+        let .Some(program) = std.os.argv0_bytes() else { return 1u8 }
+        cfg.processes.push(bite.server.ProcessSpec { name: "bots", program: std.text.from_utf8_lossy(program.view_of()), args: ["--worker", "${cfg.port}"] })
+        if db.is_empty() { db = bite.server.join_path(cfg.root, ".bite/vector.db") }
+        bite.server.ensure_parent_dir(db)
+        let bots = std.sync.Shared.new_mutex<u64>(0u64)
+        defer std.sync.Shared.release_mutex_with<u64>(move bots, { move _count => () })
+        try {
+            provide {
+                sql.sqlite.Open(db, sql.sqlite.OpenOptions { trusted: true }),
+                http.SseHub.Memory(http.SseHubConfig { max_pending_per_conn: 128u64, max_topics: 2u64, max_topics_per_conn: 2u64 }),
+                VectorRoutes(cfg.root.clone(), bots),
+            } {
+                let _ = sql.exec("CREATE TABLE IF NOT EXISTS edits(rev INTEGER PRIMARY KEY, client TEXT NOT NULL, serial INTEGER NOT NULL, changes TEXT NOT NULL, UNIQUE(client,serial))", [])?
+                bite.server.serve(move cfg)?
+            }
+            0u8
+        } catch { _ => { std.sys.Stdio.eprintln("Kajo server failed to start."); 1u8 } }
+    }
+}

@@ -30,13 +30,14 @@ if [ "${1:-}" = "--unminified" ]; then
   UNMINIFIED=1
 fi
 
-blood check pkg/bite/ pkg/bite.server/ server/ examples/todo/ examples/kanban/ examples/editor/ examples/snack/ examples/auth/ examples/bench/ examples/kanban_stats/ examples/orderbook/ examples/outline/ examples/sheet/ examples/datagrid/ examples/collab/ examples/apilab/ examples/logs/ examples/monitor/
+blood check pkg/bite/ pkg/bite.server/ server/ examples/todo/ examples/kanban/ examples/editor/ examples/snack/ examples/auth/ examples/bench/ examples/kanban_stats/ examples/orderbook/ examples/outline/ examples/sheet/ examples/datagrid/ examples/collab/ examples/apilab/ examples/logs/ examples/monitor/ examples/vector/
 blood lint
 
 # Pure native Blood CLI/showcase server + standalone full-stack servers (zero JS runtime required).
 blood build bite_server.main -o dist/bite-server
 blood build ex_snack.server.main -o dist/examples/snack-server
 blood build ex_auth.server.main -o dist/examples/auth-server
+blood build ex_vector.server.main -o dist/examples/vector-server
 
 TARGETS="
 ex_todo.root:dist/examples/todo
@@ -54,6 +55,7 @@ ex_collab.root:dist/examples/collab
 ex_apilab.root:dist/examples/apilab
 ex_logs.root:dist/examples/logs
 ex_monitor.root:dist/examples/monitor
+ex_vector.root:dist/examples/vector
 "
 
 ALL_FILES="dist/bite.js"
@@ -88,6 +90,10 @@ else
   fi
   cp host/bite.min.js dist/bite.js
 fi
+
+mkdir -p dist/examples/vector
+cp dist/bite.js dist/examples/vector.wasm examples/vector/index.html examples/vector/assets/* \
+   examples/vector/client/*.js examples/vector/client/*.css host/styles/tokens.css host/styles/base.css host/styles/Button.css dist/examples/vector/
 
 if command -v brotli >/dev/null 2>&1; then
   brotli -q 11 -f -k $ALL_FILES

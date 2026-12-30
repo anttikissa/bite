@@ -1,0 +1,93 @@
+namespace ex_vector.server
+
+priv struct BotState { rev: i64, edition: str, number: str }
+
+priv struct BotProtocol { message: str }
+
+priv fn BotState.receive(mut state: BotState, record: Record) fails { BotProtocol } {
+    if record.rev <= state.rev { return }
+    if record.rev != state.rev + 1i64 { fail BotProtocol { message: "Missing revision after ${state.rev}" } }
+    state.rev = record.rev
+    for op in record.changes {
+        if op.field != "text" || (op.id != 9u64 && op.id != 10u64) { continue }
+        let .Some(edit) = bite.ot_decode(op.value) else { fail BotProtocol { message: "Invalid text edit" } }
+        if op.id == 9u64 { state.edition = bite.ot_apply(state.edition, edit) }
+        else { state.number = bite.ot_apply(state.number, edit) }
+    }
+}
+
+priv fn connect_bot(req: http.ClientRequest) -> http.HttpStream needs { std.sys.Poll, std.sys.Net, std.sys.Clock, http.HostLookup, http.Tls } fails { http.ClientError, BotProtocol } {
+    let stream = http.HttpStream.open(req, http.StreamConfig { allow_http: true, allow_private_ips: true })?
+    if stream.status() != 200u16 {
+        let status = stream.status()
+        stream.close()
+        fail BotProtocol { message: "HTTP ${status} for ${req.url}" }
+    }
+    move stream
+}
+
+priv fn bot_request<T: std.Json>(req: http.ClientRequest) -> T needs { std.sys.Poll, std.sys.Net, std.sys.Clock, http.HostLookup, http.Tls } fails { http.ClientError, BotProtocol, std.json.Bad } {
+    let stream = connect_bot(req)?
+    defer stream.close()
+    std.json.decode<T>(stream.read_all_text()?)?
+}
+
+priv fn close_bots(move streams: Vec<http.HttpStream>) needs { std.sys.Poll, std.sys.Net, http.Tls } {
+    for stream in move streams { stream.close() }
+}
+
+priv fn run_bots(url: str, count: u64) needs { std.sys.Poll, std.sys.Net, std.sys.Clock, http.HostLookup, http.Tls } fails { http.ClientError, BotProtocol, std.json.Bad } {
+    let streams: Vec<http.HttpStream> = []
+    defer close_bots(move streams)
+    let parsers: Vec<http.SseParser> = []
+    for _ in 0u64..count {
+        let req = http.ClientRequest.get("${url}/events").with_timeout(http.ClientTimeout { total_ms: 0u64, idle_ms: 2000u64 })
+        streams.push(connect_bot(req)?)
+        parsers.push(http.SseParser.new())
+    }
+    let poster = ex_vector.poster()
+    let initial = BotState { rev: 0i64, edition: poster[8].text.clone(), number: poster[9].text.clone() }
+    for record in bot_request<Vec<Record>>(http.ClientRequest.get("${url}/after/0"))? { initial.receive(record)? }
+    let head = initial.rev
+    let states = Vec.filled(count, move initial)
+    let run = std.sys.Clock.now()
+    let step = 1u64
+    let next = run
+    while true {
+        for i in 0u64..count {
+            let now = std.sys.Clock.now()
+            if next > now { std.sys.Clock.sleep(std.time.nanos(next - now)) }
+            next = std.num.max(next, now) + 1000000000u64 / count
+            while states[i].rev < head {
+                let .Some(event) = streams[i].next_sse(mut parsers[i])? else { fail BotProtocol { message: "Event stream closed" } }
+                states[i].receive(std.json.decode<Record>(event.data)?)?
+            }
+            let form = Submission { client: "Bot ${i + 1u64}:${run}", base: states[i].rev, serial: step.to_i64(), changes: [ex_vector.bot_edit(states[i].edition, states[i].number, i, step)] }
+            let records = bot_request<Vec<Record>>(http.ClientRequest.post(url).with_json(form))?
+            if records.is_empty() { fail BotProtocol { message: "Missing acknowledgement" } }
+            let ack = records[records.len() - 1u64]
+            if ack.client != form.client || ack.serial != form.serial || ack.rev <= head { fail BotProtocol { message: "Unexpected acknowledgement" } }
+            head = ack.rev
+        }
+        if bot_request<BotCount>(http.ClientRequest.get("${url}/bots"))?.count != count { return }
+        step += 1u64
+    }
+}
+
+pub fn worker(port: u16) -> u8 needs { std.sys.Poll, std.sys.Net, std.sys.Clock, std.sys.Stdio } {
+    provide { http.LiteralLookup, http.TlsNone } {
+        let url = "http://127.0.0.1:${port}/api/vector"
+        while true {
+            try {
+                let count = bot_request<BotCount>(http.ClientRequest.get("${url}/bots"))?.count
+                if count > 0u64 { run_bots(url, count)?; continue }
+            } catch {
+                BotProtocol { message } => std.sys.Stdio.eprintln("[bots] ${message}"),
+                std.json.Bad { .. } => std.sys.Stdio.eprintln("[bots] Invalid JSON response"),
+                err => std.sys.Stdio.eprintln("[bots] ${std.text.show(err)}"),
+            }
+            std.sys.Clock.sleep(std.time.nanos(500000000u64))
+        }
+        0u8
+    }
+}

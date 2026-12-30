@@ -1,0 +1,148 @@
+namespace ex_vector
+
+@derive(Copy, std.Json)
+struct Selection {
+    id: u64 = 0u64
+    start: u32 = 0u32
+    end: u32 = 0u32
+}
+
+fn Selection.rebase(mut cursor: Selection, op: Change) {
+    if cursor.id == op.id && op.field == "text" {
+        if bite.ot_decode(op.value) is .Some(edit) {
+            cursor.start = bite.ot_transform_cursor(cursor.start, edit)
+            cursor.end = bite.ot_transform_cursor(cursor.end, edit)
+        }
+    }
+}
+
+@derive(std.Json)
+priv struct Gesture {
+    kind: str
+    id: u64 = 0u64
+    x: f64 = 0.0
+    y: f64 = 0.0
+    text: str = ""
+    ids: Vec<u64> = []
+    changes: Vec<Change> = []
+    cursor: Selection = Selection {}
+}
+
+@derive(std.Json)
+priv struct Stack { parent: u64, ids: Vec<u64> }
+
+@derive(std.Json)
+priv struct Patch {
+    selected: Vec<u64>
+    layers: Vec<Layer>
+    stacks: Vec<Stack> = []
+    cursor: Selection = Selection {}
+}
+
+priv fn Workspace.publish(mut a: Workspace, changes: Vec<Change>, move cursor: Selection, mut cx: bite.Cx) {
+    let rows: Vec<Layer> = []
+    let ids = a.selected.peek()
+    let tree = false
+    let stacks: Vec<Stack> = []
+    for op in changes {
+        if cursor.id != 0u64 { cursor.rebase(op) }
+        if op.field == "create" || op.field == "parent" || op.field == "deleted" { tree = true }
+        if !rows.is_empty() && rows[rows.len() - 1u64].id == op.id { continue }
+        if a.doc.layers.peek(op.id) is .Some(l) {
+            if (op.field == "parent" || op.field == "create") && !stacks.any({ s => s.parent == l.parent }) {
+                stacks.push(Stack { parent: l.parent, ids: a.doc.siblings(l.parent) })
+            }
+            rows.push(l.to_owned())
+        }
+    }
+    if tree {
+        let count = ids.len()
+        ids.retain({ id => a.doc.visible(id) })
+        if count != ids.len() { a.selected.set(mut cx, ids.clone()) }
+        a.tree.set(mut cx, a.tree.peek() + 1u64)
+    }
+    if !changes.is_empty() { a.revision.set(mut cx, a.revision.peek() + 1u64) }
+    let patch = Patch { selected: move ids, layers: move rows, stacks: move stacks, cursor }
+    cx.post_js(.Some(a.canvas), "patch", std.json.encode(patch))
+}
+
+priv fn Workspace.send_next(a: Workspace, mut cx: bite.Cx) {
+    let body = if a.doc.pending.is_empty() { "null" } else { std.json.encode(a.doc.pending[0u64]) }
+    cx.post_js(.Some(a.canvas), "outbox", body)
+}
+
+priv fn Workspace.edit(mut a: Workspace, changes: Vec<Change>, mode: str, mut cx: bite.Cx) {
+    let applied = if mode == "undo" || mode == "redo" { a.doc.history(mode == "redo", mut cx) }
+        else { a.doc.commit(changes, mode, mut cx) }
+    a.publish(applied, Selection {}, mut cx)
+    if a.doc.pending.len() == 1u64 { a.send_next(mut cx) }
+}
+
+priv fn Workspace.type_text(mut a: Workspace, id: u64, text: str, mut cx: bite.Cx) {
+    let .Some(l) = a.doc.layers.peek(id) else { return }
+    let op = text_change(id, l.text, text)
+    a.edit([move op], "edit", mut cx)
+}
+
+priv fn Workspace.gesture(mut a: Workspace, g: Gesture, mut cx: bite.Cx) {
+    match g.kind {
+        "ready" => {
+            let rows: Vec<Layer> = []
+            for id in a.doc.layers.peek_ids() {
+                if a.doc.layers.peek(id) is .Some(l) { rows.push(l.to_owned()) }
+            }
+            let scene = Patch { selected: a.selected.peek(), layers: move rows }
+            cx.post_js(.Some(a.canvas), "scene", std.json.encode(scene))
+        }
+        "select" => {
+            a.selected.set(mut cx, g.ids.clone())
+            a.publish([], Selection {}, mut cx)
+        }
+        "drag" => a.drag.set(mut cx, (g.x, g.y))
+        "text" => a.type_text(g.id, g.text, mut cx)
+        "bot" => {
+            let .Some(edition) = a.doc.layers.peek(9u64) else { return }
+            let .Some(number) = a.doc.layers.peek(10u64) else { return }
+            let op = bot_edit(edition.text, number.text, g.id, g.x.to_u64())
+            a.edit([move op], "bot", mut cx)
+        }
+        "edit" | "create" | "undo" | "redo" => {
+            a.drag.set(mut cx, (0.0f64, 0.0f64))
+            if g.kind == "create" { a.selected.set(mut cx, g.ids.clone()) }
+            a.edit(g.changes, g.kind, mut cx)
+        }
+        "remote" => {
+            let changes = a.doc.receive(g.changes, mut cx)
+            a.publish(changes, g.cursor, mut cx)
+            a.send_next(mut cx)
+        }
+        "ack" => { a.doc.ack(g.id); a.send_next(mut cx) }
+        _ => {}
+    }
+}
+
+pub fn Workspace.dispatch(mut a: Workspace, m: Msg, ev: bite.Event, mut cx: bite.Cx) {
+    match m {
+        .Canvas => {
+            if ev is .Js { kind: .Data, data, .. } {
+                if (try std.json.decode<Gesture>(bite.bytes_to_str(data))).ok() is .Some(g) {
+                    a.gesture(g, mut cx)
+                }
+            }
+        }
+        .Change { field } => {
+            let ids = a.selected.peek()
+            if ids.is_empty() { return }
+            let id = ids[0u64]
+            if ev is .Input { text, .. } { a.type_text(id, text, mut cx) }
+            if ev is .Change { text, .. } { a.edit([set(id, field, text.clone())], "edit", mut cx) }
+        }
+        .Toggle { id, field, next } => a.edit([set(id, field, "${next}")], "edit", mut cx)
+        .Collapse { id } => {
+            let hidden = a.collapsed.peek()
+            if hidden.contains(id) { hidden.retain({ x => x != id }) } else { hidden.push(id) }
+            a.collapsed.set(mut cx, move hidden)
+        }
+        .History { redo } => a.edit([], if redo { "redo" } else { "undo" }, mut cx)
+    }
+}

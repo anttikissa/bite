@@ -1,0 +1,112 @@
+namespace ex_vector
+
+priv fn number(label: str, field: str, value: f64, mut cx: bite.Cx) -> bite.View {
+    let shown = std.f64.round(value * 100.0) / 100.0
+    bite.html"""
+    <label class="number">${label}<input type="number" step="any" aria-label=${label} prop:value=${"${shown}"} on:change=${cx.on(Msg.Change { field: field.clone() })}></label>
+    """
+}
+
+priv fn feature(id: u64, field: str, label: str, active: bool, mut cx: bite.Cx) -> bite.View {
+    bite.html"""
+    <button class="feature" class:active=${active} aria-pressed=${"${active}"} on:click=${cx.on(Msg.Toggle { id, field: field.clone(), next: !active })}>${label}</button>
+    """
+}
+
+priv fn typography(l: Layer, mut cx: bite.Cx) -> bite.View {
+    if l.kind != "text" { return bite.none() }
+    let features = if l.face == "Fraunces" { feature(l.id, "liga", "Ligatures", l.liga, mut cx) } else {
+        bite.html"""
+        <div class="features">
+          ${feature(l.id, "calt", "Contextual alternates", l.calt, mut cx)}
+          ${feature(l.id, "dlig", "Discretionary ligatures", l.dlig, mut cx)}
+        </div>
+        """
+    }
+    bite.html"""
+    <section>
+      <h3>Typography</h3>
+      <textarea aria-label="Text" rows="1" prop:value=${l.text} on:input=${cx.on(Msg.Change { field: "text" })}></textarea>
+      <select aria-label="Typeface" prop:value=${l.face} on:change=${cx.on(Msg.Change { field: "face" })}>
+        <option>Fraunces</option><option>Inter</option>
+      </select>
+      <div class="pair">${number("Size", "size", l.size, mut cx)}${number("Weight", "weight", l.weight, mut cx)}</div>
+      ${number("Letter spacing", "tracking", l.tracking, mut cx)}
+      ${number("Line height %", "leading", l.leading, mut cx)}
+      <select aria-label="Text alignment" prop:value=${l.align} on:change=${cx.on(Msg.Change { field: "align" })}>
+        <option value="left">Align left</option><option value="center">Center</option><option value="right">Align right</option>
+      </select>
+      <div class="pair">${feature(l.id, "underline", "Underline", l.underline, mut cx)}${feature(l.id, "strike", "Strike", l.strike, mut cx)}</div>
+      ${features}
+    </section>
+    """
+}
+
+priv fn color(label: str, field: str, value: str, mut cx: bite.Cx) -> bite.View {
+    bite.html"""
+    <label class="color"><input type="color" aria-label=${label} prop:value=${value} on:change=${cx.on(Msg.Change { field: field.clone() })}>${value}</label>
+    """
+}
+
+pub fn inspector(a: Workspace, mut cx: bite.Cx) -> bite.View {
+    let ids = a.selected.get(mut cx)
+    let delta = a.drag.get(mut cx)
+    if ids.len() > 1u64 {
+        bite.html"""
+        <aside class="Inspector">
+          <h2>${ids.len()} selected</h2>
+          <section><h3>Align</h3>
+            <div class="alignments">
+              <button data-command="left" title="Align left">${icon("align-left")}</button>
+              <button data-command="center" title="Center horizontally">${icon("align-center")}</button>
+              <button data-command="right" title="Align right">${icon("align-right")}</button>
+              <button data-command="top" title="Align top">${icon("align-top")}</button>
+              <button data-command="middle" title="Center vertically">${icon("align-middle")}</button>
+              <button data-command="bottom" title="Align bottom">${icon("align-bottom")}</button>
+            </div>
+            <button class="feature" data-command="group">${icon("group")}Group</button>
+          </section>
+        </aside>
+        """
+    } else if a.doc.layers.get(mut cx, if ids.is_empty() { 0u64 } else { ids[0u64] }) is .Some(l) {
+        let bounds = if l.kind == "text" || l.kind == "group" { bite.none() } else {
+            bite.html"""
+            <div class="pair">${number("W", "w", l.w, mut cx)}${number("H", "h", l.h, mut cx)}</div>
+            """
+        }
+        let radius = if l.kind == "rectangle" { number("Corner radius", "radius", l.radius, mut cx) } else { bite.none() }
+        let stroke = if l.kind == "text" || l.kind == "frame" || l.kind == "group" { bite.none() } else {
+            bite.html"""
+            <section><h3>Stroke</h3>${color("Stroke color", "stroke", l.stroke, mut cx)}${number("Width", "thickness", l.thickness, mut cx)}</section>
+            """
+        }
+        let fill = if l.kind == "group" || l.kind == "line" || l.kind == "arrow" || !l.closed { bite.none() } else {
+            bite.html"""
+            <section><h3>Fill</h3>${color("Fill color", "fill", l.fill, mut cx)}</section>
+            """
+        }
+        let action = if l.kind == "group" { "ungroup" } else { "duplicate" }
+        let label = if l.kind == "group" { "Ungroup" } else { "Duplicate" }
+        let lock = if l.locked { "Unlock" } else { "Lock" }
+        bite.html"""
+        <aside class="Inspector">
+          <h2>${icon(l.kind)}${l.name}</h2>
+          <section>
+            <h3>Position</h3>
+            <div class="pair">${number("X", "x", l.x + delta.0, mut cx)}${number("Y", "y", l.y + delta.1, mut cx)}</div>
+            ${bounds}${radius}
+            ${number("Opacity %", "opacity", l.opacity, mut cx)}
+          </section>
+          ${fill}${typography(l, mut cx)}${stroke}
+          <section><div class="pair">
+            <button class="feature" data-command=${action}>${label}</button>
+            ${feature(l.id, "locked", lock, l.locked, mut cx)}
+          </div></section>
+        </aside>
+        """
+    } else {
+        bite.html"""
+        <aside class="Inspector"><h2>Canvas</h2><section><button class="feature" data-command="fit">Fit all</button></section></aside>
+        """
+    }
+}

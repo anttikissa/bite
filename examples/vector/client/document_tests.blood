@@ -1,0 +1,125 @@
+namespace ex_vector
+
+priv fn row_at(d: Document, id: u64) -> Layer {
+    let .Some(l) = d.layers.peek(id) else { assert false; return poster()[0].clone() }
+    l.to_owned()
+}
+
+test "pending edits rebase through a remote insertion and undo only our contribution" {
+    let a = Workspace.new()
+    let cx = bite.Cx.new(0u32, 0u32, bite.LocalStore.new())
+    let _ = a.doc.commit([text_change(11u64, "Kajo", "KajoA")], "edit", mut cx)
+    let _ = a.doc.commit([text_change(11u64, "KajoA", "KajoA🙂")], "edit", mut cx)
+    let _ = a.doc.remote(text_change(11u64, "Kajo", "ÅKajo"), mut cx)
+    assert row_at(a.doc, 11u64).text == "ÅKajoA🙂"
+    let b = Workspace.new()
+    let _ = b.doc.apply(text_change(11u64, "Kajo", "ÅKajo"), mut cx)
+    for batch in a.doc.pending {
+        for op in batch.changes { let _ = b.doc.apply(op, mut cx) }
+    }
+    assert row_at(a.doc, 11u64).text == row_at(b.doc, 11u64).text
+    a.doc.ack(1u64)
+    a.doc.ack(2u64)
+    let _ = a.doc.history(false, mut cx)
+    assert row_at(a.doc, 11u64).text == "ÅKajoA"
+    let _ = a.doc.history(false, mut cx)
+    assert row_at(a.doc, 11u64).text == "ÅKajo"
+    let _ = a.doc.history(true, mut cx)
+    assert row_at(a.doc, 11u64).text == "ÅKajoA"
+}
+
+test "move and delete a frame while peers edit its child and take another child out" {
+    let a = Workspace.new()
+    let cx = bite.Cx.new(0u32, 0u32, bite.LocalStore.new())
+    let _ = a.doc.commit([set(1u64, "x", "45000000.25")], "edit", mut cx)
+    let _ = a.doc.remote(set(2u64, "y", "190.5"), mut cx)
+    let _ = a.doc.commit([set(1u64, "deleted", "true")], "edit", mut cx)
+    let _ = a.doc.remote(text_change(11u64, "Kajo", "Aamu"), mut cx)
+    assert !a.doc.visible(11u64)
+    let _ = a.doc.remote(set(2u64, "parent", "0"), mut cx)
+    assert a.doc.visible(2u64)
+    let _ = a.doc.history(false, mut cx)
+    assert a.doc.visible(11u64) && row_at(a.doc, 11u64).text == "Aamu"
+    assert row_at(a.doc, 1u64).x == 45000000.25
+    let _ = a.doc.history(false, mut cx)
+    assert row_at(a.doc, 1u64).x == 0.0 && row_at(a.doc, 2u64).y == 190.5
+}
+
+test "duplicate only the visible snapshot with fresh IDs and reject cycles" {
+    let a = Workspace.new()
+    let cx = bite.Cx.new(0u32, 0u32, bite.LocalStore.new())
+    let frame = row_at(a.doc, 1u64)
+    let title = row_at(a.doc, 11u64)
+    frame.id = 42u64
+    title.id = 43u64
+    title.parent = 42u64
+    let _ = a.doc.remote(text_change(11u64, "Kajo", "Different"), mut cx)
+    let _ = a.doc.commit([set(42u64, "create", std.json.encode(frame)), set(43u64, "create", std.json.encode(title))], "edit", mut cx)
+    assert row_at(a.doc, 43u64).text == "Kajo" && row_at(a.doc, 11u64).text == "Different"
+    let _ = a.doc.apply(set(42u64, "parent", "1"), mut cx)
+    assert a.doc.apply(set(1u64, "parent", "42"), mut cx) is .None
+    let _ = a.doc.history(false, mut cx)
+    assert !a.doc.visible(43u64) && a.doc.visible(11u64)
+}
+
+test "pending property writes restore the prior peer value on undo" {
+    let a = Workspace.new()
+    let cx = bite.Cx.new(0u32, 0u32, bite.LocalStore.new())
+    let _ = a.doc.commit([set(2u64, "x", "39")], "edit", mut cx)
+    let _ = a.doc.remote(set(2u64, "x", "40"), mut cx)
+    assert row_at(a.doc, 2u64).x == 39.0
+    a.doc.ack(1u64)
+    let _ = a.doc.history(false, mut cx)
+    assert row_at(a.doc, 2u64).x == 40.0
+    let _ = a.doc.remote(set(2u64, "fill", "#abcdef"), mut cx)
+    let _ = a.doc.history(true, mut cx)
+    assert row_at(a.doc, 2u64).x == 39.0 && row_at(a.doc, 2u64).fill == "#abcdef"
+}
+
+test "a selection tracks UTF-16 changes before and inside the range" {
+    let cursor = Selection { id: 11u64, start: 1u32, end: 3u32 }
+    cursor.rebase(text_change(11u64, "Kajo", "🌊Kajo"))
+    assert cursor.start == 3u32 && cursor.end == 5u32
+    cursor.rebase(text_change(11u64, "🌊Kajo", "🌊Ko"))
+    assert cursor.start == 3u32 && cursor.end == 3u32
+    cursor.rebase(text_change(2u64, "", "Other"))
+    assert cursor.start == 3u32 && cursor.end == 3u32
+}
+
+test "opposite frame moves converge on the first accepted move" {
+    let a = Workspace.new()
+    let b = Workspace.new()
+    let cx = bite.Cx.new(0u32, 0u32, bite.LocalStore.new())
+    let frame = row_at(a.doc, 1u64)
+    frame.id = 42u64
+    let add = set(42u64, "create", std.json.encode(frame))
+    let _ = a.doc.apply(add, mut cx)
+    let _ = b.doc.apply(add, mut cx)
+    let first = a.doc.commit([set(1u64, "parent", "42")], "edit", mut cx)
+    let second = b.doc.commit([set(42u64, "parent", "1")], "edit", mut cx)
+    a.doc.ack(1u64)
+    let _ = b.doc.receive(first, mut cx)
+    b.doc.ack(1u64)
+    let _ = a.doc.receive(second, mut cx)
+    for id in [0u64, 1u64, 42u64] { assert a.doc.siblings(id) == b.doc.siblings(id) }
+    assert row_at(b.doc, 1u64).parent == 42u64 && row_at(b.doc, 42u64).parent == 0u64
+}
+
+test "a concurrent duplicate stacks after the accepted one and undo preserves a detached child" {
+    let a = Workspace.new()
+    let cx = bite.Cx.new(0u32, 0u32, bite.LocalStore.new())
+    let frame = row_at(a.doc, 1u64)
+    let title = row_at(a.doc, 11u64)
+    frame.id = 42u64
+    title.id = 43u64
+    title.parent = 42u64
+    let _ = a.doc.commit([set(42u64, "create", std.json.encode(frame)), set(43u64, "create", std.json.encode(title))], "edit", mut cx)
+    frame.id = 44u64
+    let _ = a.doc.receive([set(44u64, "create", std.json.encode(frame))], mut cx)
+    let ids = a.doc.siblings(0u64)
+    assert ids.len() == 3u64 && ids[1] == 44u64 && ids[2] == 42u64
+    a.doc.ack(1u64)
+    let _ = a.doc.receive([set(43u64, "parent", "0")], mut cx)
+    let _ = a.doc.history(false, mut cx)
+    assert a.doc.visible(43u64) && !a.doc.visible(42u64)
+}
