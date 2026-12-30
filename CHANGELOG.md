@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.27.1 — 2026-12-30
+
+- Upgraded to Blood `0.0.27`.
+- Coordinated Suspense and error boundaries, DOM ref lifecycles, and zero-bundler JS/Web API interop.
+- Canonical inline Markdown engine, UTF-16 text OT, SSE replay cursors, viewport-aware popovers, and tree-shaken colocated component CSS.
+- Full-featured Slack example with live OT drafts, Argon2id accounts, media uploads, lightbox, search, quick switcher, and agent access.
+- Full-stack Auth & Devices example and 12 revived componentized examples.
+
 ## 0.0.26.3 — 2026-12-29
 
 - Faster list updates, row selection (`Selector`), and lower browser memory via zero-wrapper template stamping.
