@@ -1,0 +1,246 @@
+/// Cached derived reactive computations with automatic dependency tracking,
+/// transitive invalidation, and byte-level equality cutoff. Memo handles hold
+/// only a cell ID so App structs remain packable and HMR-safe with zero closures.
+namespace bite
+
+/// Reactive cached computation handle (packable on `App`; cached values live in `Runtime`).
+@derive(Copy, Eq, bind.Pack)
+pub struct Memo<T> { pub cell: u32 }
+
+pub fn Memo.new<T>(cell: u32) -> Memo<T> { Memo { cell } }
+
+/// Evaluates or returns the cached scalar value for this memo, subscribing the
+/// caller (owner or outer memo) to its output.
+pub fn Memo.get<T: bind.Pack>(m: Memo<T>, mut cx: Cx, compute: (mut Cx) -> T) -> T {
+    m.get_key(mut cx, 0u64, compute)
+}
+
+/// Evaluates or returns the cached value for one keyed instance of this memo.
+pub fn Memo.get_key<T: bind.Pack>(m: Memo<T>, mut cx: Cx, key: u64, compute: (mut Cx) -> T) -> T {
+    let d = Dep { cell: m.cell, key }
+    let existing = cx.memos.find(d)
+    if existing is .Some(idx) {
+        let iu = idx.to_u64()
+        if cx.memos.entries[iu].computing {
+            if cx.memos.entries[iu].val_epoch > 0u64 {
+                if unpack<T>(cx.memos.entries[iu].bytes) is .Some(prev) {
+                    cx.read(d)
+                    return prev
+                }
+            }
+            assert(false)
+        }
+        if cx.memos.try_clean(idx, 0u32) {
+            if unpack<T>(cx.memos.entries[iu].bytes) is .Some(cached) {
+                cx.memos.stat_hits += 1u64
+                cx.read(d)
+                return cached
+            }
+        }
+    }
+
+    let idx = existing ?? cx.memos.alloc(d)
+    let iu = idx.to_u64()
+    cx.memos.stat_computes += 1u64
+    cx.memos.entries[iu].computing = true
+    let saved_reads = std.mem.take(mut cx.reads)
+    let val = compute(mut cx)
+    let new_deps = std.mem.replace(mut cx.reads, move saved_reads)
+    let new_bytes = pack(val)
+
+    let new_epochs: Vec<u64> = Vec.with_capacity(new_deps.len())
+    for dd in new_deps {
+        let ep = match cx.memos.find(dd) {
+            .Some(di) => cx.memos.entries[di.to_u64()].val_epoch
+            .None => 0u64
+        }
+        new_epochs.push(ep)
+    }
+
+    let had_val = cx.memos.entries[iu].val_epoch > 0u64
+    if !had_val {
+        for dd in new_deps { cx.memos.rev_deps.add(dd, idx) }
+    } else if !deps_eq(cx.memos.entries[iu].deps, new_deps) {
+        let old_len = cx.memos.entries[iu].deps.len()
+        for k in 0..old_len {
+            let dd = cx.memos.entries[iu].deps[k]
+            if !new_deps.contains(dd) {
+                cx.memos.rev_deps.remove(dd, idx)
+            }
+        }
+        for dd in new_deps {
+            if !cx.memos.entries[iu].deps.contains(dd) {
+                cx.memos.rev_deps.add(dd, idx)
+            }
+        }
+    }
+
+    let same = had_val && bytes_eq(cx.memos.entries[iu].bytes, new_bytes)
+    if !same {
+        cx.memos.entries[iu].bytes = move new_bytes
+        cx.memos.entries[iu].val_epoch += 1u64
+        if had_val && cx.in_handler {
+            cx.memos.entries[iu].changed = true
+        }
+    }
+    cx.memos.entries[iu].deps = move new_deps
+    cx.memos.entries[iu].dep_epochs = move new_epochs
+    cx.memos.entries[iu].dirty = false
+    cx.memos.entries[iu].direct_dirty = false
+    cx.memos.entries[iu].computing = false
+    cx.read(d)
+    val
+}
+
+/// Drops one cached keyed entry and unlinks its upstream dependencies.
+pub fn Memo.evict_key<T>(m: Memo<T>, mut cx: Cx, key: u64) {
+    cx.memos.evict(Dep { cell: m.cell, key })
+}
+
+pub struct MemoEntry {
+    pub live: bool
+    pub dep: Dep
+    pub bytes: Vec<u8>
+    pub deps: Vec<Dep>
+    pub dep_epochs: Vec<u64>
+    pub val_epoch: u64
+    pub dirty: bool
+    pub direct_dirty: bool
+    pub changed: bool
+    pub computing: bool
+}
+
+/// Runtime-owned cache and reverse-dependency graph for all `Memo<T>` evaluations.
+pub struct MemoStore {
+    pub entries: Vec<MemoEntry>
+    pub by_dep: Vec<U64Map>
+    pub rev_deps: DepIndex
+    pub free: Vec<u32>
+    pub stat_computes: u64
+    pub stat_hits: u64
+}
+
+pub fn MemoStore.new() -> MemoStore {
+    MemoStore {
+        entries: []
+        by_dep: []
+        rev_deps: DepIndex.new()
+        free: []
+        stat_computes: 0u64
+        stat_hits: 0u64
+    }
+}
+
+pub fn MemoStore.find(ms: MemoStore, d: Dep) -> Option<u32> {
+    let ci = d.cell.to_u64()
+    if ci >= ms.by_dep.len() { return .None }
+    ms.by_dep[ci].get(d.key)
+}
+
+priv fn MemoStore.alloc(mut ms: MemoStore, d: Dep) -> u32 {
+    let entry = MemoEntry {
+        live: true
+        dep: d
+        bytes: []
+        deps: []
+        dep_epochs: []
+        val_epoch: 0u64
+        dirty: true
+        direct_dirty: true
+        changed: false
+        computing: false
+    }
+    let idx = ms.free.try_pop() ?? ms.entries.len().to_u32()
+    if idx.to_u64() == ms.entries.len() {
+        ms.entries.push(move entry)
+    } else {
+        ms.entries[idx.to_u64()] = move entry
+    }
+    let ci = d.cell.to_u64()
+    while ms.by_dep.len() <= ci { ms.by_dep.push(U64Map.new()) }
+    ms.by_dep[ci].set(d.key, idx)
+    idx
+}
+
+/// Validates an indirectly dirty memo without recomputing it when every upstream
+/// memo is already clean and kept the same value epoch.
+pub fn MemoStore.try_clean(mut ms: MemoStore, idx: u32, depth: u32) -> bool {
+    if depth > 32u32 { return false }
+    let iu = idx.to_u64()
+    if iu >= ms.entries.len() || !ms.entries[iu].live { return false }
+    if !ms.entries[iu].dirty { return true }
+    if ms.entries[iu].direct_dirty || ms.entries[iu].val_epoch == 0u64 { return false }
+    let n = ms.entries[iu].deps.len()
+    for k in 0..n {
+        let dd = ms.entries[iu].deps[k]
+        let saved_ep = ms.entries[iu].dep_epochs[k]
+        if ms.find(dd) is .Some(di) {
+            if !ms.try_clean(di, depth + 1u32) { return false }
+            if ms.entries[di.to_u64()].val_epoch != saved_ep { return false }
+        }
+    }
+    ms.entries[iu].dirty = false
+    true
+}
+
+/// Marks direct and transitive memo dependents of `d` dirty immediately on write
+/// so subsequent `Memo.get` calls in the same handler never return stale values.
+pub fn MemoStore.invalidate(mut ms: MemoStore, d: Dep) {
+    if ms.entries.is_empty() { return }
+    let direct = ms.rev_deps.list_copy(d)
+    if direct.is_empty() { return }
+    let queue: Vec<u32> = []
+    for mi in direct {
+        let mu = mi.to_u64()
+        if !ms.entries[mu].live { continue }
+        ms.entries[mu].direct_dirty = true
+        if !ms.entries[mu].dirty {
+            ms.entries[mu].dirty = true
+            queue.push(mi)
+        }
+    }
+    while queue.try_pop() is .Some(cur) {
+        let cur_dep = ms.entries[cur.to_u64()].dep
+        let nexts = ms.rev_deps.list_copy(cur_dep)
+        for next_mi in nexts {
+            let nu = next_mi.to_u64()
+            if ms.entries[nu].live && !ms.entries[nu].dirty {
+                ms.entries[nu].dirty = true
+                queue.push(next_mi)
+            }
+        }
+    }
+}
+
+/// Checks whether every memo dependency of a soft-dirty owner is now clean and
+/// unchanged, allowing the runtime to skip re-rendering that owner completely.
+pub fn MemoStore.owner_memos_unchanged(mut ms: MemoStore, epochs: [(u32, u64)]) -> bool {
+    if epochs.is_empty() { return false }
+    for pair in epochs {
+        let mi = pair.0
+        let saved_ep = pair.1
+        let mu = mi.to_u64()
+        if mu >= ms.entries.len() || !ms.entries[mu].live { return false }
+        if !ms.try_clean(mi, 0u32) { return false }
+        if ms.entries[mu].val_epoch != saved_ep { return false }
+    }
+    true
+}
+
+pub fn MemoStore.evict(mut ms: MemoStore, d: Dep) {
+    let .Some(idx) = ms.find(d) else { return }
+    let ci = d.cell.to_u64()
+    ms.by_dep[ci].remove(d.key)
+    let iu = idx.to_u64()
+    let old_deps = std.mem.take(mut ms.entries[iu].deps)
+    for dd in old_deps { ms.rev_deps.remove(dd, idx) }
+    ms.entries[iu].live = false
+    ms.entries[iu].bytes.clear()
+    ms.entries[iu].dep_epochs.clear()
+    ms.entries[iu].val_epoch = 0u64
+    ms.entries[iu].dirty = false
+    ms.entries[iu].direct_dirty = false
+    ms.entries[iu].changed = false
+    ms.entries[iu].computing = false
+    ms.free.push(idx)
+}

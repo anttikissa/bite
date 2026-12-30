@@ -27,11 +27,20 @@ pub enum Msg {
     ClearDone
 }
 
+@derive(Eq, bind.Pack, bite.Schema)
+pub struct TodoSummary {
+    pub visible: Vec<u64>
+    pub total: u64
+    pub rem: u64
+    pub done: u64
+}
+
 @derive(bind.Pack, bite.Schema)
 pub struct TodoApp {
     pub items: bite.Store<TodoItem>
     pub draft: bite.Cell<str>
     pub filter: bite.Cell<Filter>
+    pub summary: bite.Memo<TodoSummary>
     pub next_id: u64
     pub input_ref: bite.DomRef
 }
@@ -49,12 +58,13 @@ priv fn TodoApp.new() -> TodoApp {
     let items: bite.Store<TodoItem> = cs.store()
     let draft = cs.cell("")
     let filter = cs.cell(Filter.All)
+    let summary: bite.Memo<TodoSummary> = cs.memo()
     let input_ref = cs.dom_ref()
     let cx = bite.Cx.new(0u32, 0u32, bite.LocalStore.new())
     items.put(mut cx, 1u64, TodoItem { text: "Compile Bite app to zero-import WASM", done: true })
     items.put(mut cx, 2u64, TodoItem { text: "Patch only changed holes with flat contiguous views", done: false })
     items.put(mut cx, 3u64, TodoItem { text: "Add, filter, and hot-reload tasks cleanly", done: false })
-    TodoApp { items, draft, filter, next_id: 4u64, input_ref }
+    TodoApp { items, draft, filter, summary, next_id: 4u64, input_ref }
 }
 
 impl bite.Ui<Node> for TodoApp {
@@ -63,33 +73,37 @@ impl bite.Ui<Node> for TodoApp {
             .Root => {
                 let f = a.filter.get(mut cx)
                 let draft = a.draft.get(mut cx)
-                let all_ids = a.items.ids(mut cx)
-                let visible: Vec<u64> = []
-                let rem: u64 = 0u64
-                let done_cnt: u64 = 0u64
-                for id in all_ids {
-                    if a.items.get(mut cx, id) is .Some(it) {
-                        if it.done { done_cnt += 1u64 } else { rem += 1u64 }
-                        if matches_filter(it.done, f) { visible.push(id) }
+                let sum = a.summary.get(mut cx, { mut cx =>
+                    let flt = a.filter.get(mut cx)
+                    let all_ids = a.items.ids(mut cx)
+                    let visible: Vec<u64> = []
+                    let rem: u64 = 0u64
+                    let done: u64 = 0u64
+                    for id in all_ids {
+                        if a.items.get(mut cx, id) is .Some(it) {
+                            if it.done { done += 1u64 } else { rem += 1u64 }
+                            if matches_filter(it.done, flt) { visible.push(id) }
+                        }
                     }
-                }
-                let empty_msg = if all_ids.is_empty() {
+                    TodoSummary { visible, total: all_ids.len(), rem, done }
+                })
+                let empty_msg = if sum.total == 0u64 {
                     "Nothing here. Add a task above."
                 } else {
                     "No tasks match this filter."
                 }
-                let head = view_todo_header(rem, all_ids.len())
+                let head = view_todo_header(sum.rem, sum.total)
                 let form = view_todo_form(draft, a.input_ref, mut cx)
-                let foot = view_todo_footer(rem, done_cnt, f, mut cx)
+                let foot = view_todo_footer(sum.rem, sum.done, f, mut cx)
                 bite.html"""
                 <section class="Todo">
                   ${head}
                   ${form}
-                  ${if visible.is_empty() {
+                  ${if sum.visible.is_empty() {
                       bite.html"<div class='empty'>${empty_msg}</div>"
                   } else { bite.none() }}
                   <ul class="list">
-                    ${bite.each(visible, { id => id }, { id => Node.Row { id } })}
+                    ${bite.each(sum.visible, { id => id }, { id => Node.Row { id } })}
                   </ul>
                   ${foot}
                 </section>

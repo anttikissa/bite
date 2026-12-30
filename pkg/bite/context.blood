@@ -1,0 +1,75 @@
+/// Scoped dependency injection inherited by inline subviews, child owners, and
+/// portals without wrapper DOM elements. Changing a provided value wakes only
+/// descendants that read that context key, skipping intermediate owners.
+namespace bite
+
+/// Scoped context handle (packable on `App`; provided values live on chunk instances).
+@derive(Copy, Eq, bind.Pack)
+pub struct Context<T> { pub cell: u32 }
+
+pub fn Context.new<T>(cell: u32) -> Context<T> { Context { cell } }
+
+/// One active context binding on `Cx`, either pushed inline by `provide`
+/// (`inst_id == 0`) or inherited from an enclosing provider `ChunkInst`.
+pub struct CtxEntry {
+    pub cell: u32
+    pub inst_id: u32
+    pub bytes: Vec<u8>
+}
+
+/// Provides `val` to inline views, child owners, and portals rendered inside `body`,
+/// without inserting an extra wrapper DOM element.
+pub fn Context.provide<T: bind.Pack>(c: Context<T>, mut cx: Cx, val: T, body: (mut Cx) -> View) -> View {
+    let bytes = pack(val)
+    cx.ctx_stack.push(CtxEntry { cell: c.cell, inst_id: 0u32, bytes: bytes.clone() })
+    let inner = body(mut cx)
+    let _ = cx.ctx_stack.try_pop()
+    let mark = Hole.ContextScope { cell: c.cell, bytes: move bytes }
+    bite.html"${mark}${inner}"
+}
+
+priv fn find_ctx_entry(cx: Cx, cell: u32) -> Option<(u32, Vec<u8>)> {
+    let i = cx.ctx_stack.len()
+    while i > 0u64 {
+        i -= 1u64
+        if cx.ctx_stack[i].cell == cell {
+            return .Some((0u32, cx.ctx_stack[i].bytes.clone()))
+        }
+    }
+    for e in cx.ctx_inherited {
+        if e.cell == cell {
+            return .Some((e.inst_id, e.bytes.clone()))
+        }
+    }
+    .None
+}
+
+/// Reads the nearest provided value for this context and subscribes the caller
+/// (owner or memo) to changes from that provider.
+pub fn Context.get<T: bind.Pack>(c: Context<T>, mut cx: Cx) -> Option<T> {
+    match find_ctx_entry(cx, c.cell) {
+        .Some((inst_id, bytes)) => {
+            if inst_id != 0u32 {
+                cx.read(Dep { cell: c.cell, key: inst_id.to_u64() })
+                cx.read_ctx = true
+            }
+            unpack<T>(bytes)
+        }
+        .None => {
+            cx.read(Dep { cell: c.cell, key: 0u64 })
+            cx.read_ctx = true
+            .None
+        }
+    }
+}
+
+/// Reads the nearest provided value for this context, returning `fallback` when none is in scope.
+pub fn Context.get_or<T: bind.Pack>(c: Context<T>, mut cx: Cx, move fallback: T) -> T {
+    c.get(mut cx) ?? move fallback
+}
+
+/// Reads the nearest provided value without creating a reactive subscription.
+pub fn Context.peek<T: bind.Pack>(c: Context<T>, cx: Cx) -> Option<T> {
+    let .Some((_, bytes)) = find_ctx_entry(cx, c.cell) else { return .None }
+    unpack<T>(bytes)
+}

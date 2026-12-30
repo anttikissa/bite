@@ -6,6 +6,7 @@ const MAGIC = 0x504f5442; // "BTOP"
 const FLAG_PREVENT_DEFAULT = 1;
 const FLAG_STOP_PROPAGATION = 2;
 const FLAG_NEED_QUERY = 4;
+const FLAG_VIEW_TRANSITION = 8;
 const MAX_QUERY_ROUNDS = 2;
 
 const EV_NONE = 0;
@@ -370,6 +371,43 @@ function setFlag(node, kind, name, on) {
   else node.removeAttribute(name);
 }
 
+let vtSeq = 0;
+function runViewTransition(name, update) {
+  if (
+    !document.startViewTransition ||
+    !matchMedia("(prefers-reduced-motion: no-preference)").matches
+  ) {
+    update();
+    return;
+  }
+  const seq = ++vtSeq;
+  const doc = document.documentElement;
+  if (name) doc.dataset.transition = name;
+  else delete doc.dataset.transition;
+  const vt = document.startViewTransition(update);
+  vt.finished.finally(() => {
+    if (seq === vtSeq) delete doc.dataset.transition;
+  });
+}
+
+function peekTransition(bytes) {
+  if (bytes.byteLength < 17 || bytes[16] !== 28) return "";
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, 16);
+  const opsEnd = 16 + dv.getUint32(8, true);
+  const strLen = dv.getUint32(12, true);
+  if (!strLen) return "";
+  let p = 17;
+  const u = () => {
+    let b = bytes[p++];
+    if (b < 128) return b;
+    let v = b & 127, s = 7;
+    do { b = bytes[p++]; v |= (b & 127) << s; s += 7; } while (b & 128);
+    return v >>> 0;
+  };
+  const off = u(), len = u();
+  return len ? TD.decode(bytes.subarray(opsEnd, opsEnd + strLen)).slice(off, off + len) : "";
+}
+
 // A mount owns one WASM handle at a time. Its document listeners survive a
 // hot reload, while templates, DOM instances, outstanding requests and output
 // memory belong to the current module. destroy() ends both lifetimes.
@@ -517,13 +555,30 @@ export async function mountModule(url, rootEl, opts = {}) {
     try {
       const copy = readOutput(call, flush);
       if (!copy.length) return;
-      const queries = applyOps(copy, domEv);
-      if (queries.length && queryRound < MAX_QUERY_ROUNDS && typeof state.ex.bite_resume === "function") {
-        const resBuf = runMeasureQueries(queries);
-        runBatch((op, oc) => withIn(resBuf, (ip, il) =>
-          state.ex.bite_resume(state.handle, ip, il, op, oc)
-        ), domEv, queryRound + 1);
+      const apply = () => {
+        if (!ready()) return;
+        try {
+          const queries = applyOps(copy, domEv);
+          if (queries.length && queryRound < MAX_QUERY_ROUNDS && typeof state.ex.bite_resume === "function") {
+            const resBuf = runMeasureQueries(queries);
+            runBatch((op, oc) => withIn(resBuf, (ip, il) =>
+              state.ex.bite_resume(state.handle, ip, il, op, oc)
+            ), domEv, queryRound + 1);
+          }
+        } catch (err) {
+          showCrashBanner(err);
+        }
+      };
+      if (queryRound === 0 && copy.byteLength >= 16) {
+        const flags = new DataView(copy.buffer, copy.byteOffset, 16).getUint32(4, true);
+        if (flags & FLAG_VIEW_TRANSITION) {
+          if (flags & FLAG_PREVENT_DEFAULT) domEv?.preventDefault?.();
+          if (flags & FLAG_STOP_PROPAGATION) domEv?.stopPropagation?.();
+          runViewTransition(peekTransition(copy), apply);
+          return;
+        }
       }
+      apply();
     } catch (err) {
       showCrashBanner(err);
     }
@@ -1476,6 +1531,10 @@ export async function mountModule(url, rootEl, opts = {}) {
           parkInst(insts[instId], hidden);
           break;
         }
+        case 28: { // OP_TRANSITION (consumed by runBatch before applyOps)
+          str();
+          break;
+        }
       }
     }
 
@@ -1699,15 +1758,16 @@ export async function mountModule(url, rootEl, opts = {}) {
     if (dest.origin !== location.origin) return;
     if (typeof opts.shouldHandleLink === "function" && !opts.shouldHandleLink(dest, a)) return;
     ev.preventDefault();
+    const transition = a.getAttribute("data-transition");
     const nextUrl = pathOf(dest);
     if (nextUrl !== pathOf(location)) history.pushState(null, "", nextUrl);
-    deliverNavigate(nextUrl);
+    deliverNavigate(nextUrl, false, transition);
   }
 
   // Popstate can arrive with a visual transition already in progress. Skip
   // the application transition in that case and on boot. Recheck readiness
   // in the callback because a hot reload may have closed the module meanwhile.
-  function deliverNavigate(nextUrl, nativeTransition = false) {
+  function deliverNavigate(nextUrl, nativeTransition = false, transition = null) {
     if (!ready() || typeof state.ex.bite_navigate !== "function") return;
     const targetUrl = nextUrl || "/";
     const prevUrl = lastUrl;
@@ -1718,8 +1778,12 @@ export async function mountModule(url, rootEl, opts = {}) {
         state.ex.bite_navigate(state.handle, ip, il, op, oc)
       ));
     };
-    if (!nativeTransition && typeof opts.onNavigateTransition === "function") {
-      opts.onNavigateTransition(prevUrl, targetUrl, run);
+    if (nativeTransition) { run(); return; }
+    if (typeof opts.onNavigateTransition === "function") {
+      opts.onNavigateTransition(prevUrl, targetUrl, run, transition);
+    } else if (transition !== "none" && (transition !== null || opts.transitions)) {
+      const name = transition || (typeof opts.transitions === "string" ? opts.transitions : "");
+      runViewTransition(name, run);
     } else run();
   }
 

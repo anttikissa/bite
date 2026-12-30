@@ -47,7 +47,7 @@ priv fn hash_u64(k: u64) -> u64 {
     x ^ (x >> 27u64)
 }
 
-priv fn U64Map.new() -> U64Map {
+pub fn U64Map.new() -> U64Map {
     U64Map { keys: [], vals: [], count: 0u64, used: 0u64 }
 }
 
@@ -76,7 +76,7 @@ priv fn U64Map.slot(m: U64Map, k: u64) -> u64 {
     if tomb == std.u64.MAX { i } else { tomb }
 }
 
-priv fn U64Map.get(m: U64Map, k: u64) -> Option<u32> {
+pub fn U64Map.get(m: U64Map, k: u64) -> Option<u32> {
     if m.count == 0u64 { return .None }
     let v = m.vals[m.slot(k)]
     if v < MAP_TOMB { .Some(v) } else { .None }
@@ -92,7 +92,7 @@ priv fn U64Map.put(mut m: U64Map, k: u64, val: u32) {
 
 /// A sparse table at the load limit is full of deleted entries. Rebuild it
 /// at the same capacity rather than doubling it every time a list turns over.
-priv fn U64Map.set(mut m: U64Map, k: u64, val: u32) {
+pub fn U64Map.set(mut m: U64Map, k: u64, val: u32) {
     let cap = m.vals.len()
     if (m.used + 1u64) * 10u64 >= cap * 6u64 {
         let next = U64Map.with_capacity(if m.count * 4u64 < cap { cap / 2u64 } else { cap })
@@ -104,7 +104,7 @@ priv fn U64Map.set(mut m: U64Map, k: u64, val: u32) {
     m.put(k, val)
 }
 
-priv fn U64Map.remove(mut m: U64Map, k: u64) {
+pub fn U64Map.remove(mut m: U64Map, k: u64) {
     if m.count == 0u64 { return }
     let i = m.slot(k)
     if m.vals[i] < MAP_TOMB {
@@ -149,6 +149,67 @@ pub struct SubCell {
 
 priv fn SubCell.new() -> SubCell {
     SubCell { map: U64Map.new(), lists: [], free: [] }
+}
+
+/// Maps `Dep { cell, key }` to deduplicated subscriber IDs. Shared by owner
+/// subscriptions (`Runtime.subs`) and memo reverse dependencies (`MemoStore.rev_deps`).
+pub struct DepIndex {
+    pub cells: Vec<SubCell>
+}
+
+pub fn DepIndex.new() -> DepIndex {
+    DepIndex { cells: [] }
+}
+
+pub fn DepIndex.add(mut idx: DepIndex, d: Dep, sub_id: u32) {
+    let ci = d.cell.to_u64()
+    while idx.cells.len() <= ci { idx.cells.push(SubCell.new()) }
+    match idx.cells[ci].map.get(d.key) {
+        .Some(slot) => {
+            let su = slot.to_u64()
+            let n = idx.cells[ci].lists[su].len()
+            if n > 0u64 && idx.cells[ci].lists[su][n - 1u64] == sub_id { return }
+            if !idx.cells[ci].lists[su].contains(sub_id) {
+                idx.cells[ci].lists[su].push(sub_id)
+            }
+        }
+        .None => {
+            let slot: u32 = if idx.cells[ci].free.try_pop() is .Some(fid) {
+                idx.cells[ci].lists[fid.to_u64()].push(sub_id)
+                fid
+            } else {
+                let id = idx.cells[ci].lists.len().to_u32()
+                idx.cells[ci].lists.push([sub_id])
+                id
+            }
+            idx.cells[ci].map.set(d.key, slot)
+        }
+    }
+}
+
+pub fn DepIndex.remove(mut idx: DepIndex, d: Dep, sub_id: u32) {
+    let ci = d.cell.to_u64()
+    if ci >= idx.cells.len() { return }
+    let .Some(slot) = idx.cells[ci].map.get(d.key) else { return }
+    let su = slot.to_u64()
+    let len = idx.cells[ci].lists[su].len()
+    for i in 0..len {
+        if idx.cells[ci].lists[su][i] == sub_id {
+            let _ = try idx.cells[ci].lists[su].swap_remove(i)
+            if idx.cells[ci].lists[su].is_empty() {
+                idx.cells[ci].map.remove(d.key)
+                idx.cells[ci].free.push(slot)
+            }
+            return
+        }
+    }
+}
+
+pub fn DepIndex.list_copy(idx: DepIndex, d: Dep) -> Vec<u32> {
+    let ci = d.cell.to_u64()
+    if ci >= idx.cells.len() { return [] }
+    let .Some(slot) = idx.cells[ci].map.get(d.key) else { return [] }
+    idx.cells[ci].lists[slot.to_u64()].clone()
 }
 
 /// Match the fixed headers in host/bite.js before reading any fields. Input
@@ -231,7 +292,7 @@ priv fn node_start(ends: [u32], k: u64) -> u64 {
     if k == 0u64 { 0u64 } else { ends[k - 1u64].to_u64() }
 }
 
-priv fn deps_eq(a: [Dep], b: [Dep]) -> bool {
+pub fn deps_eq(a: [Dep], b: [Dep]) -> bool {
     if a.len() != b.len() { return false }
     for i in 0..a.len() {
         if a[i] != b[i] { return false }
@@ -271,6 +332,7 @@ pub fn lis_mask(seq: [i64]) -> Vec<bool> {
 pub struct ChunkInst {
     pub live: bool
     pub owner: u32
+    pub parent_inst: u32
     pub dense_tid: u32
     pub holes: Vec<Hole>
     pub sub_insts: Vec<(u32, Vec<u32>)>
@@ -278,6 +340,8 @@ pub struct ChunkInst {
     pub attach_reqs: Vec<(u32, u32)>
     pub boundary_cell: u32
     pub parked: bool
+    pub ctx_cell: u32
+    pub ctx_bytes: Vec<u8>
 }
 
 /// A slot can hold a list of inline instances or a list of child owners. Take
@@ -311,7 +375,10 @@ pub struct Owner {
     pub mount_seq: u64
     pub root_inst: u32
     pub deps: Vec<Dep>
+    pub memo_epochs: Vec<(u32, u64)>
     pub in_dirty: bool
+    pub hard_dirty: bool
+    pub reads_ctx: bool
     pub orphan: bool
     pub orphan_src_inst: u32
     pub orphan_src_slot: u32
@@ -346,13 +413,15 @@ pub struct Runtime {
     pub next_req_id: u32
     pub url: str
     pub pending_async: Vec<(u32, Handler)>
-    pub subs: Vec<SubCell>
+    pub subs: DepIndex
     pub locals: LocalStore
+    pub memos: MemoStore
     pub dirty: Vec<u32>
     pub held: Vec<u32>
     pub orphans: Vec<u32>
     cleared_slots: Vec<ClearedSlot>
     pub boundary_insts: Vec<u32>
+    pub ctx_count: u32
     pub last_event_owner: u32
     pub stat_renders: u64
     pub stat_mounts: u64
@@ -361,10 +430,11 @@ pub struct Runtime {
     pub stat_disposes: u64
 }
 
-priv fn new_inst(owner: u32, dense_tid: u32) -> ChunkInst {
+priv fn new_inst(owner: u32, dense_tid: u32, parent_inst: u32) -> ChunkInst {
     ChunkInst {
         live: true
         owner
+        parent_inst
         dense_tid
         holes: []
         sub_insts: []
@@ -372,12 +442,14 @@ priv fn new_inst(owner: u32, dense_tid: u32) -> ChunkInst {
         attach_reqs: []
         boundary_cell: 0u32
         parked: false
+        ctx_cell: 0u32
+        ctx_bytes: []
     }
 }
 
 pub fn Runtime.new() -> Runtime {
     // Index 0 in `insts` is reserved for the root host mount element.
-    let insts: Vec<ChunkInst> = [new_inst(0u32, 0u32)]
+    let insts: Vec<ChunkInst> = [new_inst(0u32, 0u32, 0u32)]
     Runtime {
         ops: OpWriter.new()
         owners: []
@@ -390,13 +462,15 @@ pub fn Runtime.new() -> Runtime {
         next_req_id: 1u32
         url: "/"
         pending_async: []
-        subs: []
+        subs: DepIndex.new()
         locals: LocalStore.new()
+        memos: MemoStore.new()
         dirty: []
         held: []
         orphans: []
         cleared_slots: []
         boundary_insts: []
+        ctx_count: 0u32
         last_event_owner: 0u32
         stat_renders: 0u64
         stat_mounts: 0u64
@@ -440,9 +514,11 @@ priv fn owner_before(owners: [Owner], a: u32, b: u32) -> bool {
 /// Dirty owners form a min-heap ordered by depth, then mount order. A parent
 /// can update props or detach a child before that child's turn. The membership
 /// bit also folds writes to several dependencies into one scheduled render.
-priv fn Runtime.mark_dirty(mut rt: Runtime, id: u32) {
+priv fn Runtime.mark_dirty_opts(mut rt: Runtime, id: u32, hard: bool) {
     let i = id.to_u64()
-    if i >= rt.owners.len() || !rt.owners[i].live || rt.owners[i].in_dirty { return }
+    if i >= rt.owners.len() || !rt.owners[i].live { return }
+    if hard { rt.owners[i].hard_dirty = true }
+    if rt.owners[i].in_dirty { return }
     rt.owners[i].in_dirty = true
     rt.dirty.push(id)
     let cur = rt.dirty.len() - 1u64
@@ -455,6 +531,14 @@ priv fn Runtime.mark_dirty(mut rt: Runtime, id: u32) {
             break
         }
     }
+}
+
+priv fn Runtime.mark_dirty(mut rt: Runtime, id: u32) {
+    rt.mark_dirty_opts(id, true)
+}
+
+priv fn Runtime.mark_memo_dirty(mut rt: Runtime, id: u32) {
+    rt.mark_dirty_opts(id, false)
 }
 
 priv fn Runtime.pop_dirty(mut rt: Runtime) -> u32 {
@@ -477,55 +561,16 @@ priv fn Runtime.pop_dirty(mut rt: Runtime) -> u32 {
     top
 }
 
-/// The first reader of a key allocates a subscriber list, reusing an empty slot
-/// when possible. A render can record a dependency more than once, so avoid
-/// registering an owner twice, including when a long read list contains repeats.
 priv fn Runtime.sub_add(mut rt: Runtime, d: Dep, owner_id: u32) {
-    let ci = d.cell.to_u64()
-    while rt.subs.len() <= ci { rt.subs.push(SubCell.new()) }
-    match rt.subs[ci].map.get(d.key) {
-        .Some(slot) => {
-            let su = slot.to_u64()
-            let n = rt.subs[ci].lists[su].len()
-            if n > 0u64 && rt.subs[ci].lists[su][n - 1u64] == owner_id { return }
-            if !rt.subs[ci].lists[su].contains(owner_id) {
-                rt.subs[ci].lists[su].push(owner_id)
-            }
-        }
-        .None => {
-            let slot: u32 = if rt.subs[ci].free.try_pop() is .Some(fid) {
-                rt.subs[ci].lists[fid.to_u64()].push(owner_id)
-                fid
-            } else {
-                let id = rt.subs[ci].lists.len().to_u32()
-                rt.subs[ci].lists.push([owner_id])
-                id
-            }
-            rt.subs[ci].map.set(d.key, slot)
-        }
-    }
+    rt.subs.add(d, owner_id)
 }
 
 priv fn Runtime.sub_remove(mut rt: Runtime, d: Dep, owner_id: u32) {
-    let ci = d.cell.to_u64()
-    if ci >= rt.subs.len() { return }
-    let .Some(slot) = rt.subs[ci].map.get(d.key) else { return }
-    let su = slot.to_u64()
-    let len = rt.subs[ci].lists[su].len()
-    for i in 0..len {
-        if rt.subs[ci].lists[su][i] == owner_id {
-            let _ = try rt.subs[ci].lists[su].swap_remove(i)
-            if rt.subs[ci].lists[su].is_empty() {
-                rt.subs[ci].map.remove(d.key)
-                rt.subs[ci].free.push(slot)
-            }
-            return
-        }
-    }
+    rt.subs.remove(d, owner_id)
 }
 
-priv fn Runtime.alloc_inst(mut rt: Runtime, owner: u32, dense_tid: u32) -> u32 {
-    let inst = new_inst(owner, dense_tid)
+priv fn Runtime.alloc_inst(mut rt: Runtime, owner: u32, dense_tid: u32, parent_inst: u32) -> u32 {
+    let inst = new_inst(owner, dense_tid, parent_inst)
     let id = rt.free_insts.try_pop() ?? rt.insts.len().to_u32()
     if id.to_u64() == rt.insts.len() { rt.insts.push(move inst) } else { rt.insts[id.to_u64()] = move inst }
     id
@@ -564,7 +609,10 @@ priv fn Runtime.alloc_owner(
         mount_seq: seq
         root_inst: 0u32
         deps: []
+        memo_epochs: []
         in_dirty: false
+        hard_dirty: false
+        reads_ctx: false
         orphan: false
         orphan_src_inst: 0u32
         orphan_src_slot: 0u32
@@ -636,6 +684,11 @@ priv fn Runtime.adopt_owner(mut rt: Runtime, id: u32, new_parent: u32, new_paren
     rt.owners[i].parent_inst = new_parent_inst
     rt.owners[i].parent_slot = new_parent_slot
     rt.owners[i].depth = rt.owners[new_parent.to_u64()].depth + 1u32
+    let r_inst = rt.owners[i].root_inst
+    if r_inst != 0u32 && rt.insts[r_inst.to_u64()].live {
+        rt.insts[r_inst.to_u64()].parent_inst = new_parent_inst
+    }
+    if rt.owners[i].reads_ctx { rt.mark_dirty(id) }
     for k in rt.owner_kids(id) {
         let ki = k.to_u64()
         rt.adopt_owner(k, id, rt.owners[ki].parent_inst, rt.owners[ki].parent_slot)
@@ -698,7 +751,15 @@ priv fn Runtime.destroy_inst_opts(mut rt: Runtime, inst_id: u32, orphan_kids: bo
     if emit_remove {
         rt.ops.remove_inst(inst_id)
     }
+    let old_ctx = rt.insts[iu].ctx_cell
+    if old_ctx != 0u32 {
+        rt.insts[iu].ctx_cell = 0u32
+        rt.insts[iu].ctx_bytes.clear()
+        if rt.ctx_count > 0u32 { rt.ctx_count -= 1u32 }
+        rt.wake([Dep { cell: old_ctx, key: inst_id.to_u64() }])
+    }
     rt.insts[iu].live = false
+    rt.insts[iu].parent_inst = 0u32
     rt.insts[iu].boundary_cell = 0u32
     rt.insts[iu].parked = false
     rt.insts[iu].holes.clear()
@@ -733,6 +794,9 @@ priv fn Runtime.dispose_owner_opts(mut rt: Runtime, id: u32, emit_remove: bool) 
     rt.owners[i].live = false
     rt.owners[i].orphan = false
     rt.owners[i].in_dirty = false
+    rt.owners[i].hard_dirty = false
+    rt.owners[i].reads_ctx = false
+    rt.owners[i].memo_epochs.clear()
     rt.owners[i].gen += 1u32
     rt.free_owners.push(id)
     rt.stat_disposes += 1u64
@@ -781,7 +845,7 @@ priv fn Runtime.patch_subs(
         if fresh {
             if id != 0u32 { rt.destroy_inst_opts(id, true, true) }
             let before = if i + 1u64 < prev.len() { prev[i + 1u64] } else { 0u32 }
-            id = rt.alloc_inst(owner, tid)
+            id = rt.alloc_inst(owner, tid, inst_id)
             rt.ops.mount_inst(id, tid, inst_id, slot, before, owner, rt.owners[owner.to_u64()].gen)
         }
         rt.patch_chunk(owner, id, mut view, chunks[i], mut wants)
@@ -828,6 +892,12 @@ priv fn Runtime.patch_chunk(
                 _ => false
             }
             if clear { rt.clear_slot_structural(inst_id, slot, old is .On { .. }) }
+            if old is .ContextScope { cell: oc, .. } && !(next is .ContextScope { .. }) && rt.insts[iu].ctx_cell == oc {
+                rt.insts[iu].ctx_cell = 0u32
+                rt.insts[iu].ctx_bytes.clear()
+                if rt.ctx_count > 0u32 { rt.ctx_count -= 1u32 }
+                rt.wake([Dep { cell: oc, key: inst_id.to_u64() }])
+            }
             if old is .Attach { .. } && rt.patch_attachment(iu, slot, old, next) { continue }
         }
         let old_ref = if has_old { ref_id(old_holes[k]) } else { 0u32 }
@@ -876,6 +946,21 @@ priv fn Runtime.patch_chunk(
                 rt.insts[iu].boundary_cell = cell
                 if !rt.boundary_insts.contains(inst_id) {
                     rt.boundary_insts.push(inst_id)
+                }
+            }
+            .ContextScope { cell, bytes } => {
+                let prev_cell = rt.insts[iu].ctx_cell
+                if prev_cell == 0u32 {
+                    rt.ctx_count += 1u32
+                    rt.insts[iu].ctx_cell = cell
+                    rt.insts[iu].ctx_bytes = bytes.clone()
+                } else if prev_cell != cell || !bytes_eq(rt.insts[iu].ctx_bytes, bytes) {
+                    rt.insts[iu].ctx_cell = cell
+                    rt.insts[iu].ctx_bytes = bytes.clone()
+                    if prev_cell != cell {
+                        rt.wake([Dep { cell: prev_cell, key: inst_id.to_u64() }])
+                    }
+                    rt.wake([Dep { cell, key: inst_id.to_u64() }])
                 }
             }
             .Beh { b } => {
@@ -1139,20 +1224,55 @@ priv fn Runtime.next_sibling_inst(rt: Runtime, id: u32) -> u32 {
     0u32
 }
 
+/// Collects nearest ancestor context providers for `owner_id`. Returns an empty
+/// vector in O(1) when no `Context.provide` scopes are active in the runtime.
+priv fn Runtime.collect_inherited_ctx(rt: Runtime, owner_id: u32) -> Vec<CtxEntry> {
+    if rt.ctx_count == 0u32 { return [] }
+    let out: Vec<CtxEntry> = []
+    let cur = rt.owners[owner_id.to_u64()].parent_inst
+    while cur != 0u32 && cur.to_u64() < rt.insts.len() {
+        let cu = cur.to_u64()
+        if !rt.insts[cu].live { break }
+        let cell = rt.insts[cu].ctx_cell
+        if cell != 0u32 {
+            let seen = for e in out { if e.cell == cell { break true } } else { false }
+            if !seen {
+                out.push(CtxEntry { cell, inst_id: cur, bytes: rt.insts[cu].ctx_bytes.clone() })
+            }
+        }
+        cur = rt.insts[cu].parent_inst
+    }
+    out
+}
+
 /// A render collects exactly the dependencies that this branch reads. Skip all
 /// subscription updates when they are unchanged. A different root template needs
 /// a new DOM instance, but it keeps the owner and its place among siblings.
 priv fn Runtime.run_owner<S: Ui<N>, N: bind.Pack>(mut rt: Runtime, a: S, id: u32, mut wants: Vec<ListPatch>) {
     let i = id.to_u64()
     let .Some(node) = unpack<N>(rt.owners[i].props) else { return }
+    let inherited_ctx = rt.collect_inherited_ctx(id)
     let locals = move rt.locals
+    let memos = move rt.memos
     let url = move rt.url
-    let cx = Cx.new_with_req(id, rt.owners[i].gen, rt.next_req_id, move url, move locals)
+    let cx = Cx.new_with_req(id, rt.owners[i].gen, rt.next_req_id, move url, false, move locals, move memos)
+    cx.ctx_inherited = move inherited_ctx
     let v = a.view(node, mut cx)
     rt.next_req_id = cx.next_req_id
     rt.url = move cx.cur_url
     rt.locals = move cx.locals
+    rt.memos = move cx.memos
+    rt.owners[i].reads_ctx = cx.read_ctx
     rt.stat_renders += 1u64
+
+    rt.owners[i].memo_epochs.clear()
+    if !rt.memos.entries.is_empty() {
+        for d in cx.reads {
+            if rt.memos.find(d) is .Some(mi) {
+                rt.owners[i].memo_epochs.push((mi, rt.memos.entries[mi.to_u64()].val_epoch))
+            }
+        }
+    }
 
     if rt.owners[i].deps.is_empty() {
         for d in cx.reads { rt.sub_add(d, id) }
@@ -1192,7 +1312,7 @@ priv fn Runtime.run_owner<S: Ui<N>, N: bind.Pack>(mut rt: Runtime, a: S, id: u32
         } else {
             rt.next_sibling_inst(id)
         }
-        let inst_id = rt.alloc_inst(id, dense_tid)
+        let inst_id = rt.alloc_inst(id, dense_tid, rt.owners[i].parent_inst)
         rt.owners[i].root_inst = inst_id
         if rt.owners[i].portal_target.is_empty() {
             rt.ops.mount_inst(
@@ -1212,19 +1332,56 @@ priv fn Runtime.run_owner<S: Ui<N>, N: bind.Pack>(mut rt: Runtime, a: S, id: u32
     rt.patch_chunk(id, rt.owners[i].root_inst, mut v, 0u32, mut wants)
 }
 
-pub fn Runtime.wake(mut rt: Runtime, writes: [Dep]) {
+priv fn Runtime.wake_dep_owners(mut rt: Runtime, d: Dep, hard: bool) {
+    let ci = d.cell.to_u64()
+    if ci >= rt.subs.cells.len() { return }
+    if rt.subs.cells[ci].map.get(d.key) is .Some(slot) {
+        let su = slot.to_u64()
+        let n = rt.subs.cells[ci].lists[su].len()
+        for k in 0..n {
+            let s = rt.subs.cells[ci].lists[su][k]
+            rt.mark_dirty_opts(s, hard)
+        }
+    }
+}
+
+priv fn Runtime.wake_from_cx(mut rt: Runtime, writes: [Dep]) {
+    let has_memos = !rt.memos.entries.is_empty()
+    let queue: Vec<u32> = []
+    let visited: Vec<u32> = []
     for d in writes {
-        let ci = d.cell.to_u64()
-        if ci >= rt.subs.len() { continue }
-        if rt.subs[ci].map.get(d.key) is .Some(slot) {
-            let su = slot.to_u64()
-            let n = rt.subs[ci].lists[su].len()
-            for k in 0..n {
-                let s = rt.subs[ci].lists[su][k]
-                rt.mark_dirty(s)
+        rt.wake_dep_owners(d, true)
+        if has_memos {
+            for mi in rt.memos.rev_deps.list_copy(d) {
+                if !visited.contains(mi) {
+                    visited.push(mi)
+                    queue.push(mi)
+                }
             }
         }
     }
+    while queue.try_pop() is .Some(mi) {
+        let mu = mi.to_u64()
+        if !rt.memos.entries[mu].live { continue }
+        let need_wake = rt.memos.entries[mu].dirty || rt.memos.entries[mu].changed
+        rt.memos.entries[mu].changed = false
+        if !need_wake { continue }
+        let md = rt.memos.entries[mu].dep
+        rt.wake_dep_owners(md, false)
+        for next_mi in rt.memos.rev_deps.list_copy(md) {
+            if !visited.contains(next_mi) {
+                visited.push(next_mi)
+                queue.push(next_mi)
+            }
+        }
+    }
+}
+
+pub fn Runtime.wake(mut rt: Runtime, writes: [Dep]) {
+    if !rt.memos.entries.is_empty() {
+        for d in writes { rt.memos.invalidate(d) }
+    }
+    rt.wake_from_cx(writes)
 }
 
 /// Data chunks borrow the callback for later chunks. A terminal reply or abort
@@ -1236,6 +1393,14 @@ priv fn Runtime.callback(mut rt: Runtime, req_id: u32, done: bool) -> Option<Han
         if rt.pending_async.try_remove(i) is .Some(entry) { return .Some(entry.1) }
     }
     .None
+}
+
+priv fn Runtime.emit_pre_flush_cmds(mut rt: Runtime, cmds: [Cmd]) {
+    let transition: Option<str> = .None
+    for cmd in cmds {
+        if cmd is .ViewTransition { name } { transition = .Some(name.clone()) }
+    }
+    if transition is .Some(name) { rt.ops.transition(name) }
 }
 
 /// Commands preserve the order the handler requested, and run after `flush()`
@@ -1263,6 +1428,7 @@ priv fn Runtime.emit_cmds(mut rt: Runtime, cmds: [Cmd]) {
             .Animate { ref_id, kind, ms } => rt.ops.animate(ref_id, kind, ms)
             .PostParent { tag, payload } => rt.ops.post_parent(tag, payload)
             .Navigate { url, replace } => rt.ops.navigate(url, replace)
+            .ViewTransition { .. } => {}
             .Js { req_id, ref_id, name, data, reply } => {
                 if req_id != 0u32 && reply is .Some(h) { rt.pending_async.push((req_id, h.clone())) }
                 rt.ops.js_call(req_id, ref_id, name, data)
@@ -1375,6 +1541,13 @@ priv fn Runtime.flush_pass<S: Ui<N>, N: bind.Pack>(mut rt: Runtime, a: S) {
                 if !rt.held.contains(pick) { rt.held.push(pick) }
                 continue
             }
+            let hard = rt.owners[pick.to_u64()].hard_dirty
+            rt.owners[pick.to_u64()].hard_dirty = false
+            if !hard && !rt.memos.entries.is_empty()
+                && rt.memos.owner_memos_unchanged(rt.owners[pick.to_u64()].memo_epochs.view_of())
+            {
+                continue
+            }
             rt.run_owner<S, N>(a, pick, mut wants)
         }
 
@@ -1395,7 +1568,7 @@ priv fn Runtime.flush_pass<S: Ui<N>, N: bind.Pack>(mut rt: Runtime, a: S) {
             let prev_held = std.mem.take(mut rt.held)
             for h in prev_held {
                 if rt.owners[h.to_u64()].live && !rt.owners[h.to_u64()].orphan {
-                    rt.mark_dirty(h)
+                    rt.mark_dirty_opts(h, rt.owners[h.to_u64()].hard_dirty)
                 } else if rt.owners[h.to_u64()].live {
                     rt.held.push(h)
                 }
@@ -1489,14 +1662,18 @@ priv fn Runtime.run_handler<S: Ui<N>, N: bind.Pack>(
     if !o.live || o.gen != h.gen { return .None }
     let .Some(node) = unpack<N>(o.props) else { return .None }
     if !measure { rt.last_event_owner = h.owner }
+    let inherited_ctx = rt.collect_inherited_ctx(h.owner)
     let locals = move rt.locals
+    let memos = move rt.memos
     let url = move rt.url
-    let cx = Cx.new_with_req(h.owner, o.gen, rt.next_req_id, move url, move locals)
+    let cx = Cx.new_with_req(h.owner, o.gen, rt.next_req_id, move url, true, move locals, move memos)
+    cx.ctx_inherited = move inherited_ctx
     a.on(node, h.msg, ev, mut cx)
     rt.next_req_id = cx.next_req_id
     rt.url = move cx.cur_url
     rt.locals = move cx.locals
-    rt.wake(cx.writes)
+    rt.memos = move cx.memos
+    rt.wake_from_cx(cx.writes)
     if cx.prevent_def { rt.ops.flags = rt.ops.flags | FLAG_PREVENT_DEFAULT }
     if cx.stop_prop { rt.ops.flags = rt.ops.flags | FLAG_STOP_PROPAGATION }
     for cmd in move cx.cmds { pending_cmds.push(move cmd) }
@@ -1522,6 +1699,7 @@ pub fn Runtime.dispatch_handler<S: Ui<N>, N: bind.Pack>(
             for s in move more { queue.push(move s) }
         }
     }
+    rt.emit_pre_flush_cmds(pending_cmds.view_of())
     rt.flush<S, N>(a)
     rt.emit_cmds(pending_cmds.view_of())
 }
@@ -1581,6 +1759,7 @@ pub fn Runtime.resume_measure<S: Ui<N>, N: bind.Pack>(mut rt: Runtime, mut a: S,
             for s in move ms { queue.push(move s) }
         }
     }
+    rt.emit_pre_flush_cmds(pending_cmds.view_of())
     rt.flush<S, N>(a)
     rt.emit_cmds(pending_cmds.view_of())
 }

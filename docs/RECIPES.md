@@ -88,3 +88,44 @@ Bite keeps `host/bite.js` lean with a single binary `OP_JS` opcode and zero WASM
 - **Bring a piece of JS:** drop `client/bridge.js` into your project (`bite.server` auto-serves `/bridge.js`, wires `{ bridge }` into `mountModule`, and serves safe `/client/*.js` siblings for `AudioWorklet`s or helper modules).
 - **Declarative DOM ref lifecycle:** `<canvas ${a.canvas.attach("my.canvas", cfg, cx.on(Msg.CanvasEv))}>` binds the `DomRef`, calls `bridge["my.canvas"]({ el, data, signal, emit, fail, wasm })` after mount, and automatically runs its returned cleanup function on config change, unmount, bulk clear, or HMR.
 - **Zero-JS optional Web APIs (`pkg/bite/web.blood` + lazy `host/bite-web.js`):** `bite.storage_get`/`storage_set`, `bite.idb_get`/`idb_set`, `bite.geo_current`/`geo_watch`, `r.observe_resize`, `r.observe_intersect`, `cx.dom_call`, binary `bite.CanvasCmds` (`cx.canvas_draw`), and low-latency `bite.audio_start` / `bite.audio_param` (`AudioWorklet` + optional freestanding Blood DSP `.wasm`). Minimal apps never download `bite-web.js`.
+
+## 9. Cached Derived Computations (`bite.Memo<T>`)
+
+Allocate `summary: cs.memo<Summary>()` on `App` (a small copyable ID, zero closures on `App`, full HMR compatibility) and evaluate with `get` or `get_key`:
+
+```blood
+let sum = a.summary.get(mut cx, { mut cx =>
+    let flt = a.filter.get(mut cx)
+    let ids = a.items.ids(mut cx)
+    // Only reruns when `filter` or `items` change.
+    compute_summary(a, flt, ids, mut cx)
+})
+```
+
+- Automatically tracks every `Cell`, `Store`, `Selector`, `Url`, `Context`, and nested `Memo` read inside the closure.
+- Compares packed output bytes on recomputation; unchanged outputs skip downstream memos and soft-dirty owners.
+- Immediately invalidates on writes during `Ui.on`, so reading a memo right after `Cell.set` or `Store.put` always returns the updated value.
+- Use `get_key(mut cx, key, ...)` for per-entity caches (such as filtered Kanban columns) and `evict_key(mut cx, key)` when dropping keys.
+
+## 10. Scoped Dependency Injection (`bite.Context<T>`)
+
+Allocate `theme_ctx: cs.context<Theme>()` on `App` and wrap any subtree without adding extra DOM elements:
+
+```blood
+a.theme_ctx.provide(mut cx, current_theme, { mut cx =>
+    bite.html"${bite.child(Node.Workspace)}"
+})
+```
+
+- Descendants read the nearest provider with `a.theme_ctx.get(mut cx)` (`Option<T>`), `get_or(mut cx, fallback)`, or `peek(cx)`.
+- Values inherit across inline subviews, deep child `Node` owners, and `bite.portal` overlays.
+- Updating a provided value wakes only descendants that read that context key, skipping intermediate owners.
+- Cross-container DOM adoption automatically re-resolves context from the destination parent.
+
+## 11. Route Transitions (`data-transition`, `cx.navigate_transition`)
+
+Bite integrates directly with the browser View Transitions API while respecting `prefers-reduced-motion` and native swipe-back (`ev.hasUAVisualTransition`):
+
+- **Declarative links:** add `data-transition="fade"` (or `data-transition=""` for the default crossfade, or `data-transition="none"` to opt out) to any `<a href="...">`.
+- **Imperative navigation:** call `cx.navigate_transition("/next", "slide-in")` or `cx.replace_url_transition("/done", "fade")` inside `Ui.on`, or `cx.view_transition("panel")` on any state update.
+- While active, Bite sets `html[data-transition="<name>"]` so CSS can style `::view-transition-old(root)` and `::view-transition-new(root)`, then clears the attribute when the transition finishes.

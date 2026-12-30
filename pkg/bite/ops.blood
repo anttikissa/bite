@@ -8,6 +8,7 @@ pub const BTOP_MAGIC: u32 = 0x504f_5442u32 // "BTOP" LE
 pub const FLAG_PREVENT_DEFAULT: u32 = 1u32
 pub const FLAG_STOP_PROPAGATION: u32 = 2u32
 pub const FLAG_NEED_QUERY: u32 = 4u32
+pub const FLAG_VIEW_TRANSITION: u32 = 8u32
 
 pub const OP_DEF_TPL: u8 = 1u8
 pub const OP_MOUNT_INST: u8 = 2u8
@@ -36,6 +37,7 @@ pub const OP_NAVIGATE: u8 = 24u8
 pub const OP_CLEAR_SLOT: u8 = 25u8
 pub const OP_JS: u8 = 26u8
 pub const OP_PARK: u8 = 27u8
+pub const OP_TRANSITION: u8 = 28u8
 
 pub const METHOD_GET: u8 = 0u8
 pub const METHOD_POST: u8 = 1u8
@@ -286,6 +288,15 @@ pub fn OpWriter.park(mut w: OpWriter, inst_id: u32, hidden: bool) {
     w.ops.push_byte(OP_PARK)
     w.push_u32(inst_id)
     w.ops.push_byte(if hidden { 1u8 } else { 0u8 })
+}
+
+/// Marks this frame to run inside `document.startViewTransition` with an optional
+/// `data-transition` name on `<html>`. Emitted before DOM ops so the host can read
+/// the name prior to capturing the old snapshot.
+pub fn OpWriter.transition(mut w: OpWriter, name: str) {
+    w.flags = w.flags | FLAG_VIEW_TRANSITION
+    w.ops.push_byte(OP_TRANSITION)
+    w.push_str(name)
 }
 
 priv fn copy_to(mut out: [u8], at: u64, bytes: [u8]) {

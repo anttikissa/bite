@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.28.3 — 2026-12-30
+
+- Computed `Memo<T>` caches derived values with automatic dependency tracking, keyed entries, and equality cutoff.
+- Scoped `Context<T>` passes values to inline views, child components, portals, and adopted rows without wrapper elements.
+- Route transitions support the browser View Transitions API via `<a data-transition>`, `cx.navigate_transition`, and `cx.view_transition`.
+- Updated Todo, Data Grid, Kanban, and Auth examples to use `Memo<T>`, `Context<T>`, and route transitions.
+
 ## 0.0.28.2 — 2026-12-30
 
 - Renamed the `examples/slack` directory, package, API routes, styles, and build targets to `snack`.

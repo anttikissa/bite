@@ -70,6 +70,7 @@ pub enum Cmd {
     Animate { ref_id: u32, kind: u8, ms: u32 }
     PostParent { tag: str, payload: str }
     Navigate { url: str, replace: bool }
+    ViewTransition { name: str }
     Js { req_id: u32, ref_id: u32, name: str, data: Vec<u8>, reply: Option<Handler> }
 }
 
@@ -79,32 +80,50 @@ pub struct Cx {
     pub gen: u32
     pub next_req_id: u32
     pub cur_url: str
+    pub in_handler: bool
     pub reads: Vec<Dep>
     pub writes: Vec<Dep>
     pub sends: Vec<Handler>
     pub cmds: Vec<Cmd>
     pub prevent_def: bool
     pub stop_prop: bool
+    pub read_ctx: bool
+    pub ctx_stack: Vec<CtxEntry>
+    pub ctx_inherited: Vec<CtxEntry>
     pub locals: LocalStore
+    pub memos: MemoStore
 }
 
 pub fn Cx.new(owner: u32, gen: u32, move locals: LocalStore) -> Cx {
-    Cx.new_with_req(owner, gen, 1u32, "/", move locals)
+    Cx.new_with_req(owner, gen, 1u32, "/", false, move locals, MemoStore.new())
 }
 
-pub fn Cx.new_with_req(owner: u32, gen: u32, next_req_id: u32, move cur_url: str, move locals: LocalStore) -> Cx {
+pub fn Cx.new_with_req(
+    owner: u32,
+    gen: u32,
+    next_req_id: u32,
+    move cur_url: str,
+    in_handler: bool,
+    move locals: LocalStore,
+    move memos: MemoStore
+) -> Cx {
     Cx {
         owner
         gen
         next_req_id
         cur_url
+        in_handler
         reads: []
         writes: []
         sends: []
         cmds: []
         prevent_def: false
         stop_prop: false
+        read_ctx: false
+        ctx_stack: []
+        ctx_inherited: []
         locals
+        memos
     }
 }
 
@@ -124,6 +143,9 @@ pub fn Cx.read(mut cx: Cx, d: Dep) {
 
 pub fn Cx.wrote(mut cx: Cx, d: Dep) {
     record_dep(mut cx.writes, d)
+    if !cx.memos.entries.is_empty() {
+        cx.memos.invalidate(d)
+    }
 }
 
 pub fn Cx.on<M: bind.Pack>(cx: Cx, m: M) -> Handler {
@@ -270,6 +292,25 @@ pub fn Cx.navigate(mut cx: Cx, url: str) {
 }
 
 pub fn Cx.replace_url(mut cx: Cx, url: str) {
+    cx.set_url(url, true)
+}
+
+/// Wraps this event's DOM patch batch in the browser View Transitions API,
+/// setting `html[data-transition="<name>"]` while active (empty name uses
+/// the default crossfade). Automatically skipped under reduced motion.
+pub fn Cx.view_transition(mut cx: Cx, name: str) {
+    cx.cmds.push(Cmd.ViewTransition { name: name.clone() })
+}
+
+/// Navigates via History API pushState and animates the DOM update with a View Transition.
+pub fn Cx.navigate_transition(mut cx: Cx, url: str, transition: str) {
+    cx.view_transition(transition)
+    cx.set_url(url, false)
+}
+
+/// Navigates via History API replaceState and animates the DOM update with a View Transition.
+pub fn Cx.replace_url_transition(mut cx: Cx, url: str, transition: str) {
+    cx.view_transition(transition)
     cx.set_url(url, true)
 }
 
@@ -697,6 +738,14 @@ pub fn Cells.query<K, T>(mut c: Cells) -> Query<K, T> {
 
 pub fn Cells.boundary(mut c: Cells) -> Boundary {
     Boundary.new(c.alloc())
+}
+
+pub fn Cells.memo<T>(mut c: Cells) -> Memo<T> {
+    Memo.new<T>(c.alloc())
+}
+
+pub fn Cells.context<T>(mut c: Cells) -> Context<T> {
+    Context.new<T>(c.alloc())
 }
 
 /// Component rendering and event dispatch interface implemented by every Bite app.
