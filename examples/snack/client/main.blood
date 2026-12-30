@@ -14,6 +14,9 @@ const Q_USER_VP: u32 = 7u32
 const Q_TIP_ANCHOR: u32 = 8u32
 const Q_TIP_VP: u32 = 9u32
 const TEMP_ID_BASE: u64 = 1000000000u64
+pub const DEMO_MSG_BASE: u64 = 900000000u64
+pub const DEMO_CH_ID: u64 = 900000u64
+pub const DEMO_REPLY_BASE: u64 = 900100000u64
 
 pub const TAB_HOME: u8 = 0u8
 pub const TAB_CHANNEL: u8 = 1u8
@@ -23,6 +26,11 @@ pub const TAB_LATER: u8 = 4u8
 pub const TAB_THREADS: u8 = 5u8
 pub const TAB_DRAFTS: u8 = 6u8
 pub const TAB_SEARCH: u8 = 7u8
+pub const TAB_COMPONENTS: u8 = 8u8
+
+pub fn is_demo_msg(id: u64) -> bool {
+    id >= DEMO_MSG_BASE && id < TEMP_ID_BASE
+}
 
 @derive(Copy, Eq, bind.Pack, bite.Schema)
 pub enum Node {
@@ -240,6 +248,15 @@ pub enum Msg {
     CopyPairingCode
     AgentTokensRes
     RevokeAgentToken { id: u64 }
+    // Component gallery demo controls
+    SetCompFilter { kind: u8 }
+    ToggleCompUnreadDrawn
+    ToggleCompUnreadFading
+    ResetCompDemos
+    DemoToast
+    ToggleDemoTyping
+    StageDemoComposerAtts
+    OpenDemoLightboxDraft
 }
 
 @derive(Eq, bind.Pack, bite.Schema)
@@ -583,6 +600,9 @@ pub struct SnackApp {
     pub in_showcase: bool
     pub is_mac: bool
     pub base_path: str
+    pub comp_filter: bite.Cell<u8>
+    pub comp_unread_drawn: bite.Cell<bool>
+    pub comp_unread_fading: bite.Cell<bool>
 }
 
 @derive(Eq, bind.Pack, bite.Schema)
@@ -780,6 +800,9 @@ pub fn SnackApp.new() -> SnackApp {
         in_showcase: false
         is_mac: false
         base_path: ""
+        comp_filter: c.cell<u8>(0u8)
+        comp_unread_drawn: c.cell<bool>(true)
+        comp_unread_fading: c.cell<bool>(false)
     }
 }
 
@@ -1709,7 +1732,12 @@ priv fn SnackApp.apply_route(mut a: SnackApp, mut cx: bite.Cx, u: bite.Url) {
         a.base_path = "/slack"
     }
     let rel_path = ex_snack.common.strip_base_path(a.base_path, u.path)
-    let next_depth = snack_route_depth(rel_path)
+    let norm_path = if rel_path.len() > 1u64 && rel_path.ends_with("/") {
+        rel_path[0u64..(rel_path.len() - 1u64)].clone()
+    } else {
+        rel_path.clone()
+    }
+    let next_depth = snack_route_depth(norm_path)
     if a.route_ready {
         if next_depth > a.route_depth {
             cx.view_transition("slide-in")
@@ -1719,9 +1747,17 @@ priv fn SnackApp.apply_route(mut a: SnackApp, mut cx: bite.Cx, u: bite.Url) {
     }
     a.route_depth = next_depth
     a.route_ready = true
-    let rel_url = bite.Url.parse(rel_path.clone())
+    let rel_url = bite.Url.parse(norm_path.clone())
 
-    if bite.str_eq(rel_path, "/search") {
+    if bite.str_eq(norm_path, "/components") {
+        a.active_tab.set(mut cx, TAB_COMPONENTS)
+        if !is_demo_msg(a.thread_parent.peek()) {
+            a.thread_parent.set(mut cx, 0u64)
+        }
+        a.seed_component_demos(mut cx, false)
+        return
+    }
+    if bite.str_eq(norm_path, "/search") {
         a.active_tab.set(mut cx, TAB_SEARCH)
         a.thread_parent.set(mut cx, 0u64)
         a.search_open.set(mut cx, false)
@@ -1736,7 +1772,7 @@ priv fn SnackApp.apply_route(mut a: SnackApp, mut cx: bite.Cx, u: bite.Url) {
         }
         return
     }
-    if bite.str_eq(rel_path, "/drafts") {
+    if bite.str_eq(norm_path, "/drafts") {
         a.active_tab.set(mut cx, TAB_DRAFTS)
         a.thread_parent.set(mut cx, 0u64)
         let _ = cx.fetch_get("/api/snack/drafts", cx.on(Msg.DraftsRes))
@@ -1752,7 +1788,7 @@ priv fn SnackApp.apply_route(mut a: SnackApp, mut cx: bite.Cx, u: bite.Url) {
         }
         return
     }
-    if bite.str_eq(rel_path, "/dms") {
+    if bite.str_eq(norm_path, "/dms") {
         a.thread_parent.set(mut cx, 0u64)
         let _ = cx.fetch_get("/api/snack/overview", cx.on(Msg.OverviewRes))
         // Pick first DM if active channel isn't a DM
@@ -1774,19 +1810,19 @@ priv fn SnackApp.apply_route(mut a: SnackApp, mut cx: bite.Cx, u: bite.Url) {
         a.load_channel_in_tab(mut cx, target_dm, target_slug, TAB_DMS)
         return
     }
-    if bite.str_eq(rel_path, "/activity") {
+    if bite.str_eq(norm_path, "/activity") {
         a.active_tab.set(mut cx, TAB_ACTIVITY)
         a.thread_parent.set(mut cx, 0u64)
         let _ = cx.fetch_get("/api/snack/overview", cx.on(Msg.OverviewRes))
         return
     }
-    if bite.str_eq(rel_path, "/later") {
+    if bite.str_eq(norm_path, "/later") {
         a.active_tab.set(mut cx, TAB_LATER)
         a.thread_parent.set(mut cx, 0u64)
         let _ = cx.fetch_get("/api/snack/overview", cx.on(Msg.OverviewRes))
         return
     }
-    if bite.str_eq(rel_path, "/threads") {
+    if bite.str_eq(norm_path, "/threads") {
         a.active_tab.set(mut cx, TAB_THREADS)
         a.thread_parent.set(mut cx, 0u64)
         let _ = cx.fetch_get("/api/snack/overview", cx.on(Msg.OverviewRes))
@@ -2237,6 +2273,7 @@ priv fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, i
 }
 
 priv fn SnackApp.send_ot_draft_diff(mut a: SnackApp, mut cx: bite.Cx, old_txt: str, new_txt: str) {
+    if a.active_tab.peek() == TAB_COMPONENTS { return }
     if bite.str_eq(old_txt, new_txt) { return }
     let op = bite.ot_diff(old_txt, new_txt)
     if op.is_noop() { return }
@@ -2383,7 +2420,9 @@ impl bite.Ui<Node> for SnackApp {
             .Sidebar => view_sidebar(a, mut cx)
             .ChannelStage => ex_snack.routes.view_channel_stage(a, mut cx)
             .TabStage { tab } => {
-                if tab == TAB_SEARCH {
+                if tab == TAB_COMPONENTS {
+                    view_components_page(a, mut cx)
+                } else if tab == TAB_SEARCH {
                     view_search_page(a, mut cx)
                 } else if tab == TAB_DRAFTS {
                     view_drafts(a, mut cx)
@@ -2992,6 +3031,10 @@ impl bite.Ui<Node> for SnackApp {
                 }
             }
             .JumpBottom => {
+                if a.active_tab.peek() == TAB_COMPONENTS {
+                    a.show_toast(mut cx, "JumpLatest clicked")
+                    return
+                }
                 let ch = a.active_ch.peek()
                 if a.has_newer.peek() {
                     a.clear_on_feed_res = true
@@ -3011,6 +3054,10 @@ impl bite.Ui<Node> for SnackApp {
                 }
             }
             .JumpUnreadLine => {
+                if a.active_tab.peek() == TAB_COMPONENTS {
+                    a.show_toast(mut cx, "UnreadLine: Jump to new messages")
+                    return
+                }
                 if !a.channel_has_divider.peek() { return }
                 let ch = a.active_ch.peek()
                 let div_id = a.channel_divider_id.peek()
@@ -3368,6 +3415,21 @@ impl bite.Ui<Node> for SnackApp {
                 let trimmed = raw_txt.trim().clone()
                 let atts = a.draft_atts.peek()
                 if trimmed.is_empty() && atts.is_empty() { return }
+                if a.active_tab.peek() == TAB_COMPONENTS {
+                    let preview = if trimmed.is_empty() { "${atts.len()} image(s)" } else { trimmed.clone() }
+                    a.draft.set(mut cx, "")
+                    a.draft_sel_start = 0u32
+                    a.draft_sel_end = 0u32
+                    a.draft_undo.clear()
+                    a.draft_redo.clear()
+                    a.draft_atts.set(mut cx, [])
+                    a.composer_preview.set(mut cx, false)
+                    a.ac_mode.set(mut cx, 0u8)
+                    a.ac_query.set(mut cx, "")
+                    a.ac_idx.set(mut cx, 0u32)
+                    a.show_toast(mut cx, "Demo composer sent: ${preview}")
+                    return
+                }
                 let ch = a.active_ch.peek()
                 let author = a.me_display_name.peek()
                 let seq = a.nonce_seq
@@ -3433,6 +3495,32 @@ impl bite.Ui<Node> for SnackApp {
                 if a.messages.peek(id) is .Some(m) {
                     let i = idx.to_u64()
                     if i < m.reactions.len() {
+                        if is_demo_msg(id) {
+                            let next_r: Vec<Reaction> = []
+                            for ri in 0u64..m.reactions.len() {
+                                let r = m.reactions[ri]
+                                if ri == i {
+                                    if r.mine {
+                                        if r.count > 1u32 {
+                                            next_r.push(Reaction { emoji: r.emoji.clone(), count: r.count - 1u32, mine: false })
+                                        }
+                                    } else {
+                                        next_r.push(Reaction { emoji: r.emoji.clone(), count: r.count + 1u32, mine: true })
+                                    }
+                                } else {
+                                    next_r.push(r.clone())
+                                }
+                            }
+                            let m2 = ChatMsg {
+                                id: m.id, channel: m.channel, author: m.author.clone(), time: m.time.clone(),
+                                reactions: move next_r, replies: m.replies, saved: m.saved, nonce: m.nonce.clone(),
+                                pending: m.pending, text: m.text.clone(), edited: m.edited, pinned: m.pinned,
+                                deleted: m.deleted, broadcast_root_id: m.broadcast_root_id,
+                                broadcast_preview: m.broadcast_preview.clone(), attachments: m.attachments.clone(),
+                            }
+                            a.messages.put(mut cx, id, move m2)
+                            return
+                        }
                         let em = m.reactions[i].emoji.clone()
                         let _ = cx.fetch_post("/api/snack/react", "${m.channel}\t${id}\t${em}", cx.on(Msg.MutRes))
                     }
@@ -3443,8 +3531,40 @@ impl bite.Ui<Node> for SnackApp {
                 let i = emoji_idx.to_u64()
                 if i < pal.len() {
                     let em = pal[i].clone()
-                    let ch = match a.messages.peek(id) { .Some(m) => m.channel, .None => a.active_ch.peek() }
                     a.picker_msg.set(mut cx, 0u64)
+                    if is_demo_msg(id) {
+                        if a.messages.peek(id) is .Some(m) {
+                            let next_r: Vec<Reaction> = []
+                            let found = false
+                            for r in m.reactions {
+                                if bite.str_eq(r.emoji, em) {
+                                    found = true
+                                    if r.mine {
+                                        if r.count > 1u32 {
+                                            next_r.push(Reaction { emoji: r.emoji.clone(), count: r.count - 1u32, mine: false })
+                                        }
+                                    } else {
+                                        next_r.push(Reaction { emoji: r.emoji.clone(), count: r.count + 1u32, mine: true })
+                                    }
+                                } else {
+                                    next_r.push(r.clone())
+                                }
+                            }
+                            if !found {
+                                next_r.push(Reaction { emoji: em.clone(), count: 1u32, mine: true })
+                            }
+                            let m2 = ChatMsg {
+                                id: m.id, channel: m.channel, author: m.author.clone(), time: m.time.clone(),
+                                reactions: move next_r, replies: m.replies, saved: m.saved, nonce: m.nonce.clone(),
+                                pending: m.pending, text: m.text.clone(), edited: m.edited, pinned: m.pinned,
+                                deleted: m.deleted, broadcast_root_id: m.broadcast_root_id,
+                                broadcast_preview: m.broadcast_preview.clone(), attachments: m.attachments.clone(),
+                            }
+                            a.messages.put(mut cx, id, move m2)
+                        }
+                        return
+                    }
+                    let ch = match a.messages.peek(id) { .Some(m) => m.channel, .None => a.active_ch.peek() }
                     let _ = cx.fetch_post("/api/snack/react", "${ch}\t${id}\t${em}", cx.on(Msg.MutRes))
                 }
             }
@@ -3465,11 +3585,39 @@ impl bite.Ui<Node> for SnackApp {
                 a.user_card_name.set(mut cx, "")
             }
             .ToggleSave { id } => {
+                if is_demo_msg(id) {
+                    if a.messages.peek(id) is .Some(m) {
+                        let next_saved = !m.saved
+                        let m2 = ChatMsg {
+                            id: m.id, channel: m.channel, author: m.author.clone(), time: m.time.clone(),
+                            reactions: m.reactions.clone(), replies: m.replies, saved: next_saved, nonce: m.nonce.clone(),
+                            pending: m.pending, text: m.text.clone(), edited: m.edited, pinned: m.pinned,
+                            deleted: m.deleted, broadcast_root_id: m.broadcast_root_id,
+                            broadcast_preview: m.broadcast_preview.clone(), attachments: m.attachments.clone(),
+                        }
+                        a.messages.put(mut cx, id, move m2)
+                        a.show_toast(mut cx, if next_saved { "Saved demo message" } else { "Removed demo message from Later" })
+                    }
+                    return
+                }
                 let ch = match a.messages.peek(id) { .Some(m) => m.channel, .None => a.active_ch.peek() }
                 let _ = cx.fetch_post("/api/snack/save", "${ch}\t${id}", cx.on(Msg.MutRes))
             }
             .TogglePin { id } => {
                 if a.messages.peek(id) is .Some(m) {
+                    if is_demo_msg(id) {
+                        let next_pinned = !m.pinned
+                        let m2 = ChatMsg {
+                            id: m.id, channel: m.channel, author: m.author.clone(), time: m.time.clone(),
+                            reactions: m.reactions.clone(), replies: m.replies, saved: m.saved, nonce: m.nonce.clone(),
+                            pending: m.pending, text: m.text.clone(), edited: m.edited, pinned: next_pinned,
+                            deleted: m.deleted, broadcast_root_id: m.broadcast_root_id,
+                            broadcast_preview: m.broadcast_preview.clone(), attachments: m.attachments.clone(),
+                        }
+                        a.messages.put(mut cx, id, move m2)
+                        a.show_toast(mut cx, if next_pinned { "Pinned demo message" } else { "Unpinned demo message" })
+                        return
+                    }
                     if m.pinned {
                         let _ = cx.fetch(bite.METHOD_DELETE, "/api/snack/messages/${id}/pin?channel=${m.channel}", "", cx.on(Msg.MutRes))
                     } else {
@@ -3478,6 +3626,10 @@ impl bite.Ui<Node> for SnackApp {
                 }
             }
             .MarkUnreadFrom { id } => {
+                if is_demo_msg(id) {
+                    a.show_toast(mut cx, "Marked unread from demo message")
+                    return
+                }
                 let ch = a.active_ch.peek()
                 let lr = if id > 0u64 { id - 1u64 } else { 0u64 }
                 a.cancel_unread_timers(mut cx)
@@ -3512,6 +3664,11 @@ impl bite.Ui<Node> for SnackApp {
                 let _ = cx.fetch(bite.METHOD_PUT, "/api/snack/channels/${ch}/read", "${lr}\t1", cx.on(Msg.ReadRes))
             }
             .MarkChannelRead => {
+                if a.active_tab.peek() == TAB_COMPONENTS {
+                    a.comp_unread_fading.set(mut cx, !a.comp_unread_fading.peek())
+                    a.show_toast(mut cx, "UnreadLine: Mark read clicked")
+                    return
+                }
                 a.mark_current_channel_read(mut cx)
             }
             .CopyMsgLink { id } => {
@@ -3536,7 +3693,12 @@ impl bite.Ui<Node> for SnackApp {
                     cx.set_selection(a.edit_ref, end, end)
                 }
             }
-            .CancelEditMsg => { a.editing_msg.clear(mut cx) }
+            .CancelEditMsg => {
+                if a.editing_msg.peek() is .None && a.active_tab.peek() == TAB_COMPONENTS {
+                    a.show_toast(mut cx, "Demo MessageEditor cancelled")
+                }
+                a.editing_msg.clear(mut cx)
+            }
             .EditBeforeInput => {
                 if ev is .Input { input_type, .. } {
                     if input_type == "historyUndo" { cx.prevent_default(); a.do_edit_undo(mut cx) }
@@ -3641,19 +3803,53 @@ impl bite.Ui<Node> for SnackApp {
                 a.edit_atts.set(mut cx, move next)
             }
             .SaveEditMsg => {
-                let .Some(mid) = a.editing_msg.peek() else { return }
-                let ch = match a.messages.peek(mid) { .Some(m) => m.channel, .None => a.active_ch.peek() }
                 let txt = a.edit_text.peek().trim().clone()
                 let atts = a.edit_atts.peek()
                 if txt.is_empty() && atts.is_empty() {
                     a.show_toast(mut cx, "Message needs text or at least one image")
                     return
                 }
+                let .Some(mid) = a.editing_msg.peek() else {
+                    if a.active_tab.peek() == TAB_COMPONENTS {
+                        a.show_toast(mut cx, "Demo MessageEditor saved")
+                    }
+                    return
+                }
+                if is_demo_msg(mid) {
+                    if a.messages.peek(mid) is .Some(m) {
+                        let m2 = ChatMsg {
+                            id: m.id, channel: m.channel, author: m.author.clone(), time: m.time.clone(),
+                            reactions: m.reactions.clone(), replies: m.replies, saved: m.saved, nonce: m.nonce.clone(),
+                            pending: m.pending, text: txt, edited: true, pinned: m.pinned,
+                            deleted: m.deleted, broadcast_root_id: m.broadcast_root_id,
+                            broadcast_preview: m.broadcast_preview.clone(), attachments: move atts,
+                        }
+                        a.messages.put(mut cx, mid, move m2)
+                    }
+                    a.editing_msg.clear(mut cx)
+                    a.show_toast(mut cx, "Updated demo message")
+                    return
+                }
+                let ch = match a.messages.peek(mid) { .Some(m) => m.channel, .None => a.active_ch.peek() }
                 let att_wire = format_attachments_wire(atts)
                 a.editing_msg.clear(mut cx)
                 let _ = cx.fetch_post("/api/snack/edit", "${ch}\t${mid}\t${escape_wire_text(txt)}\t${att_wire}", cx.on(Msg.MutRes))
             }
             .DeleteMsg { id } => {
+                if is_demo_msg(id) {
+                    if a.messages.peek(id) is .Some(m) {
+                        let m2 = ChatMsg {
+                            id: m.id, channel: m.channel, author: m.author.clone(), time: m.time.clone(),
+                            reactions: [], replies: m.replies, saved: false, nonce: m.nonce.clone(),
+                            pending: false, text: "", edited: m.edited, pinned: false,
+                            deleted: true, broadcast_root_id: m.broadcast_root_id,
+                            broadcast_preview: m.broadcast_preview.clone(), attachments: [],
+                        }
+                        a.messages.put(mut cx, id, move m2)
+                        a.show_toast(mut cx, "Deleted demo message (click Reset demos to restore)")
+                    }
+                    return
+                }
                 let ch = match a.messages.peek(id) { .Some(m) => m.channel, .None => a.active_ch.peek() }
                 let _ = cx.fetch(bite.METHOD_DELETE, "/api/snack/messages/${id}?channel=${ch}", "", cx.on(Msg.MutRes))
             }
@@ -3745,6 +3941,12 @@ impl bite.Ui<Node> for SnackApp {
             }
             // Thread & Inline Threads / DMs / Activity
             .OpenThread { id } => {
+                if is_demo_msg(id) {
+                    a.thread_parent.set(mut cx, id)
+                    a.reply_also_channel.set(mut cx, false)
+                    a.route_depth = 2u8
+                    return
+                }
                 let ch = match a.messages.peek(id) { .Some(m) => m.channel, .None => a.active_ch.peek() }
                 a.thread_parent.set(mut cx, id)
                 a.reply_also_channel.set(mut cx, false)
@@ -3756,8 +3958,10 @@ impl bite.Ui<Node> for SnackApp {
                 a.thread_query.start(mut cx, id, rid)
             }
             .CloseThread => {
+                let was_demo = is_demo_msg(a.thread_parent.peek()) || a.active_tab.peek() == TAB_COMPONENTS
                 a.thread_parent.set(mut cx, 0u64)
                 a.route_depth = 1u8
+                if was_demo { return }
                 let ch = a.active_ch.peek()
                 if a.channels.peek(ch) is .Some(c) {
                     cx.navigate_transition(a.ch_href(c.slug, 0u64), "slide-out")
@@ -3822,11 +4026,34 @@ impl bite.Ui<Node> for SnackApp {
                 let txt = a.reply_draft.peek().trim().clone()
                 let pid = a.thread_parent.peek()
                 if txt.is_empty() || pid == 0u64 { return }
-                let ch = a.active_ch.peek()
                 let author = a.me_display_name.peek()
-                let also = if a.reply_also_channel.peek() { "1" } else { "0" }
                 a.reply_draft.set(mut cx, "")
                 a.reply_also_channel.set(mut cx, false)
+                if is_demo_msg(pid) {
+                    let next_rid = DEMO_REPLY_BASE + 10u64 + a.nonce_seq
+                    a.nonce_seq += 1u64
+                    a.replies.put_grouped_sorted(mut cx, next_rid, pid, Reply {
+                        id: next_rid,
+                        channel: DEMO_CH_ID,
+                        parent_id: pid,
+                        author: author.clone(),
+                        time: "now",
+                        text: txt,
+                    })
+                    if a.messages.peek(pid) is .Some(m) {
+                        let m2 = ChatMsg {
+                            id: m.id, channel: m.channel, author: m.author.clone(), time: m.time.clone(),
+                            reactions: m.reactions.clone(), replies: m.replies + 1u32, saved: m.saved, nonce: m.nonce.clone(),
+                            pending: m.pending, text: m.text.clone(), edited: m.edited, pinned: m.pinned,
+                            deleted: m.deleted, broadcast_root_id: m.broadcast_root_id,
+                            broadcast_preview: m.broadcast_preview.clone(), attachments: m.attachments.clone(),
+                        }
+                        a.messages.put(mut cx, pid, move m2)
+                    }
+                    return
+                }
+                let ch = a.active_ch.peek()
+                let also = if a.reply_also_channel.peek() { "1" } else { "0" }
                 let _ = cx.fetch_post("/api/snack/reply", "${ch}\t${pid}\t${author}\t${escape_wire_text(txt)}\t${also}", cx.on(Msg.ReplyRes))
             }
             .ReplyRes => {
@@ -4429,6 +4656,44 @@ impl bite.Ui<Node> for SnackApp {
                 for tk in cur { if tk.id != id { next.push(tk.clone()) } }
                 a.agent_tokens.set(mut cx, move next)
                 a.show_toast(mut cx, "Agent token revoked")
+            }
+            .SetCompFilter { kind } => {
+                a.comp_filter.set(mut cx, kind)
+            }
+            .ToggleCompUnreadDrawn => {
+                a.comp_unread_drawn.set(mut cx, !a.comp_unread_drawn.peek())
+            }
+            .ToggleCompUnreadFading => {
+                a.comp_unread_fading.set(mut cx, !a.comp_unread_fading.peek())
+            }
+            .ResetCompDemos => {
+                a.editing_msg.clear(mut cx)
+                a.seed_component_demos(mut cx, true)
+                a.show_toast(mut cx, "Demo components reset")
+            }
+            .DemoToast => {
+                a.show_toast(mut cx, "Toast notification preview (.toast)")
+            }
+            .ToggleDemoTyping => {
+                if a.typing_user.peek().is_empty() {
+                    a.typing_user.set(mut cx, "Mika Korhonen")
+                } else {
+                    a.typing_user.set(mut cx, "")
+                }
+            }
+            .StageDemoComposerAtts => {
+                a.draft_atts.set(mut cx, demo_attachments(2u64))
+                a.show_toast(mut cx, "Staged 2 demo images in Composer")
+            }
+            .OpenDemoLightboxDraft => {
+                if a.draft_atts.peek().is_empty() {
+                    a.draft_atts.set(mut cx, demo_attachments(2u64))
+                }
+                a.lightbox_source.set(mut cx, 1u8)
+                a.lightbox_msg.set(mut cx, 0u64)
+                a.lightbox_idx.set(mut cx, 0u16)
+                a.lightbox_zoom.set(mut cx, 100u16)
+                a.lightbox_edit_details.set(mut cx, true)
             }
         }
     }

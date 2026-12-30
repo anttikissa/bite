@@ -201,3 +201,83 @@ test "snack handles Home, End, PageUp, and PageDown for feed scrolling" {
     )
     assert (rt.ops.flags & bite.FLAG_PREVENT_DEFAULT) == 0u32
 }
+
+test "snack components/ route seeds interactive demos and keeps demo actions local" {
+    let app = SnackApp.new()
+    let rt = bite.Runtime.new()
+    rt.url = "/snack/components/"
+    let root_id = rt.mount_root<SnackApp, Node>(app, Node.Workspace)
+    let root_gen = rt.owners[root_id.to_u64()].gen
+
+    // Boot directly on /snack/components/ activates TAB_COMPONENTS and seeds demo messages + replies.
+    rt.ops.clear()
+    rt.dispatch_handler<SnackApp, Node>(
+        mut app,
+        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(Msg.Boot) },
+        bite.Event.None,
+    )
+    assert app.active_tab.peek() == TAB_COMPONENTS
+    assert app.route_depth == 1u8
+    assert app.messages.peek(DEMO_MSG_BASE + 1u64) is .Some(_)
+    assert app.messages.peek(DEMO_MSG_BASE + 12u64) is .Some(_)
+    assert app.replies.peek_group_ids(DEMO_MSG_BASE + 1u64).len() == 2u64
+
+    // Trailing-slash-free /components route also works.
+    rt.dispatch_handler<SnackApp, Node>(
+        mut app,
+        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(Msg.Navigate) },
+        bite.Event.Navigate { url: bite.Url.parse("/snack/components") },
+    )
+    assert app.active_tab.peek() == TAB_COMPONENTS
+
+    // Toggle reaction on demo message updates local store immediately.
+    let before_count = match app.messages.peek(DEMO_MSG_BASE + 1u64) {
+        .Some(m) => m.reactions[0u64].count,
+        .None => 0u32,
+    }
+    rt.dispatch_handler<SnackApp, Node>(
+        mut app,
+        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(Msg.ToggleReactionIdx { id: DEMO_MSG_BASE + 1u64, idx: 0u8 }) },
+        bite.Event.None,
+    )
+    let after_count = match app.messages.peek(DEMO_MSG_BASE + 1u64) {
+        .Some(m) => m.reactions[0u64].count,
+        .None => 0u32,
+    }
+    assert after_count + 1u32 == before_count
+
+    // Open demo thread and append a local reply without leaving TAB_COMPONENTS.
+    rt.dispatch_handler<SnackApp, Node>(
+        mut app,
+        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(Msg.OpenThread { id: DEMO_MSG_BASE + 1u64 }) },
+        bite.Event.None,
+    )
+    assert app.thread_parent.peek() == DEMO_MSG_BASE + 1u64
+    rt.dispatch_handler<SnackApp, Node>(
+        mut app,
+        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(Msg.ReplyInput) },
+        bite.Event.Input { text: "Demo thread reply", sel_start_u16: 17u32, sel_end_u16: 17u32, input_type: "insertText", composing: false },
+    )
+    rt.dispatch_handler<SnackApp, Node>(
+        mut app,
+        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(Msg.SendReply) },
+        bite.Event.None,
+    )
+    assert app.replies.peek_group_ids(DEMO_MSG_BASE + 1u64).len() == 3u64
+
+    // Filter tabs & reset demos work cleanly.
+    rt.dispatch_handler<SnackApp, Node>(
+        mut app,
+        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(Msg.SetCompFilter { kind: 2u8 }) },
+        bite.Event.None,
+    )
+    assert app.comp_filter.peek() == 2u8
+
+    rt.dispatch_handler<SnackApp, Node>(
+        mut app,
+        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(Msg.CloseThread) },
+        bite.Event.None,
+    )
+    assert app.thread_parent.peek() == 0u64
+    assert app.active_tab.peek() == TAB_COMPONENTS
+}

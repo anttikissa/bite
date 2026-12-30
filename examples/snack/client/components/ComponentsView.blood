@@ -1,0 +1,969 @@
+/// Interactive Snack Component Gallery (`/components/`).
+/// Renders every Snack UI component live with real styles and interactive behavior
+/// so components can be inspected directly in the browser (dark/light, cozy/compact, desktop/mobile).
+namespace ex_snack.client
+
+pub fn demo_attachments(count: u64) -> Vec<Attachment> {
+    let all: Vec<Attachment> = [
+        Attachment { hash: "demo-1", filename: "latency-chart.png", alt: "Latency distribution chart", width: 320u32, height: 200u32 },
+        Attachment { hash: "demo-2", filename: "frame-timing.jpg", alt: "Frame paint timing snapshot", width: 240u32, height: 240u32 },
+        Attachment { hash: "demo-3", filename: "throughput.png", alt: "SSE fanout throughput", width: 340u32, height: 190u32 },
+    ]
+    let out: Vec<Attachment> = []
+    for i in 0u64..count {
+        if i < all.len() { out.push(all[i].clone()) }
+    }
+    out
+}
+
+pub fn SnackApp.seed_component_demos(mut a: SnackApp, mut cx: bite.Cx, force: bool) {
+    if !force && a.messages.peek(DEMO_MSG_BASE + 1u64) is .Some(_) { return }
+    let me_name = a.me_display_name.peek()
+    let author_me = if me_name.is_empty() { "You" } else { me_name }
+
+    // 1. Rich message with reactions, thread replies, and 3-image gallery (editable by user)
+    a.messages.put_grouped_sorted(mut cx, DEMO_MSG_BASE + 1u64, DEMO_CH_ID, ChatMsg {
+        id: DEMO_MSG_BASE + 1u64,
+        channel: DEMO_CH_ID,
+        author: author_me.clone(),
+        time: "14:22",
+        reactions: [
+            Reaction { emoji: "👍", count: 4u32, mine: true },
+            Reaction { emoji: "🚀", count: 2u32, mine: false },
+            Reaction { emoji: "👀", count: 1u32, mine: false },
+        ],
+        replies: 2u32,
+        saved: true,
+        nonce: "",
+        pending: false,
+        text: "Shipped the *interactive component gallery* for @channel.\n> Hover this row for `MessageActions`, click reactions to toggle, click *2 replies* to open `Thread`, or click ✎ to test `MessageEditor`.",
+        edited: false,
+        pinned: false,
+        deleted: false,
+        broadcast_root_id: 0u64,
+        broadcast_preview: "",
+        attachments: demo_attachments(3u64),
+    })
+
+    // 2. Grouped follow-up message
+    a.messages.put_grouped_sorted(mut cx, DEMO_MSG_BASE + 2u64, DEMO_CH_ID, ChatMsg {
+        id: DEMO_MSG_BASE + 2u64,
+        channel: DEMO_CH_ID,
+        author: author_me.clone(),
+        time: "14:22",
+        reactions: [],
+        replies: 0u32,
+        saved: false,
+        nonce: "",
+        pending: false,
+        text: "Consecutive messages from the same author group tightly; hover the left gutter to reveal the timestamp.",
+        edited: false,
+        pinned: false,
+        deleted: false,
+        broadcast_root_id: 0u64,
+        broadcast_preview: "",
+        attachments: [],
+    })
+
+    // 3. Unread BiteBot APP message (shown below UnreadLine)
+    a.messages.put_grouped_sorted(mut cx, DEMO_MSG_BASE + 3u64, DEMO_CH_ID, ChatMsg {
+        id: DEMO_MSG_BASE + 3u64,
+        channel: DEMO_CH_ID,
+        author: "BiteBot",
+        time: "14:25",
+        reactions: [Reaction { emoji: "⚡", count: 3u32, mine: false }],
+        replies: 0u32,
+        saved: false,
+        nonce: "",
+        pending: false,
+        text: "Automated build check passed in `38ms` with zero WASM imports. Unread messages show a soft accent tint.",
+        edited: false,
+        pinned: false,
+        deleted: false,
+        broadcast_root_id: 0u64,
+        broadcast_preview: "",
+        attachments: [],
+    })
+
+    // 4. Pinned & edited teammate message
+    a.messages.put_grouped_sorted(mut cx, DEMO_MSG_BASE + 4u64, DEMO_CH_ID, ChatMsg {
+        id: DEMO_MSG_BASE + 4u64,
+        channel: DEMO_CH_ID,
+        author: "Mika Korhonen",
+        time: "14:28",
+        reactions: [Reaction { emoji: "✅", count: 2u32, mine: true }],
+        replies: 0u32,
+        saved: false,
+        nonce: "",
+        pending: false,
+        text: "Design tokens in `client/styles.css` cover both *dark* and _light_ themes with a single 1px focus border.",
+        edited: true,
+        pinned: true,
+        deleted: false,
+        broadcast_root_id: 0u64,
+        broadcast_preview: "",
+        attachments: [],
+    })
+
+    // 5. Broadcast-from-thread message
+    a.messages.put_grouped_sorted(mut cx, DEMO_MSG_BASE + 5u64, DEMO_CH_ID, ChatMsg {
+        id: DEMO_MSG_BASE + 5u64,
+        channel: DEMO_CH_ID,
+        author: "Aino Salonen",
+        time: "14:30",
+        reactions: [],
+        replies: 0u32,
+        saved: false,
+        nonce: "",
+        pending: false,
+        text: "Sharing this thread reply back into the channel so everyone sees the updated timeline.",
+        edited: false,
+        pinned: false,
+        deleted: false,
+        broadcast_root_id: DEMO_MSG_BASE + 1u64,
+        broadcast_preview: "Shipped the interactive component gallery...",
+        attachments: [],
+    })
+
+    // 6. Optimistic pending message
+    a.messages.put_grouped_sorted(mut cx, DEMO_MSG_BASE + 6u64, DEMO_CH_ID, ChatMsg {
+        id: DEMO_MSG_BASE + 6u64,
+        channel: DEMO_CH_ID,
+        author: author_me.clone(),
+        time: "14:31",
+        reactions: [],
+        replies: 0u32,
+        saved: false,
+        nonce: "demo-pending",
+        pending: true,
+        text: "Optimistic message waiting for server acknowledgement...",
+        edited: false,
+        pinned: false,
+        deleted: false,
+        broadcast_root_id: 0u64,
+        broadcast_preview: "",
+        attachments: [],
+    })
+
+    // 7. Deleted tombstone message
+    a.messages.put_grouped_sorted(mut cx, DEMO_MSG_BASE + 7u64, DEMO_CH_ID, ChatMsg {
+        id: DEMO_MSG_BASE + 7u64,
+        channel: DEMO_CH_ID,
+        author: "Mika Korhonen",
+        time: "14:32",
+        reactions: [],
+        replies: 0u32,
+        saved: false,
+        nonce: "",
+        pending: false,
+        text: "",
+        edited: false,
+        pinned: false,
+        deleted: true,
+        broadcast_root_id: 0u64,
+        broadcast_preview: "",
+        attachments: [],
+    })
+
+    // 10..12: Dedicated gallery demo messages for 1, 2, and 3 image layouts -> clickable Lightbox!
+    a.messages.put_grouped_sorted(mut cx, DEMO_MSG_BASE + 10u64, DEMO_CH_ID, ChatMsg {
+        id: DEMO_MSG_BASE + 10u64, channel: DEMO_CH_ID, author: "Mika Korhonen", time: "14:10",
+        reactions: [], replies: 0u32, saved: false, nonce: "", pending: false,
+        text: "Single image attachment", edited: false, pinned: false, deleted: false,
+        broadcast_root_id: 0u64, broadcast_preview: "", attachments: demo_attachments(1u64),
+    })
+    a.messages.put_grouped_sorted(mut cx, DEMO_MSG_BASE + 11u64, DEMO_CH_ID, ChatMsg {
+        id: DEMO_MSG_BASE + 11u64, channel: DEMO_CH_ID, author: "Aino Salonen", time: "14:12",
+        reactions: [], replies: 0u32, saved: false, nonce: "", pending: false,
+        text: "Two image attachments", edited: false, pinned: false, deleted: false,
+        broadcast_root_id: 0u64, broadcast_preview: "", attachments: demo_attachments(2u64),
+    })
+    a.messages.put_grouped_sorted(mut cx, DEMO_MSG_BASE + 12u64, DEMO_CH_ID, ChatMsg {
+        id: DEMO_MSG_BASE + 12u64, channel: DEMO_CH_ID, author: "BiteBot", time: "14:15",
+        reactions: [], replies: 0u32, saved: false, nonce: "", pending: false,
+        text: "Three image attachments", edited: false, pinned: false, deleted: false,
+        broadcast_root_id: 0u64, broadcast_preview: "", attachments: demo_attachments(3u64),
+    })
+
+    // Demo thread replies for DEMO_MSG_BASE + 1
+    a.replies.put_grouped_sorted(mut cx, DEMO_REPLY_BASE + 1u64, DEMO_MSG_BASE + 1u64, Reply {
+        id: DEMO_REPLY_BASE + 1u64,
+        channel: DEMO_CH_ID,
+        parent_id: DEMO_MSG_BASE + 1u64,
+        author: "Mika Korhonen",
+        time: "14:23",
+        text: "This makes inspecting exact spacing, focus borders, and hover transitions in DevTools much easier.",
+    })
+    a.replies.put_grouped_sorted(mut cx, DEMO_REPLY_BASE + 2u64, DEMO_MSG_BASE + 1u64, Reply {
+        id: DEMO_REPLY_BASE + 2u64,
+        channel: DEMO_CH_ID,
+        parent_id: DEMO_MSG_BASE + 1u64,
+        author: "Aino Salonen",
+        time: "14:24",
+        text: "Try posting a reply below - demo threads append locally without touching the server database.",
+    })
+
+    // Pre-populate standalone MessageEditor demo state when not actively editing a message
+    if a.editing_msg.peek() is .None {
+        if force || a.edit_text.peek().is_empty() {
+            a.edit_text.set(mut cx, "Edit *bold*, _italic_, ~strike~, and `inline code`, or drag thumbnails below to reorder.")
+            a.edit_atts.set(mut cx, demo_attachments(2u64))
+            a.edit_preview.set(mut cx, false)
+        }
+    }
+}
+
+priv fn view_section_tokens(mut cx: bite.Cx) -> bite.View {
+    let md_sample = "Inline *bold*, _italic_, ~strikethrough~, `inline_code()`, and @mika mention.\n> Quoted message context with clear hierarchy.\n```\nfn render(cx: bite.Cx) -> bite.View\n```"
+    let excerpt_html = render_search_excerpt("Search results highlight matching query terms clearly in both themes.", "highlight matching")
+
+    bite.html"""
+    <section class="card">
+      <div class="head">
+        <div class="meta">
+          <div class="title-row">
+            <h3>Design Tokens &amp; Base Controls</h3>
+            <span class="file">client/styles.css</span>
+          </div>
+          <p>Semantic theme variables, buttons, inputs, banners, date dividers, rich markdown, and toast notifications.</p>
+        </div>
+        <div class="acts">
+          <button type="button" class="btn" on:click=${cx.on(Msg.DemoToast)}>Trigger Toast</button>
+        </div>
+      </div>
+      <div class="body">
+        <div>
+          <p class="label">Color &amp; Surface Tokens</p>
+          <div class="swatches">
+            <div class="swatch"><span class="chip" style="background:var(--bg)"></span><span>--bg</span></div>
+            <div class="swatch"><span class="chip" style="background:var(--bg-elev)"></span><span>--bg-elev</span></div>
+            <div class="swatch"><span class="chip" style="background:var(--bg-card)"></span><span>--bg-card</span></div>
+            <div class="swatch"><span class="chip" style="background:var(--bg-surface)"></span><span>--bg-surface</span></div>
+            <div class="swatch"><span class="chip" style="background:var(--bg-surface-2)"></span><span>--bg-surface-2</span></div>
+            <div class="swatch"><span class="chip" style="background:var(--bg-control)"></span><span>--bg-control</span></div>
+            <div class="swatch"><span class="chip" style="background:var(--bg-rail)"></span><span>--bg-rail</span></div>
+            <div class="swatch"><span class="chip" style="background:var(--accent)"></span><span>--accent</span></div>
+            <div class="swatch"><span class="chip" style="background:var(--unread)"></span><span>--unread</span></div>
+            <div class="swatch"><span class="chip" style="background:var(--success)"></span><span>--success</span></div>
+            <div class="swatch"><span class="chip" style="background:var(--warn)"></span><span>--warn</span></div>
+            <div class="swatch"><span class="chip" style="background:var(--danger)"></span><span>--danger</span></div>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="stack">
+            <p class="label">Buttons &amp; Close Control</p>
+            <div class="row">
+              <button type="button" class="btn">Secondary</button>
+              <button type="button" class="btn primary">Primary</button>
+              <button type="button" class="btn danger">Danger</button>
+              <button type="button" class="btn" disabled>Disabled</button>
+              <button type="button" class="close" aria-label="Close example">×</button>
+            </div>
+            <label class="check-label">
+              <input type="checkbox" checked />
+              <span>Checkbox matching active color-scheme</span>
+            </label>
+          </div>
+
+          <div class="stack">
+            <p class="label">Form Inputs</p>
+            <input type="text" class="input" placeholder="Text input (.input)" value="Focus with Tab to inspect 1px border" />
+            <select class="select" aria-label="Select example">
+              <option>Select option (.select)</option>
+              <option>Second option</option>
+            </select>
+            <textarea class="textarea" rows="2" placeholder="Textarea (.textarea)"></textarea>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="stack">
+            <p class="label">Banners &amp; Date Divider</p>
+            <div class="frame">
+              <div class="banner-demo"><span>Reconnected to workspace stream.</span><button type="button" class="link" on:click=${cx.on(Msg.DemoToast)}>Dismiss</button></div>
+              <div class="banner-demo err"><span>Failed to load channel history.</span><button type="button" class="link" on:click=${cx.on(Msg.DemoToast)}>Retry</button></div>
+              <div class="divider"><span>Today</span></div>
+            </div>
+          </div>
+
+          <div class="stack">
+            <p class="label">Rich Markdown &amp; Search Highlight (.rich)</p>
+            <div class="frame padded">
+              <div class="rich">${bite.raw_html(render_snack_markdown(md_sample))}</div>
+              <div class="rich" style="margin-top:8px;">${bite.raw_html(excerpt_html)}</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+    """
+}
+
+priv fn view_section_avatars(mut cx: bite.Cx) -> bite.View {
+    bite.html"""
+    <section class="card">
+      <div class="head">
+        <div class="meta">
+          <div class="title-row">
+            <h3>Avatar</h3>
+            <span class="file">Avatar.blood · Avatar.css</span>
+          </div>
+          <p>Procedural PNG portraits in 4 sizes (xs, sm, md, lg) with presence indicators. Click or hover clickable avatars to open UserCard.</p>
+        </div>
+      </div>
+      <div class="body">
+        <div class="grid-2">
+          <div>
+            <p class="label">Sizes (static)</p>
+            <div class="row">
+              <div class="avatar-item">${view_avatar("Aino Salonen", "xs", "online", false, mut cx)}<span>xs · 22px</span></div>
+              <div class="avatar-item">${view_avatar("Mika Korhonen", "sm", "away", false, mut cx)}<span>sm · 28px</span></div>
+              <div class="avatar-item">${view_avatar("BiteBot", "md", "online", false, mut cx)}<span>md · 36px</span></div>
+              <div class="avatar-item">${view_avatar("You", "lg", "dnd", false, mut cx)}<span>lg · 64px</span></div>
+            </div>
+          </div>
+          <div>
+            <p class="label">Presence States (clickable -&gt; UserCard)</p>
+            <div class="row">
+              <div class="avatar-item">${view_avatar("Mika Korhonen", "md", "online", true, mut cx)}<span>online</span></div>
+              <div class="avatar-item">${view_avatar("Aino Salonen", "md", "away", true, mut cx)}<span>away</span></div>
+              <div class="avatar-item">${view_avatar("Sami Virtanen", "md", "dnd", true, mut cx)}<span>dnd</span></div>
+              <div class="avatar-item">${view_avatar("BiteBot", "md", "offline", true, mut cx)}<span>offline</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+    """
+}
+
+priv fn view_section_tooltip(mut cx: bite.Cx) -> bite.View {
+    bite.html"""
+    <section class="card">
+      <div class="head">
+        <div class="meta">
+          <div class="title-row">
+            <h3>Tooltip</h3>
+            <span class="file">Tooltip.blood · Tooltip.css</span>
+          </div>
+          <p>Dark pill tooltip with directional caret, optional shortcut keycap, 140ms open delay, 280ms warm sibling switch, and viewport clamping.</p>
+        </div>
+      </div>
+      <div class="body">
+        <div>
+          <p class="label">Live Hover Targets (move pointer across buttons to test warm switching)</p>
+          <div class="row">
+            <button type="button" class="btn" on:pointerover=${cx.on(Msg.TipEnter { text: "Quick Switcher", kbd: "⌘K" })} on:pointerout=${cx.on(Msg.TipLeave)}>Hover: Quick Switcher</button>
+            <button type="button" class="btn" on:pointerover=${cx.on(Msg.TipEnter { text: "Search messages", kbd: "⌘F" })} on:pointerout=${cx.on(Msg.TipLeave)}>Hover: Search</button>
+            <button type="button" class="btn" on:pointerover=${cx.on(Msg.TipEnter { text: "Bold (*text*)", kbd: "⌘B" })} on:pointerout=${cx.on(Msg.TipLeave)}>Hover: Bold</button>
+            <button type="button" class="btn" on:pointerover=${cx.on(Msg.TipEnter { text: "Plain tooltip without shortcut", kbd: "" })} on:pointerout=${cx.on(Msg.TipLeave)}>Hover: Plain</button>
+          </div>
+        </div>
+        <div>
+          <p class="label">Static Anatomy Preview (above &amp; below caret orientation)</p>
+          <div class="tip-static">
+            <div class="Tooltip" role="presentation">
+              <span class="label">Search messages</span>
+              <kbd class="kbd">⌘F</kbd>
+              <span class="caret" aria-hidden="true"></span>
+            </div>
+            <div class="Tooltip below" role="presentation">
+              <span class="label">Flipped below top edge</span>
+              <kbd class="kbd">⌘K</kbd>
+              <span class="caret" aria-hidden="true"></span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+    """
+}
+
+priv fn view_section_headers_and_nav(a: SnackApp, mut cx: bite.Cx) -> bite.View {
+    let drawn = a.comp_unread_drawn.get(mut cx)
+    let fading = a.comp_unread_fading.get(mut cx)
+
+    bite.html"""
+    <section class="card">
+      <div class="head">
+        <div class="meta">
+          <div class="title-row">
+            <h3>ChannelHeader</h3>
+            <span class="file">ChannelHeader.blood · ChannelHeader.css</span>
+          </div>
+          <p>Top bar in public channel mode (with edit action and pin count) and direct message mode (with Avatar).</p>
+        </div>
+      </div>
+      <div class="body">
+        <div class="stack">
+          <p class="label">Public Channel Mode</p>
+          <div class="frame">
+            ${view_channel_header(a, 1u64, "engineering", "Core architecture, compiler benchmarks, and release notes", "c4p8n3q", false, "", 2u32, mut cx)}
+          </div>
+          <p class="label">Direct Message Mode</p>
+          <div class="frame">
+            ${view_channel_header(a, 5u64, "Mika Korhonen", "Direct message · Staff Systems Engineer", "d6m4p2k", true, "online", 0u32, mut cx)}
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="head">
+        <div class="meta">
+          <div class="title-row">
+            <h3>UnreadLine &amp; JumpLatest</h3>
+            <span class="file">UnreadLine.blood · JumpLatest.blood</span>
+          </div>
+          <p>Animated unread divider with sticky action pill and floating jump-to-latest button with unread badge.</p>
+        </div>
+        <div class="acts">
+          <button type="button" class="btn" class:pill-active=${drawn} on:click=${cx.on(Msg.ToggleCompUnreadDrawn)}>
+            ${if drawn { "drawn: on" } else { "drawn: off" }}
+          </button>
+          <button type="button" class="btn" class:pill-active=${fading} on:click=${cx.on(Msg.ToggleCompUnreadFading)}>
+            ${if fading { "fading: on" } else { "fading: off" }}
+          </button>
+        </div>
+      </div>
+      <div class="body">
+        <div>
+          <p class="label">UnreadLine</p>
+          <div class="frame padded">
+            ${view_unread_line(drawn, fading, mut cx)}
+          </div>
+        </div>
+        <div class="grid-2">
+          <div>
+            <p class="label">JumpLatest (0 unread)</p>
+            <div class="jump-frame">
+              <span class="note">Appears when scrolled away from the bottom of a channel.</span>
+              ${view_jump_latest(0u32, mut cx)}
+            </div>
+          </div>
+          <div>
+            <p class="label">JumpLatest (7 unread)</p>
+            <div class="jump-frame">
+              <span class="note">Displays the channel unread count above the button.</span>
+              ${view_jump_latest(7u32, mut cx)}
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="head">
+        <div class="meta">
+          <div class="title-row">
+            <h3>MobileNav</h3>
+            <span class="file">MobileNav.blood · MobileNav.css</span>
+          </div>
+          <p>Bottom navigation bar shown below 820px viewport width. Forced visible here inside a 390px phone frame for desktop inspection.</p>
+        </div>
+      </div>
+      <div class="body">
+        <div class="mobile-frame">
+          <div class="screen">390px mobile viewport preview</div>
+          ${view_mobile_nav(a, mut cx)}
+        </div>
+      </div>
+    </section>
+    """
+}
+
+priv fn view_section_messages(a: SnackApp, mut cx: bite.Cx) -> bite.View {
+    let m1_opt = a.messages.get(mut cx, DEMO_MSG_BASE + 1u64)
+    let m4_opt = a.messages.get(mut cx, DEMO_MSG_BASE + 4u64)
+    let m10_opt = a.messages.get(mut cx, DEMO_MSG_BASE + 10u64)
+    let m11_opt = a.messages.get(mut cx, DEMO_MSG_BASE + 11u64)
+    let m12_opt = a.messages.get(mut cx, DEMO_MSG_BASE + 12u64)
+
+    bite.html"""
+    <section class="card">
+      <div class="head">
+        <div class="meta">
+          <div class="title-row">
+            <h3>MessageActions</h3>
+            <span class="file">MessageActions.blood · MessageActions.css</span>
+          </div>
+          <p>Floating hover action toolbar shown statically here so every icon, active state, and hover tooltip can be inspected without chasing hover.</p>
+        </div>
+      </div>
+      <div class="body">
+        <div class="grid-2">
+          <div>
+            <p class="label">Own Message (can_edit = true, saved active)</p>
+            <div class="actions-frame">
+              ${match m1_opt {
+                  .Some(m) => view_message_actions(m, true, mut cx),
+                  .None => bite.none(),
+              }}
+            </div>
+          </div>
+          <div>
+            <p class="label">Teammate Message (can_edit = false, pinned active)</p>
+            <div class="actions-frame">
+              ${match m4_opt {
+                  .Some(m) => view_message_actions(m, false, mut cx),
+                  .None => bite.none(),
+              }}
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="head">
+        <div class="meta">
+          <div class="title-row">
+            <h3>Reactions</h3>
+            <span class="file">Reactions.blood · Reactions.css</span>
+          </div>
+          <p>Interactive emoji reaction pills. Click any pill to toggle your vote and count, or click + to open the anchored EmojiPicker.</p>
+        </div>
+      </div>
+      <div class="body">
+        <div class="frame padded">
+          ${match m1_opt {
+              .Some(m) => view_reactions(m, mut cx),
+              .None => bite.none(),
+          }}
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="head">
+        <div class="meta">
+          <div class="title-row">
+            <h3>Gallery</h3>
+            <span class="file">Gallery.blood · Gallery.css</span>
+          </div>
+          <p>Responsive attachment layouts for 1 (.single), 2 (.pair), and 3+ (.multi) images. Click any image to open Lightbox.</p>
+        </div>
+      </div>
+      <div class="body">
+        <div class="grid-2">
+          <div>
+            <p class="label">Single (.single)</p>
+            <div class="frame padded">
+              ${match m10_opt { .Some(m) => view_gallery(m.id, m.attachments, mut cx), .None => bite.none() }}
+            </div>
+          </div>
+          <div>
+            <p class="label">Pair (.pair)</p>
+            <div class="frame padded">
+              ${match m11_opt { .Some(m) => view_gallery(m.id, m.attachments, mut cx), .None => bite.none() }}
+            </div>
+          </div>
+        </div>
+        <div>
+          <p class="label">Multi (.multi)</p>
+          <div class="frame padded">
+            ${match m12_opt { .Some(m) => view_gallery(m.id, m.attachments, mut cx), .None => bite.none() }}
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="head">
+        <div class="meta">
+          <div class="title-row">
+            <h3>Message</h3>
+            <span class="file">Message.blood · Message.css</span>
+          </div>
+          <p>All message variants live: standard with gallery/reactions/thread link, grouped follow-up, UnreadLine + unread BiteBot APP, pinned + edited, thread broadcast, pending, and deleted tombstone.</p>
+        </div>
+        <div class="acts">
+          <button type="button" class="btn" on:click=${cx.on(Msg.ResetCompDemos)}>Reset demo messages</button>
+        </div>
+      </div>
+      <div class="body">
+        <div class="frame feed-frame">
+          ${view_message(a, DEMO_MSG_BASE + 1u64, false, false, false, mut cx)}
+          ${view_message(a, DEMO_MSG_BASE + 2u64, true, false, false, mut cx)}
+          ${view_message(a, DEMO_MSG_BASE + 3u64, false, true, true, mut cx)}
+          ${view_message(a, DEMO_MSG_BASE + 4u64, false, false, false, mut cx)}
+          ${view_message(a, DEMO_MSG_BASE + 5u64, false, false, false, mut cx)}
+          ${view_message(a, DEMO_MSG_BASE + 6u64, false, false, false, mut cx)}
+          ${view_message(a, DEMO_MSG_BASE + 7u64, false, false, false, mut cx)}
+        </div>
+      </div>
+    </section>
+    """
+}
+
+priv fn view_section_editors(a: SnackApp, mut cx: bite.Cx) -> bite.View {
+    let is_inline_editing = a.editing_msg.peek() is .Some(_)
+    let typing_who = a.typing_user.get(mut cx)
+
+    bite.html"""
+    <section class="card">
+      <div class="head">
+        <div class="meta">
+          <div class="title-row">
+            <h3>Composer</h3>
+            <span class="file">Composer.blood · Composer.css</span>
+          </div>
+          <p>Rich markdown composer with formatting toolbar, Write/Preview toggle, @ / # / : autocomplete, image drag-reorder, and typing indicator. Demo sends stay local.</p>
+        </div>
+        <div class="acts">
+          <button type="button" class="btn" on:click=${cx.on(Msg.ToggleDemoTyping)}>
+            ${if typing_who.is_empty() { "Show typing indicator" } else { "Clear typing indicator" }}
+          </button>
+          <button type="button" class="btn" on:click=${cx.on(Msg.StageDemoComposerAtts)}>Stage demo images</button>
+        </div>
+      </div>
+      <div class="body">
+        <div class="frame composer-frame">
+          ${view_composer(a, mut cx)}
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="head">
+        <div class="meta">
+          <div class="title-row">
+            <h3>MessageEditor</h3>
+            <span class="file">MessageEditor.blood · MessageEditor.css</span>
+          </div>
+          <p>Inline message editor with formatting shortcuts (Cmd+B/I/Shift+X/E), Cmd+Z undo, Write/Preview toggle, and attachment caption/reorder controls.</p>
+        </div>
+      </div>
+      <div class="body">
+        <div class="frame padded">
+          ${if is_inline_editing {
+              bite.html"""
+              <div class="row">
+                <span>MessageEditor is currently active inline on a demo message above.</span>
+                <button type="button" class="btn" on:click=${cx.on(Msg.CancelEditMsg)}>Cancel inline edit</button>
+              </div>
+              """
+          } else {
+              view_message_editor(a, mut cx)
+          }}
+        </div>
+      </div>
+    </section>
+    """
+}
+
+priv fn view_section_overlays(a: SnackApp, mut cx: bite.Cx) -> bite.View {
+    let q = a.search_query.get(mut cx)
+    let me_name = a.ws_ctx.get_or(mut cx, WorkspaceCtx.fallback()).me_display_name
+    let pal = palette_emojis()
+    let idxs: Vec<u64> = []
+    for i in 0u64..pal.len() { idxs.push(i) }
+
+    bite.html"""
+    <section class="card">
+      <div class="head">
+        <div class="meta">
+          <div class="title-row">
+            <h3>Popover (EmojiPicker &amp; UserCard)</h3>
+            <span class="file">Popover.blood · Popover.css</span>
+          </div>
+          <p>Viewport-aware anchored popovers. Click buttons below to launch real anchored overlays, or inspect the inline cards underneath.</p>
+        </div>
+      </div>
+      <div class="body">
+        <div class="row">
+          <button type="button" class="btn" on:click=${cx.on(Msg.OpenEmojiPicker { id: DEMO_MSG_BASE + 1u64 })}>Open EmojiPicker</button>
+          <button type="button" class="btn" on:click=${cx.on(Msg.OpenUserCard { name: "Mika Korhonen" })}>Open UserCard (Teammate)</button>
+          <button type="button" class="btn" on:click=${cx.on(Msg.OpenUserCard { name: me_name.clone() })}>Open UserCard (You)</button>
+        </div>
+
+        <div class="inline-popovers">
+          <div class="EmojiPicker">
+            <div class="head">
+              <span>Add reaction</span>
+              <button type="button" class="x" aria-label="Close preview">×</button>
+            </div>
+            <div class="grid">
+              ${bite.each_view(idxs, |i| {
+                  let em = pal[i]
+                  bite.html"""
+                  <button type="button" class="item" on:click=${cx.on(Msg.AddPaletteEmoji { id: DEMO_MSG_BASE + 1u64, emoji_idx: i.to_u8() })}>${em}</button>
+                  """
+              })}
+            </div>
+          </div>
+
+          <div class="UserCard">
+            <div class="top">
+              ${view_avatar("Mika Korhonen", "lg", "online", false, mut cx)}
+              <div class="id">
+                <h4>Mika Korhonen</h4>
+                <p>Staff Systems Engineer</p>
+                <span>online · Europe/Helsinki</span>
+              </div>
+              <button type="button" class="x" aria-label="Close preview">×</button>
+            </div>
+            <div class="status">☕ Reviewing component specs</div>
+            <p class="bio">Building reactive interfaces and low-latency state sync.</p>
+            <div class="actions">
+              <button type="button" class="btn primary" on:click=${cx.on(Msg.OpenUserCard { name: "Mika Korhonen" })}>Open live card</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="head">
+        <div class="meta">
+          <div class="title-row">
+            <h3>Lightbox</h3>
+            <span class="file">Lightbox.blood · Lightbox.css</span>
+          </div>
+          <p>Full-screen media preview with keyboard arrows, mobile swipe, zoom bar, download link, and draft caption editing.</p>
+        </div>
+      </div>
+      <div class="body">
+        <div class="row">
+          <button type="button" class="btn primary" on:click=${cx.on(Msg.OpenLightbox { msg_id: DEMO_MSG_BASE + 12u64, idx: 0u16 })}>Open Lightbox (3-image gallery)</button>
+          <button type="button" class="btn" on:click=${cx.on(Msg.OpenDemoLightboxDraft)}>Open Lightbox (Editable caption mode)</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="head">
+        <div class="meta">
+          <div class="title-row">
+            <h3>Search</h3>
+            <span class="file">Search.blood · Search.css</span>
+          </div>
+          <p>Debounced top-anchored search modal (Cmd+F), interactive filter chips, and full-stage search results page.</p>
+        </div>
+      </div>
+      <div class="body">
+        <div class="row">
+          <button type="button" class="btn primary" on:click=${cx.on(Msg.OpenSearch)}>Open Search Modal (⌘F)</button>
+          <a class="btn" href=${a.href("/search?q=snack")}>Open Full Search Page (/search)</a>
+        </div>
+        <div>
+          <p class="label">Interactive Search Filter Chips (active query: ${if q.is_empty() { "(empty)" } else { q.clone() }})</p>
+          <div class="search-frame">
+            <div class="Search">
+              ${view_search_chips(a, q, mut cx)}
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="head">
+        <div class="meta">
+          <div class="title-row">
+            <h3>Modals &amp; Slide-In Thread</h3>
+            <span class="file">QuickSwitcher · ChannelModal · Settings · Shortcuts · Thread</span>
+          </div>
+          <p>Launch every real overlay and dialog mode directly on top of this page.</p>
+        </div>
+      </div>
+      <div class="body">
+        <div class="stack">
+          <div>
+            <p class="label">QuickSwitcher, Shortcuts &amp; Thread Pane</p>
+            <div class="row">
+              <button type="button" class="btn primary" on:click=${cx.on(Msg.OpenThread { id: DEMO_MSG_BASE + 1u64 })}>Open Demo Thread Pane</button>
+              <button type="button" class="btn" on:click=${cx.on(Msg.OpenQuickSwitcher)}>Quick Switcher (⌘K)</button>
+              <button type="button" class="btn" on:click=${cx.on(Msg.OpenShortcuts)}>Keyboard Shortcuts (⌘/)</button>
+            </div>
+          </div>
+
+          <div>
+            <p class="label">ChannelModal (all 5 modes)</p>
+            <div class="row">
+              <button type="button" class="btn" on:click=${cx.on(Msg.OpenChannelModal { mode: 0u8 })}>Create channel</button>
+              <button type="button" class="btn" on:click=${cx.on(Msg.OpenChannelModal { mode: 1u8 })}>Edit channel</button>
+              <button type="button" class="btn" on:click=${cx.on(Msg.OpenChannelModal { mode: 2u8 })}>Start DM</button>
+              <button type="button" class="btn" on:click=${cx.on(Msg.OpenChannelModal { mode: 3u8 })}>Members</button>
+              <button type="button" class="btn" on:click=${cx.on(Msg.OpenChannelModal { mode: 4u8 })}>Pinned messages</button>
+            </div>
+          </div>
+
+          <div>
+            <p class="label">Settings (all 4 tabs)</p>
+            <div class="row">
+              <button type="button" class="btn" on:click=${cx.on(Msg.OpenSettings { tab: 0u8 })}>Profile</button>
+              <button type="button" class="btn" on:click=${cx.on(Msg.OpenSettings { tab: 1u8 })}>Preferences</button>
+              <button type="button" class="btn" on:click=${cx.on(Msg.OpenSettings { tab: 2u8 })}>Account</button>
+              <button type="button" class="btn" on:click=${cx.on(Msg.OpenSettings { tab: 3u8 })}>Agent Access</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+    """
+}
+
+priv fn view_section_views(a: SnackApp) -> bite.View {
+    bite.html"""
+    <section class="card">
+      <div class="head">
+        <div class="meta">
+          <div class="title-row">
+            <h3>Sidebar &amp; Full-Page Views</h3>
+            <span class="file">Sidebar · ThreadsView · DmsView · ActivityView · Drafts · Search</span>
+          </div>
+          <p>Sidebar is active on the left at desktop widths. Use the cards below to open each full-stage view route.</p>
+        </div>
+      </div>
+      <div class="body">
+        <div class="view-links">
+          <a class="link-card" href=${a.ch_href("c7k9m2x", 0u64)}>
+            <div class="top"><strong>ChannelStage</strong><span class="route">/channel/c7k9m2x</span></div>
+            <span>Live channel feed with scroll anchoring, unread divider, and SSE streaming.</span>
+          </a>
+          <a class="link-card" href=${a.href("/threads")}>
+            <div class="top"><strong>ThreadsView</strong><span class="route">/threads</span></div>
+            <span>Threaded conversation cards with inline per-thread reply composers.</span>
+          </a>
+          <a class="link-card" href=${a.href("/dms")}>
+            <div class="top"><strong>DmsView</strong><span class="route">/dms</span></div>
+            <span>Split-pane direct messages list with unread filter and active DM feed.</span>
+          </a>
+          <a class="link-card" href=${a.href("/activity")}>
+            <div class="top"><strong>ActivityView</strong><span class="route">/activity</span></div>
+            <span>Filterable activity feed (All, DMs, Mentions, Threads, Reactions) + detail pane.</span>
+          </a>
+          <a class="link-card" href=${a.href("/drafts")}>
+            <div class="top"><strong>Drafts</strong><span class="route">/drafts</span></div>
+            <span>Live OT-synced drafts across channels and threads.</span>
+          </a>
+          <a class="link-card" href=${a.href("/later")}>
+            <div class="top"><strong>Later</strong><span class="route">/later</span></div>
+            <span>Bookmarked messages saved for follow-up.</span>
+          </a>
+          <a class="link-card" href=${a.href("/search")}>
+            <div class="top"><strong>SearchPage</strong><span class="route">/search</span></div>
+            <span>Dense full-stage search results with filter chips and highlights.</span>
+          </a>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="head">
+        <div class="meta">
+          <div class="title-row">
+            <h3>Complete Component Inventory</h3>
+            <span class="file">examples/snack/client/components/</span>
+          </div>
+          <p>Every component module in Snack mapped to its colocated stylesheet and interactive showcase section.</p>
+        </div>
+      </div>
+      <div class="body">
+        <table class="inventory">
+          <thead>
+            <tr>
+              <th>Component</th>
+              <th>Files</th>
+              <th>Category</th>
+              <th>Interactive notes</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td><strong>Avatar</strong></td><td><code>Avatar.blood / .css</code></td><td>Primitives</td><td>4 sizes, 4 presence states, UserCard trigger</td></tr>
+            <tr><td><strong>Tooltip</strong></td><td><code>Tooltip.blood / .css</code></td><td>Primitives</td><td>140ms delay, 280ms warm switch, viewport clamp</td></tr>
+            <tr><td><strong>ChannelHeader</strong></td><td><code>ChannelHeader.blood / .css</code></td><td>Primitives</td><td>Channel vs DM mode, pins count, shortcut pills</td></tr>
+            <tr><td><strong>UnreadLine</strong></td><td><code>UnreadLine.blood / .css</code></td><td>Primitives</td><td>Draw/fade transitions, sticky pill, Mark read</td></tr>
+            <tr><td><strong>JumpLatest</strong></td><td><code>JumpLatest.blood / .css</code></td><td>Primitives</td><td>Floating jump button with optional unread badge</td></tr>
+            <tr><td><strong>MobileNav</strong></td><td><code>MobileNav.blood / .css</code></td><td>Primitives</td><td>5-tab bottom bar below 820px width</td></tr>
+            <tr><td><strong>MessageActions</strong></td><td><code>MessageActions.blood / .css</code></td><td>Messages</td><td>Hover toolbar, quick emojis, pin/save/edit/delete</td></tr>
+            <tr><td><strong>Reactions</strong></td><td><code>Reactions.blood / .css</code></td><td>Messages</td><td>Toggleable pills + anchored EmojiPicker button</td></tr>
+            <tr><td><strong>Gallery</strong></td><td><code>Gallery.blood / .css</code></td><td>Messages</td><td>Single, pair, and multi grid -&gt; Lightbox</td></tr>
+            <tr><td><strong>Message</strong></td><td><code>Message.blood / .css</code></td><td>Messages</td><td>Grouped, unread, APP, pinned, edited, broadcast, pending, deleted</td></tr>
+            <tr><td><strong>Composer</strong></td><td><code>Composer.blood / .css</code></td><td>Editors</td><td>Markdown toolbar, preview, autocomplete, drag attachments, OT</td></tr>
+            <tr><td><strong>MessageEditor</strong></td><td><code>MessageEditor.blood / .css</code></td><td>Editors</td><td>Inline edit with undo, preview, caption/reorder</td></tr>
+            <tr><td><strong>Popover</strong></td><td><code>Popover.blood / .css</code></td><td>Overlays</td><td>Anchored EmojiPicker and UserCard</td></tr>
+            <tr><td><strong>Lightbox</strong></td><td><code>Lightbox.blood / .css</code></td><td>Overlays</td><td>Arrows, swipe, zoom, download, caption edit</td></tr>
+            <tr><td><strong>Search</strong></td><td><code>Search.blood / .css</code></td><td>Overlays / Views</td><td>Quick search modal (Cmd+F), filter chips, full /search page</td></tr>
+            <tr><td><strong>QuickSwitcher</strong></td><td><code>QuickSwitcher.blood / .css</code></td><td>Overlays</td><td>Keyboard channel/DM switcher (Cmd+K)</td></tr>
+            <tr><td><strong>ChannelModal</strong></td><td><code>ChannelModal.blood / .css</code></td><td>Overlays</td><td>Create, Edit, Start DM, Members, Pinned modes</td></tr>
+            <tr><td><strong>Settings</strong></td><td><code>Settings.blood / .css</code></td><td>Overlays</td><td>Profile, Preferences, Account, Agent Access tabs</td></tr>
+            <tr><td><strong>Shortcuts</strong></td><td><code>Shortcuts.blood / .css</code></td><td>Overlays</td><td>Keyboard shortcuts cheat sheet (Cmd+/)</td></tr>
+            <tr><td><strong>Thread</strong></td><td><code>Thread.blood / .css</code></td><td>Overlays</td><td>Slide-in right thread pane with reply composer</td></tr>
+            <tr><td><strong>Sidebar</strong></td><td><code>Sidebar.blood / .css</code></td><td>Views</td><td>Workspace rail, sections, channels, DMs, profile footer</td></tr>
+            <tr><td><strong>ThreadsView</strong></td><td><code>ThreadsView.blood / .css</code></td><td>Views</td><td>Inline thread cards at /threads</td></tr>
+            <tr><td><strong>DmsView</strong></td><td><code>DmsView.blood / .css</code></td><td>Views</td><td>Split DM list + thread at /dms</td></tr>
+            <tr><td><strong>ActivityView</strong></td><td><code>ActivityView.blood / .css</code></td><td>Views</td><td>Filterable activity list + detail at /activity</td></tr>
+            <tr><td><strong>Drafts</strong></td><td><code>Drafts.blood / .css</code></td><td>Views</td><td>Active OT-synced drafts at /drafts</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+    """
+}
+
+pub fn view_components_page(a: SnackApp, mut cx: bite.Cx) -> bite.View {
+    let filter = a.comp_filter.get(mut cx)
+    let ws = a.ws_ctx.get_or(mut cx, WorkspaceCtx.fallback())
+    let is_light = bite.str_eq(ws.theme, "light")
+    let compact = ws.compact
+
+    let show_prim = filter == 0u8 || filter == 1u8
+    let show_msgs = filter == 0u8 || filter == 2u8
+    let show_edit = filter == 0u8 || filter == 3u8
+    let show_over = filter == 0u8 || filter == 4u8
+    let show_views = filter == 0u8 || filter == 5u8
+
+    bite.html"""
+    <main class="stage ComponentsView">
+      <header class="ChannelHeader">
+        <div class="left">
+          <a class="back" href=${a.href("/")} data-transition="slide-out" aria-label="Back to Home">‹</a>
+          <div class="titles">
+            <div class="row"><h2 class="title">Components</h2></div>
+            <p class="topic">All 25 Snack components live and interactive in the browser</p>
+          </div>
+        </div>
+        <div class="right">
+          <button type="button" class="pill" class:pill-active=${!is_light} on:click=${cx.on(Msg.TogglePref { kind: 0u8 })}>Dark</button>
+          <button type="button" class="pill" class:pill-active=${is_light} on:click=${cx.on(Msg.TogglePref { kind: 1u8 })}>Light</button>
+          <button type="button" class="pill" class:pill-active=${compact} on:click=${cx.on(Msg.TogglePref { kind: 2u8 })}>Compact</button>
+        </div>
+      </header>
+
+      <div class="nav-bar">
+        <div class="tabs" role="tablist" aria-label="Component categories">
+          <button type="button" class="tab" class:active=${filter == 0u8} on:click=${cx.on(Msg.SetCompFilter { kind: 0u8 })}>All</button>
+          <button type="button" class="tab" class:active=${filter == 1u8} on:click=${cx.on(Msg.SetCompFilter { kind: 1u8 })}>Primitives</button>
+          <button type="button" class="tab" class:active=${filter == 2u8} on:click=${cx.on(Msg.SetCompFilter { kind: 2u8 })}>Messages</button>
+          <button type="button" class="tab" class:active=${filter == 3u8} on:click=${cx.on(Msg.SetCompFilter { kind: 3u8 })}>Editors</button>
+          <button type="button" class="tab" class:active=${filter == 4u8} on:click=${cx.on(Msg.SetCompFilter { kind: 4u8 })}>Overlays</button>
+          <button type="button" class="tab" class:active=${filter == 5u8} on:click=${cx.on(Msg.SetCompFilter { kind: 5u8 })}>Views &amp; Index</button>
+        </div>
+        <div class="tools">
+          <button type="button" class="btn" on:click=${cx.on(Msg.ResetCompDemos)}>Reset demos</button>
+        </div>
+      </div>
+
+      <div class="scroll">
+        <div class="content">
+          ${if show_prim {
+              bite.html"""
+              ${view_section_tokens(mut cx)}
+              ${view_section_avatars(mut cx)}
+              ${view_section_tooltip(mut cx)}
+              ${view_section_headers_and_nav(a, mut cx)}
+              """
+          } else { bite.none() }}
+
+          ${if show_msgs { view_section_messages(a, mut cx) } else { bite.none() }}
+          ${if show_edit { view_section_editors(a, mut cx) } else { bite.none() }}
+          ${if show_over { view_section_overlays(a, mut cx) } else { bite.none() }}
+          ${if show_views { view_section_views(a) } else { bite.none() }}
+        </div>
+      </div>
+    </main>
+    """
+}
