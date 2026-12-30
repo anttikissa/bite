@@ -166,6 +166,37 @@ bite serve  # runs the exact same server and workers in prod
 
 See `examples/slack/` for a complete single-project full-stack app with SQLite, `@derive(http.Api)`, `@derive(http.Query)`, `http.SseHub`, and a periodic bot worker.
 
+## Hot module replacement (HMR)
+
+With `bite dev`, you can edit a form and see the result without reloading the page or filling it out again. The tradeoff is that **you can lose work that exists only on the page**. Use `bite build` and `bite serve` for production.
+
+- **Edit CSS:** Bite replaces the stylesheet. The input you're typing in stays in place.
+- **Edit client Blood code:** The server rebuilds the whole WASM module and notifies the browser over `/__hmr`. The browser takes a snapshot of the app state, closes the old instance and downloads the new module. Bite recreates the DOM from the restored state and restores scroll positions for matching `DomRef` IDs.
+
+### Which form values survive?
+
+Try typing a task in [Todo](examples/todo/client/main.blood) without submitting it. Change the button label in [TodoForm](examples/todo/client/components/TodoForm.blood) and save. The draft survives because `TodoApp` stores it in a `bite.Cell<str>`. The binding works in both directions:
+
+```blood
+<input type="text" prop:value=${draft} on:input=${cx.on(Msg.Draft)}>
+```
+
+`prop:value` displays the value read from `a.draft.get(mut cx)`. On each edit, `on:input` sends `Msg.Draft` to the handler, which copies the new text into the cell:
+
+```blood
+.Draft => {
+    if ev is .Input { text, .. } { a.draft.set(mut cx, text.clone()) }
+}
+```
+
+If you read the fields only on submit, the snapshot has no record of what you typed. In a checkout form, for example, bind the name and payment method. The view can then show the card fields again when the restored payment method is credit card.
+
+### Where it can bite you
+
+- **A schema change can reset the whole form.** Todo derives `bind.Pack` to serialize the app and `bite.Schema` to check compatibility. Its schema includes `TodoApp`, `Node` and `Msg`. Changing a validation rule can preserve your draft. Adding a field to `TodoApp` or a variant to `Msg` changes the schema, so Bite discards the entire snapshot and shows a notice.
+- **Typing can be interrupted.** Even a bound input can lose keystrokes after the snapshot. Bite doesn't restore focus, selection or browser undo history. Save important drafts separately.
+- **A missing confirmation doesn't mean the action failed.** A WASM swap cancels pending requests in the browser. The server may already have placed an order. Retrying blindly can place it twice. Check the order status first, or reuse the same order ID on retries and have the server reject duplicates.
+
 ## Run this repo
 
 ```sh
