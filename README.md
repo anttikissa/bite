@@ -16,7 +16,7 @@ The text below was AI-written, and you can probably ignore most of it. It contai
 
 ## What is this
 
-A reactive DOM framework for [Blood](https://github.com/anomalyco/blood) WebAssembly.
+A reactive DOM framework for [Blood](https://github.com/anomalyco/blood) WebAssembly. Live showcase: [bite.kissa.dev](https://bite.kissa.dev).
 
 ```blood
 .Row { id } => {
@@ -203,7 +203,20 @@ blood test pkg/bite/ pkg/bite.server/ server/ examples/slack/
 
 ## Examples
 
-- `examples/todo` — TodoMVC with `bite.html`, `Store`, keyed lists, and HMR.
-- `examples/kanban` — 4-column board moving cards across columns while preserving inline edit state and menus.
-- `examples/editor` — Markdown editor with undo/redo, IME handling, a caret-anchored slash menu portal, and live preview.
-- `examples/slack` — Single-project full-stack Slack app (`client/`, `server/`, `routes/`, `common/`) with History API routing, Blood SQLite storage, `@derive(http.Api)` + `http.SseHub`, streaming line decoding, threads, and a periodic bot worker.
+Try all 15 apps live at [bite.kissa.dev](https://bite.kissa.dev) or run them locally with `./dev`:
+
+- **[Slack](https://bite.kissa.dev/slack)** (`examples/slack`) -- Single-project full-stack chat app with SQLite, `@derive(http.Api)`, `http.SseHub` live streaming, channels, DMs, threads, reactions, History API routing, and a periodic bot worker.
+- **[Auth & Devices](https://bite.kissa.dev/auth)** (`examples/auth`) -- SQLite accounts with Blood Argon2id hashing, guarded routes, live SSE device sessions, user-agent parsing, and remote sign-out.
+- **[Kanban](https://bite.kissa.dev/kanban)** (`examples/kanban`) -- 4-column board with cross-column DOM adoption, live search, priority filters, and local card state.
+- **[Markdown Editor](https://bite.kissa.dev/editor)** (`examples/editor`) -- Editor with undo/redo, IME handling, caret-anchored slash menu portal, and live preview.
+- **[Todo](https://bite.kissa.dev/todo)** (`examples/todo`) -- TodoMVC with `bite.html`, `Store`, keyed lists, and state-preserving HMR.
+- **[Spreadsheet](https://bite.kissa.dev/sheet)** (`examples/sheet`) -- Formula parser, topological dependency DAG, cycle detection, and surgical cell updates in Blood WASM.
+- **[Employee Data Grid](https://bite.kissa.dev/datagrid)** (`examples/datagrid`) -- 10,000-row dataset sorted, filtered, paginated, and edited directly in Blood WASM.
+- **[Order Book](https://bite.kissa.dev/orderbook)** (`examples/orderbook`) -- Live bid/ask depth ladder with cumulative volume bars, spread telemetry, and high-frequency tick simulation.
+- **[Collaborative Editor](https://bite.kissa.dev/collab)** (`examples/collab`) -- Operational transformation via `bite.ot_transform` with up to 100 concurrent bots and caret-preserving splices.
+- **[Markdown Outline](https://bite.kissa.dev/outline)** (`examples/outline`) -- Structured block outliner with section folding, indentation, 500-block stress mode, and streamed imports.
+- **[Service Fleet Monitor](https://bite.kissa.dev/monitor)** (`examples/monitor`) -- 120 live service nodes with fine-grained `Store` patches, non-blocking restarts, and Suspense log streaming.
+- **[Log Explorer](https://bite.kissa.dev/logs)** (`examples/logs`) -- 10,000+ log archive in a 200-row DOM window with live burst streaming and detail inspection.
+- **[Stream Workbench](https://bite.kissa.dev/apilab)** (`examples/apilab`) -- HTTP streaming, SSE inspection, replay history, and coordinated Suspense / Error Boundaries.
+- **[Table Benchmark](https://bite.kissa.dev/bench)** (`examples/bench`) -- Keyed 1k/10k row create, replace, update-every-10th, swap, select, and clear benchmark.
+- **[Kanban Stats](https://bite.kissa.dev/kanban-stats)** (`examples/kanban_stats`) -- Live board analytics widget showing column breakdown, priority mix, and throughput.
