@@ -95,9 +95,10 @@ test "SlackApi persists channels, messages, edits, replies, reactions, and SSE f
 
         // Periodic BiteBot worker posts to SQLite and publishes an SSE frame
         let bot = ex_slack.server.workers.bot_state_new()
-        ex_slack.server.workers.tick_bot(bot, 1000u64, 500u64) // initializes last_post_ms
+        let bot_blobs = "/tmp/hal-91-doh-slack-bot-blobs"
+        ex_slack.server.workers.tick_bot_with_blobs(bot, bot_blobs, 1000u64, 500u64) // initializes last_post_ms
         assert http.SseHub.drain_pending().is_empty()
-        ex_slack.server.workers.tick_bot(bot, 1600u64, 500u64) // triggers bot post
+        ex_slack.server.workers.tick_bot_with_blobs(bot, bot_blobs, 1600u64, 500u64) // triggers bot post
         let _ = bot.into_inner()
         assert http.SseHub.drain_pending().len() == 1u64
         let r_bot = srv.get("/api/slack/messages?channel=1&limit=3")
@@ -120,8 +121,7 @@ test "Slack v2 backend: Argon2id auth, pairing codes, SHA-256 blobs, rich edit, 
         assert uid > 1u64 && uname == "alice_test" && dname == "Alice Test"
         let (luid, _, _, _) = login_password_account("alice_test", "hunter2-secret")?
         assert luid == uid
-        let bad_login = try { let _ = login_password_account("alice_test", "wrong-pass")?; true } catch { _ => false }
-        assert !bad_login
+        assert (try login_password_account("alice_test", "wrong-pass")) is .Err { .. }
 
         // 2. Anonymous guest + 4-char Crockford base32 agent pairing code
         let (auid, auname, _, atok) = create_anon_account("Field Agent")?
@@ -132,8 +132,7 @@ test "Slack v2 backend: Argon2id auth, pairing codes, SHA-256 blobs, rich edit, 
         let (ruid, _, _, rtok, r_ro) = redeem_pairing_code(code.lower(), "CI Bot")?
         assert ruid == uid && !rtok.is_empty() && !r_ro
         // Single-use: second redeem must fail
-        let reuse_ok = try { let _ = redeem_pairing_code(code, "Again")?; true } catch { _ => false }
-        assert !reuse_ok
+        assert (try redeem_pairing_code(code, "Again")) is .Err { .. }
 
         // 3. Procedural avatar PNG + content-addressed SHA-256 deduplication
         let (av_bytes, av_mime) = get_user_avatar_bytes(blobs, "Aino")

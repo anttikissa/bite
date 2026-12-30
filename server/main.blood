@@ -182,7 +182,7 @@ priv fn stop_child(move child: std.sys.IoChild) needs { std.sys.Process } {
     let pid = child.pid()
     if pid > 0u32 {
         let _ = try std.sys.Process.kill(pid.to_u64(), bite.server.SIGTERM_NUM)
-        let exited = try { child.wait_within(2000000000u64)? } catch { _ => .None }
+        let exited = try { child.wait_within(2000000000u64)? } catch { std.sys.IoError { .. } => .None }
         if exited is .Some(_) {
             let _ = try child.wait()
             return
@@ -272,7 +272,7 @@ priv fn run_fullstack_dev(
 
     let prev_mtimes = scan_server_mtimes(layout)
     loop {
-        let sig = try { std.sys.Signals.try_recv(signals)? } catch { _ => .None }
+        let sig = try { std.sys.Signals.try_recv(signals)? } catch { std.sys.IoError { .. } => .None }
         if sig is .Some(_) {
             match move child_opt {
                 .Some(c) => stop_child(move c)
@@ -345,12 +345,12 @@ priv fn run_fullstack_serve(
     }
     defer signals.close() ?? ()
     loop {
-        let sig = try { std.sys.Signals.try_recv(signals)? } catch { _ => .None }
+        let sig = try { std.sys.Signals.try_recv(signals)? } catch { std.sys.IoError { .. } => .None }
         if sig is .Some(_) {
             stop_child(move child)
             return 0u8
         }
-        let exited = try { child.try_wait()? } catch { _ => .None }
+        let exited = try { child.try_wait()? } catch { std.sys.IoError { .. } => .None }
         if exited is .Some(_) {
             let _ = try child.wait()
             return 0u8

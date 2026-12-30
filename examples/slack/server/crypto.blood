@@ -55,11 +55,13 @@ pub fn sha256_str_hex(s: str) -> str {
 }
 
 /// Generates a random lowercase Crockford base32 code of length `len`.
-pub fn random_crockford(len: u64) -> str needs { std.sys.Random } {
-    let raw: Vec<u8> = try { std.sys.Random.bytes(len)? } catch { _ => [] }
+pub fn random_crockford(len: u64) -> str needs { std.sys.Random } fails { SlackErr } {
+    let raw: Vec<u8> = try { std.sys.Random.bytes(len)? } catch {
+        _ => fail SlackErr.Storage { reason: "Random generator unavailable" }
+    }
     let out = std.bytes.Bytes.with_capacity(len)
     for i in 0u64..len {
-        let b = if i < raw.len() { raw[i] } else { (i * 37u64 + 13u64).to_u8() }
+        let b = raw[i]
         out.push_byte(CROCKFORD[(b & 31u8).to_u64()])
     }
     std.text.from_utf8_lossy(out.view_of())
@@ -108,11 +110,7 @@ pub fn verify_password(password: str, stored: str) -> bool {
     let .Some(salt) = hex_decode(parts[2u64]) else { return false }
     let .Some(expected) = hex_decode(parts[3u64]) else { return false }
     let pw_bytes = std.bytes.of_str(password)
-    let actual = try {
-        std.crypto.argon2id(pw_bytes, salt, ARGON_MEM_KIB, ARGON_ITERS, ARGON_PAR, expected.len())?
-    } catch {
-        _ => return false
-    }
+    let .Ok { value: actual } = try std.crypto.argon2id(pw_bytes, salt, ARGON_MEM_KIB, ARGON_ITERS, ARGON_PAR, expected.len()) else { return false }
     if actual.len() != expected.len() { return false }
     std.crypto.ct_eq(actual, expected)
 }

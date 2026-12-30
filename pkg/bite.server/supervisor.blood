@@ -62,7 +62,7 @@ priv fn stop_child_gracefully(move child: std.sys.IoChild, timeout_ms: u64) need
     if pid > 0u32 {
         let _ = try std.sys.Process.kill(pid.to_u64(), SIGTERM_NUM)
         let wait_ns = if timeout_ms == 0u64 { 500000000u64 } else { timeout_ms * 1000000u64 }
-        let exited = try { child.wait_within(wait_ns)? } catch { _ => .None }
+        let exited = try { child.wait_within(wait_ns)? } catch { std.sys.IoError { .. } => .None }
         if exited is .Some(_) {
             let _ = try child.wait()
             return
@@ -151,7 +151,7 @@ pub fn supervisor_tick(sup: Supervisor, now_ms: u64) needs { std.sys.Process, st
             match move taken {
                 .Some(mut_c) => {
                     let c = move mut_c
-                    let st = try { c.try_wait()? } catch { _ => .None }
+                    let st = try { c.try_wait()? } catch { std.sys.IoError { .. } => .None }
                     match st {
                         .Some(code) => {
                             let _ = try c.wait()
@@ -254,6 +254,22 @@ pub fn supervisor_running_pid(sup: Supervisor, idx: u64) -> u32 {
             }
         } else {
             0u32
+        }
+    })
+}
+
+priv fn supervisor_wait_exit(sup: Supervisor, idx: u64, timeout_ns: u64) -> bool needs { std.sys.Process } {
+    std.sync.Shared.with_mutex(sup.inner, { mut list =>
+        if idx >= list.len() { return false }
+        let taken = std.mem.replace(mut list[idx].child, .None)
+        match move taken {
+            .Some(mut_c) => {
+                let c = move mut_c
+                let exited = try { c.wait_within(timeout_ns)? } catch { std.sys.IoError { .. } => .None }
+                set_child(mut list[idx].child, .Some(move c))
+                exited is .Some(_)
+            }
+            .None => false,
         }
     })
 }

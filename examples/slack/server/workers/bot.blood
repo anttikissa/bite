@@ -131,36 +131,3 @@ pub fn tick_bot_with_blobs(
         }
     }
 }
-
-/// Backwards-compatible helper used by unit tests.
-pub fn tick_bot(
-    st: std.sync.Mutex<BotState>,
-    now_ms: u64,
-    interval_ms: u64,
-) needs { ex_slack.server.SlackStore, http.SseHub, std.sys.Stdio } {
-    if interval_ms == 0u64 { return }
-    let due_seq: Option<u64> = st.with({ mut b =>
-        if b.last_post_ms == 0u64 {
-            b.last_post_ms = now_ms
-            return .None
-        }
-        if now_ms >= b.last_post_ms && (now_ms - b.last_post_ms) >= interval_ms {
-            b.last_post_ms = now_ms
-            let s = b.seq
-            b.seq += 1u64
-            return .Some(s)
-        }
-        .None
-    })
-    if due_seq is .Some(seq) {
-        let text = bot_line(seq)
-        match try ex_slack.server.SlackStore.add_message(1u64, "", "BiteBot", text) {
-            .Ok { value } => {
-                let _ = http.SseHub.publish(ex_slack.common.sse_topic(1u64), http.SseFrame.data(value))
-            }
-            .Err { error } => {
-                std.sys.Stdio.eprintln("[worker:bot] failed to post: ${std.text.show(error)}")
-            }
-        }
-    }
-}

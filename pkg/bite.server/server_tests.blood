@@ -50,17 +50,14 @@ test "supervisor starts, restarts exited worker, and stops cleanly" {
                 stop_timeout_ms: 500u64,
             },
         ])
-        let t0 = std.sys.Clock.now() / 1000000u64
+        let t0 = 1000u64
         supervisor_start_all(sup, t0)
         assert supervisor_running_pid(sup, 1u64) > 0u32
 
-        // Wait briefly for `quick` to exit and observe restart scheduling + respawn
-        for _ in 0..30 {
-            let now = std.sys.Clock.now() / 1000000u64
-            supervisor_tick(sup, now)
-            if supervisor_restart_count(sup, 0u64) >= 1u64 { break }
-            std.sys.Clock.sleep(std.time.millis(10))
-        }
+        // Wait on `quick`'s exit event, then advance tick time past its restart backoff.
+        assert supervisor_wait_exit(sup, 0u64, 2000000000u64)
+        supervisor_tick(sup, t0 + 5u64)
+        supervisor_tick(sup, t0 + 30u64)
         assert supervisor_restart_count(sup, 0u64) >= 1u64
 
         supervisor_stop_all(sup)
@@ -183,14 +180,15 @@ test "a compressed copy older than its rebuilt file is not served" {
         let _ = try std.sys.Fs.make_dir_all(root)
         let _ = try std.sys.Fs.remove("${wasm}.br")
         std.sys.Fs.write(wasm, std.bytes.of_str("first build"))?
+        std.sys.Fs.set_times(wasm, std.sys.FileTime.Omit, std.sys.FileTime.At { value: std.time.Timestamp { ns: 1000000000000i64 } })?
         assert !has_fresh_brotli(wasm)
 
-        std.sys.Clock.sleep(std.time.millis(20))
         std.sys.Fs.write("${wasm}.br", std.bytes.of_str("first build, compressed"))?
+        std.sys.Fs.set_times("${wasm}.br", std.sys.FileTime.Omit, std.sys.FileTime.At { value: std.time.Timestamp { ns: 2000000000000i64 } })?
         assert has_fresh_brotli(wasm)
 
-        std.sys.Clock.sleep(std.time.millis(20))
         std.sys.Fs.write(wasm, std.bytes.of_str("second build"))?
+        std.sys.Fs.set_times(wasm, std.sys.FileTime.Omit, std.sys.FileTime.At { value: std.time.Timestamp { ns: 3000000000000i64 } })?
         assert !has_fresh_brotli(wasm)
     }
 }

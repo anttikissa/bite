@@ -131,10 +131,17 @@ priv fn dispatch(meta: http.RequestMeta, req: http.Request) -> http.Outcome need
     .Reply(protected_api(s, rid, req)?)
 }
 
-pub fn handle_auth(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs { sql.Db, std.sys.Random, http.SseHub } {
+pub fn handle_auth(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs { sql.Db, std.sys.Random, http.SseHub, std.sys.Stdio } {
     let result = try { dispatch(meta, req)? } catch {
         std.json.Bad { .. } => http.Outcome.Reply(http.Response.text(400u16, "Invalid request.")),
-        _ => http.Outcome.Reply(http.Response.text(500u16, "Could not complete the request.")),
+        CryptoError.Unavailable => {
+            std.sys.Stdio.eprintln("[auth] request failed: crypto unavailable")
+            http.Outcome.Reply(http.Response.text(500u16, "Could not complete the request."))
+        }
+        err => {
+            std.sys.Stdio.eprintln("[auth] request failed: ${std.text.show(err)}")
+            http.Outcome.Reply(http.Response.text(500u16, "Could not complete the request."))
+        }
     }
     match move result {
         .Reply(res) => http.Outcome.Reply(res.with_header("Cache-Control", "no-store")),
@@ -142,7 +149,7 @@ pub fn handle_auth(meta: http.RequestMeta, req: http.Request) -> http.Outcome ne
     }
 }
 
-pub layer AuthAppRoutes: bite.server.AppRoutes needs { sql.Db, std.sys.Random, http.SseHub } {
+pub layer AuthAppRoutes: bite.server.AppRoutes needs { sql.Db, std.sys.Random, http.SseHub, std.sys.Stdio } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { register_auth(mut b)? }
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome { handle_auth(meta, req) }
     fn pull(_meta: http.RequestMeta, _flight: http.FlightId, mut _out: std.bytes.Bytes) -> http.PullStep { .Done }

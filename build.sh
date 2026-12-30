@@ -31,6 +31,7 @@ if [ "${1:-}" = "--unminified" ]; then
 fi
 
 blood check pkg/bite/ pkg/bite.server/ server/ examples/todo/ examples/kanban/ examples/editor/ examples/slack/ examples/auth/ examples/bench/ examples/kanban_stats/ examples/orderbook/ examples/outline/ examples/sheet/ examples/datagrid/ examples/collab/ examples/apilab/ examples/logs/ examples/monitor/
+blood lint
 
 # Pure native Blood CLI/showcase server + standalone full-stack servers (zero JS runtime required).
 blood build bite_server.main -o dist/bite-server

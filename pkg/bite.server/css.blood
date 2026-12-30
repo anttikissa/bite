@@ -112,7 +112,7 @@ priv fn strip_comments(src: str) -> str {
 }
 
 priv fn collect_blood_files_rec(dir: str, root: str, mut out: Vec<BloodMod>) needs { std.sys.Fs } {
-    let entries = try { std.sys.Fs.list(dir)? } catch { _ => return }
+    let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return }
     let dirs: Vec<str> = []
     let files: Vec<str> = []
     for e in entries {
@@ -140,7 +140,7 @@ priv fn collect_blood_files_rec(dir: str, root: str, mut out: Vec<BloodMod>) nee
     }
     for name in files {
         let full = join_path(dir, name)
-        let raw = try { std.sys.Fs.read(full)? } catch { _ => continue }
+        let raw = try { std.sys.Fs.read(full)? } catch { std.sys.IoError { .. } => continue }
         let src = strip_comments(std.text.from_utf8_lossy(raw))
         let ns = parse_namespace(src)
         let exports = parse_pub_exports(src)
@@ -203,7 +203,7 @@ pub fn bundle_component_css(app_root: str, entry_rel: str) -> (str, Vec<str>) ne
     let base_root = join_path(app_root, "styles.css")
     let base_path = if file_exists(base_client) { base_client } else if file_exists(base_root) { base_root } else { "" }
     if !base_path.is_empty() {
-        let raw: Vec<u8> = try { std.sys.Fs.read(base_path)? } catch { _ => [] }
+        let raw: Vec<u8> = try { std.sys.Fs.read(base_path)? } catch { std.sys.IoError { .. } => [] }
         if !raw.is_empty() {
             out.push_str(std.text.from_utf8_lossy(raw))
             out.push_str("\n")
@@ -251,7 +251,7 @@ pub fn bundle_component_css(app_root: str, entry_rel: str) -> (str, Vec<str>) ne
     for idx in queue {
         let css_p = mods[idx].css_path
         if !css_p.is_empty() && !included.contains(css_p) {
-            let raw = try { std.sys.Fs.read(css_p)? } catch { _ => continue }
+            let raw = try { std.sys.Fs.read(css_p)? } catch { std.sys.IoError { .. } => continue }
             out.push_str("\n/* component: ${mods[idx].rel} */\n")
             out.push_str(std.text.from_utf8_lossy(raw))
             out.push_str("\n")
