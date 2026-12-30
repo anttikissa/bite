@@ -1114,3 +1114,73 @@ test "declarative ref attach lifecycle, imperative js bridge, and web binary hel
     cv.fill_rect(10.0f32, 20.0f32, 50.0f32, 40.0f32)
     assert cv.bytes().len() > 20u64
 }
+
+@derive(Copy, Eq, bind.Pack, Schema)
+priv enum TFocusNode { Root }
+
+@derive(Copy, Eq, bind.Pack, Schema)
+priv enum TFocusMsg { OpenModal }
+
+priv struct TFocusApp {
+    open: Cell<bool>
+    input_ref: DomRef
+}
+
+impl Ui<TFocusNode> for TFocusApp {
+    fn view(a: Self, _n: TFocusNode, mut cx: Cx) -> View {
+        let open = a.open.get(mut cx)
+        html"""
+        <div>
+          ${if open { html"<input ${a.input_ref} />" } else { none() }}
+        </div>
+        """
+    }
+    fn on(mut a: Self, _n: TFocusNode, msg: [u8], _ev: Event, mut cx: Cx) {
+        if unpack<TFocusMsg>(msg) is .Some(.OpenModal) {
+            a.open.set(mut cx, true)
+            cx.focus(a.input_ref)
+        }
+    }
+}
+
+test "commands like focus run after flush so newly mounted refs exist" {
+    let c = Cells.new()
+    let app = TFocusApp { open: c.cell<bool>(false), input_ref: c.dom_ref() }
+    let rt = Runtime.new()
+    let _ = rt.mount_root<TFocusApp, TFocusNode>(app, TFocusNode.Root)
+
+    rt.ops.clear()
+    let h = Handler { owner: 0u32, gen: 1u32, msg: pack(TFocusMsg.OpenModal) }
+    rt.dispatch_handler<TFocusApp, TFocusNode>(mut app, h, Event.None)
+
+    // Walk the op stream: OP_HOLE_REF (binding the newly mounted input) must precede OP_FOCUS.
+    let ops = rt.ops.ops.view_of()
+    let p: u64 = 0u64
+    let ref_pos: u64 = 0u64
+    let focus_pos: u64 = 0u64
+    let step: u64 = 0u64
+    while p < ops.len() {
+        step += 1u64
+        let op = ops[p]
+        p += 1u64
+        if op == OP_HOLE_REF { ref_pos = step }
+        if op == OP_FOCUS { focus_pos = step }
+        if op == OP_FOCUS {
+            let _ = read_var_u32(ops, mut p)
+            p += 1u64
+            continue
+        }
+        let fields = match op {
+            OP_REMOVE_INST | OP_ABORT => 1u32
+            OP_CLEAR_SLOT | OP_HOLE_CLEAR | OP_PARK => 2u32
+            OP_DEF_TPL | OP_HOLE_FLAG | OP_HOLE_REF => 3u32
+            OP_MOVE_INST | OP_HOLE_TEXT | OP_HOLE_RAW_HTML => 4u32
+            OP_HOLE_EVENT | OP_HOLE_BEH => 5u32
+            OP_MOUNT_PORTAL => 6u32
+            OP_MOUNT_INST => 7u32
+            _ => break
+        }
+        for _ in 0..fields { let _ = read_var_u32(ops, mut p) }
+    }
+    assert ref_pos > 0u64 && focus_pos > ref_pos
+}

@@ -1577,6 +1577,10 @@ export async function mountModule(url, rootEl, opts = {}) {
     return out;
   }
 
+  const NON_TEXT_INPUT = new Set([
+    "checkbox", "radio", "button", "submit", "reset", "file", "range", "color", "image", "hidden",
+  ]);
+
   // A global shortcut needs to know whether the key came from an editor,
   // not just which element handles it. Some IMEs report the legacy process
   // key (229) without isComposing, so either signal suppresses shortcuts.
@@ -1584,7 +1588,12 @@ export async function mountModule(url, rootEl, opts = {}) {
     const keyBytes = TE.encode(ev.key || "");
     const out = new Uint8Array(2 + keyBytes.length);
     const t = ev.target;
-    const editing = !!(t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable));
+    const editing = !!(t && (
+      (t.tagName === "INPUT" && !NON_TEXT_INPUT.has((t.type || "text").toLowerCase())) ||
+      t.tagName === "TEXTAREA" ||
+      t.tagName === "SELECT" ||
+      t.isContentEditable
+    ));
     out[0] = (ev.ctrlKey ? 1 : 0) | (ev.metaKey ? 2 : 0) | (ev.shiftKey ? 4 : 0) | (ev.altKey ? 8 : 0) | (editing ? 16 : 0);
     out[1] = (ev.isComposing || ev.keyCode === 229) ? 1 : 0;
     out.set(keyBytes, 2);

@@ -16,6 +16,7 @@ pub fn view_composer(a: SlackApp, mut cx: bite.Cx) -> bite.View {
     let typing_who = a.typing_user.get(mut cx)
     let ac_mode = a.ac_mode.get(mut cx)
     let ac_query = a.ac_query.get(mut cx)
+    let ac_idx = a.ac_idx.get(mut cx)
     let can_send = !draft.trim().is_empty() || !atts.is_empty()
     let idxs: Vec<u64> = []
     for i in 0u64..atts.len() { idxs.push(i) }
@@ -25,14 +26,23 @@ pub fn view_composer(a: SlackApp, mut cx: bite.Cx) -> bite.View {
       ${if ac_mode != 0u8 {
           let items = autocomplete_candidates(a, mut cx, ac_mode, ac_query)
           if !items.is_empty() {
+              let sel_idx = ac_idx.to_u64() % items.len()
               let cidxs: Vec<u64> = []
               for ci in 0u64..items.len() { cidxs.push(ci) }
               bite.html"""
               <div class="ac" role="listbox" aria-label="Autocomplete">
                 ${bite.each_view(cidxs, |ci| {
                     let it = items[ci]
+                    let is_sel = ci == sel_idx
                     bite.html"""
-                    <button type="button" class="item" on:click=${cx.on(Msg.PickAutocomplete { insert: it.clone() })}>${it}</button>
+                    <button
+                      type="button"
+                      class="item"
+                      class:selected=${is_sel}
+                      role="option"
+                      aria-selected=${if is_sel { "true" } else { "false" }}
+                      on:click=${cx.on(Msg.PickAutocomplete { insert: it.clone() })}
+                    >${it}</button>
                     """
                 })}
               </div>

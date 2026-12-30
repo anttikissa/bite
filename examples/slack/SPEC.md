@@ -79,7 +79,9 @@ This document specifies the complete feature set, data model, wire protocol, and
   - `ArrowUp` (in empty composer): Edit your most recent message in the channel
   - `Cmd/Ctrl+B` / `I` / `Shift+X` / `E` / `K`: Inline Markdown formatting
   - `Esc`: Close topmost popover/modal/lightbox or mark active channel read
-  - `Cmd/Ctrl+/` (or `?` outside inputs): Keyboard shortcut cheat sheet
+  - Any printable key or `Backspace` (outside inputs/modals): Focuses the active text field (composer, thread reply, inline editor, search, or switcher) and applies the key
+  - `Tab` / `Enter` / `ArrowUp` / `ArrowDown` / `Esc`: Navigate and accept `@mention` / `#channel` autocomplete
+  - `Cmd/Ctrl+/`: Keyboard shortcut cheat sheet
 
 ## 9. Benchmark & Verification Checklist (for React / Solid 2 parity)
 

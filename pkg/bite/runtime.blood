@@ -1238,12 +1238,12 @@ priv fn Runtime.callback(mut rt: Runtime, req_id: u32, done: bool) -> Option<Han
     .None
 }
 
-/// Commands preserve the order the handler requested. Async commands split
-/// here: the browser gets the request ID and arguments, while the callback and
-/// its owner generation stay in WASM. Event flags apply to the whole batch.
-priv fn Runtime.emit_cmds(mut rt: Runtime, cmds: [Cmd], prevent_def: bool, stop_prop: bool) {
-    if prevent_def { rt.ops.flags = rt.ops.flags | FLAG_PREVENT_DEFAULT }
-    if stop_prop { rt.ops.flags = rt.ops.flags | FLAG_STOP_PROPAGATION }
+/// Commands preserve the order the handler requested, and run after `flush()`
+/// so DOM commands (`focus`, `set_selection`, `set_scroll`, `animate`, `js`)
+/// see newly mounted refs and patched values from the same event. Async
+/// commands split here: the browser gets the request ID and arguments, while
+/// the callback and its owner generation stay in WASM.
+priv fn Runtime.emit_cmds(mut rt: Runtime, cmds: [Cmd]) {
     for cmd in cmds {
         match cmd {
             .Focus { ref_id, prevent_scroll } => rt.ops.focus(ref_id, prevent_scroll)
@@ -1482,7 +1482,7 @@ pub fn Runtime.fire_slot<S: Ui<N>, N: bind.Pack>(
 /// URL back before handling writes, commands or forwarded messages. Measurements
 /// target the previous event's owner without changing who receives later replies.
 priv fn Runtime.run_handler<S: Ui<N>, N: bind.Pack>(
-    mut rt: Runtime, mut a: S, h: Handler, ev: Event, measure: bool
+    mut rt: Runtime, mut a: S, h: Handler, ev: Event, measure: bool, mut pending_cmds: Vec<Cmd>
 ) -> Option<Vec<Handler>> {
     if h.owner.to_u64() >= rt.owners.len() { return .None }
     let o = rt.owners[h.owner.to_u64()]
@@ -1497,29 +1497,33 @@ priv fn Runtime.run_handler<S: Ui<N>, N: bind.Pack>(
     rt.url = move cx.cur_url
     rt.locals = move cx.locals
     rt.wake(cx.writes)
-    rt.emit_cmds(cx.cmds, cx.prevent_def, cx.stop_prop)
+    if cx.prevent_def { rt.ops.flags = rt.ops.flags | FLAG_PREVENT_DEFAULT }
+    if cx.stop_prop { rt.ops.flags = rt.ops.flags | FLAG_STOP_PROPAGATION }
+    for cmd in move cx.cmds { pending_cmds.push(move cmd) }
     .Some(move cx.sends)
 }
 
-/// Process sends in FIFO order before a single render flush. Each message uses
-/// its creating owner's latest props, and generation checks keep delayed events
-/// from reaching a recycled owner ID. A send has no browser event of its own.
+/// Process sends in FIFO order before a single render flush, then emit all
+/// collected commands after the DOM patch so refs mounted in this event exist
+/// before `focus`, `set_selection`, `set_scroll`, `animate`, or `js` run.
 pub fn Runtime.dispatch_handler<S: Ui<N>, N: bind.Pack>(
     mut rt: Runtime,
     mut a: S,
     first: Handler,
     move first_ev: Event
 ) {
-    let queue = rt.run_handler<S, N>(mut a, first, first_ev, false) ?? []
+    let pending_cmds: Vec<Cmd> = []
+    let queue = rt.run_handler<S, N>(mut a, first, first_ev, false, mut pending_cmds) ?? []
     let idx = 0u64
     while idx < queue.len() {
-        let sends = rt.run_handler<S, N>(mut a, queue[idx], Event.None, false)
+        let sends = rt.run_handler<S, N>(mut a, queue[idx], Event.None, false, mut pending_cmds)
         idx += 1u64
         if sends is .Some(more) {
             for s in move more { queue.push(move s) }
         }
     }
     rt.flush<S, N>(a)
+    rt.emit_cmds(pending_cmds.view_of())
 }
 
 /// Timer replies carry only an ID. Network replies also need an owned copy of
@@ -1566,11 +1570,19 @@ pub fn Runtime.resume_measure<S: Ui<N>, N: bind.Pack>(mut rt: Runtime, mut a: S,
     if target.to_u64() >= rt.owners.len() { return }
     let h = Handler { owner: target, gen: rt.owners[target.to_u64()].gen, msg: [] }
     let ev = Event.Measure { rects: rects.clone() }
-    let .Some(sends) = rt.run_handler<S, N>(mut a, h, ev, true) else { return }
-    for s in sends {
-        rt.dispatch_handler<S, N>(mut a, s, Event.None)
+    let pending_cmds: Vec<Cmd> = []
+    let .Some(sends) = rt.run_handler<S, N>(mut a, h, ev, true, mut pending_cmds) else { return }
+    let idx = 0u64
+    let queue = move sends
+    while idx < queue.len() {
+        let more = rt.run_handler<S, N>(mut a, queue[idx], Event.None, false, mut pending_cmds)
+        idx += 1u64
+        if more is .Some(ms) {
+            for s in move ms { queue.push(move s) }
+        }
     }
     rt.flush<S, N>(a)
+    rt.emit_cmds(pending_cmds.view_of())
 }
 
 /// Applies a browser URL navigation (`popstate`, `<a href>`, or initial URL), waking URL readers
