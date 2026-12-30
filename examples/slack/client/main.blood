@@ -49,6 +49,7 @@ pub enum Msg {
     ToggleChannelsOpen
     ToggleDmsOpen
     FeedScroll
+    FeedResize
     JumpBottom
     // Composer & OT Drafts
     DraftInput
@@ -277,6 +278,7 @@ pub struct SlackApp {
     pub oldest_id: u64
     pub loading_older: bite.Cell<bool>
     pub at_bottom: bool
+    pub feed_top: f32
     pub unread_below: bite.Cell<u32>
     pub prev_scroll_top: f32
     pub prev_scroll_height: f32
@@ -369,6 +371,7 @@ pub struct SlackApp {
     // DOM Refs & Framers
     pub stage_ref: bite.DomRef
     pub feed_ref: bite.DomRef
+    pub feed_body_ref: bite.DomRef
     pub composer_ref: bite.DomRef
     pub reply_ref: bite.DomRef
     pub edit_ref: bite.DomRef
@@ -408,6 +411,7 @@ pub fn SlackApp.new() -> SlackApp {
         oldest_id: 0u64
         loading_older: c.cell<bool>(false)
         at_bottom: true
+        feed_top: 0.0f32
         unread_below: c.cell<u32>(0u32)
         prev_scroll_top: 0.0f32
         prev_scroll_height: 0.0f32
@@ -491,6 +495,7 @@ pub fn SlackApp.new() -> SlackApp {
         toast: c.cell<str>("")
         stage_ref: c.dom_ref()
         feed_ref: c.dom_ref()
+        feed_body_ref: c.dom_ref()
         composer_ref: c.dom_ref()
         reply_ref: c.dom_ref()
         edit_ref: c.dom_ref()
@@ -1514,6 +1519,7 @@ impl bite.Ui<Node> for SlackApp {
                 } else if r.query_id == Q_SCROLL_BOTTOM {
                     cx.set_scroll(a.feed_ref, 999999u32, 0u32)
                     a.at_bottom = true
+                    a.feed_top = 0.0f32
                     a.unread_below.set(mut cx, 0u32)
                 } else if r.query_id == Q_EMOJI_ANCHOR { em_anchor = .Some(r) }
                 else if r.query_id == Q_EMOJI_VP { em_vp = .Some(r) }
@@ -1845,12 +1851,17 @@ impl bite.Ui<Node> for SlackApp {
             .FeedScroll => {
                 if ev is .Scroll { top, height, client_height, .. } {
                     let dist = height - (top + client_height)
-                    a.at_bottom = dist < 48.0f32
+                    // Content can grow before this event arrives. Only an upward scroll leaves the bottom.
+                    a.at_bottom = dist < 48.0f32 || (a.at_bottom && top >= a.feed_top)
+                    a.feed_top = top
                     if a.at_bottom {
                         a.unread_below.set(mut cx, 0u32)
                         a.mark_current_channel_read(mut cx)
                     }
                 }
+            }
+            .FeedResize => {
+                if a.at_bottom { cx.set_scroll(a.feed_ref, 999999u32, 0u32) }
             }
             .JumpBottom => {
                 cx.query_rect(Q_SCROLL_BOTTOM, a.feed_ref)
