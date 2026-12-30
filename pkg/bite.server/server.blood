@@ -231,7 +231,7 @@ pub struct WatchState {
 
 pub shareable service DevWatch {
     fn current_version() -> u64
-    fn tick(now_ms: u64, builds: Builds)
+    fn tick(now_ms: u64, builds: Builds, sup: Supervisor)
 }
 
 priv fn scan_client_blood(cfg: Config) -> Vec<(str, i64)> needs { std.sys.Fs } {
@@ -343,16 +343,21 @@ pub layer DevWatch.Live(cfg: Config): DevWatch needs { std.sys.Fs, std.sys.Proce
         std.sync.Shared.with_mutex(st, { w => w.hmr_version })
     }
 
-    fn tick(now_ms: u64, builds: Builds) {
+    fn tick(now_ms: u64, builds: Builds, sup: Supervisor) {
         if cfg.prod { return }
         if cfg.watch_wasm {
             std.sync.Shared.with_mutex(builds.inner, { mut queue =>
                 if poll_build(mut queue, cfg.root, now_ms) is .Some(done) {
-                    let ver = std.sync.Shared.with_mutex(st, { mut w =>
-                        w.hmr_version += 1u64
-                        w.hmr_version
-                    })
-                    let _ = http.SseHub.publish(HMR_TOPIC, http.SseFrame.data(sse_wasm_json(ver, [done.route], now_ms - queue.started)))
+                    if done.worker.is_empty() {
+                        let ver = std.sync.Shared.with_mutex(st, { mut w =>
+                            w.hmr_version += 1u64
+                            w.hmr_version
+                        })
+                        let _ = http.SseHub.publish(HMR_TOPIC, http.SseFrame.data(sse_wasm_json(ver, [done.route], now_ms - queue.started)))
+                    } else {
+                        restart_worker(sup, done.worker, now_ms)
+                        let _ = http.SseHub.publish(HMR_TOPIC, http.SseFrame.data("{\"type\":\"server\"}"))
+                    }
                 }
             })
         }
@@ -405,43 +410,20 @@ pub layer DevWatch.Live(cfg: Config): DevWatch needs { std.sys.Fs, std.sys.Proce
                 }
                 if dirty { out.push(path.clone()) }
             }
+            for prev in w.blood_mtimes {
+                if find_mtime(next_blood, prev.0) is .None { out.push(prev.0.clone()) }
+            }
             w.blood_mtimes = next_blood.clone()
             out
         })
         if changed_blood.is_empty() { return }
-
-        let targets = effective_targets(cfg)
-        let to_build: Vec<WasmTarget> = []
-        if !cfg.showcase {
-            to_build = targets
-        } else {
-            let pkg_dir = join_path(cfg.root, "pkg/bite")
-            let rebuild_all = false
-            for i in 0..changed_blood.len() {
-                if changed_blood[i].starts_with(pkg_dir) { rebuild_all = true; break }
-            }
-            if rebuild_all {
-                to_build = targets
-            } else {
-                for t in targets {
-                    for c in changed_blood {
-                        if c.starts_with(t.dir) {
-                            to_build.push(t.clone())
-                            break
-                        }
-                    }
-                }
-            }
-        }
-        std.sync.Shared.with_mutex(builds.inner, { mut q =>
-            for t in to_build { enqueue(mut q, t) }
-        })
+        std.sync.Shared.with_mutex(builds.inner, { mut q => queue_changes(mut q, cfg, changed_blood) })
     }
 }
 
 pub layer BiteTicker(sup: Supervisor, builds: Builds): http.Ticker needs { DevWatch, AppRoutes, std.sys.Process, std.sys.Stdio } {
     fn on_tick(now_ms: u64) -> http.TickAction {
-        DevWatch.tick(now_ms, builds)
+        DevWatch.tick(now_ms, builds, sup)
         AppRoutes.on_tick(now_ms)
         supervisor_tick(sup, now_ms)
         http.TickAction.Continue

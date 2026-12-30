@@ -368,22 +368,19 @@ priv fn brotli_command(path: str) -> std.sys.Command {
     }
 }
 
-pub fn run_native_build(root: str, entry: str, out_bin: str, prod: bool) -> Result<(), str> needs { std.sys.Fs, std.sys.Process } {
-    ensure_parent_dir(out_bin)
+priv fn native_command(root: str, entry: str, out_bin: str, prod: bool) -> std.sys.Command {
     let args: Vec<str> = if prod {
         ["build", entry.clone(), "-o", out_bin.clone()]
     } else {
         ["build", entry.clone(), "-o", out_bin.clone(), "--dev"]
     }
+    std.sys.Command { program: "blood", args, cwd: root.clone(), stdout: .Capture, stderr: .Capture, timeout_ns: 0u64 }
+}
+
+pub fn run_native_build(root: str, entry: str, out_bin: str, prod: bool) -> Result<(), str> needs { std.sys.Fs, std.sys.Process } {
+    ensure_parent_dir(out_bin)
     let _out = try {
-        std.sys.Process.run(std.sys.Command {
-            program: "blood",
-            args,
-            cwd: root.clone(),
-            stdout: .Capture,
-            stderr: .Capture,
-            timeout_ns: 0u64,
-        })?
+        std.sys.Process.run(native_command(root, entry, out_bin, prod))?
     } catch {
         std.sys.Nonzero { output } => {
             let detail = if !output.stderr.trim().is_empty() {

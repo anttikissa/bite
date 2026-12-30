@@ -4,14 +4,47 @@ pub struct Builds {
     inner: std.sync.Shared<std.sync.Mutex<BuildQueue>>
 }
 
+priv struct BuildTarget {
+    entry: str
+    build_out: str
+    route: str = ""
+    worker: str = ""
+}
+
+priv fn backend_source(dir: str, path: str) -> bool {
+    path.starts_with("${dir}/server/") || path.starts_with("${dir}/routes/api/")
+}
+
+priv fn queue_changes(mut q: BuildQueue, cfg: Config, changes: Vec<str>) {
+    let shared = join_path(cfg.root, "pkg/bite/")
+    for t in effective_targets(cfg) {
+        for path in changes {
+            if !cfg.showcase || path.starts_with(shared) || (path.starts_with("${t.dir}/") && !backend_source(t.dir, path)) {
+                enqueue(mut q, BuildTarget { entry: t.entry.clone(), build_out: t.build_out.clone(), route: t.route.clone() })
+                break
+            }
+        }
+    }
+    if !cfg.showcase { return }
+    for p in cfg.processes {
+        if p.dev_entry.is_empty() { continue }
+        for path in changes {
+            if backend_source(p.dev_dir, path) || path.starts_with("${p.dev_dir}/common/") {
+                enqueue(mut q, BuildTarget { entry: p.dev_entry.clone(), build_out: p.program.clone(), worker: p.name.clone() })
+                break
+            }
+        }
+    }
+}
+
 priv struct BuildQueue {
-    pending: Vec<WasmTarget>
+    pending: Vec<BuildTarget>
     current: Option<Build>
     started: u64
 }
 
 priv struct Build {
-    target: WasmTarget
+    target: BuildTarget
     child: std.sys.IoChild
     compressing: bool
 }
@@ -33,7 +66,7 @@ priv fn discard_build(move job: Option<Build>) needs { std.sys.Process } {
     }
 }
 
-priv fn enqueue(mut q: BuildQueue, t: WasmTarget) {
+priv fn enqueue(mut q: BuildQueue, t: BuildTarget) {
     if t.entry.is_empty() { return }
     for p in q.pending { if p.entry == t.entry { return } }
     q.pending.push(t.clone())
@@ -50,13 +83,17 @@ priv fn launch(cmd: std.sys.Command) -> std.sys.IoChild needs { std.sys.Process 
     })?
 }
 
-priv fn poll_build(mut q: BuildQueue, root: str, now: u64) -> Option<WasmTarget> needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, http.SseHub } {
+priv fn poll_build(mut q: BuildQueue, root: str, now: u64) -> Option<BuildTarget> needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, http.SseHub } {
     let active = std.mem.replace(mut q.current, .None)
     let .Some(job) = move active else {
         let t = q.pending.pop() ?? return .None
         q.started = now
         ensure_parent_dir(t.build_out)
-        let cmd = wasm_command(root, t.entry, "${t.build_out}.next.wasm", false)
+        let cmd = if t.worker.is_empty() {
+            wasm_command(root, t.entry, "${t.build_out}.next.wasm", false)
+        } else {
+            native_command(root, t.entry, "${t.build_out}.next", false)
+        }
         try {
             let child = launch(cmd)?
             discard_build(std.mem.replace(mut q.current, .Some(Build { target: move t, child: move child, compressing: false })))
@@ -77,13 +114,13 @@ priv fn poll_build(mut q: BuildQueue, root: str, now: u64) -> Option<WasmTarget>
         build_error(target.entry, std.text.show(err))
         return .None
     }}
-    let stage = "${target.build_out}.next.wasm"
+    let stage = if target.worker.is_empty() { "${target.build_out}.next.wasm" } else { "${target.build_out}.next" }
     let success = out.status == std.sys.Exit.Code { code: 0u8 }
-    if !compressing {
-        if !success {
-            build_error(target.entry, if out.stderr.is_empty() { out.stdout } else { out.stderr })
-            return .None
-        }
+    if !compressing && !success {
+        build_error(target.entry, if out.stderr.is_empty() { out.stdout } else { out.stderr })
+        return .None
+    }
+    if !compressing && target.worker.is_empty() {
         if validate_wasm(stage) is .Err { error } {
             build_error(target.entry, error)
             return .None

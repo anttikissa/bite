@@ -194,3 +194,28 @@ test "a compressed copy older than its rebuilt file is not served" {
         assert !has_fresh_brotli(wasm)
     }
 }
+
+test "dev saves queue only affected client and server builds once" {
+    provide { std.sys.Host } {
+        let cfg = Config {
+            showcase: true,
+            wasm_targets: [
+                WasmTarget { entry: "chat.client", dir: "examples/chat", route: "/chat", file: "chat.wasm", build_out: "chat.wasm" },
+                WasmTarget { entry: "chat2.client", dir: "examples/chat2", route: "/chat2", file: "chat2.wasm", build_out: "chat2.wasm" },
+            ],
+            processes: [ProcessSpec { name: "chat", dev_entry: "chat.server", dev_dir: "examples/chat", program: "chat-server", args: [] }],
+        }
+        let q = BuildQueue { pending: [], current: .None, started: 0u64 }
+        queue_changes(mut q, cfg, ["examples/chat/server/main.blood"])
+        queue_changes(mut q, cfg, ["examples/chat/routes/api/messages.blood"])
+        assert q.pending.len() == 1u64 && q.pending[0u64].worker == "chat"
+        q.pending.clear()
+        queue_changes(mut q, cfg, ["examples/chat2/client/main.blood"])
+        assert q.pending.len() == 1u64 && q.pending[0u64].route == "/chat2"
+        q.pending.clear()
+        queue_changes(mut q, cfg, ["examples/chat/common/model.blood"])
+        assert q.pending.len() == 2u64 && q.pending[0u64].route == "/chat" && q.pending[1u64].worker == "chat"
+        let BuildQueue { pending: _, current, started: _ } = move q
+        discard_build(move current)
+    }
+}

@@ -11,6 +11,8 @@ pub struct ProcessSpec {
     pub program: str
     pub args: Vec<str>
     pub cwd: str = ""
+    pub dev_entry: str = ""
+    pub dev_dir: str = ""
     pub restart_backoff_ms: u64 = 500u64
     pub max_backoff_ms: u64 = 10000u64
     pub stop_timeout_ms: u64 = 2000u64
@@ -24,6 +26,7 @@ priv struct ManagedProcess {
     backoff_ms: u64
     restarts: u64
     stopped: bool
+    restart_at: u64 = 0u64
 }
 
 pub struct Supervisor {
@@ -126,6 +129,20 @@ pub fn supervisor_start_all(sup: Supervisor, now_ms: u64) needs { std.sys.Proces
     })
 }
 
+priv fn restart_worker(sup: Supervisor, name: str, now_ms: u64) needs { std.sys.Process } {
+    std.sync.Shared.with_mutex(sup.inner, { mut list =>
+        for i in 0u64..list.len() {
+            if list[i].spec.name != name { continue }
+            if list[i].child is .Some(c) {
+                let _ = try std.sys.Process.kill(c.pid().to_u64(), SIGTERM_NUM)
+                list[i].restart_at = now_ms + list[i].spec.stop_timeout_ms
+            } else {
+                list[i].next_start_ms = now_ms
+            }
+        }
+    })
+}
+
 pub fn supervisor_tick(sup: Supervisor, now_ms: u64) needs { std.sys.Process, std.sys.Stdio } {
     std.sync.Shared.with_mutex(sup.inner, { mut list =>
         for i in 0u64..list.len() {
@@ -138,6 +155,12 @@ pub fn supervisor_tick(sup: Supervisor, now_ms: u64) needs { std.sys.Process, st
                     match st {
                         .Some(code) => {
                             let _ = try c.wait()
+                            if list[i].restart_at != 0u64 {
+                                list[i].restart_at = 0u64
+                                list[i].next_start_ms = now_ms
+                                list[i].restarts += 1u64
+                                continue
+                            }
                             let ran_ms = if now_ms >= list[i].started_ms { now_ms - list[i].started_ms } else { 0u64 }
                             if ran_ms >= HEALTHY_RUN_MS {
                                 list[i].backoff_ms = list[i].spec.restart_backoff_ms
@@ -150,6 +173,13 @@ pub fn supervisor_tick(sup: Supervisor, now_ms: u64) needs { std.sys.Process, st
                             std.sys.Stdio.eprintln("[worker:${list[i].spec.name}] exited (${std.text.show(code)}); restarting in ${delay} ms")
                         }
                         .None => {
+                            if list[i].restart_at != 0u64 && now_ms >= list[i].restart_at {
+                                c.abort()
+                                list[i].restart_at = 0u64
+                                list[i].next_start_ms = now_ms
+                                list[i].restarts += 1u64
+                                continue
+                            }
                             set_child(mut list[i].child, .Some(move c))
                         }
                     }
