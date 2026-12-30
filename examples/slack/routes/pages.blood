@@ -8,7 +8,7 @@ pub fn view_channel_stage(a: ex_slack.client.SlackApp, mut cx: bite.Cx) -> bite.
         <main class="stage" ${a.stage_ref}>
           <header class="ChannelHeader">
             <div class="left">
-              <a class="back" href="/slack" aria-label="Back to Home">‹</a>
+              <a class="back" href=${a.href("/")} aria-label="Back to Home">‹</a>
               <div class="titles">
                 <div class="row"><h2 class="title"># ${missing}</h2></div>
                 <p class="topic">Channel not found</p>
@@ -16,13 +16,13 @@ pub fn view_channel_stage(a: ex_slack.client.SlackApp, mut cx: bite.Cx) -> bite.
             </div>
           </header>
           <div class="notfound">
-            <h3>We couldn't find /channel/${missing}</h3>
+            <h3>We couldn't find ${a.ch_href(missing, 0u64)}</h3>
             <p>This channel link doesn't match an active channel in the Bite workspace.</p>
             <div class="links">
-              <a class="btn primary" href="/channel/c7k9m2x"># general</a>
-              <a class="btn" href="/channel/c4p8n3q"># engineering</a>
-              <a class="btn" href="/channel/c2r6v5w"># design</a>
-              <a class="btn" href="/slack">Workspace Home</a>
+              <a class="btn primary" href=${a.ch_href("c7k9m2x", 0u64)}># general</a>
+              <a class="btn" href=${a.ch_href("c4p8n3q", 0u64)}># engineering</a>
+              <a class="btn" href=${a.ch_href("c2r6v5w", 0u64)}># design</a>
+              <a class="btn" href=${a.href("/")}>Workspace Home</a>
             </div>
           </div>
         </main>
@@ -40,7 +40,7 @@ pub fn view_channel_stage(a: ex_slack.client.SlackApp, mut cx: bite.Cx) -> bite.
     let divider_read_id = a.channel_divider_id.get(mut cx)
     let q_state = a.feed_query.state(mut cx)
     let has_more = a.has_more.get(mut cx)
-    let loading_older = a.loading_older.get(mut cx)
+    let loading_older_vis = a.loading_older_vis.get(mut cx)
     let ids = a.messages.group_ids(mut cx, active)
 
     // Precompute consecutive-author grouping & Hello-style "New" unread divider placement
@@ -76,7 +76,7 @@ pub fn view_channel_stage(a: ex_slack.client.SlackApp, mut cx: bite.Cx) -> bite.
       ${ex_slack.client.view_channel_header(a, active, ch_name.clone(), ch_topic.clone(), ch_slug.clone(), is_dm, pres, pin_count, mut cx)}
 
       ${match q_state {
-          .Failed { err, .. } => bite.html"<div class='banner err'><span>Failed to load: ${err}</span><a class='link' href=${ex_slack.common.channel_href(ch_slug, 0u64)}>Retry</a></div>"
+          .Failed { err, .. } => bite.html"<div class='banner err'><span>Failed to load: ${err}</span><a class='link' href=${a.ch_href(ch_slug, 0u64)}>Retry</a></div>"
           _ => bite.none()
       }}
 
@@ -84,10 +84,8 @@ pub fn view_channel_stage(a: ex_slack.client.SlackApp, mut cx: bite.Cx) -> bite.
         <div class="body" ${a.feed_body_ref.observe_resize(cx.on(ex_slack.client.Msg.FeedResize))}>
           ${if has_more {
               bite.html"""
-              <div class="older">
-                <button type="button" data-action="load-older" disabled=${loading_older} on:click=${cx.on(ex_slack.client.Msg.LoadOlder)}>
-                  ${if loading_older { "Loading older messages..." } else { "Load older messages" }}
-                </button>
+              <div class="older-status" aria-live="polite">
+                ${if loading_older_vis { bite.html"<span>Loading earlier messages...</span>" } else { bite.none() }}
               </div>
               """
           } else {
@@ -114,50 +112,6 @@ pub fn view_channel_stage(a: ex_slack.client.SlackApp, mut cx: bite.Cx) -> bite.
     """
 }
 
-pub fn view_dms_page(a: ex_slack.client.SlackApp, mut cx: bite.Cx) -> bite.View {
-    let all_ids = a.channels.ids(mut cx)
-    let dm_ids: Vec<u64> = []
-    for cid in all_ids {
-        if a.channels.get(mut cx, cid) is .Some(c) {
-            if bite.str_eq(c.kind, "dm") { dm_ids.push(cid) }
-        }
-    }
-    bite.html"""
-    <main class="stage Drafts">
-      <header class="ChannelHeader">
-        <div class="left">
-          <a class="back" href="/slack" aria-label="Back">‹</a>
-          <div class="titles">
-            <div class="row"><h2 class="title">Direct messages</h2></div>
-            <p class="topic">One-to-one conversations</p>
-          </div>
-        </div>
-        <div class="right">
-          <button type="button" class="pill" on:click=${cx.on(ex_slack.client.Msg.OpenChannelModal { mode: 2u8 })}>+ New DM</button>
-        </div>
-      </header>
-      <div class="feed">
-        <div class="wrap">
-          <div class="list">
-            ${bite.each_view(dm_ids, |cid| {
-                let .Some(c) = a.channels.get(mut cx, cid) else { return bite.none() }
-                bite.html"""
-                <a class="item" href=${ex_slack.common.channel_href(c.slug, 0u64)}>
-                  <div class="meta">
-                    <span>${ex_slack.client.view_avatar(c.name, "sm", c.presence, false, mut cx)} <strong>${c.name}</strong></span>
-                    <span>${c.presence}</span>
-                  </div>
-                  <p>${c.topic}</p>
-                </a>
-                """
-            })}
-          </div>
-        </div>
-      </div>
-    </main>
-    """
-}
-
 pub fn view_overview_page(a: ex_slack.client.SlackApp, title: str, subtitle: str, only_saved: bool, only_threads: bool, mut cx: bite.Cx) -> bite.View {
     let all_ids = a.messages.ids(mut cx)
     let picked: Vec<u64> = []
@@ -173,7 +127,7 @@ pub fn view_overview_page(a: ex_slack.client.SlackApp, title: str, subtitle: str
     <main class="stage Drafts">
       <header class="ChannelHeader">
         <div class="left">
-          <a class="back" href="/slack" aria-label="Back">‹</a>
+          <a class="back" href=${a.href("/")} aria-label="Back">‹</a>
           <div class="titles">
             <div class="row"><h2 class="title">${title}</h2></div>
             <p class="topic">${subtitle}</p>
@@ -183,7 +137,7 @@ pub fn view_overview_page(a: ex_slack.client.SlackApp, title: str, subtitle: str
       <div class="feed">
         <div class="wrap">
           ${if picked.is_empty() {
-              bite.html"<div class='empty'><h3>Nothing here yet</h3><p>Save messages or reply in threads to see them listed here.</p></div>"
+              bite.html"<div class='empty'><h3>Nothing here yet</h3><p>Save messages to follow up on them here.</p></div>"
           } else {
               bite.html"""
               <div class="list">
@@ -191,14 +145,14 @@ pub fn view_overview_page(a: ex_slack.client.SlackApp, title: str, subtitle: str
                     let .Some(m) = a.messages.get(mut cx, mid) else { return bite.none() }
                     let slug = match a.channels.get(mut cx, m.channel) { .Some(c) => c.slug.clone(), .None => "c7k9m2x" }
                     let cname = match a.channels.get(mut cx, m.channel) { .Some(c) => c.name.clone(), .None => "general" }
-                    let href = ex_slack.common.channel_href(slug, if only_threads { mid } else { 0u64 })
+                    let href = a.ch_href(slug, if only_threads { mid } else { 0u64 })
                     bite.html"""
                     <a class="item" href=${href}>
                       <div class="meta">
                         <strong>${m.author} in #${cname}</strong>
                         <span>${m.time}</span>
                       </div>
-                      <p>${m.text}</p>
+                      <div class="rich">${bite.raw_html(ex_slack.client.render_slack_markdown(m.text))}</div>
                     </a>
                     """
                 })}

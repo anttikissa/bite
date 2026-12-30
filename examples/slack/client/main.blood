@@ -11,6 +11,8 @@ const Q_EMOJI_ANCHOR: u32 = 4u32
 const Q_EMOJI_VP: u32 = 5u32
 const Q_USER_ANCHOR: u32 = 6u32
 const Q_USER_VP: u32 = 7u32
+const Q_TIP_ANCHOR: u32 = 8u32
+const Q_TIP_VP: u32 = 9u32
 const TEMP_ID_BASE: u64 = 1000000000u64
 
 pub const TAB_HOME: u8 = 0u8
@@ -20,6 +22,7 @@ pub const TAB_ACTIVITY: u8 = 3u8
 pub const TAB_LATER: u8 = 4u8
 pub const TAB_THREADS: u8 = 5u8
 pub const TAB_DRAFTS: u8 = 6u8
+pub const TAB_SEARCH: u8 = 7u8
 
 @derive(Copy, Eq, bind.Pack, bite.Schema)
 pub enum Node {
@@ -46,20 +49,29 @@ pub enum Msg {
     ToastTimer
     LoadOlder
     OlderRes
+    OlderSpinnerTimer
     ToggleChannelsOpen
     ToggleDmsOpen
     FeedScroll
     FeedResize
     JumpBottom
     // Composer & OT Drafts
+    DraftBeforeInput
     DraftInput
+    DraftSelect
+    DraftUndo
+    DraftRedo
     ComposerKeyDown
     ComposerFormat { kind: u8 }
     ToggleComposerPreview
     PickAutocomplete { insert: str }
     ComposerFilePick { insert_at: u16 }
-    ComposerFileDrop
+    ComposerFileDropAt { insert_at: u16 }
     UploadRes { target: u8, insert_at: u16 }
+    AttDragStart { target: u8, idx: u16 }
+    AttDragOver { target: u8, idx: u16 }
+    AttDragEnd { target: u8, idx: u16 }
+    AttDragCancel
     DraftAttMove { idx: u16, dir: i8 }
     DraftAttRemove { idx: u16 }
     SendMessage
@@ -78,12 +90,16 @@ pub enum Msg {
     CopyMsgLink { id: u64 }
     StartEditMsg { id: u64 }
     CancelEditMsg
+    EditBeforeInput
     EditTextInput
+    EditSelect
+    EditUndo
+    EditRedo
     EditKeyDown
     EditFormat { kind: u8 }
     ToggleEditPreview
     EditFilePick { insert_at: u16 }
-    EditFileDrop
+    EditFileDropAt { insert_at: u16 }
     EditAttAlt { idx: u16 }
     EditAttMove { idx: u16, dir: i8 }
     EditAttRemove { idx: u16 }
@@ -94,9 +110,12 @@ pub enum Msg {
     OpenLightbox { msg_id: u64, idx: u16 }
     CloseLightbox
     LightboxStep { delta: i8 }
+    LightboxZoom { delta: i16 }
+    ToggleLightboxDetails
+    LightboxAltInput { idx: u16 }
     LightboxPointerDown
     LightboxPointerUp
-    // Thread
+    // Thread & Inline Threads / DMs / Activity
     OpenThread { id: u64 }
     CloseThread
     ThreadRes
@@ -105,10 +124,27 @@ pub enum Msg {
     ToggleReplyAlsoChannel
     SendReply
     ReplyRes
-    // Search & Quick Switcher & Shortcuts
+    ExpandInlineThread { id: u64 }
+    InlineReplyInput { id: u64 }
+    InlineReplyKeyDown { id: u64 }
+    ToggleInlineAlso { id: u64 }
+    SendInlineReply { id: u64 }
+    DmFilterInput
+    ToggleDmUnreads
+    SelectDm { id: u64 }
+    SetActivityFilter { kind: u8 }
+    SelectActivity { msg_id: u64, channel: u64 }
+    // Search & Quick Switcher & Shortcuts & Tooltips
     OpenSearch
     SearchInput
     SearchKeyDown
+    SearchPageKeyDown
+    SearchDebounceTimer
+    SearchSpinnerTimer
+    ClearSearch
+    ToggleSearchChip { token: str }
+    ApplySearchPreset { query: str }
+    OpenSearchPage
     ToggleSearchScope
     SearchRes
     OpenQuickSwitcher
@@ -116,6 +152,10 @@ pub enum Msg {
     SwitcherKeyDown
     OpenShortcuts
     CloseModals
+    TipEnter { text: str, kbd: str }
+    TipLeave
+    TipOpenTimer
+    TipWarmTimer
     // Channel management
     OpenChannelModal { mode: u8 }
     SetChFormField { field: u8 }
@@ -232,6 +272,11 @@ pub struct SearchHit {
     pub time: str
     pub parent_id: u64
     pub text: str
+    pub reply_count: u32
+    pub react_total: u32
+    pub react_summary: str
+    pub att_count: u32
+    pub last_reply_time: str
 }
 
 @derive(Eq, bind.Pack, bite.Schema)
@@ -257,6 +302,35 @@ pub struct AgentTokenItem {
     pub read_only: bool
 }
 
+@derive(Eq, bind.Pack, bite.Schema)
+pub struct ActivityItem {
+    pub kind: str
+    pub msg_id: u64
+    pub channel: u64
+    pub slug: str
+    pub ch_name: str
+    pub author: str
+    pub time: str
+    pub summary: str
+    pub text: str
+    pub parent_id: u64
+    pub pill: str
+}
+
+@derive(Eq, bind.Pack, bite.Schema)
+pub struct DmPreview {
+    pub channel: u64
+    pub author: str
+    pub time: str
+    pub text: str
+}
+
+@derive(Eq, bind.Pack, bite.Schema)
+pub struct InlineDraft {
+    pub msg_id: u64
+    pub text: str
+}
+
 @derive(bind.Pack, bite.Schema)
 pub struct SlackApp {
     pub channels: bite.Store<Channel>
@@ -278,18 +352,29 @@ pub struct SlackApp {
     pub has_more: bite.Cell<bool>
     pub oldest_id: u64
     pub loading_older: bite.Cell<bool>
+    pub loading_older_vis: bite.Cell<bool>
+    pub older_spinner_timer: u32
+    pub feed_opening: bool
     pub at_bottom: bool
     pub feed_top: f32
+    pub last_scroll_height: f32
+    pub last_client_height: f32
     pub unread_below: bite.Cell<u32>
     pub prev_scroll_top: f32
     pub prev_scroll_height: f32
     pub nonce_seq: u64
     pub client_id: str
-    // Composer + OT Drafts
+    // Composer + OT Drafts + Local Undo
     pub draft: bite.Cell<str>
     pub draft_sel_start: u32
     pub draft_sel_end: u32
+    pub draft_undo: Vec<bite.EditOp>
+    pub draft_redo: Vec<bite.EditOp>
     pub draft_atts: bite.Cell<Vec<Attachment>>
+    pub drag_att_target: u8
+    pub drag_att_idx: u16
+    pub drag_att_moved: bool
+    pub drag_att_active: bite.Cell<i32>
     pub composer_preview: bite.Cell<bool>
     pub uploading: bite.Cell<bool>
     pub draft_rev: bite.Cell<u64>
@@ -307,12 +392,23 @@ pub struct SlackApp {
     pub edit_text: bite.Cell<str>
     pub edit_sel_start: u32
     pub edit_sel_end: u32
+    pub edit_undo: Vec<bite.EditOp>
+    pub edit_redo: Vec<bite.EditOp>
     pub edit_atts: bite.Cell<Vec<Attachment>>
     pub edit_preview: bite.Cell<bool>
-    // Thread
+    // Thread, Inline Threads, DMs, Activity
     pub thread_parent: bite.Cell<u64>
     pub reply_draft: bite.Cell<str>
     pub reply_also_channel: bite.Cell<bool>
+    pub inline_reply_drafts: bite.Cell<Vec<InlineDraft>>
+    pub inline_reply_also: bite.Cell<Vec<u64>>
+    pub expanded_threads: bite.Cell<Vec<u64>>
+    pub dm_filter: bite.Cell<str>
+    pub dm_unreads_only: bite.Cell<bool>
+    pub dm_previews: bite.Cell<Vec<DmPreview>>
+    pub activity_filter: bite.Cell<u8>
+    pub activity_items: bite.Cell<Vec<ActivityItem>>
+    pub activity_selected: bite.Cell<u64>
     // Viewport-aware Popovers (EmojiPicker & UserCard)
     pub picker_msg: bite.Cell<u64>
     pub picker_x: bite.Cell<i32>
@@ -321,15 +417,36 @@ pub struct SlackApp {
     pub user_card_x: bite.Cell<i32>
     pub user_card_y: bite.Cell<i32>
     // Lightbox
+    pub lightbox_source: bite.Cell<u8>
     pub lightbox_msg: bite.Cell<u64>
     pub lightbox_idx: bite.Cell<u16>
+    pub lightbox_zoom: bite.Cell<u16>
+    pub lightbox_edit_details: bite.Cell<bool>
     pub swipe_start_x: f32
-    // Search & Quick Switcher & Shortcuts
+    // Search & Quick Switcher & Shortcuts & Tooltips
     pub search_open: bite.Cell<bool>
     pub search_query: bite.Cell<str>
     pub search_only_ch: bite.Cell<bool>
     pub search_hits: bite.Cell<Vec<SearchHit>>
+    pub search_total: bite.Cell<u32>
     pub search_loading: bite.Cell<bool>
+    pub search_spinner_vis: bite.Cell<bool>
+    pub search_settled: bite.Cell<bool>
+    pub search_idx: bite.Cell<u32>
+    pub search_req_id: u32
+    pub search_debounce_timer: u32
+    pub search_spinner_timer: u32
+    pub tip_text: bite.Cell<str>
+    pub tip_kbd: bite.Cell<str>
+    pub tip_x: bite.Cell<i32>
+    pub tip_y: bite.Cell<i32>
+    pub tip_below: bite.Cell<bool>
+    pub tip_caret_off: bite.Cell<i32>
+    pub tip_pending_text: str
+    pub tip_pending_kbd: str
+    pub tip_open_timer: u32
+    pub tip_warm_timer: u32
+    pub tip_warm: bool
     pub switcher_open: bite.Cell<bool>
     pub switcher_query: bite.Cell<str>
     pub switcher_idx: bite.Cell<u32>
@@ -377,12 +494,14 @@ pub struct SlackApp {
     pub reply_ref: bite.DomRef
     pub edit_ref: bite.DomRef
     pub search_ref: bite.DomRef
+    pub search_page_ref: bite.DomRef
     pub switcher_ref: bite.DomRef
     pub feed_framer: bite.LineFramer
     pub sse_framer: bite.LineFramer
     pub thread_framer: bite.LineFramer
     pub pending_thread_id: u64
     pub in_showcase: bool
+    pub base_path: str
 }
 
 @derive(Eq, bind.Pack, bite.Schema)
@@ -412,8 +531,13 @@ pub fn SlackApp.new() -> SlackApp {
         has_more: c.cell<bool>(false)
         oldest_id: 0u64
         loading_older: c.cell<bool>(false)
+        loading_older_vis: c.cell<bool>(false)
+        older_spinner_timer: 0u32
+        feed_opening: true
         at_bottom: true
         feed_top: 0.0f32
+        last_scroll_height: 0.0f32
+        last_client_height: 0.0f32
         unread_below: c.cell<u32>(0u32)
         prev_scroll_top: 0.0f32
         prev_scroll_height: 0.0f32
@@ -422,7 +546,13 @@ pub fn SlackApp.new() -> SlackApp {
         draft: c.cell<str>("")
         draft_sel_start: 0u32
         draft_sel_end: 0u32
+        draft_undo: []
+        draft_redo: []
         draft_atts: c.cell<Vec<Attachment>>([])
+        drag_att_target: 0u8
+        drag_att_idx: 0u16
+        drag_att_moved: false
+        drag_att_active: c.cell<i32>(-1i32)
         composer_preview: c.cell<bool>(false)
         uploading: c.cell<bool>(false)
         draft_rev: c.cell<u64>(0u64)
@@ -439,25 +569,57 @@ pub fn SlackApp.new() -> SlackApp {
         edit_text: c.cell<str>("")
         edit_sel_start: 0u32
         edit_sel_end: 0u32
+        edit_undo: []
+        edit_redo: []
         edit_atts: c.cell<Vec<Attachment>>([])
         edit_preview: c.cell<bool>(false)
         thread_parent: c.cell<u64>(0u64)
         reply_draft: c.cell<str>("")
         reply_also_channel: c.cell<bool>(false)
+        inline_reply_drafts: c.cell<Vec<InlineDraft>>([])
+        inline_reply_also: c.cell<Vec<u64>>([])
+        expanded_threads: c.cell<Vec<u64>>([])
+        dm_filter: c.cell<str>("")
+        dm_unreads_only: c.cell<bool>(false)
+        dm_previews: c.cell<Vec<DmPreview>>([])
+        activity_filter: c.cell<u8>(0u8)
+        activity_items: c.cell<Vec<ActivityItem>>([])
+        activity_selected: c.cell<u64>(0u64)
         picker_msg: c.cell<u64>(0u64)
         picker_x: c.cell<i32>(120i32)
         picker_y: c.cell<i32>(120i32)
         user_card_name: c.cell<str>("")
         user_card_x: c.cell<i32>(120i32)
         user_card_y: c.cell<i32>(120i32)
+        lightbox_source: c.cell<u8>(0u8)
         lightbox_msg: c.cell<u64>(0u64)
         lightbox_idx: c.cell<u16>(0u16)
+        lightbox_zoom: c.cell<u16>(100u16)
+        lightbox_edit_details: c.cell<bool>(false)
         swipe_start_x: 0.0f32
         search_open: c.cell<bool>(false)
         search_query: c.cell<str>("")
         search_only_ch: c.cell<bool>(false)
         search_hits: c.cell<Vec<SearchHit>>([])
+        search_total: c.cell<u32>(0u32)
         search_loading: c.cell<bool>(false)
+        search_spinner_vis: c.cell<bool>(false)
+        search_settled: c.cell<bool>(false)
+        search_idx: c.cell<u32>(0u32)
+        search_req_id: 0u32
+        search_debounce_timer: 0u32
+        search_spinner_timer: 0u32
+        tip_text: c.cell<str>("")
+        tip_kbd: c.cell<str>("")
+        tip_x: c.cell<i32>(0i32)
+        tip_y: c.cell<i32>(0i32)
+        tip_below: c.cell<bool>(false)
+        tip_caret_off: c.cell<i32>(0i32)
+        tip_pending_text: ""
+        tip_pending_kbd: ""
+        tip_open_timer: 0u32
+        tip_warm_timer: 0u32
+        tip_warm: false
         switcher_open: c.cell<bool>(false)
         switcher_query: c.cell<str>("")
         switcher_idx: c.cell<u32>(0u32)
@@ -502,12 +664,14 @@ pub fn SlackApp.new() -> SlackApp {
         reply_ref: c.dom_ref()
         edit_ref: c.dom_ref()
         search_ref: c.dom_ref()
+        search_page_ref: c.dom_ref()
         switcher_ref: c.dom_ref()
         feed_framer: bite.LineFramer.new()
         sse_framer: bite.LineFramer.new()
         thread_framer: bite.LineFramer.new()
         pending_thread_id: 0u64
         in_showcase: false
+        base_path: ""
     }
 }
 
@@ -532,6 +696,169 @@ pub fn url_encode_leaf(s: str) -> str {
     std.text.from_utf8_lossy(out.view_of())
 }
 
+pub fn SlackApp.href(a: SlackApp, path: str) -> str {
+    ex_slack.common.scoped_href(a.base_path, path)
+}
+
+pub fn SlackApp.ch_href(a: SlackApp, slug: str, thread: u64) -> str {
+    ex_slack.common.channel_href_scoped(a.base_path, slug, thread)
+}
+
+pub fn vec_contains_u64(v: Vec<u64>, target: u64) -> bool {
+    for x in v { if x == target { return true } }
+    false
+}
+
+pub fn inline_draft_get(v: Vec<InlineDraft>, mid: u64) -> str {
+    for d in v { if d.msg_id == mid { return d.text.clone() } }
+    ""
+}
+
+priv fn inline_draft_set(cur: Vec<InlineDraft>, mid: u64, text: str) -> Vec<InlineDraft> {
+    let out: Vec<InlineDraft> = []
+    let found = false
+    for d in cur {
+        if d.msg_id == mid {
+            found = true
+            if !text.is_empty() { out.push(InlineDraft { msg_id: mid, text: text.clone() }) }
+        } else {
+            out.push(d.clone())
+        }
+    }
+    if !found && !text.is_empty() {
+        out.push(InlineDraft { msg_id: mid, text: text.clone() })
+    }
+    out
+}
+
+pub fn dm_preview_for(v: Vec<DmPreview>, ch_id: u64) -> DmPreview {
+    for p in v { if p.channel == ch_id { return p.clone() } }
+    DmPreview { channel: ch_id, author: "", time: "", text: "" }
+}
+
+priv fn move_att_in_vec(cur: Vec<Attachment>, from: u64, to: u64) -> Vec<Attachment> {
+    let n = cur.len()
+    if from >= n || to >= n || from == to { return cur.clone() }
+    let item = cur[from].clone()
+    let rest: Vec<Attachment> = []
+    for i in 0u64..n {
+        if i != from { rest.push(cur[i].clone()) }
+    }
+    let out: Vec<Attachment> = []
+    let placed = false
+    for i in 0u64..rest.len() {
+        if !placed && i == to { out.push(item.clone()); placed = true }
+        out.push(rest[i].clone())
+    }
+    if !placed { out.push(item) }
+    out
+}
+
+pub fn search_has_token(q: str, token: str) -> bool {
+    let tl = token.trim().lower()
+    if tl.is_empty() { return false }
+    for part in q.split(" ") {
+        if bite.str_eq(part.trim().lower(), tl) { return true }
+    }
+    false
+}
+
+pub fn toggle_search_token(q: str, token: str) -> str {
+    let tl = token.trim().lower()
+    let out: Vec<str> = []
+    let removed = false
+    for part in q.split(" ") {
+        let p = part.trim()
+        if p.is_empty() { continue }
+        if bite.str_eq(p.lower(), tl) {
+            removed = true
+        } else {
+            out.push(p.clone())
+        }
+    }
+    if !removed {
+        out.push(token.trim().clone())
+    }
+    let buf = std.bytes.Bytes.with_capacity(64u64)
+    for i in 0u64..out.len() {
+        if i > 0u64 { buf.push_byte(32u8) }
+        buf.push_str(out[i])
+    }
+    std.text.from_utf8_lossy(buf.view_of())
+}
+
+priv fn extract_search_terms(q: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for raw in q.split(" ") {
+        let t = raw.trim()
+        if t.is_empty() { continue }
+        let tl = t.lower()
+        if tl.starts_with("from:") || tl.starts_with("in:") || tl.starts_with("has:") || tl.starts_with("is:") {
+            continue
+        }
+        out.push(tl)
+    }
+    out
+}
+
+priv fn highlight_terms_in_html(html: str, terms: Vec<str>) -> str {
+    if terms.is_empty() { return html.clone() }
+    let lower = html.lower()
+    let n = html.len()
+    let out = std.bytes.Bytes.with_capacity(n + 32u64)
+    let i: u64 = 0u64
+    let in_tag = false
+    let in_ent = false
+    while i < n {
+        let b = html.byte(i)
+        if b == 60u8 { in_tag = true; out.push_byte(b); i += 1u64; continue }
+        if b == 62u8 { in_tag = false; out.push_byte(b); i += 1u64; continue }
+        if !in_tag {
+            if b == 38u8 { in_ent = true; out.push_byte(b); i += 1u64; continue }
+            if in_ent {
+                if b == 59u8 || b == 32u8 { in_ent = false }
+                out.push_byte(b)
+                i += 1u64
+                continue
+            }
+            let matched: u64 = 0u64
+            for term in terms {
+                let m = term.len()
+                if m > matched && i + m <= n {
+                    let ok = true
+                    for k in 0u64..m {
+                        if lower.byte(i + k) != term.byte(k) { ok = false; break }
+                    }
+                    if ok { matched = m }
+                }
+            }
+            if matched > 0u64 {
+                out.push_str("<mark>")
+                for k in 0u64..matched { out.push_byte(html.byte(i + k)) }
+                out.push_str("</mark>")
+                i += matched
+                continue
+            }
+        }
+        out.push_byte(b)
+        i += 1u64
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn render_search_excerpt(text: str, query: str) -> str {
+    let single = text.replace("\n", " ")
+    let clipped = if single.len() > 260u64 {
+        let cut = 256u64
+        while cut > 0u64 && (single.byte(cut) & 0xC0u8) == 0x80u8 { cut -= 1u64 }
+        "${single[0u64..cut]}..."
+    } else {
+        single
+    }
+    let rendered = highlight_mentions_html(bite.render_slack_inline_html(clipped))
+    highlight_terms_in_html(rendered, extract_search_terms(query))
+}
+
 pub fn render_slack_markdown(src: str) -> str {
     let out = std.bytes.Bytes.with_capacity(src.len() + 64u64)
     let in_code = false
@@ -553,12 +880,12 @@ pub fn render_slack_markdown(src: str) -> str {
             continue
         }
         if line.starts_with("> ") {
-            let inner = highlight_mentions_html(bite.render_markdown_inline_html(line[2u64..]))
+            let inner = highlight_mentions_html(bite.render_slack_inline_html(line[2u64..]))
             out.push_str("<blockquote>${inner}</blockquote>")
         } else if line.trim().is_empty() {
             out.push_str("<br>")
         } else {
-            let inner = highlight_mentions_html(bite.render_markdown_inline_html(line))
+            let inner = highlight_mentions_html(bite.render_slack_inline_html(line))
             out.push_str("<p>${inner}</p>")
         }
     }
@@ -694,10 +1021,10 @@ pub fn resolve_draft_target(a: SlackApp, mut cx: bite.Cx, scope: str) -> (str, s
         let cid = ex_slack.common.parse_u64_default(scope[3u64..], 1u64)
         if a.channels.get(mut cx, cid) is .Some(c) {
             let lbl = if bite.str_eq(c.kind, "dm") { "@${c.name}" } else { "#${c.name}" }
-            return (move lbl, ex_slack.common.channel_href(c.slug, 0u64))
+            return (move lbl, a.ch_href(c.slug, 0u64))
         }
     }
-    (scope.clone(), "/channel/c7k9m2x")
+    (scope.clone(), a.ch_href("c7k9m2x", 0u64))
 }
 
 priv fn parse_reactions(raw: str) -> Vec<Reaction> {
@@ -886,14 +1213,138 @@ priv fn SlackApp.start_sse(mut a: SlackApp, mut cx: bite.Cx, ch_id: u64) {
     a.sse_framer.reset(a.sse_req_id)
 }
 
-priv fn SlackApp.load_channel(mut a: SlackApp, mut cx: bite.Cx, ch_id: u64, slug: str) {
-    a.active_tab.set(mut cx, TAB_CHANNEL)
+priv fn SlackApp.clear_tooltip(mut a: SlackApp, mut cx: bite.Cx) {
+    if a.tip_open_timer != 0u32 { cx.abort(a.tip_open_timer); a.tip_open_timer = 0u32 }
+    if a.tip_warm_timer != 0u32 { cx.abort(a.tip_warm_timer); a.tip_warm_timer = 0u32 }
+    a.tip_pending_text = ""
+    a.tip_pending_kbd = ""
+    a.tip_warm = false
+    if !a.tip_text.peek().is_empty() {
+        a.tip_text.set(mut cx, "")
+        a.tip_kbd.set(mut cx, "")
+    }
+}
+
+priv fn SlackApp.trigger_load_older(mut a: SlackApp, mut cx: bite.Cx) {
+    if a.loading_older.peek() || !a.has_more.peek() || a.oldest_id == 0u64 { return }
+    a.loading_older.set(mut cx, true)
+    a.loading_older_vis.set(mut cx, false)
+    if a.older_spinner_timer != 0u32 { cx.abort(a.older_spinner_timer) }
+    a.older_spinner_timer = cx.timer(300u32, cx.on(Msg.OlderSpinnerTimer))
+    cx.query_rect(Q_BEFORE_PREPEND, a.feed_ref)
+    let cid = a.active_ch.peek()
+    let _ = cx.fetch_get("/api/slack/messages?channel=${cid}&before=${a.oldest_id}&limit=25", cx.on(Msg.OlderRes))
+}
+
+priv fn SlackApp.run_search_fetch(mut a: SlackApp, mut cx: bite.Cx) {
+    let q = a.search_query.peek().trim().clone()
+    if a.search_req_id != 0u32 { cx.abort(a.search_req_id); a.search_req_id = 0u32 }
+    if a.search_spinner_timer != 0u32 { cx.abort(a.search_spinner_timer); a.search_spinner_timer = 0u32 }
+    if q.is_empty() {
+        a.search_loading.set(mut cx, false)
+        a.search_spinner_vis.set(mut cx, false)
+        a.search_settled.set(mut cx, false)
+        a.search_hits.set(mut cx, [])
+        a.search_total.set(mut cx, 0u32)
+        return
+    }
+    a.search_loading.set(mut cx, true)
+    a.search_spinner_vis.set(mut cx, false)
+    a.search_spinner_timer = cx.timer(300u32, cx.on(Msg.SearchSpinnerTimer))
+    let ch_q = if a.search_only_ch.peek() { "&channel=${a.active_ch.peek()}" } else { "" }
+    a.search_req_id = cx.fetch_get("/api/slack/search?q=${url_encode_leaf(q)}${ch_q}", cx.on(Msg.SearchRes))
+}
+
+priv fn SlackApp.schedule_search(mut a: SlackApp, mut cx: bite.Cx) {
+    if a.search_debounce_timer != 0u32 {
+        cx.abort(a.search_debounce_timer)
+        a.search_debounce_timer = 0u32
+    }
+    let q = a.search_query.peek().trim().clone()
+    if q.is_empty() {
+        if a.search_req_id != 0u32 { cx.abort(a.search_req_id); a.search_req_id = 0u32 }
+        if a.search_spinner_timer != 0u32 { cx.abort(a.search_spinner_timer); a.search_spinner_timer = 0u32 }
+        a.search_loading.set(mut cx, false)
+        a.search_spinner_vis.set(mut cx, false)
+        a.search_settled.set(mut cx, false)
+        a.search_hits.set(mut cx, [])
+        a.search_total.set(mut cx, 0u32)
+        return
+    }
+    a.search_debounce_timer = cx.timer(80u32, cx.on(Msg.SearchDebounceTimer))
+}
+
+priv fn SlackApp.do_draft_undo(mut a: SlackApp, mut cx: bite.Cx) {
+    let .Some(op) = (try a.draft_undo.pop()).ok() else { return }
+    let cur = a.draft.peek()
+    let del_u16 = bite.utf16_len(op.ins)
+    let restored = bite.apply_utf16_splice(cur, op.at_u16, del_u16, op.prev_text)
+    a.draft.set(mut cx, restored.clone())
+    a.draft_sel_start = op.sel_before
+    a.draft_sel_end = op.sel_before
+    cx.set_selection(a.composer_ref, op.sel_before, op.sel_before)
+    cx.focus_no_scroll(a.composer_ref)
+    a.update_autocomplete(mut cx, restored.clone())
+    a.send_ot_draft_diff(mut cx, cur, restored)
+    a.draft_redo.push(move op)
+}
+
+priv fn SlackApp.do_draft_redo(mut a: SlackApp, mut cx: bite.Cx) {
+    let .Some(op) = (try a.draft_redo.pop()).ok() else { return }
+    let cur = a.draft.peek()
+    let del_u16 = bite.utf16_len(op.prev_text)
+    let reapplied = bite.apply_utf16_splice(cur, op.at_u16, del_u16, op.ins)
+    a.draft.set(mut cx, reapplied.clone())
+    a.draft_sel_start = op.sel_after
+    a.draft_sel_end = op.sel_after
+    cx.set_selection(a.composer_ref, op.sel_after, op.sel_after)
+    cx.focus_no_scroll(a.composer_ref)
+    a.update_autocomplete(mut cx, reapplied.clone())
+    a.send_ot_draft_diff(mut cx, cur, reapplied)
+    a.draft_undo.push(move op)
+}
+
+priv fn SlackApp.do_edit_undo(mut a: SlackApp, mut cx: bite.Cx) {
+    let .Some(op) = (try a.edit_undo.pop()).ok() else { return }
+    let cur = a.edit_text.peek()
+    let del_u16 = bite.utf16_len(op.ins)
+    let restored = bite.apply_utf16_splice(cur, op.at_u16, del_u16, op.prev_text)
+    a.edit_text.set(mut cx, restored)
+    a.edit_sel_start = op.sel_before
+    a.edit_sel_end = op.sel_before
+    cx.set_selection(a.edit_ref, op.sel_before, op.sel_before)
+    cx.focus_no_scroll(a.edit_ref)
+    a.edit_redo.push(move op)
+}
+
+priv fn SlackApp.do_edit_redo(mut a: SlackApp, mut cx: bite.Cx) {
+    let .Some(op) = (try a.edit_redo.pop()).ok() else { return }
+    let cur = a.edit_text.peek()
+    let del_u16 = bite.utf16_len(op.prev_text)
+    let reapplied = bite.apply_utf16_splice(cur, op.at_u16, del_u16, op.ins)
+    a.edit_text.set(mut cx, reapplied)
+    a.edit_sel_start = op.sel_after
+    a.edit_sel_end = op.sel_after
+    cx.set_selection(a.edit_ref, op.sel_after, op.sel_after)
+    cx.focus_no_scroll(a.edit_ref)
+    a.edit_undo.push(move op)
+}
+
+priv fn SlackApp.load_channel_in_tab(mut a: SlackApp, mut cx: bite.Cx, ch_id: u64, slug: str, target_tab: u8) {
+    a.active_tab.set(mut cx, target_tab)
     a.missing_slug.set(mut cx, "")
     a.editing_msg.set(mut cx, 0u64)
     a.picker_msg.set(mut cx, 0u64)
     a.user_card_name.set(mut cx, "")
     a.typing_user.set(mut cx, "")
+    a.feed_opening = true
+    a.oldest_id = 0u64
+    a.loading_older.set(mut cx, false)
+    a.loading_older_vis.set(mut cx, false)
+    if a.older_spinner_timer != 0u32 { cx.abort(a.older_spinner_timer); a.older_spinner_timer = 0u32 }
     a.at_bottom = true
+    a.feed_top = 0.0f32
+    a.last_scroll_height = 0.0f32
     a.unread_below.set(mut cx, 0u32)
 
     if ch_id > 0u64 {
@@ -912,7 +1363,12 @@ priv fn SlackApp.load_channel(mut a: SlackApp, mut cx: bite.Cx, ch_id: u64, slug
                 break
             }
         }
-        a.draft.set(mut cx, found_txt)
+        a.draft.set(mut cx, found_txt.clone())
+        let end_u16 = bite.utf16_len(found_txt)
+        a.draft_sel_start = end_u16
+        a.draft_sel_end = end_u16
+        a.draft_undo.clear()
+        a.draft_redo.clear()
         a.draft_rev.set(mut cx, found_rev)
         a.ot_inflight = false
         a.ot_inflight_op = StringHolder { value: "" }
@@ -930,6 +1386,10 @@ priv fn SlackApp.load_channel(mut a: SlackApp, mut cx: bite.Cx, ch_id: u64, slug
     if ch_id > 0u64 {
         a.start_sse(mut cx, ch_id)
     }
+}
+
+priv fn SlackApp.load_channel(mut a: SlackApp, mut cx: bite.Cx, ch_id: u64, slug: str) {
+    a.load_channel_in_tab(mut cx, ch_id, slug, TAB_CHANNEL)
 }
 
 priv fn SlackApp.mark_current_channel_read(mut a: SlackApp, mut cx: bite.Cx) {
@@ -951,42 +1411,85 @@ priv fn SlackApp.mark_current_channel_read(mut a: SlackApp, mut cx: bite.Cx) {
 }
 
 priv fn SlackApp.apply_route(mut a: SlackApp, mut cx: bite.Cx, u: bite.Url) {
-    let p = u.path
-    if bite.str_eq(p, "/drafts") {
+    a.clear_tooltip(mut cx)
+    if u.path == "/slack" || u.path.starts_with("/slack/") {
+        a.base_path = "/slack"
+    }
+    let rel_path = ex_slack.common.strip_base_path(a.base_path, u.path)
+    let rel_url = bite.Url.parse(rel_path.clone())
+
+    if bite.str_eq(rel_path, "/search") {
+        a.active_tab.set(mut cx, TAB_SEARCH)
+        a.thread_parent.set(mut cx, 0u64)
+        a.search_open.set(mut cx, false)
+        let q = u.query_str("q") ?? ""
+        a.search_query.set(mut cx, q.clone())
+        if !q.trim().is_empty() {
+            a.run_search_fetch(mut cx)
+        } else {
+            a.search_hits.set(mut cx, [])
+            a.search_total.set(mut cx, 0u32)
+            a.search_settled.set(mut cx, false)
+        }
+        return
+    }
+    if bite.str_eq(rel_path, "/drafts") {
         a.active_tab.set(mut cx, TAB_DRAFTS)
         a.thread_parent.set(mut cx, 0u64)
         let _ = cx.fetch_get("/api/slack/drafts", cx.on(Msg.DraftsRes))
         return
     }
-    if bite.str_eq(p, "/dms") {
-        a.active_tab.set(mut cx, TAB_DMS)
+    if rel_url.match_path("/dms/:slug") is .Some(params) {
+        let slug = params.get("slug") ?? "d6m4p2k"
         a.thread_parent.set(mut cx, 0u64)
+        let _ = cx.fetch_get("/api/slack/overview", cx.on(Msg.OverviewRes))
+        match a.find_channel_by_slug(slug) {
+            .Some(cid) => a.load_channel_in_tab(mut cx, cid, slug, TAB_DMS),
+            .None => a.load_channel_in_tab(mut cx, 0u64, slug, TAB_DMS),
+        }
         return
     }
-    if bite.str_eq(p, "/activity") {
+    if bite.str_eq(rel_path, "/dms") {
+        a.thread_parent.set(mut cx, 0u64)
+        let _ = cx.fetch_get("/api/slack/overview", cx.on(Msg.OverviewRes))
+        // Pick first DM if active channel isn't a DM
+        let target_dm: u64 = 5u64
+        let target_slug = "d6m4p2k"
+        let cur = a.active_ch.peek()
+        if a.channels.peek(cur) is .Some(c) && bite.str_eq(c.kind, "dm") {
+            target_dm = c.id
+            target_slug = c.slug.clone()
+        } else {
+            for cid in a.channels.peek_ids() {
+                if a.channels.peek(cid) is .Some(c) && bite.str_eq(c.kind, "dm") {
+                    target_dm = cid
+                    target_slug = c.slug.clone()
+                    break
+                }
+            }
+        }
+        a.load_channel_in_tab(mut cx, target_dm, target_slug, TAB_DMS)
+        return
+    }
+    if bite.str_eq(rel_path, "/activity") {
         a.active_tab.set(mut cx, TAB_ACTIVITY)
         a.thread_parent.set(mut cx, 0u64)
         let _ = cx.fetch_get("/api/slack/overview", cx.on(Msg.OverviewRes))
         return
     }
-    if bite.str_eq(p, "/later") {
+    if bite.str_eq(rel_path, "/later") {
         a.active_tab.set(mut cx, TAB_LATER)
         a.thread_parent.set(mut cx, 0u64)
         let _ = cx.fetch_get("/api/slack/overview", cx.on(Msg.OverviewRes))
         return
     }
-    if bite.str_eq(p, "/threads") {
+    if bite.str_eq(rel_path, "/threads") {
         a.active_tab.set(mut cx, TAB_THREADS)
         a.thread_parent.set(mut cx, 0u64)
         let _ = cx.fetch_get("/api/slack/overview", cx.on(Msg.OverviewRes))
         return
     }
-    if bite.str_eq(p, "/slack") {
-        a.active_tab.set(mut cx, TAB_HOME)
-        a.thread_parent.set(mut cx, 0u64)
-        return
-    }
-    if u.match_path("/channel/:slug/thread/:tid") is .Some(params) {
+    if rel_url.match_path("/channel/:slug/thread/:tid") is .Some(params) {
         let slug = params.get("slug") ?? "c7k9m2x"
         let tid = ex_slack.common.parse_u64_default(params.get("tid") ?? "", 0u64)
         a.requested_slug.set(mut cx, slug.clone())
@@ -997,7 +1500,7 @@ priv fn SlackApp.apply_route(mut a: SlackApp, mut cx: bite.Cx, u: bite.Url) {
         }
         return
     }
-    if u.match_path("/channel/:slug") is .Some(params) {
+    if rel_url.match_path("/channel/:slug") is .Some(params) {
         let slug = params.get("slug") ?? "c7k9m2x"
         a.requested_slug.set(mut cx, slug.clone())
         a.thread_parent.set(mut cx, 0u64)
@@ -1008,9 +1511,9 @@ priv fn SlackApp.apply_route(mut a: SlackApp, mut cx: bite.Cx, u: bite.Url) {
         }
         return
     }
-    // Default root `/` -> `#general`
+    // Root `/` (or `/slack`): load `#general` with TAB_HOME so desktop shows #general and mobile shows channel list
     a.thread_parent.set(mut cx, 0u64)
-    a.load_channel(mut cx, 1u64, "c7k9m2x")
+    a.load_channel_in_tab(mut cx, 1u64, "c7k9m2x", TAB_HOME)
 }
 
 priv fn SlackApp.apply_record(mut a: SlackApp, mut cx: bite.Cx, raw_line: str, is_live: bool) -> bool {
@@ -1437,7 +1940,7 @@ priv fn SlackApp.step_channel(mut a: SlackApp, mut cx: bite.Cx, dir: i8, unread_
         let cid = all[next_i.to_u64()]
         if a.channels.peek(cid) is .Some(c) {
             if !unread_only || c.unread > 0u32 || c.marked_unread {
-                let href = ex_slack.common.channel_href(c.slug, 0u64)
+                let href = a.ch_href(c.slug, 0u64)
                 cx.navigate(href)
                 a.apply_route(mut cx, bite.Url.parse(href))
                 return
@@ -1462,19 +1965,22 @@ impl bite.Ui<Node> for SlackApp {
           class:has-thread=${thread_pid != 0u64}
           data-theme=${theme}
           on:globalkey=${cx.on(Msg.GlobalKey)}
+          on:pointerup=${cx.on(Msg.AttDragCancel)}
         >
           ${view_sidebar(a, mut cx)}
 
-          ${if tab == TAB_DRAFTS {
+          ${if tab == TAB_SEARCH {
+              view_search_page(a, mut cx)
+          } else if tab == TAB_DRAFTS {
               view_drafts(a, mut cx)
           } else if tab == TAB_DMS {
-              ex_slack.routes.view_dms_page(a, mut cx)
+              view_dms_page(a, mut cx)
           } else if tab == TAB_ACTIVITY {
-              ex_slack.routes.view_overview_page(a, "Activity", "Mentions, threads, and recent workspace updates", false, false, mut cx)
+              view_activity_page(a, mut cx)
           } else if tab == TAB_LATER {
               ex_slack.routes.view_overview_page(a, "Later", "Messages you bookmarked to follow up on", true, false, mut cx)
           } else if tab == TAB_THREADS {
-              ex_slack.routes.view_overview_page(a, "Threads", "Active threaded conversations", false, true, mut cx)
+              view_threads_page(a, mut cx)
           } else {
               ex_slack.routes.view_channel_stage(a, mut cx)
           }}
@@ -1485,7 +1991,7 @@ impl bite.Ui<Node> for SlackApp {
 
           ${view_mobile_nav(a, mut cx)}
 
-          ${if unread_below > 0u32 && tab == TAB_CHANNEL {
+          ${if unread_below > 0u32 && (tab == TAB_CHANNEL || tab == TAB_HOME || tab == TAB_DMS) {
               bite.html"<button type='button' class='jump' on:click=${cx.on(Msg.JumpBottom)}>↓ ${unread_below} new</button>"
           } else { bite.none() }}
 
@@ -1497,6 +2003,7 @@ impl bite.Ui<Node> for SlackApp {
           ${view_settings(a, mut cx)}
           ${view_channel_modal(a, mut cx)}
           ${view_shortcuts(a, mut cx)}
+          ${view_tooltip(a, mut cx)}
 
           ${if !toast.is_empty() {
               bite.html"<div class='toast' role='status'>${toast}</div>"
@@ -1511,6 +2018,8 @@ impl bite.Ui<Node> for SlackApp {
             let em_vp: Option<bite.Rect> = .None
             let u_anchor: Option<bite.Rect> = .None
             let u_vp: Option<bite.Rect> = .None
+            let t_anchor: Option<bite.Rect> = .None
+            let t_vp: Option<bite.Rect> = .None
             for r in rects {
                 if r.query_id == Q_BEFORE_PREPEND {
                     a.prev_scroll_top = r.extra0
@@ -1518,17 +2027,29 @@ impl bite.Ui<Node> for SlackApp {
                 } else if r.query_id == Q_AFTER_PREPEND {
                     let delta = r.extra1 - a.prev_scroll_height
                     if delta > 0.0f32 {
-                        cx.set_scroll(a.feed_ref, (a.prev_scroll_top + delta).to_u32(), 0u32)
+                        let next_top = a.prev_scroll_top + delta
+                        cx.set_scroll(a.feed_ref, next_top.to_u32(), 0u32)
+                        a.feed_top = next_top
                     }
+                    a.last_scroll_height = r.extra1
+                    a.last_client_height = r.h
                 } else if r.query_id == Q_SCROLL_BOTTOM {
                     cx.set_scroll(a.feed_ref, 999999u32, 0u32)
+                    a.feed_opening = false
                     a.at_bottom = true
-                    a.feed_top = 0.0f32
+                    a.last_scroll_height = r.extra1
+                    a.last_client_height = r.h
+                    a.feed_top = if r.extra1 > r.h { r.extra1 - r.h } else { 0.0f32 }
                     a.unread_below.set(mut cx, 0u32)
+                    if r.extra1 <= r.h + 40.0f32 && a.has_more.peek() && !a.loading_older.peek() && a.oldest_id > 0u64 {
+                        a.trigger_load_older(mut cx)
+                    }
                 } else if r.query_id == Q_EMOJI_ANCHOR { em_anchor = .Some(r) }
                 else if r.query_id == Q_EMOJI_VP { em_vp = .Some(r) }
                 else if r.query_id == Q_USER_ANCHOR { u_anchor = .Some(r) }
                 else if r.query_id == Q_USER_VP { u_vp = .Some(r) }
+                else if r.query_id == Q_TIP_ANCHOR { t_anchor = .Some(r) }
+                else if r.query_id == Q_TIP_VP { t_vp = .Some(r) }
             }
             if em_anchor is .Some(anc) && em_vp is .Some(vp) {
                 let pos = bite.compute_popover_pos(
@@ -1546,6 +2067,24 @@ impl bite.Ui<Node> for SlackApp {
                 a.user_card_x.set(mut cx, pos.x.to_i32())
                 a.user_card_y.set(mut cx, pos.y.to_i32())
             }
+            if t_anchor is .Some(anc) && t_vp is .Some(vp) {
+                let trig_cx = anc.x + anc.w * 0.5f32
+                let est_len = (a.tip_pending_text.len() + a.tip_pending_kbd.len()).to_f32()
+                let est_w = std.num.max(88.0f32, std.num.min(260.0f32, est_len * 7.2f32 + 28.0f32))
+                let half_w = est_w * 0.5f32
+                let min_cx = half_w + 10.0f32
+                let max_cx = std.num.max(min_cx, vp.w - half_w - 10.0f32)
+                let clamped_cx = std.num.max(min_cx, std.num.min(max_cx, trig_cx))
+                let below = anc.y < 52.0f32
+                let ty = if below { anc.y + anc.h + 8.0f32 } else { anc.y - 8.0f32 }
+                let raw_off = trig_cx - clamped_cx
+                let max_off = std.num.max(0.0f32, half_w - 14.0f32)
+                let caret_off = std.num.max(-max_off, std.num.min(max_off, raw_off))
+                a.tip_x.set(mut cx, clamped_cx.to_i32())
+                a.tip_y.set(mut cx, ty.to_i32())
+                a.tip_below.set(mut cx, below)
+                a.tip_caret_off.set(mut cx, caret_off.to_i32())
+            }
             return
         }
 
@@ -1556,6 +2095,9 @@ impl bite.Ui<Node> for SlackApp {
             .Boot => {
                 let u = cx.url()
                 a.in_showcase = u.path.starts_with("/examples/")
+                if u.path == "/slack" || u.path.starts_with("/slack/") {
+                    a.base_path = "/slack"
+                }
                 let _ = cx.fetch_get("/api/slack/me", cx.on(Msg.MeRes))
                 let _ = cx.fetch_get("/api/slack/users", cx.on(Msg.UsersRes))
                 let _ = cx.fetch_get("/api/slack/channels", cx.on(Msg.ChannelsRes))
@@ -1575,19 +2117,49 @@ impl bite.Ui<Node> for SlackApp {
                     let alt = (mods & bite.MOD_ALT) != 0u8
                     let editing = (mods & bite.MOD_EDITING) != 0u8
 
-                    // Lightbox desktop keyboard controls
-                    if a.lightbox_msg.peek() != 0u64 {
-                        if bite.str_eq(key, "Escape") { cx.prevent_default(); a.lightbox_msg.set(mut cx, 0u64); return }
-                        if bite.str_eq(key, "ArrowLeft") { cx.prevent_default(); a.on(Node.Workspace, bite.pack(Msg.LightboxStep { delta: -1i8 }), bite.Event.None, mut cx); return }
-                        if bite.str_eq(key, "ArrowRight") { cx.prevent_default(); a.on(Node.Workspace, bite.pack(Msg.LightboxStep { delta: 1i8 }), bite.Event.None, mut cx); return }
+                    // Lightbox desktop keyboard controls (sent messages + draft/edit previews)
+                    if a.lightbox_source.peek() != 0u8 || a.lightbox_msg.peek() != 0u64 {
+                        if bite.str_eq(key, "Escape") {
+                            cx.prevent_default()
+                            a.lightbox_source.set(mut cx, 0u8)
+                            a.lightbox_msg.set(mut cx, 0u64)
+                            return
+                        }
+                        if !editing && bite.str_eq(key, "ArrowLeft") {
+                            cx.prevent_default()
+                            a.on(Node.Workspace, bite.pack(Msg.LightboxStep { delta: -1i8 }), bite.Event.None, mut cx)
+                            return
+                        }
+                        if !editing && bite.str_eq(key, "ArrowRight") {
+                            cx.prevent_default()
+                            a.on(Node.Workspace, bite.pack(Msg.LightboxStep { delta: 1i8 }), bite.Event.None, mut cx)
+                            return
+                        }
+                        if !editing && (bite.str_eq(key, "+") || bite.str_eq(key, "=")) {
+                            cx.prevent_default()
+                            a.on(Node.Workspace, bite.pack(Msg.LightboxZoom { delta: 25i16 }), bite.Event.None, mut cx)
+                            return
+                        }
+                        if !editing && bite.str_eq(key, "-") {
+                            cx.prevent_default()
+                            a.on(Node.Workspace, bite.pack(Msg.LightboxZoom { delta: -25i16 }), bite.Event.None, mut cx)
+                            return
+                        }
+                        if !editing && bite.str_eq(key, "0") {
+                            cx.prevent_default()
+                            a.on(Node.Workspace, bite.pack(Msg.LightboxZoom { delta: 0i16 }), bite.Event.None, mut cx)
+                            return
+                        }
                     }
 
                     // Cmd+K Quick Switcher / Cmd+Shift+K DMs
                     if cmd && (bite.str_eq(key, "k") || bite.str_eq(key, "K")) {
                         cx.prevent_default()
+                        a.clear_tooltip(mut cx)
                         if shift {
-                            cx.navigate("/dms")
-                            a.apply_route(mut cx, bite.Url.parse("/dms"))
+                            let href = a.href("/dms")
+                            cx.navigate(href)
+                            a.apply_route(mut cx, bite.Url.parse(href))
                         } else {
                             a.switcher_open.set(mut cx, true)
                             a.switcher_query.set(mut cx, "")
@@ -1600,8 +2172,14 @@ impl bite.Ui<Node> for SlackApp {
                     // Cmd+F Search messages
                     if cmd && (bite.str_eq(key, "f") || bite.str_eq(key, "F")) {
                         cx.prevent_default()
-                        a.search_open.set(mut cx, true)
-                        cx.focus(a.search_ref)
+                        a.clear_tooltip(mut cx)
+                        if a.active_tab.peek() == TAB_SEARCH {
+                            cx.focus(a.search_page_ref)
+                        } else {
+                            a.search_open.set(mut cx, true)
+                            a.search_idx.set(mut cx, 0u32)
+                            cx.focus(a.search_ref)
+                        }
                         return
                     }
 
@@ -1626,6 +2204,7 @@ impl bite.Ui<Node> for SlackApp {
 
                     // Escape closes overlays or marks active channel read
                     if bite.str_eq(key, "Escape") {
+                        a.clear_tooltip(mut cx)
                         if a.picker_msg.peek() != 0u64 || !a.user_card_name.peek().is_empty() {
                             a.picker_msg.set(mut cx, 0u64)
                             a.user_card_name.set(mut cx, "")
@@ -1653,7 +2232,7 @@ impl bite.Ui<Node> for SlackApp {
 
                     // Typing or Backspace outside an input focuses the active text field
                     if !editing && !cmd && (bite.str_eq(key, "Backspace") || is_typeable_key(key, alt)) {
-                        if a.lightbox_msg.peek() != 0u64 || a.settings_open.peek() || a.ch_modal_open.peek() || a.shortcuts_open.peek() {
+                        if a.lightbox_source.peek() != 0u8 || a.lightbox_msg.peek() != 0u64 || a.settings_open.peek() || a.ch_modal_open.peek() || a.shortcuts_open.peek() {
                             return
                         }
                         if a.picker_msg.peek() != 0u64 { a.picker_msg.set(mut cx, 0u64) }
@@ -1662,6 +2241,10 @@ impl bite.Ui<Node> for SlackApp {
                             let end = bite.utf16_len(a.search_query.peek())
                             cx.focus_no_scroll(a.search_ref)
                             cx.set_selection(a.search_ref, end, end)
+                        } else if a.active_tab.peek() == TAB_SEARCH {
+                            let end = bite.utf16_len(a.search_query.peek())
+                            cx.focus_no_scroll(a.search_page_ref)
+                            cx.set_selection(a.search_page_ref, end, end)
                         } else if a.switcher_open.peek() {
                             let end = bite.utf16_len(a.switcher_query.peek())
                             cx.focus_no_scroll(a.switcher_ref)
@@ -1675,7 +2258,7 @@ impl bite.Ui<Node> for SlackApp {
                             let end = bite.utf16_len(a.reply_draft.peek())
                             cx.focus_no_scroll(a.reply_ref)
                             cx.set_selection(a.reply_ref, end, end)
-                        } else if (a.active_tab.peek() == TAB_CHANNEL || a.active_tab.peek() == TAB_HOME) && a.missing_slug.peek().is_empty() {
+                        } else if (a.active_tab.peek() == TAB_CHANNEL || a.active_tab.peek() == TAB_HOME || a.active_tab.peek() == TAB_DMS) && a.missing_slug.peek().is_empty() {
                             if a.composer_preview.peek() { a.composer_preview.set(mut cx, false) }
                             let end = bite.utf16_len(a.draft.peek())
                             cx.focus_no_scroll(a.composer_ref)
@@ -1724,7 +2307,43 @@ impl bite.Ui<Node> for SlackApp {
             .OverviewRes => {
                 if ev is .Net { kind: .Done, data, .. } {
                     let txt = bite.bytes_to_str(data)
-                    for line in txt.split("\n") { let _ = a.apply_record(mut cx, line, false) }
+                    let dm_prevs: Vec<DmPreview> = []
+                    let act_items: Vec<ActivityItem> = []
+                    for raw_line in txt.split("\n") {
+                        let line = ex_slack.common.trim_cr(raw_line)
+                        if line.starts_with("dm_last\t") {
+                            let p = line.split("\t")
+                            if p.len() >= 5u64 {
+                                dm_prevs.push(DmPreview {
+                                    channel: ex_slack.common.parse_u64_default(p[1u64], 0u64),
+                                    author: p[2u64].clone(),
+                                    time: p[3u64].clone(),
+                                    text: unescape_wire_text(p[4u64]),
+                                })
+                            }
+                        } else if line.starts_with("activity\t") {
+                            let p = line.split("\t")
+                            if p.len() >= 12u64 {
+                                act_items.push(ActivityItem {
+                                    kind: p[1u64].clone(),
+                                    msg_id: ex_slack.common.parse_u64_default(p[2u64], 0u64),
+                                    channel: ex_slack.common.parse_u64_default(p[3u64], 1u64),
+                                    slug: p[4u64].clone(),
+                                    ch_name: p[5u64].clone(),
+                                    author: p[6u64].clone(),
+                                    time: p[7u64].clone(),
+                                    summary: p[8u64].clone(),
+                                    text: unescape_wire_text(p[9u64]),
+                                    parent_id: ex_slack.common.parse_u64_default(p[10u64], 0u64),
+                                    pill: p[11u64].clone(),
+                                })
+                            }
+                        } else {
+                            let _ = a.apply_record(mut cx, line, false)
+                        }
+                    }
+                    if !dm_prevs.is_empty() { a.dm_previews.set(mut cx, move dm_prevs) }
+                    if !act_items.is_empty() { a.activity_items.set(mut cx, move act_items) }
                 }
             }
             .FeedRes => {
@@ -1836,14 +2455,22 @@ impl bite.Ui<Node> for SlackApp {
             .TypingTimer => { a.typing_user.set(mut cx, "") }
             .ToastTimer => { a.toast.set(mut cx, "") }
             .LoadOlder => {
-                if a.loading_older.peek() || a.oldest_id == 0u64 { return }
-                a.loading_older.set(mut cx, true)
-                cx.query_rect(Q_BEFORE_PREPEND, a.feed_ref)
-                let cid = a.active_ch.peek()
-                let _ = cx.fetch_get("/api/slack/messages?channel=${cid}&before=${a.oldest_id}&limit=25", cx.on(Msg.OlderRes))
+                a.trigger_load_older(mut cx)
+            }
+            .OlderSpinnerTimer => {
+                a.older_spinner_timer = 0u32
+                if a.loading_older.peek() {
+                    a.loading_older_vis.set(mut cx, true)
+                }
             }
             .OlderRes => {
                 a.loading_older.set(mut cx, false)
+                a.loading_older_vis.set(mut cx, false)
+                if a.older_spinner_timer != 0u32 { cx.abort(a.older_spinner_timer); a.older_spinner_timer = 0u32 }
+                if a.last_scroll_height > 0.0f32 {
+                    a.prev_scroll_top = a.feed_top
+                    a.prev_scroll_height = a.last_scroll_height
+                }
                 if ev is .Net { kind: .Done, data, .. } {
                     let txt = bite.bytes_to_str(data)
                     for line in txt.split("\n") { let _ = a.apply_record(mut cx, line, false) }
@@ -1854,13 +2481,19 @@ impl bite.Ui<Node> for SlackApp {
             .ToggleDmsOpen => { a.dms_open.set(mut cx, !a.dms_open.peek()) }
             .FeedScroll => {
                 if ev is .Scroll { top, height, client_height, .. } {
+                    a.clear_tooltip(mut cx)
                     let dist = height - (top + client_height)
                     // Content can grow before this event arrives. Only an upward scroll leaves the bottom.
                     a.at_bottom = dist < 48.0f32 || (a.at_bottom && top >= a.feed_top)
                     a.feed_top = top
+                    a.last_scroll_height = height
+                    a.last_client_height = client_height
                     if a.at_bottom {
                         a.unread_below.set(mut cx, 0u32)
                         a.mark_current_channel_read(mut cx)
+                    }
+                    if !a.feed_opening && height > client_height + 40.0f32 && top < 320.0f32 && a.has_more.peek() && !a.loading_older.peek() && a.oldest_id > 0u64 {
+                        a.trigger_load_older(mut cx)
                     }
                 }
             }
@@ -1871,7 +2504,26 @@ impl bite.Ui<Node> for SlackApp {
                 cx.query_rect(Q_SCROLL_BOTTOM, a.feed_ref)
                 a.mark_current_channel_read(mut cx)
             }
-            // Composer + OT Drafts
+            // Composer + OT Drafts + Local Undo
+            .DraftBeforeInput => {
+                if ev is .Input { input_type, .. } {
+                    if input_type == "historyUndo" {
+                        cx.prevent_default()
+                        a.do_draft_undo(mut cx)
+                    } else if input_type == "historyRedo" {
+                        cx.prevent_default()
+                        a.do_draft_redo(mut cx)
+                    }
+                }
+            }
+            .DraftSelect => {
+                if ev is .Input { sel_start_u16, sel_end_u16, .. } {
+                    a.draft_sel_start = sel_start_u16
+                    a.draft_sel_end = sel_end_u16
+                }
+            }
+            .DraftUndo => { a.do_draft_undo(mut cx) }
+            .DraftRedo => { a.do_draft_redo(mut cx) }
             .DraftInput => {
                 let (next_txt, ss, ee) = match ev {
                     .Input { text, sel_start_u16, sel_end_u16, composing, .. } => {
@@ -1882,6 +2534,11 @@ impl bite.Ui<Node> for SlackApp {
                     _ => return,
                 }
                 let prev = a.draft.peek()
+                if !bite.str_eq(prev, next_txt) {
+                    let op = bite.diff_utf16_edit(prev, next_txt, a.draft_sel_start, ee)
+                    a.draft_undo.push(move op)
+                    a.draft_redo.clear()
+                }
                 a.draft_sel_start = ss
                 a.draft_sel_end = ee
                 a.draft.set(mut cx, next_txt.clone())
@@ -1929,6 +2586,11 @@ impl bite.Ui<Node> for SlackApp {
                             }
                         }
                     }
+                    if cmd && (bite.str_eq(key, "z") || bite.str_eq(key, "Z")) {
+                        cx.prevent_default()
+                        if shift { a.do_draft_redo(mut cx) } else { a.do_draft_undo(mut cx) }
+                        return
+                    }
                     if cmd && (bite.str_eq(key, "b") || bite.str_eq(key, "B")) {
                         cx.prevent_default()
                         a.on(Node.Workspace, bite.pack(Msg.ComposerFormat { kind: 0u8 }), bite.Event.None, mut cx)
@@ -1974,12 +2636,17 @@ impl bite.Ui<Node> for SlackApp {
             }
             .ComposerFormat { kind } => {
                 let prev = a.draft.peek()
-                let res = bite.toggle_inline_style(prev, a.draft_sel_start, a.draft_sel_end, style_bit_for(kind))
+                let res = bite.toggle_slack_inline_style(prev, a.draft_sel_start, a.draft_sel_end, style_bit_for(kind))
+                if !bite.str_eq(prev, res.text) {
+                    let op = bite.diff_utf16_edit(prev, res.text, a.draft_sel_start, res.sel_end_u16)
+                    a.draft_undo.push(move op)
+                    a.draft_redo.clear()
+                }
                 a.draft.set(mut cx, res.text.clone())
                 a.draft_sel_start = res.sel_start_u16
                 a.draft_sel_end = res.sel_end_u16
                 cx.set_selection(a.composer_ref, res.sel_start_u16, res.sel_end_u16)
-                cx.focus(a.composer_ref)
+                cx.focus_no_scroll(a.composer_ref)
                 a.send_ot_draft_diff(mut cx, prev, res.text)
             }
             .ToggleComposerPreview => { a.composer_preview.set(mut cx, !a.composer_preview.peek()) }
@@ -1995,6 +2662,9 @@ impl bite.Ui<Node> for SlackApp {
                 }
                 let next = "${cur[0u64..cut]}${insert} "
                 let end = bite.utf16_len(next)
+                let op = bite.diff_utf16_edit(cur, next, a.draft_sel_start, end)
+                a.draft_undo.push(move op)
+                a.draft_redo.clear()
                 a.draft.set(mut cx, next.clone())
                 a.draft_sel_start = end
                 a.draft_sel_end = end
@@ -2008,8 +2678,52 @@ impl bite.Ui<Node> for SlackApp {
             .ComposerFilePick { insert_at } => {
                 if ev is .Change { text, .. } { a.upload_staged_files(mut cx, text, 0u8, insert_at) }
             }
-            .ComposerFileDrop => {
-                if ev is .Change { text, .. } { a.upload_staged_files(mut cx, text, 0u8, 9999u16) }
+            .ComposerFileDropAt { insert_at } => {
+                if ev is .Change { text, .. } { a.upload_staged_files(mut cx, text, 0u8, insert_at) }
+            }
+            .AttDragStart { target, idx } => {
+                cx.stop_propagation()
+                a.drag_att_target = target
+                a.drag_att_idx = idx
+                a.drag_att_moved = false
+                a.drag_att_active.set(mut cx, idx.to_i32())
+            }
+            .AttDragOver { target, idx } => {
+                if a.drag_att_target == target && a.drag_att_idx != idx {
+                    let from = a.drag_att_idx.to_u64()
+                    let to = idx.to_u64()
+                    if target == 1u8 {
+                        let next = move_att_in_vec(a.draft_atts.peek(), from, to)
+                        a.draft_atts.set(mut cx, move next)
+                    } else if target == 2u8 {
+                        let next = move_att_in_vec(a.edit_atts.peek(), from, to)
+                        a.edit_atts.set(mut cx, move next)
+                    }
+                    a.drag_att_idx = idx
+                    a.drag_att_moved = true
+                    a.drag_att_active.set(mut cx, idx.to_i32())
+                }
+            }
+            .AttDragEnd { target, idx } => {
+                cx.stop_propagation()
+                let was_click = a.drag_att_target == target && !a.drag_att_moved
+                a.drag_att_target = 0u8
+                a.drag_att_moved = false
+                a.drag_att_active.set(mut cx, -1i32)
+                if was_click {
+                    a.lightbox_source.set(mut cx, target)
+                    a.lightbox_msg.set(mut cx, 0u64)
+                    a.lightbox_idx.set(mut cx, idx)
+                    a.lightbox_zoom.set(mut cx, 100u16)
+                    a.lightbox_edit_details.set(mut cx, false)
+                }
+            }
+            .AttDragCancel => {
+                if a.drag_att_target != 0u8 {
+                    a.drag_att_target = 0u8
+                    a.drag_att_moved = false
+                    a.drag_att_active.set(mut cx, -1i32)
+                }
             }
             .UploadRes { target, insert_at } => {
                 a.uploading.set(mut cx, false)
@@ -2090,6 +2804,10 @@ impl bite.Ui<Node> for SlackApp {
                 }
                 a.messages.put_grouped_sorted(mut cx, temp_id, ch, move opt_msg)
                 a.draft.set(mut cx, "")
+                a.draft_sel_start = 0u32
+                a.draft_sel_end = 0u32
+                a.draft_undo.clear()
+                a.draft_redo.clear()
                 a.draft_atts.set(mut cx, [])
                 a.composer_preview.set(mut cx, false)
                 a.ac_mode.set(mut cx, 0u8)
@@ -2173,7 +2891,7 @@ impl bite.Ui<Node> for SlackApp {
             .CopyMsgLink { id } => {
                 let ch = a.active_ch.peek()
                 let slug = match a.channels.peek(ch) { .Some(c) => c.slug.clone(), .None => "c7k9m2x" }
-                let link = "/channel/${slug}#msg-${id}"
+                let link = "${a.ch_href(slug, 0u64)}#msg-${id}"
                 cx.post_parent("copy", link.clone())
                 a.show_toast(mut cx, "Copied link: ${link}")
             }
@@ -2183,6 +2901,8 @@ impl bite.Ui<Node> for SlackApp {
                     a.edit_text.set(mut cx, m.text.clone())
                     a.edit_atts.set(mut cx, m.attachments.clone())
                     a.edit_preview.set(mut cx, false)
+                    a.edit_undo.clear()
+                    a.edit_redo.clear()
                     let end = bite.utf16_len(m.text)
                     a.edit_sel_start = end
                     a.edit_sel_end = end
@@ -2191,21 +2911,38 @@ impl bite.Ui<Node> for SlackApp {
                 }
             }
             .CancelEditMsg => { a.editing_msg.set(mut cx, 0u64) }
+            .EditBeforeInput => {
+                if ev is .Input { input_type, .. } {
+                    if input_type == "historyUndo" { cx.prevent_default(); a.do_edit_undo(mut cx) }
+                    else if input_type == "historyRedo" { cx.prevent_default(); a.do_edit_redo(mut cx) }
+                }
+            }
+            .EditSelect => {
+                if ev is .Input { sel_start_u16, sel_end_u16, .. } {
+                    a.edit_sel_start = sel_start_u16
+                    a.edit_sel_end = sel_end_u16
+                }
+            }
+            .EditUndo => { a.do_edit_undo(mut cx) }
+            .EditRedo => { a.do_edit_redo(mut cx) }
             .EditTextInput => {
-                match ev {
+                let (next_txt, ss, ee) = match ev {
                     .Input { text, sel_start_u16, sel_end_u16, composing, .. } => {
                         if composing { return }
-                        a.edit_text.set(mut cx, text.clone())
-                        a.edit_sel_start = sel_start_u16
-                        a.edit_sel_end = sel_end_u16
+                        (text.clone(), sel_start_u16, sel_end_u16)
                     }
-                    .CompositionEnd { text, sel_start_u16, sel_end_u16 } => {
-                        a.edit_text.set(mut cx, text.clone())
-                        a.edit_sel_start = sel_start_u16
-                        a.edit_sel_end = sel_end_u16
-                    }
-                    _ => {}
+                    .CompositionEnd { text, sel_start_u16, sel_end_u16 } => (text.clone(), sel_start_u16, sel_end_u16),
+                    _ => return,
                 }
+                let prev = a.edit_text.peek()
+                if !bite.str_eq(prev, next_txt) {
+                    let op = bite.diff_utf16_edit(prev, next_txt, a.edit_sel_start, ee)
+                    a.edit_undo.push(move op)
+                    a.edit_redo.clear()
+                }
+                a.edit_text.set(mut cx, next_txt)
+                a.edit_sel_start = ss
+                a.edit_sel_end = ee
             }
             .EditKeyDown => {
                 if ev is .Key { key, mods, composing } {
@@ -2213,6 +2950,11 @@ impl bite.Ui<Node> for SlackApp {
                     let cmd = (mods & (bite.MOD_CTRL | bite.MOD_META)) != 0u8
                     let shift = (mods & bite.MOD_SHIFT) != 0u8
                     if bite.str_eq(key, "Escape") { cx.prevent_default(); a.editing_msg.set(mut cx, 0u64); return }
+                    if cmd && (bite.str_eq(key, "z") || bite.str_eq(key, "Z")) {
+                        cx.prevent_default()
+                        if shift { a.do_edit_redo(mut cx) } else { a.do_edit_undo(mut cx) }
+                        return
+                    }
                     if cmd && (bite.str_eq(key, "b") || bite.str_eq(key, "B")) { cx.prevent_default(); a.on(Node.Workspace, bite.pack(Msg.EditFormat { kind: 0u8 }), bite.Event.None, mut cx); return }
                     if cmd && (bite.str_eq(key, "i") || bite.str_eq(key, "I")) { cx.prevent_default(); a.on(Node.Workspace, bite.pack(Msg.EditFormat { kind: 1u8 }), bite.Event.None, mut cx); return }
                     if cmd && shift && (bite.str_eq(key, "x") || bite.str_eq(key, "X")) { cx.prevent_default(); a.on(Node.Workspace, bite.pack(Msg.EditFormat { kind: 2u8 }), bite.Event.None, mut cx); return }
@@ -2224,19 +2966,25 @@ impl bite.Ui<Node> for SlackApp {
                 }
             }
             .EditFormat { kind } => {
-                let res = bite.toggle_inline_style(a.edit_text.peek(), a.edit_sel_start, a.edit_sel_end, style_bit_for(kind))
+                let prev = a.edit_text.peek()
+                let res = bite.toggle_slack_inline_style(prev, a.edit_sel_start, a.edit_sel_end, style_bit_for(kind))
+                if !bite.str_eq(prev, res.text) {
+                    let op = bite.diff_utf16_edit(prev, res.text, a.edit_sel_start, res.sel_end_u16)
+                    a.edit_undo.push(move op)
+                    a.edit_redo.clear()
+                }
                 a.edit_text.set(mut cx, res.text)
                 a.edit_sel_start = res.sel_start_u16
                 a.edit_sel_end = res.sel_end_u16
                 cx.set_selection(a.edit_ref, res.sel_start_u16, res.sel_end_u16)
-                cx.focus(a.edit_ref)
+                cx.focus_no_scroll(a.edit_ref)
             }
             .ToggleEditPreview => { a.edit_preview.set(mut cx, !a.edit_preview.peek()) }
             .EditFilePick { insert_at } => {
                 if ev is .Change { text, .. } { a.upload_staged_files(mut cx, text, 1u8, insert_at) }
             }
-            .EditFileDrop => {
-                if ev is .Change { text, .. } { a.upload_staged_files(mut cx, text, 1u8, 9999u16) }
+            .EditFileDropAt { insert_at } => {
+                if ev is .Change { text, .. } { a.upload_staged_files(mut cx, text, 1u8, insert_at) }
             }
             .EditAttAlt { idx } => {
                 if ev is .Input { text, .. } {
@@ -2292,18 +3040,68 @@ impl bite.Ui<Node> for SlackApp {
             }
             // Lightbox
             .OpenLightbox { msg_id, idx } => {
+                a.lightbox_source.set(mut cx, 0u8)
                 a.lightbox_msg.set(mut cx, msg_id)
                 a.lightbox_idx.set(mut cx, idx)
+                a.lightbox_zoom.set(mut cx, 100u16)
+                a.lightbox_edit_details.set(mut cx, false)
             }
-            .CloseLightbox => { a.lightbox_msg.set(mut cx, 0u64) }
+            .CloseLightbox => {
+                a.lightbox_source.set(mut cx, 0u8)
+                a.lightbox_msg.set(mut cx, 0u64)
+                a.lightbox_edit_details.set(mut cx, false)
+            }
             .LightboxStep { delta } => {
-                let mid = a.lightbox_msg.peek()
-                if a.messages.peek(mid) is .Some(m) {
-                    let n = m.attachments.len().to_i64()
-                    if n > 1i64 {
-                        let cur = a.lightbox_idx.peek().to_i64()
-                        let next = ((cur + delta.to_i64()) % n + n) % n
+                let src_kind = a.lightbox_source.peek()
+                let total: i64 = if src_kind == 1u8 {
+                    a.draft_atts.peek().len().to_i64()
+                } else if src_kind == 2u8 {
+                    a.edit_atts.peek().len().to_i64()
+                } else {
+                    match a.messages.peek(a.lightbox_msg.peek()) {
+                        .Some(m) => m.attachments.len().to_i64(),
+                        .None => 0i64,
+                    }
+                }
+                if total > 1i64 {
+                    let cur = a.lightbox_idx.peek().to_i64()
+                    let next = cur + delta.to_i64()
+                    if next >= 0i64 && next < total {
                         a.lightbox_idx.set(mut cx, next.to_u16())
+                        a.lightbox_zoom.set(mut cx, 100u16)
+                    }
+                }
+            }
+            .LightboxZoom { delta } => {
+                if delta == 0i16 {
+                    a.lightbox_zoom.set(mut cx, 100u16)
+                } else {
+                    let cur = a.lightbox_zoom.peek().to_i32()
+                    let next = std.num.max(50i32, std.num.min(250i32, cur + delta.to_i32()))
+                    a.lightbox_zoom.set(mut cx, next.to_u16())
+                }
+            }
+            .ToggleLightboxDetails => {
+                a.lightbox_edit_details.set(mut cx, !a.lightbox_edit_details.peek())
+            }
+            .LightboxAltInput { idx } => {
+                if ev is .Input { text, .. } {
+                    let src_kind = a.lightbox_source.peek()
+                    let i = idx.to_u64()
+                    if src_kind == 1u8 {
+                        let cur = a.draft_atts.peek()
+                        if i < cur.len() {
+                            let old = cur[i].clone()
+                            cur[i] = Attachment { hash: old.hash, filename: old.filename, alt: text.clone(), width: old.width, height: old.height }
+                            a.draft_atts.set(mut cx, move cur)
+                        }
+                    } else if src_kind == 2u8 {
+                        let cur = a.edit_atts.peek()
+                        if i < cur.len() {
+                            let old = cur[i].clone()
+                            cur[i] = Attachment { hash: old.hash, filename: old.filename, alt: text.clone(), width: old.width, height: old.height }
+                            a.edit_atts.set(mut cx, move cur)
+                        }
                     }
                 }
             }
@@ -2320,13 +3118,13 @@ impl bite.Ui<Node> for SlackApp {
                     }
                 }
             }
-            // Thread
+            // Thread & Inline Threads / DMs / Activity
             .OpenThread { id } => {
                 let ch = match a.messages.peek(id) { .Some(m) => m.channel, .None => a.active_ch.peek() }
                 a.thread_parent.set(mut cx, id)
                 a.reply_also_channel.set(mut cx, false)
                 let slug = match a.channels.peek(ch) { .Some(c) => c.slug.clone(), .None => "c7k9m2x" }
-                cx.navigate(ex_slack.common.channel_href(slug, id))
+                cx.navigate(a.ch_href(slug, id))
                 let rid = cx.stream_get("/api/slack/thread?channel=${ch}&parent=${id}", cx.on(Msg.ThreadRes))
                 a.thread_framer.reset(rid)
                 a.thread_query.start(mut cx, id, rid)
@@ -2335,7 +3133,7 @@ impl bite.Ui<Node> for SlackApp {
                 a.thread_parent.set(mut cx, 0u64)
                 let ch = a.active_ch.peek()
                 if a.channels.peek(ch) is .Some(c) {
-                    cx.navigate(ex_slack.common.channel_href(c.slug, 0u64))
+                    cx.navigate(a.ch_href(c.slug, 0u64))
                 }
             }
             .ThreadRes => {
@@ -2383,61 +3181,285 @@ impl bite.Ui<Node> for SlackApp {
                     for line in txt.split("\n") { let _ = a.apply_record(mut cx, line, false) }
                 }
             }
-            // Search & Quick Switcher & Shortcuts
-            .OpenSearch => {
-                a.search_open.set(mut cx, true)
-                cx.focus(a.search_ref)
-            }
-            .SearchInput => {
-                if ev is .Input { text, .. } {
-                    a.search_query.set(mut cx, text.clone())
-                    let q = text.trim()
-                    if q.is_empty() {
-                        a.search_hits.set(mut cx, [])
-                        return
-                    }
-                    a.search_loading.set(mut cx, true)
-                    let ch_q = if a.search_only_ch.peek() { "&channel=${a.active_ch.peek()}" } else { "" }
-                    let _ = cx.fetch_get("/api/slack/search?q=${url_encode_leaf(q)}${ch_q}", cx.on(Msg.SearchRes))
+            .ExpandInlineThread { id } => {
+                let cur = a.expanded_threads.peek()
+                if !vec_contains_u64(cur, id) {
+                    cur.push(id)
+                    a.expanded_threads.set(mut cx, move cur)
                 }
             }
+            .InlineReplyInput { id } => {
+                let next_txt = match ev {
+                    .Input { text, composing, .. } => { if composing { return }; text.clone() }
+                    .CompositionEnd { text, .. } => text.clone(),
+                    _ => return,
+                }
+                let next = inline_draft_set(a.inline_reply_drafts.peek(), id, next_txt)
+                a.inline_reply_drafts.set(mut cx, move next)
+            }
+            .InlineReplyKeyDown { id } => {
+                if ev is .Key { key, mods, composing } {
+                    if !composing && bite.str_eq(key, "Enter") && (mods & bite.MOD_SHIFT) == 0u8 {
+                        cx.prevent_default()
+                        a.on(Node.Workspace, bite.pack(Msg.SendInlineReply { id }), bite.Event.None, mut cx)
+                    }
+                }
+            }
+            .ToggleInlineAlso { id } => {
+                let cur = a.inline_reply_also.peek()
+                let next: Vec<u64> = []
+                let removed = false
+                for x in cur {
+                    if x == id { removed = true } else { next.push(x) }
+                }
+                if !removed { next.push(id) }
+                a.inline_reply_also.set(mut cx, move next)
+            }
+            .SendInlineReply { id } => {
+                let txt = inline_draft_get(a.inline_reply_drafts.peek(), id).trim().clone()
+                if txt.is_empty() || id == 0u64 { return }
+                let ch = match a.messages.peek(id) { .Some(m) => m.channel, .None => a.active_ch.peek() }
+                let author = a.me_display_name.peek()
+                let also = if vec_contains_u64(a.inline_reply_also.peek(), id) { "1" } else { "0" }
+                let cleared = inline_draft_set(a.inline_reply_drafts.peek(), id, "")
+                a.inline_reply_drafts.set(mut cx, move cleared)
+                let _ = cx.fetch_post("/api/slack/reply", "${ch}\t${id}\t${author}\t${escape_wire_text(txt)}\t${also}", cx.on(Msg.ReplyRes))
+            }
+            .DmFilterInput => {
+                if ev is .Input { text, .. } { a.dm_filter.set(mut cx, text.clone()) }
+            }
+            .ToggleDmUnreads => {
+                a.dm_unreads_only.set(mut cx, !a.dm_unreads_only.peek())
+            }
+            .SelectDm { id } => {
+                if a.channels.peek(id) is .Some(c) {
+                    let href = a.href("/dms/${c.slug}")
+                    cx.navigate(href)
+                    a.load_channel_in_tab(mut cx, id, c.slug.clone(), TAB_DMS)
+                }
+            }
+            .SetActivityFilter { kind } => {
+                a.activity_filter.set(mut cx, kind)
+                a.activity_selected.set(mut cx, 0u64)
+            }
+            .SelectActivity { msg_id, channel } => {
+                a.activity_selected.set(mut cx, msg_id)
+                let rid = cx.stream_get("/api/slack/thread?channel=${channel}&parent=${msg_id}", cx.on(Msg.ThreadRes))
+                a.thread_framer.reset(rid)
+            }
+            // Search & Quick Switcher & Shortcuts & Tooltips
+            .OpenSearch => {
+                a.clear_tooltip(mut cx)
+                if a.active_tab.peek() == TAB_SEARCH {
+                    cx.focus(a.search_page_ref)
+                } else {
+                    a.search_open.set(mut cx, true)
+                    a.search_idx.set(mut cx, 0u32)
+                    cx.focus(a.search_ref)
+                }
+            }
+            .SearchInput => {
+                let text = match ev {
+                    .Input { text, composing, .. } => { if composing { return }; text.clone() }
+                    .CompositionEnd { text, .. } => text.clone(),
+                    _ => return,
+                }
+                a.search_query.set(mut cx, text.clone())
+                a.search_idx.set(mut cx, 0u32)
+                if a.active_tab.peek() == TAB_SEARCH {
+                    let trimmed = text.trim()
+                    let next_url = if trimmed.is_empty() { a.href("/search") } else { a.href("/search?q=${url_encode_leaf(trimmed)}") }
+                    cx.replace_url(next_url)
+                }
+                a.schedule_search(mut cx)
+            }
+            .SearchDebounceTimer => {
+                a.search_debounce_timer = 0u32
+                a.run_search_fetch(mut cx)
+            }
+            .SearchSpinnerTimer => {
+                a.search_spinner_timer = 0u32
+                if a.search_loading.peek() {
+                    a.search_spinner_vis.set(mut cx, true)
+                }
+            }
+            .ClearSearch => {
+                a.search_query.set(mut cx, "")
+                a.search_idx.set(mut cx, 0u32)
+                a.schedule_search(mut cx)
+                if a.active_tab.peek() == TAB_SEARCH {
+                    cx.replace_url(a.href("/search"))
+                    cx.focus(a.search_page_ref)
+                } else {
+                    cx.focus(a.search_ref)
+                }
+            }
+            .ToggleSearchChip { token } => {
+                let next_q = toggle_search_token(a.search_query.peek(), token)
+                a.search_query.set(mut cx, next_q.clone())
+                a.search_idx.set(mut cx, 0u32)
+                if a.active_tab.peek() == TAB_SEARCH {
+                    let trimmed = next_q.trim()
+                    let next_url = if trimmed.is_empty() { a.href("/search") } else { a.href("/search?q=${url_encode_leaf(trimmed)}") }
+                    cx.replace_url(next_url)
+                    cx.focus(a.search_page_ref)
+                } else {
+                    cx.focus(a.search_ref)
+                }
+                a.run_search_fetch(mut cx)
+            }
+            .ApplySearchPreset { query } => {
+                a.search_query.set(mut cx, query.clone())
+                a.search_idx.set(mut cx, 0u32)
+                a.run_search_fetch(mut cx)
+                cx.focus(a.search_ref)
+            }
+            .OpenSearchPage => {
+                let q = a.search_query.peek().trim().clone()
+                a.search_open.set(mut cx, false)
+                a.active_tab.set(mut cx, TAB_SEARCH)
+                a.thread_parent.set(mut cx, 0u64)
+                let href = if q.is_empty() { a.href("/search") } else { a.href("/search?q=${url_encode_leaf(q)}") }
+                cx.navigate(href)
+                if !q.is_empty() { a.run_search_fetch(mut cx) }
+                cx.focus(a.search_page_ref)
+            }
             .SearchKeyDown => {
-                if ev is .Key { key, .. } {
-                    if bite.str_eq(key, "Escape") { a.search_open.set(mut cx, false) }
+                if ev is .Key { key, composing, .. } {
+                    if composing { return }
+                    if bite.str_eq(key, "Escape") { cx.prevent_default(); a.search_open.set(mut cx, false); return }
+                    let hits = a.search_hits.peek()
+                    let max_preview = if hits.len() > 8u64 { 8u64 } else { hits.len() }
+                    let count = 1u64 + max_preview
+                    let idx = a.search_idx.peek().to_u64() % count
+                    if bite.str_eq(key, "ArrowDown") {
+                        cx.prevent_default()
+                        a.search_idx.set(mut cx, ((idx + 1u64) % count).to_u32())
+                    } else if bite.str_eq(key, "ArrowUp") {
+                        cx.prevent_default()
+                        a.search_idx.set(mut cx, ((idx + count - 1u64) % count).to_u32())
+                    } else if bite.str_eq(key, "Enter") {
+                        cx.prevent_default()
+                        if idx == 0u64 {
+                            a.on(Node.Workspace, bite.pack(Msg.OpenSearchPage), bite.Event.None, mut cx)
+                        } else if idx - 1u64 < hits.len() {
+                            let h = hits[idx - 1u64]
+                            a.search_open.set(mut cx, false)
+                            let href = a.ch_href(h.slug, h.parent_id)
+                            cx.navigate(href)
+                            a.apply_route(mut cx, bite.Url.parse(href))
+                        }
+                    }
+                }
+            }
+            .SearchPageKeyDown => {
+                if ev is .Key { key, composing, .. } {
+                    if composing { return }
+                    if bite.str_eq(key, "Enter") {
+                        cx.prevent_default()
+                        a.run_search_fetch(mut cx)
+                    } else if bite.str_eq(key, "Escape") {
+                        cx.prevent_default()
+                        let active = a.active_ch.peek()
+                        let slug = match a.channels.peek(active) { .Some(c) => c.slug.clone(), .None => "c7k9m2x" }
+                        let href = a.ch_href(slug, 0u64)
+                        cx.navigate(href)
+                        a.apply_route(mut cx, bite.Url.parse(href))
+                    }
                 }
             }
             .ToggleSearchScope => {
                 let next = !a.search_only_ch.peek()
                 a.search_only_ch.set(mut cx, next)
-                let q = a.search_query.peek().trim().clone()
-                if !q.is_empty() {
-                    a.search_loading.set(mut cx, true)
-                    let ch_q = if next { "&channel=${a.active_ch.peek()}" } else { "" }
-                    let _ = cx.fetch_get("/api/slack/search?q=${url_encode_leaf(q)}${ch_q}", cx.on(Msg.SearchRes))
-                }
+                a.run_search_fetch(mut cx)
             }
             .SearchRes => {
-                a.search_loading.set(mut cx, false)
-                if ev is .Net { kind: .Done, data, .. } {
-                    let txt = bite.bytes_to_str(data)
-                    let out: Vec<SearchHit> = []
-                    for line in txt.split("\n") {
-                        let p = ex_slack.common.trim_cr(line).split("\t")
-                        if p.len() >= 9u64 && bite.str_eq(p[0u64], "hit") {
-                            out.push(SearchHit {
-                                id: ex_slack.common.parse_u64_default(p[1u64], 0u64),
-                                channel: ex_slack.common.parse_u64_default(p[2u64], 1u64),
-                                slug: p[3u64].clone(), ch_name: p[4u64].clone(),
-                                author: p[5u64].clone(), time: p[6u64].clone(),
-                                parent_id: ex_slack.common.parse_u64_default(p[7u64], 0u64),
-                                text: unescape_wire_text(p[8u64]),
-                            })
+                if ev is .Net { req_id, kind, data, .. } {
+                    if req_id != a.search_req_id { return }
+                    a.search_req_id = 0u32
+                    a.search_loading.set(mut cx, false)
+                    a.search_spinner_vis.set(mut cx, false)
+                    if a.search_spinner_timer != 0u32 { cx.abort(a.search_spinner_timer); a.search_spinner_timer = 0u32 }
+                    if kind is .Done {
+                        let txt = bite.bytes_to_str(data)
+                        let out: Vec<SearchHit> = []
+                        let meta_total: u32 = 0u32
+                        let has_meta = false
+                        for line in txt.split("\n") {
+                            let p = ex_slack.common.trim_cr(line).split("\t")
+                            if p.len() >= 2u64 && bite.str_eq(p[0u64], "search_meta") {
+                                meta_total = ex_slack.common.parse_u64_default(p[1u64], 0u64).to_u32()
+                                has_meta = true
+                            } else if p.len() >= 9u64 && bite.str_eq(p[0u64], "hit") {
+                                let rep_c = if p.len() >= 10u64 { ex_slack.common.parse_u64_default(p[9u64], 0u64).to_u32() } else { 0u32 }
+                                let rx_tot = if p.len() >= 11u64 { ex_slack.common.parse_u64_default(p[10u64], 0u64).to_u32() } else { 0u32 }
+                                let rx_sum = if p.len() >= 12u64 { p[11u64].clone() } else { "" }
+                                let att_c = if p.len() >= 13u64 { ex_slack.common.parse_u64_default(p[12u64], 0u64).to_u32() } else { 0u32 }
+                                let last_rep = if p.len() >= 14u64 { p[13u64].clone() } else { "" }
+                                out.push(SearchHit {
+                                    id: ex_slack.common.parse_u64_default(p[1u64], 0u64),
+                                    channel: ex_slack.common.parse_u64_default(p[2u64], 1u64),
+                                    slug: p[3u64].clone(), ch_name: p[4u64].clone(),
+                                    author: p[5u64].clone(), time: p[6u64].clone(),
+                                    parent_id: ex_slack.common.parse_u64_default(p[7u64], 0u64),
+                                    text: unescape_wire_text(p[8u64]),
+                                    reply_count: rep_c,
+                                    react_total: rx_tot,
+                                    react_summary: rx_sum,
+                                    att_count: att_c,
+                                    last_reply_time: last_rep,
+                                })
+                            }
                         }
+                        let final_tot = if has_meta { meta_total } else { out.len().to_u32() }
+                        a.search_total.set(mut cx, final_tot)
+                        a.search_hits.set(mut cx, move out)
+                        a.search_settled.set(mut cx, true)
                     }
-                    a.search_hits.set(mut cx, move out)
                 }
             }
+            .TipEnter { text, kbd } => {
+                if text.is_empty() { return }
+                a.tip_pending_text = text.clone()
+                a.tip_pending_kbd = kbd.clone()
+                if a.tip_open_timer != 0u32 { cx.abort(a.tip_open_timer); a.tip_open_timer = 0u32 }
+                if a.tip_warm_timer != 0u32 { cx.abort(a.tip_warm_timer); a.tip_warm_timer = 0u32 }
+                cx.query_target_rect(Q_TIP_ANCHOR)
+                cx.query_viewport(Q_TIP_VP)
+                if a.tip_warm {
+                    a.tip_text.set(mut cx, text)
+                    a.tip_kbd.set(mut cx, kbd)
+                } else {
+                    a.tip_open_timer = cx.timer(140u32, cx.on(Msg.TipOpenTimer))
+                }
+            }
+            .TipOpenTimer => {
+                a.tip_open_timer = 0u32
+                if !a.tip_pending_text.is_empty() {
+                    a.tip_warm = true
+                    a.tip_text.set(mut cx, a.tip_pending_text.clone())
+                    a.tip_kbd.set(mut cx, a.tip_pending_kbd.clone())
+                }
+            }
+            .TipLeave => {
+                if a.tip_open_timer != 0u32 { cx.abort(a.tip_open_timer); a.tip_open_timer = 0u32 }
+                a.tip_pending_text = ""
+                a.tip_pending_kbd = ""
+                if !a.tip_text.peek().is_empty() {
+                    a.tip_text.set(mut cx, "")
+                    a.tip_kbd.set(mut cx, "")
+                }
+                if a.tip_warm {
+                    if a.tip_warm_timer != 0u32 { cx.abort(a.tip_warm_timer) }
+                    a.tip_warm_timer = cx.timer(280u32, cx.on(Msg.TipWarmTimer))
+                }
+            }
+            .TipWarmTimer => {
+                a.tip_warm_timer = 0u32
+                a.tip_warm = false
+            }
             .OpenQuickSwitcher => {
+                a.clear_tooltip(mut cx)
                 a.switcher_open.set(mut cx, true)
                 a.switcher_query.set(mut cx, "")
                 a.switcher_idx.set(mut cx, 0u32)
@@ -2475,15 +3497,16 @@ impl bite.Ui<Node> for SlackApp {
                         let target_cid = matched[idx.to_u64() % matched.len()]
                         a.switcher_open.set(mut cx, false)
                         if a.channels.peek(target_cid) is .Some(c) {
-                            let href = ex_slack.common.channel_href(c.slug, 0u64)
+                            let href = a.ch_href(c.slug, 0u64)
                             cx.navigate(href)
                             a.apply_route(mut cx, bite.Url.parse(href))
                         }
                     }
                 }
             }
-            .OpenShortcuts => { a.shortcuts_open.set(mut cx, true) }
+            .OpenShortcuts => { a.clear_tooltip(mut cx); a.shortcuts_open.set(mut cx, true) }
             .CloseModals => {
+                a.clear_tooltip(mut cx)
                 a.search_open.set(mut cx, false)
                 a.switcher_open.set(mut cx, false)
                 a.settings_open.set(mut cx, false)
@@ -2535,7 +3558,7 @@ impl bite.Ui<Node> for SlackApp {
                     let _ = a.apply_record(mut cx, line, false)
                     let p = line.split("\t")
                     if p.len() >= 3u64 && bite.str_eq(p[0u64], "ch") {
-                        let href = ex_slack.common.channel_href(p[2u64], 0u64)
+                        let href = a.ch_href(p[2u64], 0u64)
                         cx.navigate(href)
                         a.apply_route(mut cx, bite.Url.parse(href))
                     }

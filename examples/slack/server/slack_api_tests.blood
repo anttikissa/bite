@@ -84,6 +84,15 @@ test "SlackApi persists channels, messages, edits, replies, reactions, and SSE f
         assert r_sim.body_text()?.contains("react\t1\t")
         assert http.SseHub.drain_pending().len() == 1u64
 
+        // Overview returns rich messages, thread replies, DM previews, and structured activity rows
+        let r_ov = srv.get("/api/slack/overview")
+        assert r_ov.status == 200u16
+        let ov_txt = r_ov.body_text()?
+        assert ov_txt.contains("msg\t")
+        assert ov_txt.contains("reply\t")
+        assert ov_txt.contains("dm_last\t")
+        assert ov_txt.contains("activity\t")
+
         // Periodic BiteBot worker posts to SQLite and publishes an SSE frame
         let bot = ex_slack.server.workers.bot_state_new()
         ex_slack.server.workers.tick_bot(bot, 1000u64, 500u64) // initializes last_post_ms
@@ -172,12 +181,18 @@ test "Slack v2 backend: Argon2id auth, pairing codes, SHA-256 blobs, rich edit, 
         assert rev3 == 3u64 && txt3 == "Hey Hello world"
         assert list_drafts(uid).contains("Hey Hello world")
 
-        // 8. Real full-text search across messages & replies + SSE replay changes + immediate bot reply
+        // 8. Real full-text search across messages & replies (with from:/in:#/has:image operators) + SSE replay + bot reply
         let hits = search_messages("Broadcasted thread", 0u64, 10u64)
         assert hits.contains("Broadcasted thread answer")
+        let op_hits = search_messages("from:Alice in:#general Broadcasted", 0u64, 10u64)
+        assert op_hits.contains("Broadcasted thread answer")
+        let miss_hits = search_messages("from:nobody_xyz in:#general Broadcasted", 0u64, 10u64)
+        assert !miss_hits.contains("Broadcasted thread answer")
         let bot = ex_slack.server.workers.bot_state_new()
         ex_slack.server.workers.reply_to_user_message(bot, blobs, 1u64, "Alice Test", "Can you draw a chart?")
         let _ = bot.into_inner()
+        let img_hits = search_messages("from:bitebot has:image", 0u64, 10u64)
+        assert img_hits.contains("BiteBot")
         let chg = list_changes_since(0u64, uid, 50u64)
         assert chg.contains("BiteBot") && chg.contains("chart-0.png")
 

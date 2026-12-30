@@ -1184,3 +1184,19 @@ test "commands like focus run after flush so newly mounted refs exist" {
     }
     assert ref_pos > 0u64 && focus_pos > ref_pos
 }
+
+test "slack mrkdwn uses *bold* and _italic_ and cleanly toggles mixed selections" {
+    assert render_slack_inline_html("hello *world* and _stuff_ ~old~ `x`")
+        == "hello <strong>world</strong> and <em>stuff</em> <del>old</del> <code>x</code>"
+    // Identifiers with underscores stay literal
+    assert render_slack_inline_html("raised max_conns and user_channels_idx")
+        == "raised max_conns and user_channels_idx"
+    // Exact screenshot case: select "rld* and _stu" in "hello *world* and _stuff_" and press Cmd+I
+    let r1 = toggle_slack_inline_style("hello *world* and _stuff_", 9u32, 22u32, STYLE_ITALIC)
+    assert r1.text == "hello *wo_rld_*_ and stuff_"
+    assert render_slack_inline_html(r1.text) == "hello <strong>wo<em>rld</em></strong><em> and stuff</em>"
+    // Pressing Cmd+I again on the returned selection removes italic cleanly
+    let r2 = toggle_slack_inline_style(r1.text, r1.sel_start_u16, r1.sel_end_u16, STYLE_ITALIC)
+    assert r2.text == "hello *world* and stu_ff_"
+    assert render_slack_inline_html(r2.text) == "hello <strong>world</strong> and stu<em>ff</em>"
+}

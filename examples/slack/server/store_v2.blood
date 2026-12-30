@@ -795,32 +795,120 @@ pub fn apply_draft_ot_op(
     (next_rev, move wire_out, move next_text)
 }
 
-/// Real full-text search across visible channels and thread replies (skips deleted messages).
+/// Full-text search across visible channels and thread replies (skips deleted messages).
+/// Supports Slack-style operators: `from:<user>`, `in:#<channel>`, `has:image`, `has:link`, `is:thread`.
 pub fn search_messages(query_raw: str, ch_filter: u64, limit: u64) -> str needs { sql.Db } {
-    let q = query_raw.trim().lower()
-    if q.is_empty() { return "" }
-    let lim = if limit == 0u64 || limit > 40u64 { 20u64 } else { limit }
-    let like_pat = "%${q}%"
-    let rows = if ch_filter > 0u64 {
-        try {
-            run_query_rows(
-                .Auto,
-                "SELECT m.id, m.channel_id, c.slug, c.name, m.author, m.time_label, m.text FROM messages m JOIN channels c ON c.id = m.channel_id LEFT JOIN message_meta mm ON mm.message_id = m.id WHERE m.channel_id = ? AND COALESCE(mm.deleted, 0) = 0 AND LOWER(m.text) LIKE ? ORDER BY m.id DESC LIMIT ?",
-                [sql.int(ch_filter.to_i64()), sql.text(like_pat.clone()), sql.int(lim.to_i64())],
-                0u64,
-            )?
-        } catch { _ => sql.Rows { columns: [], items: [] } }
-    } else {
-        try {
-            run_query_rows(
-                .Auto,
-                "SELECT m.id, m.channel_id, c.slug, c.name, m.author, m.time_label, m.text FROM messages m JOIN channels c ON c.id = m.channel_id LEFT JOIN message_meta mm ON mm.message_id = m.id WHERE COALESCE(mm.deleted, 0) = 0 AND LOWER(m.text) LIKE ? ORDER BY m.id DESC LIMIT ?",
-                [sql.text(like_pat.clone()), sql.int(lim.to_i64())],
-                0u64,
-            )?
-        } catch { _ => sql.Rows { columns: [], items: [] } }
+    let trimmed = query_raw.trim()
+    if trimmed.is_empty() && ch_filter == 0u64 { return "" }
+    let lim = if limit == 0u64 || limit > 60u64 { 40u64 } else { limit }
+
+    let from_filter = ""
+    let in_filter = ""
+    let has_image = false
+    let has_link = false
+    let threads_only = false
+    let terms: Vec<str> = []
+
+    for raw_tok in trimmed.split(" ") {
+        let tok = raw_tok.trim()
+        if tok.is_empty() { continue }
+        let low = tok.lower()
+        if low.starts_with("from:") {
+            let v = low[5u64..].trim()
+            let clean = if v.starts_with("@") { v[1u64..].clone() } else { v.clone() }
+            if !clean.is_empty() { from_filter = clean }
+        } else if low.starts_with("in:") {
+            let v = low[3u64..].trim()
+            let clean = if v.starts_with("#") { v[1u64..].clone() } else { v.clone() }
+            if !clean.is_empty() { in_filter = clean }
+        } else if low == "has:image" || low == "has:file" || low == "has:attachment" {
+            has_image = true
+        } else if low == "has:link" {
+            has_link = true
+        } else if low == "is:thread" || low == "in:threads" {
+            threads_only = true
+        } else {
+            terms.push(low)
+        }
     }
-    let out = std.bytes.Bytes.with_capacity(512u64)
+
+    if from_filter.is_empty() && in_filter.is_empty() && !has_image && !has_link && !threads_only && terms.is_empty() {
+        return ""
+    }
+
+    // Resolve `from:` username to display_name too so `from:bitebot` matches `BiteBot`.
+    let from_alt = from_filter.clone()
+    if !from_filter.is_empty() {
+        if (try run_query_rows(
+            .Auto,
+            "SELECT LOWER(display_name) FROM users WHERE LOWER(username) = ? OR LOWER(display_name) = ? LIMIT 1",
+            [sql.text(from_filter.clone()), sql.text(from_filter.clone())],
+            0u64,
+        )).ok() is .Some(ur) && !ur.items.is_empty() {
+            from_alt = val_str(ur.items[0u64], 0u64)
+        }
+    }
+
+    // Build dynamic WHERE clauses with bound parameters for messages.
+    let m_sql = std.bytes.Bytes.with_capacity(768u64)
+    m_sql.push_str(
+        "SELECT m.id, m.channel_id, c.slug, c.name, m.author, m.time_label, m.replies, "
+    )
+    m_sql.push_str(
+        "COALESCE((SELECT GROUP_CONCAT(r.emoji || ' ' || r.count, ' · ') FROM reactions r WHERE r.message_id = m.id), ''), "
+    )
+    m_sql.push_str(
+        "COALESCE((SELECT SUM(r.count) FROM reactions r WHERE r.message_id = m.id), 0), "
+    )
+    m_sql.push_str(
+        "COALESCE((SELECT COUNT(*) FROM message_attachments a WHERE a.message_id = m.id), 0), "
+    )
+    m_sql.push_str(
+        "COALESCE((SELECT rp.time_label FROM replies rp WHERE rp.parent_id = m.id ORDER BY rp.id DESC LIMIT 1), ''), "
+    )
+    m_sql.push_str(
+        "m.text FROM messages m JOIN channels c ON c.id = m.channel_id LEFT JOIN message_meta mm ON mm.message_id = m.id WHERE COALESCE(mm.deleted, 0) = 0"
+    )
+    let m_params: Vec<sql.Val> = []
+    if ch_filter > 0u64 {
+        m_sql.push_str(" AND m.channel_id = ?")
+        m_params.push(sql.int(ch_filter.to_i64()))
+    }
+    if !in_filter.is_empty() {
+        m_sql.push_str(" AND (LOWER(c.name) = ? OR LOWER(c.slug) = ? OR LOWER(c.name) LIKE ?)")
+        m_params.push(sql.text(in_filter.clone()))
+        m_params.push(sql.text(in_filter.clone()))
+        m_params.push(sql.text("%${in_filter}%"))
+    }
+    if !from_filter.is_empty() {
+        m_sql.push_str(" AND (LOWER(m.author) LIKE ? OR LOWER(m.author) LIKE ?)")
+        m_params.push(sql.text("%${from_filter}%"))
+        m_params.push(sql.text("%${from_alt}%"))
+    }
+    if has_image {
+        m_sql.push_str(" AND EXISTS (SELECT 1 FROM message_attachments a WHERE a.message_id = m.id)")
+    }
+    if has_link {
+        m_sql.push_str(" AND (LOWER(m.text) LIKE '%http://%' OR LOWER(m.text) LIKE '%https://%')")
+    }
+    if threads_only {
+        m_sql.push_str(" AND m.replies > 0")
+    }
+    for term in terms {
+        m_sql.push_str(" AND (LOWER(m.text) LIKE ? OR LOWER(m.author) LIKE ?)")
+        let pat = "%${term}%"
+        m_params.push(sql.text(pat.clone()))
+        m_params.push(sql.text(pat))
+    }
+    m_sql.push_str(" ORDER BY m.id DESC LIMIT ?")
+    m_params.push(sql.int(lim.to_i64()))
+
+    let rows = try {
+        run_query_rows(.Auto, std.text.from_utf8_lossy(m_sql.view_of()), m_params.view_of(), 0u64)?
+    } catch { _ => sql.Rows { columns: [], items: [] } }
+
+    let hits_buf = std.bytes.Bytes.with_capacity(1024u64)
+    let hit_count: u64 = 0u64
     for i in 0u64..rows.items.len() {
         let r = rows.items[i]
         let id = val_i64(r, 0u64)
@@ -829,30 +917,73 @@ pub fn search_messages(query_raw: str, ch_filter: u64, limit: u64) -> str needs 
         let cname = val_str(r, 3u64)
         let author = val_str(r, 4u64)
         let tlbl = val_str(r, 5u64)
-        let txt = clean_wire_field(val_str(r, 6u64))
-        out.push_str("hit\t${id}\t${cid}\t${slug}\t${cname}\t${author}\t${tlbl}\t0\t${txt}\n")
+        let rep_cnt = val_i64(r, 6u64)
+        let react_sum = clean_wire_field(val_str(r, 7u64))
+        let react_tot = val_i64(r, 8u64)
+        let att_cnt = val_i64(r, 9u64)
+        let last_rep = clean_wire_field(val_str(r, 10u64))
+        let txt = clean_wire_field(val_str(r, 11u64))
+        hits_buf.push_str(
+            "hit\t${id}\t${cid}\t${slug}\t${cname}\t${author}\t${tlbl}\t0\t${txt}\t${rep_cnt}\t${react_tot}\t${react_sum}\t${att_cnt}\t${last_rep}\n"
+        )
+        hit_count += 1u64
     }
-    // Also search thread replies!
-    let r_rows = try {
-        run_query_rows(
-            .Auto,
-            "SELECT rp.id, rp.channel_id, c.slug, c.name, rp.author, rp.time_label, rp.parent_id, rp.text FROM replies rp JOIN channels c ON c.id = rp.channel_id WHERE (? = 0 OR rp.channel_id = ?) AND LOWER(rp.text) LIKE ? ORDER BY rp.id DESC LIMIT 10",
-            [sql.int(ch_filter.to_i64()), sql.int(ch_filter.to_i64()), sql.text(like_pat)],
-            0u64,
-        )?
-    } catch { _ => sql.Rows { columns: [], items: [] } }
-    for i in 0u64..r_rows.items.len() {
-        let r = r_rows.items[i]
-        let id = val_i64(r, 0u64)
-        let cid = val_i64(r, 1u64)
-        let slug = val_str(r, 2u64)
-        let cname = val_str(r, 3u64)
-        let author = val_str(r, 4u64)
-        let tlbl = val_str(r, 5u64)
-        let pid = val_i64(r, 6u64)
-        let txt = clean_wire_field(val_str(r, 7u64))
-        out.push_str("hit\t${id}\t${cid}\t${slug}\t${cname}\t${author}\t${tlbl}\t${pid}\t${txt}\n")
+
+    // Also search thread replies (unless `has:image` is requested, since replies have no image attachments).
+    if !has_image {
+        let r_sql = std.bytes.Bytes.with_capacity(512u64)
+        r_sql.push_str(
+            "SELECT rp.id, rp.channel_id, c.slug, c.name, rp.author, rp.time_label, rp.parent_id, rp.text FROM replies rp JOIN channels c ON c.id = rp.channel_id WHERE 1=1"
+        )
+        let r_params: Vec<sql.Val> = []
+        if ch_filter > 0u64 {
+            r_sql.push_str(" AND rp.channel_id = ?")
+            r_params.push(sql.int(ch_filter.to_i64()))
+        }
+        if !in_filter.is_empty() {
+            r_sql.push_str(" AND (LOWER(c.name) = ? OR LOWER(c.slug) = ? OR LOWER(c.name) LIKE ?)")
+            r_params.push(sql.text(in_filter.clone()))
+            r_params.push(sql.text(in_filter.clone()))
+            r_params.push(sql.text("%${in_filter}%"))
+        }
+        if !from_filter.is_empty() {
+            r_sql.push_str(" AND (LOWER(rp.author) LIKE ? OR LOWER(rp.author) LIKE ?)")
+            r_params.push(sql.text("%${from_filter}%"))
+            r_params.push(sql.text("%${from_alt}%"))
+        }
+        if has_link {
+            r_sql.push_str(" AND (LOWER(rp.text) LIKE '%http://%' OR LOWER(rp.text) LIKE '%https://%')")
+        }
+        for term in terms {
+            r_sql.push_str(" AND (LOWER(rp.text) LIKE ? OR LOWER(rp.author) LIKE ?)")
+            let pat = "%${term}%"
+            r_params.push(sql.text(pat.clone()))
+            r_params.push(sql.text(pat))
+        }
+        r_sql.push_str(" ORDER BY rp.id DESC LIMIT 15")
+        let r_rows = try {
+            run_query_rows(.Auto, std.text.from_utf8_lossy(r_sql.view_of()), r_params.view_of(), 0u64)?
+        } catch { _ => sql.Rows { columns: [], items: [] } }
+        for i in 0u64..r_rows.items.len() {
+            let r = r_rows.items[i]
+            let id = val_i64(r, 0u64)
+            let cid = val_i64(r, 1u64)
+            let slug = val_str(r, 2u64)
+            let cname = val_str(r, 3u64)
+            let author = val_str(r, 4u64)
+            let tlbl = val_str(r, 5u64)
+            let pid = val_i64(r, 6u64)
+            let txt = clean_wire_field(val_str(r, 7u64))
+            hits_buf.push_str(
+                "hit\t${id}\t${cid}\t${slug}\t${cname}\t${author}\t${tlbl}\t${pid}\t${txt}\t0\t0\t\t0\t\n"
+            )
+            hit_count += 1u64
+        }
     }
+
+    let out = std.bytes.Bytes.with_capacity(hits_buf.len() + 32u64)
+    out.push_str("search_meta\t${hit_count}\n")
+    out.push_bytes(hits_buf.view_of())
     std.text.from_utf8_lossy(out.view_of())
 }
 

@@ -252,7 +252,7 @@
       const p = (urlStr || "/").split("?")[0].split("#")[0].replace(/\/+$/, "") || "/";
       if (/^\/(?:slack\/)?channel\/[^/]+\/thread\/[^/]+$/.test(p)) return 2;
       if (/^\/(?:slack\/)?channels?\/[^/]+$/.test(p)) return 1;
-      if (p === "/slack/threads" || p === "/threads") return 1;
+      if (/^\/(?:slack\/)?(threads|drafts|dms|activity|later|search)(\/[^/]+)?$/.test(p)) return 1;
       return 0;
     }
 
@@ -282,10 +282,14 @@
       });
     }
 
+    function isLegacySlackPath(p) {
+      return p.startsWith("/channel/") || p === "/dms" || p.startsWith("/dms/") || p === "/activity" || p === "/later" || p === "/threads" || p === "/drafts" || p === "/search";
+    }
+
     function resolveAppFromPath(pathname) {
       const p = pathname.replace(/\/+$/, "") || "/";
       if (p === "/") return null;
-      if (p === "/slack" || p.startsWith("/slack/") || p.startsWith("/channel/") || p === "/dms" || p === "/activity" || p === "/later" || p === "/threads") {
+      if (p === "/slack" || p.startsWith("/slack/") || isLegacySlackPath(p)) {
         return "slack";
       }
       for (const [key, cfg] of Object.entries(APPS)) {
@@ -295,9 +299,14 @@
       return null;
     }
 
-    // Rewrite legacy /?ex=... links cleanly to mounted paths.
+    // Rewrite legacy /?ex=... and unscoped Slack root links cleanly to mounted /slack/... paths.
     function normalizeLegacyUrl() {
       const u = new URL(location.href);
+      const p = u.pathname.replace(/\/+$/, "") || "/";
+      if (isLegacySlackPath(p)) {
+        history.replaceState(null, "", `/slack${p}${u.search}${u.hash}`);
+        return;
+      }
       const ex = u.searchParams.get("ex");
       if (!ex || !APPS[ex]) return;
       if (ex === "slack") {

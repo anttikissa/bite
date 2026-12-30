@@ -439,30 +439,95 @@ pub layer SlackStore.Sqlite(seed_users: u64): SlackStore needs { sql.Db, std.sys
 
     fn list_overview() -> str {
         let res = try {
+            let body = std.bytes.Bytes.with_capacity(8192u64)
+            // 1. Rich messages (threads, saved, reacted, mentions) with reactions + attachments
             let rows = run_query_rows(
                 .Auto,
-                "SELECT id, channel_id, author, time_label, replies, saved, nonce, text FROM messages WHERE saved = 1 OR replies > 0 ORDER BY id DESC LIMIT 40",
+                "SELECT m.id, m.channel_id, m.author, m.time_label, m.replies, m.saved, m.nonce, m.text, m.edited, CASE WHEN p.message_id IS NOT NULL THEN 1 ELSE 0 END, COALESCE(mm.deleted, 0), COALESCE(mm.broadcast_root_id, 0), COALESCE(mm.broadcast_preview, ''), COALESCE((SELECT GROUP_CONCAT(r.emoji || ':' || r.count || ':' || r.mine, ',') FROM reactions r WHERE r.message_id = m.id), ''), c.slug, c.name, c.kind FROM messages m JOIN channels c ON c.id = m.channel_id LEFT JOIN pins p ON p.channel_id = m.channel_id AND p.message_id = m.id LEFT JOIN message_meta mm ON mm.message_id = m.id WHERE COALESCE(mm.deleted, 0) = 0 AND (m.saved = 1 OR m.replies > 0 OR EXISTS (SELECT 1 FROM reactions r WHERE r.message_id = m.id) OR m.text LIKE '%@%' OR c.kind = 'dm') ORDER BY m.id DESC LIMIT 45",
                 [],
-                STMT_LIST_OVERVIEW,
+                0u64,
             )?
-            let body = std.bytes.Bytes.with_capacity(4096u64)
             let idx = rows.items.len()
             while idx > 0u64 {
                 idx -= 1u64
                 let r = rows.items[idx]
-                body.push_str(format_msg_line(
-                    val_i64(r, 0u64),
+                let mid = val_i64(r, 0u64)
+                let rx_wire = val_str(r, 13u64)
+                let att_wire = format_attachments_wire(mid)
+                let base_line = format_msg_line(
+                    mid,
                     val_i64(r, 1u64),
                     val_str(r, 2u64),
                     val_str(r, 3u64),
-                    "",
+                    rx_wire,
                     val_i64(r, 4u64),
                     val_i64(r, 5u64),
                     val_str(r, 6u64),
                     val_str(r, 7u64),
-                ))
-                body.push_byte(10u8)
+                )
+                let ed = val_i64(r, 8u64)
+                let pn = val_i64(r, 9u64)
+                let dl = val_i64(r, 10u64)
+                let br = val_i64(r, 11u64)
+                let bp = clean_wire_field(val_str(r, 12u64))
+                body.push_str("${base_line}\t${ed}\t${pn}\t${dl}\t${br}\t${bp}\t${att_wire}\n")
             }
+
+            // 2. Replies for all recent threaded parent messages (powers Slack inline Threads view)
+            let rep_rows = run_query_rows(
+                .Auto,
+                "SELECT rp.channel_id, rp.parent_id, rp.id, rp.author, rp.time_label, m.replies, rp.text FROM replies rp JOIN messages m ON m.id = rp.parent_id WHERE m.replies > 0 AND rp.parent_id IN (SELECT id FROM messages WHERE replies > 0 ORDER BY id DESC LIMIT 25) ORDER BY rp.parent_id ASC, rp.id ASC",
+                [],
+                0u64,
+            )?
+            for i in 0u64..rep_rows.items.len() {
+                let r = rep_rows.items[i]
+                let txt = clean_wire_field(val_str(r, 6u64))
+                body.push_str("reply\t${val_i64(r, 0u64)}\t${val_i64(r, 1u64)}\t${val_i64(r, 2u64)}\t${val_str(r, 3u64)}\t${val_str(r, 4u64)}\t${val_i64(r, 5u64)}\t${txt}\n")
+            }
+
+            // 3. Latest message preview for each DM channel (powers Slack split DMs list)
+            let dm_rows = run_query_rows(
+                .Auto,
+                "SELECT c.id, COALESCE((SELECT m2.author FROM messages m2 LEFT JOIN message_meta mm2 ON mm2.message_id = m2.id WHERE m2.channel_id = c.id AND COALESCE(mm2.deleted, 0) = 0 ORDER BY m2.id DESC LIMIT 1), ''), COALESCE((SELECT m2.time_label FROM messages m2 LEFT JOIN message_meta mm2 ON mm2.message_id = m2.id WHERE m2.channel_id = c.id AND COALESCE(mm2.deleted, 0) = 0 ORDER BY m2.id DESC LIMIT 1), ''), COALESCE((SELECT m2.text FROM messages m2 LEFT JOIN message_meta mm2 ON mm2.message_id = m2.id WHERE m2.channel_id = c.id AND COALESCE(mm2.deleted, 0) = 0 ORDER BY m2.id DESC LIMIT 1), '') FROM channels c WHERE c.kind = 'dm' ORDER BY c.id",
+                [],
+                0u64,
+            )?
+            for i in 0u64..dm_rows.items.len() {
+                let r = dm_rows.items[i]
+                let txt = clean_wire_field(val_str(r, 3u64))
+                body.push_str("dm_last\t${val_i64(r, 0u64)}\t${val_str(r, 1u64)}\t${val_str(r, 2u64)}\t${txt}\n")
+            }
+
+            // 4. Structured Activity notifications (threads, reactions, mentions, DMs)
+            for i in 0u64..rows.items.len() {
+                let r = rows.items[i]
+                let mid = val_i64(r, 0u64)
+                let cid = val_i64(r, 1u64)
+                let author = val_str(r, 2u64)
+                let tl = val_str(r, 3u64)
+                let reps = val_i64(r, 4u64)
+                let txt = clean_wire_field(val_str(r, 7u64))
+                let rx_wire = val_str(r, 13u64)
+                let slug = val_str(r, 14u64)
+                let cname = val_str(r, 15u64)
+                let ckind = val_str(r, 16u64)
+                if ckind == "dm" {
+                    body.push_str("activity\tdm\t${mid}\t${cid}\t${slug}\t${cname}\t${author}\t${tl}\tDirect message\t${txt}\t0\tDM\n")
+                } else if reps > 0i64 {
+                    let pill = "💬 ${reps}"
+                    body.push_str("activity\tthread\t${mid}\t${cid}\t${slug}\t${cname}\t${author}\t${tl}\tThread in #${cname}\t${txt}\t${mid}\t${pill}\n")
+                } else if txt.contains("@") {
+                    body.push_str("activity\tmention\t${mid}\t${cid}\t${slug}\t${cname}\t${author}\t${tl}\tMentioned in #${cname}\t${txt}\t0\t@\n")
+                } else if !rx_wire.is_empty() {
+                    let first_tok = rx_wire.split(",")[0u64]
+                    let fp = first_tok.split(":")
+                    let em = if fp.len() >= 1u64 { fp[0u64] } else { "👍" }
+                    let cnt = if fp.len() >= 2u64 { fp[1u64] } else { "1" }
+                    body.push_str("activity\treaction\t${mid}\t${cid}\t${slug}\t${cname}\t${author}\t${tl}\tReacted ${em} to:\t${txt}\t0\t${em} ${cnt}\n")
+                }
+            }
+
             std.text.from_utf8_lossy(body.view_of())
         }
         match move res {

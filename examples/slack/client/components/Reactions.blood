@@ -11,14 +11,32 @@ pub fn view_reactions(m: ChatMsg, mut cx: bite.Cx) -> bite.View {
       ${bite.each_view(indices, |idx| {
           let r = m.reactions[idx]
           let cls = if r.mine { "pill active" } else { "pill" }
+          let tip = if r.mine {
+              if r.count == 1u32 { "${r.emoji} You reacted · Click to remove" } else { "${r.emoji} You and ${r.count - 1u32} more" }
+          } else {
+              if r.count == 1u32 { "${r.emoji} 1 reaction · Click to add" } else { "${r.emoji} ${r.count} reactions · Click to add" }
+          }
           bite.html"""
-          <button type="button" class=${cls} on:click=${cx.on(Msg.ToggleReactionIdx { id, idx: idx.to_u8() })}>
+          <button
+            type="button"
+            class=${cls}
+            on:click=${cx.on(Msg.ToggleReactionIdx { id, idx: idx.to_u8() })}
+            on:pointerover=${cx.on(Msg.TipEnter { text: move tip, kbd: "" })}
+            on:pointerout=${cx.on(Msg.TipLeave)}
+          >
             <span class="emoji">${r.emoji}</span>
             <span class="count">${"${r.count}"}</span>
           </button>
           """
       })}
-      <button type="button" class="add" aria-label="Add reaction" on:click=${cx.on(Msg.OpenEmojiPicker { id })}>+</button>
+      <button
+        type="button"
+        class="add"
+        aria-label="Add reaction"
+        on:click=${cx.on(Msg.OpenEmojiPicker { id })}
+        on:pointerover=${cx.on(Msg.TipEnter { text: "Add reaction", kbd: "" })}
+        on:pointerout=${cx.on(Msg.TipLeave)}
+      >+</button>
     </div>
     """
 }

@@ -43,20 +43,20 @@ pub fn view_sidebar(a: SlackApp, mut cx: bite.Cx) -> bite.View {
             <span class="sub">${if me_anon { "Guest mode · Sign in" } else { me_name.clone() }}</span>
           </div>
         </button>
-        <button type="button" class="jump" aria-label="Quick Switcher (Cmd+K)" on:click=${cx.on(Msg.OpenQuickSwitcher)}>⌘K</button>
+        <button type="button" class="jump" aria-label="Quick Switcher (Cmd+K)" on:click=${cx.on(Msg.OpenQuickSwitcher)} on:pointerover=${cx.on(Msg.TipEnter { text: "Quick Switcher", kbd: "⌘K" })} on:pointerout=${cx.on(Msg.TipLeave)}>⌘K</button>
       </div>
 
       <div class="scroll">
         <nav class="nav" aria-label="Workspace sections">
-          <a class="item" class:active=${tab == TAB_THREADS} href="/threads"><span>💬 Threads</span></a>
-          <a class="item" class:active=${tab == TAB_DRAFTS} href="/drafts">
+          <a class="item" class:active=${tab == TAB_THREADS} href=${a.href("/threads")}><span>💬 Threads</span></a>
+          <a class="item" class:active=${tab == TAB_DRAFTS} href=${a.href("/drafts")}>
             <span>✎ Drafts &amp; Sent</span>
             ${if draft_cnt > 0u64 { bite.html"<span class='badge'>${draft_cnt}</span>" } else { bite.none() }}
           </a>
-          <a class="item" class:active=${tab == TAB_DMS} href="/dms"><span>✉ Direct messages</span></a>
-          <a class="item" class:active=${tab == TAB_ACTIVITY} href="/activity"><span>🔔 Activity</span></a>
-          <a class="item" class:active=${tab == TAB_LATER} href="/later"><span>🔖 Later</span></a>
-          <button type="button" class="item" on:click=${cx.on(Msg.OpenSearch)}>
+          <a class="item" class:active=${tab == TAB_DMS} href=${a.href("/dms")}><span>✉ Direct messages</span></a>
+          <a class="item" class:active=${tab == TAB_ACTIVITY} href=${a.href("/activity")}><span>🔔 Activity</span></a>
+          <a class="item" class:active=${tab == TAB_LATER} href=${a.href("/later")}><span>🔖 Later</span></a>
+          <button type="button" class="item" class:active=${tab == TAB_SEARCH} on:click=${cx.on(Msg.OpenSearch)}>
             <span>🔍 Search messages</span>
             <span class="kbd">⌘F</span>
           </button>
@@ -67,17 +67,17 @@ pub fn view_sidebar(a: SlackApp, mut cx: bite.Cx) -> bite.View {
             <button type="button" class="toggle" on:click=${cx.on(Msg.ToggleChannelsOpen)}>
               <span>${if ch_open { "▾ Channels" } else { "▸ Channels" }}</span>
             </button>
-            <button type="button" class="add" aria-label="Create channel" on:click=${cx.on(Msg.OpenChannelModal { mode: 0u8 })}>+</button>
+            <button type="button" class="add" aria-label="Create channel" on:click=${cx.on(Msg.OpenChannelModal { mode: 0u8 })} on:pointerover=${cx.on(Msg.TipEnter { text: "Create channel", kbd: "" })} on:pointerout=${cx.on(Msg.TipLeave)}>+</button>
           </div>
           ${if ch_open {
               bite.html"""
               <div class="list">
                 ${bite.each_view(ch_ids, |cid| {
                     let .Some(c) = a.channels.get(mut cx, cid) else { return bite.none() }
-                    let is_act = tab == TAB_CHANNEL && active_ch == cid
+                    let is_act = (tab == TAB_CHANNEL || tab == TAB_HOME) && active_ch == cid
                     let has_un = c.unread > 0u32 || c.marked_unread
                     bite.html"""
-                    <a class="row" class:active=${is_act} class:unread=${has_un && !is_act} href=${ex_slack.common.channel_href(c.slug, 0u64)}>
+                    <a class="row" class:active=${is_act} class:unread=${has_un && !is_act} href=${a.ch_href(c.slug, 0u64)}>
                       <span class="hash">#</span>
                       <span class="name">${c.name}</span>
                       ${if c.unread > 0u32 && !is_act {
@@ -98,17 +98,17 @@ pub fn view_sidebar(a: SlackApp, mut cx: bite.Cx) -> bite.View {
             <button type="button" class="toggle" on:click=${cx.on(Msg.ToggleDmsOpen)}>
               <span>${if dm_open { "▾ Direct messages" } else { "▸ Direct messages" }}</span>
             </button>
-            <button type="button" class="add" aria-label="New direct message" on:click=${cx.on(Msg.OpenChannelModal { mode: 2u8 })}>+</button>
+            <button type="button" class="add" aria-label="New direct message" on:click=${cx.on(Msg.OpenChannelModal { mode: 2u8 })} on:pointerover=${cx.on(Msg.TipEnter { text: "New direct message", kbd: "" })} on:pointerout=${cx.on(Msg.TipLeave)}>+</button>
           </div>
           ${if dm_open {
               bite.html"""
               <div class="list">
                 ${bite.each_view(dm_ids, |cid| {
                     let .Some(c) = a.channels.get(mut cx, cid) else { return bite.none() }
-                    let is_act = tab == TAB_CHANNEL && active_ch == cid
+                    let is_act = (tab == TAB_CHANNEL || tab == TAB_HOME) && active_ch == cid
                     let has_un = c.unread > 0u32 || c.marked_unread
                     bite.html"""
-                    <a class="row" class:active=${is_act} class:unread=${has_un && !is_act} href=${ex_slack.common.channel_href(c.slug, 0u64)}>
+                    <a class="row" class:active=${is_act} class:unread=${has_un && !is_act} href=${a.ch_href(c.slug, 0u64)}>
                       ${view_avatar(c.name, "xs", c.presence, false, mut cx)}
                       <span class="name">${c.name}</span>
                       ${if c.unread > 0u32 && !is_act {

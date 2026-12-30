@@ -1,22 +1,23 @@
-/// Inline message editor for Markdown text and full ordered attachments (add, insert-between, reorder, alt, remove).
+/// Inline message editor for Slack Markdown text (with Cmd+Z undo) and drag-to-reorder / click-to-preview attachments.
 namespace ex_slack.client
 
 pub fn view_message_editor(a: SlackApp, mut cx: bite.Cx) -> bite.View {
     let text = a.edit_text.get(mut cx)
     let atts = a.edit_atts.get(mut cx)
+    let drag_idx = a.drag_att_active.get(mut cx)
     let preview = a.edit_preview.get(mut cx)
     let uploading = a.uploading.get(mut cx)
     let idxs: Vec<u64> = []
     for i in 0u64..atts.len() { idxs.push(i) }
 
     bite.html"""
-    <div class="MessageEditor" on:drop=${cx.on(Msg.EditFileDrop)} on:dragover=${cx.on(Msg.Noop)}>
+    <div class="MessageEditor" on:drop=${cx.on(Msg.EditFileDropAt { insert_at: 9999u16 })} on:dragover=${cx.on(Msg.Noop)}>
       <div class="bar">
         <div class="fmt">
-          <button type="button" class="tool" on:click=${cx.on(Msg.EditFormat { kind: 0u8 })}><strong>B</strong></button>
-          <button type="button" class="tool" on:click=${cx.on(Msg.EditFormat { kind: 1u8 })}><em>I</em></button>
-          <button type="button" class="tool" on:click=${cx.on(Msg.EditFormat { kind: 2u8 })}><s>S</s></button>
-          <button type="button" class="tool" on:click=${cx.on(Msg.EditFormat { kind: 3u8 })}>&lt;/&gt;</button>
+          <button type="button" class="tool" on:click=${cx.on(Msg.EditFormat { kind: 0u8 })} on:pointerover=${cx.on(Msg.TipEnter { text: "Bold (*text*)", kbd: "⌘B" })} on:pointerout=${cx.on(Msg.TipLeave)}><strong>B</strong></button>
+          <button type="button" class="tool" on:click=${cx.on(Msg.EditFormat { kind: 1u8 })} on:pointerover=${cx.on(Msg.TipEnter { text: "Italic (_text_)", kbd: "⌘I" })} on:pointerout=${cx.on(Msg.TipLeave)}><em>I</em></button>
+          <button type="button" class="tool" on:click=${cx.on(Msg.EditFormat { kind: 2u8 })} on:pointerover=${cx.on(Msg.TipEnter { text: "Strikethrough (~text~)", kbd: "⌘⇧X" })} on:pointerout=${cx.on(Msg.TipLeave)}><s>S</s></button>
+          <button type="button" class="tool" on:click=${cx.on(Msg.EditFormat { kind: 3u8 })} on:pointerover=${cx.on(Msg.TipEnter { text: "Inline code", kbd: "⌘E" })} on:pointerout=${cx.on(Msg.TipLeave)}>&lt;/&gt;</button>
           <button type="button" class="tool" class:active=${preview} on:click=${cx.on(Msg.ToggleEditPreview)}>
             ${if preview { "Write" } else { "Preview" }}
           </button>
@@ -36,44 +37,66 @@ pub fn view_message_editor(a: SlackApp, mut cx: bite.Cx) -> bite.View {
             rows="3"
             placeholder="Edit message (leave empty for image-only)..."
             ${a.edit_ref}
+            on:beforeinput=${cx.on(Msg.EditBeforeInput)}
             on:input=${cx.on(Msg.EditTextInput)}
+            on:select=${cx.on(Msg.EditSelect)}
             on:compositionend=${cx.on(Msg.EditTextInput)}
             on:keydown=${cx.on(Msg.EditKeyDown)}
-            on:paste=${cx.on(Msg.EditFileDrop)}
+            on:paste=${cx.on(Msg.EditFileDropAt { insert_at: 9999u16 })}
           >${text}</textarea>
           """
       }}
 
       ${if !atts.is_empty() {
           bite.html"""
-          <div class="atts">
+          <div class="atts" role="list" aria-label="Message images — drag to reorder, click to preview">
             ${bite.each_view(idxs, |i| {
                 let att = atts[i]
                 let src = "/api/slack/blobs/${att.hash}"
-                let can_left = i > 0u64
-                let can_right = i + 1u64 < atts.len()
+                let is_drag = drag_idx == i.to_i32()
+                let lbl = if !att.alt.is_empty() { att.alt.clone() } else { att.filename.clone() }
                 bite.html"""
-                <div class="att">
-                  <img class="thumb" src=${src} alt=${att.filename} />
-                  <input
-                    type="text"
-                    class="alt"
-                    placeholder="Caption / alt..."
-                    value=${att.alt}
-                    on:input=${cx.on(Msg.EditAttAlt { idx: i.to_u16() })}
-                  />
-                  <div class="ops">
-                    <label class="mini" aria-label="Insert image before">
-                      <input type="file" accept="image/*" hidden on:change=${cx.on(Msg.EditFilePick { insert_at: i.to_u16() })} />
-                      <span>+Before</span>
-                    </label>
-                    <button type="button" class="mini" disabled=${!can_left} on:click=${cx.on(Msg.EditAttMove { idx: i.to_u16(), dir: -1i8 })}>←</button>
-                    <button type="button" class="mini" disabled=${!can_right} on:click=${cx.on(Msg.EditAttMove { idx: i.to_u16(), dir: 1i8 })}>→</button>
-                    <button type="button" class="mini danger" on:click=${cx.on(Msg.EditAttRemove { idx: i.to_u16() })}>×</button>
+                <div class="slot-group" role="listitem">
+                  <label
+                    class="insert-slot"
+                    aria-label=${"Insert image before ${lbl}"}
+                    on:drop=${cx.on(Msg.EditFileDropAt { insert_at: i.to_u16() })}
+                    on:dragover=${cx.on(Msg.Noop)}
+                    on:pointerover=${cx.on(Msg.TipEnter { text: "Insert image before", kbd: "" })}
+                    on:pointerout=${cx.on(Msg.TipLeave)}
+                  >
+                    <input type="file" accept="image/*" hidden on:change=${cx.on(Msg.EditFilePick { insert_at: i.to_u16() })} />
+                    <span>+</span>
+                  </label>
+                  <div class="att" class:dragging=${is_drag} data-att-idx=${"${i}"}>
+                    <div
+                      class="thumb-wrap"
+                      on:pointerdown=${cx.on(Msg.AttDragStart { target: 2u8, idx: i.to_u16() })}
+                      on:pointerover=${cx.on(Msg.AttDragOver { target: 2u8, idx: i.to_u16() })}
+                      on:pointerup=${cx.on(Msg.AttDragEnd { target: 2u8, idx: i.to_u16() })}
+                    >
+                      <img class="thumb" src=${src} alt=${lbl} draggable="false" />
+                      <button
+                        type="button"
+                        class="remove"
+                        aria-label=${"Remove ${lbl}"}
+                        on:pointerdown=${cx.on(Msg.StopProp)}
+                        on:pointerup=${cx.on(Msg.StopProp)}
+                        on:click=${cx.on(Msg.EditAttRemove { idx: i.to_u16() })}
+                      >×</button>
+                    </div>
+                    <input
+                      type="text"
+                      class="alt"
+                      placeholder="Caption / alt..."
+                      value=${att.alt}
+                      on:input=${cx.on(Msg.EditAttAlt { idx: i.to_u16() })}
+                    />
                   </div>
                 </div>
                 """
             })}
+            <span class="drag-hint">Drag thumbnails to reorder · Click to preview</span>
           </div>
           """
       } else { bite.none() }}

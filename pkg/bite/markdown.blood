@@ -27,15 +27,58 @@ priv fn StyledChar.width(c: StyledChar) -> u32 {
     if c.first >= 0xf0u8 { 2u32 } else { 1u32 }
 }
 
+priv fn is_alnum_byte(b: u8) -> bool {
+    (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b >= 128u8
+}
+
+priv fn is_intraword_pos(line: str, i: u64, end: u64) -> bool {
+    i > 0u64 && i + 1u64 < end && is_alnum_byte(line.byte(i - 1u64)) && is_alnum_byte(line.byte(i + 1u64))
+}
+
+priv fn has_closing_underscore(line: str, start: u64, end: u64, open_intraword: bool) -> bool {
+    let p = start
+    while p < end {
+        let q = std.text.find_byte_in(line, p, end, 95u8)
+        if q >= end { return false }
+        if !open_intraword || !is_intraword_pos(line, q, end) { return true }
+        p = q + 1u64
+    }
+    false
+}
+
 /// Try longer delimiters first. An active style can always close; an opener
 /// needs a matching marker before the newline. A triple star may close in
 /// separate steps, so a later double star suffices. Inside code, only a
 /// backtick has special meaning.
-priv fn inline_marker(line: str, i: u64, end: u64, mask: u8) -> (u8, u64) {
+priv fn inline_marker(line: str, i: u64, end: u64, mask: u8, slack: bool) -> (u8, u64) {
     let b = line.byte(i)
     if b == 96u8 {
         if mask & STYLE_CODE != 0u8 || std.text.find_byte_in(line, i + 1u64, end, b) < end {
             return (STYLE_CODE, 1u64)
+        }
+    } else if mask & STYLE_CODE == 0u8 && slack {
+        let rest = line[i..end]
+        if rest.starts_with("**") && (mask & STYLE_BOLD != 0u8 || rest[2u64..rest.len()].contains("**")) {
+            return (STYLE_BOLD, 2u64)
+        }
+        if rest.starts_with("~~") && (mask & STYLE_STRIKE != 0u8 || rest[2u64..rest.len()].contains("~~")) {
+            return (STYLE_STRIKE, 2u64)
+        }
+        if b == 42u8 && (mask & STYLE_BOLD != 0u8 || std.text.find_byte_in(line, i + 1u64, end, 42u8) < end) {
+            return (STYLE_BOLD, 1u64)
+        }
+        if b == 126u8 && (mask & STYLE_STRIKE != 0u8 || std.text.find_byte_in(line, i + 1u64, end, 126u8) < end) {
+            return (STYLE_STRIKE, 1u64)
+        }
+        if b == 95u8 {
+            let intra = is_intraword_pos(line, i, end)
+            if mask & STYLE_ITALIC != 0u8 {
+                if !intra || !has_closing_underscore(line, i + 1u64, end, true) {
+                    return (STYLE_ITALIC, 1u64)
+                }
+            } else if has_closing_underscore(line, i + 1u64, end, intra) {
+                return (STYLE_ITALIC, 1u64)
+            }
         }
     } else if mask & STYLE_CODE == 0u8 && (b == 42u8 || b == 126u8) {
         let rest = line[i..end]
@@ -61,14 +104,14 @@ priv fn inline_marker(line: str, i: u64, end: u64, mask: u8) -> (u8, u64) {
 /// Keep a byte offset into the source instead of allocating one string per
 /// scalar. The parallel UTF-16 position counts delimiters as well: the DOM
 /// selects the Markdown source, even though only visible text gets styled.
-priv fn parse_inline_chars(line: str) -> Vec<StyledChar> {
+priv fn parse_inline_chars(line: str, slack: bool) -> Vec<StyledChar> {
     let chars: Vec<StyledChar> = []
     let i = 0u64
     let pos = 0u32
     let mask = 0u8
     let end = std.text.find_byte_in(line, i, line.len(), 10u8)
     while i < line.len() {
-        let (bits, count) = inline_marker(line, i, end, mask)
+        let (bits, count) = inline_marker(line, i, end, mask, slack)
         if count > 0u64 {
             mask = mask ^ bits
             i += count
@@ -87,7 +130,7 @@ priv fn parse_inline_chars(line: str) -> Vec<StyledChar> {
 /// Styles nest in strike, bold, italic, code order. Dropping an outer style
 /// also closes its inner styles, which reopen if the next run still needs
 /// them. Leave the shared outer prefix alone to merge adjacent equal runs.
-priv fn change_style(mut out: std.bytes.Bytes, current: u8, target: u8, html: bool) {
+priv fn change_style(mut out: std.bytes.Bytes, current: u8, target: u8, html: bool, slack: bool) {
     let dropped = current & (255u8 - target)
     let keep = if dropped & STYLE_STRIKE != 0u8 { 0u8 }
         else if dropped & STYLE_BOLD != 0u8 { current & STYLE_STRIKE }
@@ -95,13 +138,16 @@ priv fn change_style(mut out: std.bytes.Bytes, current: u8, target: u8, html: bo
         else { current & target }
     let close = current ^ keep
     let open = target ^ keep
+    let bold_mk = if slack { "*" } else { "**" }
+    let ital_mk = if slack { "_" } else { "*" }
+    let strike_mk = if slack { "~" } else { "~~" }
     if close & STYLE_CODE != 0u8 { out.push_str(if html { "</code>" } else { "`" }) }
-    if close & STYLE_ITALIC != 0u8 { out.push_str(if html { "</em>" } else { "*" }) }
-    if close & STYLE_BOLD != 0u8 { out.push_str(if html { "</strong>" } else { "**" }) }
-    if close & STYLE_STRIKE != 0u8 { out.push_str(if html { "</del>" } else { "~~" }) }
-    if open & STYLE_STRIKE != 0u8 { out.push_str(if html { "<del>" } else { "~~" }) }
-    if open & STYLE_BOLD != 0u8 { out.push_str(if html { "<strong>" } else { "**" }) }
-    if open & STYLE_ITALIC != 0u8 { out.push_str(if html { "<em>" } else { "*" }) }
+    if close & STYLE_ITALIC != 0u8 { out.push_str(if html { "</em>" } else { ital_mk }) }
+    if close & STYLE_BOLD != 0u8 { out.push_str(if html { "</strong>" } else { bold_mk }) }
+    if close & STYLE_STRIKE != 0u8 { out.push_str(if html { "</del>" } else { strike_mk }) }
+    if open & STYLE_STRIKE != 0u8 { out.push_str(if html { "<del>" } else { strike_mk }) }
+    if open & STYLE_BOLD != 0u8 { out.push_str(if html { "<strong>" } else { bold_mk }) }
+    if open & STYLE_ITALIC != 0u8 { out.push_str(if html { "<em>" } else { ital_mk }) }
     if open & STYLE_CODE != 0u8 { out.push_str(if html { "<code>" } else { "`" }) }
 }
 
@@ -112,8 +158,8 @@ priv fn is_word_byte(b: u8) -> bool {
 /// A caret selects the word touching it; between words it inserts a selected
 /// placeholder. An explicit range selects only overlapping visible scalars,
 /// so a selection consisting entirely of delimiters leaves the line intact.
-priv fn toggle_line(line: str, start: u32, end: u32, bit: u8) -> InlineEditResult {
-    let chars = parse_inline_chars(line)
+priv fn toggle_line(line: str, start: u32, end: u32, bit: u8, slack: bool) -> InlineEditResult {
+    let chars = parse_inline_chars(line, slack)
     let first = chars.len()
     let last = 0u64
     for i in 0..chars.len() {
@@ -134,9 +180,9 @@ priv fn toggle_line(line: str, start: u32, end: u32, bit: u8) -> InlineEditResul
     if first >= last {
         if start != end { return InlineEditResult { text: line.clone(), sel_start_u16: start, sel_end_u16: end } }
         let token = match bit {
-            1u8 => "**"
-            2u8 => "*"
-            4u8 => "~~"
+            1u8 => if slack { "*" } else { "**" }
+            2u8 => if slack { "_" } else { "*" }
+            4u8 => if slack { "~" } else { "~~" }
             _ => "`"
         }
         let pos = start + token.len().to_u32()
@@ -167,7 +213,7 @@ priv fn toggle_line(line: str, start: u32, end: u32, bit: u8) -> InlineEditResul
             else if remove { c.mask & (255u8 - bit) } else { c.mask | bit }
         if target != mask {
             let before = out.len()
-            change_style(mut out, mask, target, false)
+            change_style(mut out, mask, target, false, slack)
             pos += (out.len() - before).to_u32()
             mask = target
         }
@@ -176,7 +222,7 @@ priv fn toggle_line(line: str, start: u32, end: u32, bit: u8) -> InlineEditResul
         pos += c.width()
         if i + 1u64 == last { sel_end_u16 = pos }
     }
-    change_style(mut out, mask, 0u8, false)
+    change_style(mut out, mask, 0u8, false, slack)
     InlineEditResult { text: out.into_str_lossy(), sel_start_u16, sel_end_u16 }
 }
 
@@ -184,7 +230,7 @@ priv fn toggle_line(line: str, start: u32, end: u32, bit: u8) -> InlineEditResul
 /// output positions separately so inserted markers shift later selections
 /// without rescanning the rebuilt document. Copy the untouched prefix and
 /// suffix directly and leave empty lines between ranges unchanged.
-pub fn toggle_inline_style(doc: str, raw_start_u16: u32, raw_end_u16: u32, bit: u8) -> InlineEditResult {
+priv fn toggle_inline_style_mode(doc: str, raw_start_u16: u32, raw_end_u16: u32, bit: u8, slack: bool) -> InlineEditResult {
     let len = utf16_len(doc)
     let start = std.num.min(len, std.num.min(raw_start_u16, raw_end_u16))
     let end = std.num.min(len, std.num.max(raw_start_u16, raw_end_u16))
@@ -204,7 +250,7 @@ pub fn toggle_inline_style(doc: str, raw_start_u16: u32, raw_end_u16: u32, bit: 
         if start == end || (limit > start && source < end && !line.is_empty()) {
             let a = std.num.max(start, source) - source
             let b = std.num.min(end, limit) - source
-            let edit = toggle_line(line.clone(), a, b, bit)
+            let edit = toggle_line(line.clone(), a, b, bit, slack)
             if !found { sel_start_u16 = dest + edit.sel_start_u16; found = true }
             sel_end_u16 = dest + edit.sel_end_u16
             out.push(edit.text)
@@ -225,6 +271,15 @@ pub fn toggle_inline_style(doc: str, raw_start_u16: u32, raw_end_u16: u32, bit: 
     InlineEditResult { text: move out, sel_start_u16, sel_end_u16 }
 }
 
+pub fn toggle_inline_style(doc: str, raw_start_u16: u32, raw_end_u16: u32, bit: u8) -> InlineEditResult {
+    toggle_inline_style_mode(doc, raw_start_u16, raw_end_u16, bit, false)
+}
+
+/// Slack-compatible mrkdwn inline toggle (`*bold*`, `_italic_`, `~strike~`, `` `code` ``).
+pub fn toggle_slack_inline_style(doc: str, raw_start_u16: u32, raw_end_u16: u32, bit: u8) -> InlineEditResult {
+    toggle_inline_style_mode(doc, raw_start_u16, raw_end_u16, bit, true)
+}
+
 priv fn push_html_escaped(mut out: std.bytes.Bytes, s: str) {
     for i in 0..s.len() {
         let b = s.byte(i)
@@ -243,26 +298,35 @@ priv fn is_safe_url(u: str) -> bool {
 /// Collect the visible text of each style run before recognizing links: a
 /// link may span adjacent equal styles, but not a style boundary. Code is
 /// literal, so it only needs HTML escaping. Close the final run explicitly.
-pub fn render_markdown_inline_html(line: str) -> str {
+priv fn render_markdown_inline_html_mode(line: str, slack: bool) -> str {
     let out = std.bytes.Bytes.with_capacity(line.len() + 32u64)
     let run = str.with_capacity(line.len())
     let mask = 0u8
-    for c in parse_inline_chars(line) {
+    for c in parse_inline_chars(line, slack) {
         if c.mask != mask {
-            render_run(mut out, run, mask, c.mask)
+            render_run(mut out, run, mask, c.mask, slack)
             run = ""
             mask = c.mask
         }
         run.push(line[c.at..(c.at + scalar_bytes(c.first))])
     }
-    render_run(mut out, run, mask, 0u8)
+    render_run(mut out, run, mask, 0u8, slack)
     out.into_str_lossy()
 }
 
-priv fn render_run(mut out: std.bytes.Bytes, run: str, mask: u8, target: u8) {
+pub fn render_markdown_inline_html(line: str) -> str {
+    render_markdown_inline_html_mode(line, false)
+}
+
+/// Renders Slack-compatible inline mrkdwn (`*bold*`, `_italic_`, `~strike~`, `` `code` ``).
+pub fn render_slack_inline_html(line: str) -> str {
+    render_markdown_inline_html_mode(line, true)
+}
+
+priv fn render_run(mut out: std.bytes.Bytes, run: str, mask: u8, target: u8, slack: bool) {
     if mask & STYLE_CODE != 0u8 { push_html_escaped(mut out, run) }
     else { render_links_and_text(mut out, run) }
-    change_style(mut out, mask, target, true)
+    change_style(mut out, mask, target, true, slack)
 }
 
 /// Recognize a complete [label](url) only when its destination is allowed.
