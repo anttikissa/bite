@@ -79,6 +79,7 @@ pub enum Msg {
     Noop
     StopProp
     Boot
+    PlatformRes
     Navigate
     GlobalKey
     MeRes
@@ -569,6 +570,7 @@ pub struct SnackApp {
     pub feed_ref: bite.DomRef
     pub feed_body_ref: bite.DomRef
     pub composer_ref: bite.DomRef
+    pub thread_scroll_ref: bite.DomRef
     pub reply_ref: bite.DomRef
     pub edit_ref: bite.DomRef
     pub search_ref: bite.DomRef
@@ -579,6 +581,7 @@ pub struct SnackApp {
     pub thread_framer: bite.LineFramer
     pub pending_thread_id: u64
     pub in_showcase: bool
+    pub is_mac: bool
     pub base_path: str
 }
 
@@ -764,6 +767,7 @@ pub fn SnackApp.new() -> SnackApp {
         feed_ref: c.dom_ref()
         feed_body_ref: c.dom_ref()
         composer_ref: c.dom_ref()
+        thread_scroll_ref: c.dom_ref()
         reply_ref: c.dom_ref()
         edit_ref: c.dom_ref()
         search_ref: c.dom_ref()
@@ -774,6 +778,7 @@ pub fn SnackApp.new() -> SnackApp {
         thread_framer: bite.LineFramer.new()
         pending_thread_id: 0u64
         in_showcase: false
+        is_mac: false
         base_path: ""
     }
 }
@@ -1326,6 +1331,66 @@ priv fn SnackApp.clear_tooltip(mut a: SnackApp, mut cx: bite.Cx) {
         a.tip_text.set(mut cx, "")
         a.tip_kbd.set(mut cx, "")
     }
+}
+
+priv fn SnackApp.can_scroll_feed(a: SnackApp) -> bool {
+    let tab = a.active_tab.peek()
+    let on_feed = (tab == TAB_CHANNEL || tab == TAB_HOME || tab == TAB_DMS) && a.missing_slug.peek().is_empty()
+    on_feed
+        && !a.search_open.peek()
+        && !a.switcher_open.peek()
+        && !a.settings_open.peek()
+        && !a.ch_modal_open.peek()
+        && !a.shortcuts_open.peek()
+        && a.lightbox_source.peek() == 0u8
+        && a.lightbox_msg.peek() == 0u64
+}
+
+priv fn SnackApp.handle_feed_scroll_key(mut a: SnackApp, key: str, prevent: bool, mut cx: bite.Cx) -> bool {
+    if !a.can_scroll_feed() { return false }
+    let arg = if prevent { "smooth" } else { "smooth|unless-input-overflows" }
+    if bite.str_eq(key, "Home") {
+        if prevent { cx.prevent_default() }
+        a.clear_tooltip(mut cx)
+        a.at_bottom = false
+        a.show_jump.set(mut cx, a.has_newer.peek() || a.last_scroll_height > a.last_client_height + 140.0f32)
+        cx.dom_call(a.feed_ref, "scrollToTop", arg)
+        if a.feed_top < 320.0f32 && a.has_more.peek() && !a.loading_older.peek() && a.oldest_id > 0u64 {
+            a.trigger_load_older(mut cx)
+        }
+        return true
+    }
+    if bite.str_eq(key, "End") {
+        if prevent { cx.prevent_default() }
+        a.clear_tooltip(mut cx)
+        if prevent || a.has_newer.peek() {
+            a.on(Node.Workspace, bite.pack(Msg.JumpBottom), bite.Event.None, mut cx)
+        } else {
+            a.at_bottom = true
+            a.show_jump.set(mut cx, false)
+            cx.dom_call(a.feed_ref, "setFeedForward", "1")
+            cx.dom_call(a.feed_ref, "scrollToBottom", arg)
+            if a.newest_id > 0u64 {
+                a.advance_read_to(mut cx, a.newest_id, true, true)
+            }
+            a.schedule_bottom_settle(mut cx)
+        }
+        return true
+    }
+    if bite.str_eq(key, "PageUp") {
+        if prevent { cx.prevent_default() }
+        a.clear_tooltip(mut cx)
+        a.at_bottom = false
+        cx.dom_call(a.feed_ref, "scrollByPage", "-1")
+        return true
+    }
+    if bite.str_eq(key, "PageDown") {
+        if prevent { cx.prevent_default() }
+        a.clear_tooltip(mut cx)
+        cx.dom_call(a.feed_ref, "scrollByPage", "1")
+        return true
+    }
+    false
 }
 
 priv fn SnackApp.trigger_load_older(mut a: SnackApp, mut cx: bite.Cx) {
@@ -2441,11 +2506,18 @@ impl bite.Ui<Node> for SnackApp {
                 } else if u.path == "/slack" || u.path.starts_with("/slack/") {
                     a.base_path = "/slack"
                 }
+                let _ = cx.js("web.env.platform", [], cx.on(Msg.PlatformRes))
                 let _ = cx.fetch_get("/api/snack/me", cx.on(Msg.MeRes))
                 let _ = cx.fetch_get("/api/snack/users", cx.on(Msg.UsersRes))
                 let _ = cx.fetch_get("/api/snack/channels", cx.on(Msg.ChannelsRes))
                 let _ = cx.fetch_get("/api/snack/drafts", cx.on(Msg.DraftsRes))
                 a.apply_route(mut cx, u)
+            }
+            .PlatformRes => {
+                if ev is .Js { kind: .Done, data, .. } {
+                    let p = bite.bytes_to_str(data)
+                    a.is_mac = p.contains("Mac") || p.contains("iPhone") || p.contains("iPad")
+                }
             }
             .Navigate => {
                 if ev is .Navigate { url } {
@@ -2577,6 +2649,11 @@ impl bite.Ui<Node> for SnackApp {
                             }
                         }
                         return
+                    }
+
+                    // Home / End (Fn+Left / Fn+Right on Mac) and PageUp / PageDown scroll the message feed
+                    if !editing && !cmd && !alt && !shift {
+                        if a.handle_feed_scroll_key(key, true, mut cx) { return }
                     }
 
                     // Typing or Backspace outside an input focuses the active text field
@@ -3100,6 +3177,19 @@ impl bite.Ui<Node> for SnackApp {
                         cx.prevent_default()
                         a.on(Node.Workspace, bite.pack(Msg.ComposerFormat { kind: 3u8 }), bite.Event.None, mut cx)
                         return
+                    }
+                    // Feed scrolling from composer: PageUp/PageDown always scroll the feed;
+                    // Home/End (Fn+Left/Fn+Right on Mac) scroll the feed when empty or on macOS when the composer does not overflow.
+                    if !cmd && !alt && !shift {
+                        if bite.str_eq(key, "PageUp") || bite.str_eq(key, "PageDown") {
+                            if a.handle_feed_scroll_key(key, true, mut cx) { return }
+                        } else if bite.str_eq(key, "Home") || bite.str_eq(key, "End") {
+                            if a.draft.peek().is_empty() {
+                                if a.handle_feed_scroll_key(key, true, mut cx) { return }
+                            } else if a.is_mac {
+                                if a.handle_feed_scroll_key(key, false, mut cx) { return }
+                            }
+                        }
                     }
                     // Up arrow in empty composer edits your last sent message!
                     if bite.str_eq(key, "ArrowUp") && a.draft.peek().is_empty() {
@@ -3694,7 +3784,34 @@ impl bite.Ui<Node> for SnackApp {
             }
             .ReplyKeyDown => {
                 if ev is .Key { key, mods, composing } {
-                    if !composing && bite.str_eq(key, "Enter") && (mods & bite.MOD_SHIFT) == 0u8 {
+                    if composing { return }
+                    let cmd = (mods & (bite.MOD_CTRL | bite.MOD_META)) != 0u8
+                    let shift = (mods & bite.MOD_SHIFT) != 0u8
+                    let alt = (mods & bite.MOD_ALT) != 0u8
+                    if !cmd && !alt && !shift {
+                        if bite.str_eq(key, "PageUp") {
+                            cx.prevent_default()
+                            cx.dom_call(a.thread_scroll_ref, "scrollByPage", "-1")
+                            return
+                        }
+                        if bite.str_eq(key, "PageDown") {
+                            cx.prevent_default()
+                            cx.dom_call(a.thread_scroll_ref, "scrollByPage", "1")
+                            return
+                        }
+                        if bite.str_eq(key, "Home") || bite.str_eq(key, "End") {
+                            let method = if bite.str_eq(key, "Home") { "scrollToTop" } else { "scrollToBottom" }
+                            if a.reply_draft.peek().is_empty() {
+                                cx.prevent_default()
+                                cx.dom_call(a.thread_scroll_ref, method, "smooth")
+                                return
+                            } else if a.is_mac {
+                                cx.dom_call(a.thread_scroll_ref, method, "smooth|unless-input-overflows")
+                                return
+                            }
+                        }
+                    }
+                    if bite.str_eq(key, "Enter") && !shift {
                         cx.prevent_default()
                         a.on(Node.Workspace, bite.pack(Msg.SendReply), bite.Event.None, mut cx)
                     }
@@ -4194,7 +4311,8 @@ impl bite.Ui<Node> for SnackApp {
             }
             .AvatarUploadRes => {
                 if ev is .Net { kind: .Done, .. } {
-                    let _ = cx.fetch_get("/api/snack/me", cx.on(Msg.MeRes))
+                    let _ = cx.js("web.env.platform", [], cx.on(Msg.PlatformRes))
+                let _ = cx.fetch_get("/api/snack/me", cx.on(Msg.MeRes))
                     let _ = cx.fetch_get("/api/snack/users", cx.on(Msg.UsersRes))
                     a.show_toast(mut cx, "Profile photo updated")
                 }
@@ -4241,7 +4359,8 @@ impl bite.Ui<Node> for SnackApp {
                             a.auth_password.set(mut cx, "")
                             a.auth_new_password.set(mut cx, "")
                             a.auth_error.set(mut cx, "")
-                            let _ = cx.fetch_get("/api/snack/me", cx.on(Msg.MeRes))
+                            let _ = cx.js("web.env.platform", [], cx.on(Msg.PlatformRes))
+                let _ = cx.fetch_get("/api/snack/me", cx.on(Msg.MeRes))
                             let _ = cx.fetch_get("/api/snack/users", cx.on(Msg.UsersRes))
                             let _ = cx.fetch_get("/api/snack/drafts", cx.on(Msg.DraftsRes))
                             a.start_sse(mut cx, a.active_ch.peek())

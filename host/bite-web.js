@@ -396,7 +396,9 @@ function domFeedWatch({ el, emit }) {
 const DOM_CALL_ALLOW = new Set([
   "scrollIntoView",
   "scrollToChild",
+  "scrollToTop",
   "scrollToBottom",
+  "scrollByPage",
   "setFeedForward",
   "play",
   "pause",
@@ -432,14 +434,57 @@ function domCall({ el, data }) {
     }
     return;
   }
-  if (method === "scrollToBottom") {
+  if (method === "scrollToTop") {
+    const [beh, guard] = arg.split("|");
+    if (guard === "unless-input-overflows") {
+      const ae = document.activeElement;
+      if (ae && (ae.tagName === "TEXTAREA" || ae.tagName === "INPUT") && ae.scrollHeight > ae.clientHeight + 2) return;
+    }
     if (el.__btFeed) {
-      el.__btFeed.progUntil = performance.now() + (arg === "smooth" ? 900 : 200);
+      el.__btFeed.progUntil = performance.now() + (beh === "smooth" ? 900 : 200);
+      el.__btFeed.pinnedBottom = false;
+      el.__btFeed.forward = false;
+      el.__btFeed.anchor = null;
+    }
+    if (beh === "smooth") el.scrollTo({ top: 0, behavior: "smooth" });
+    else el.scrollTop = 0;
+    if (el.__btFeed) {
+      el.__btFeed.prevTop = el.scrollTop;
+      requestAnimationFrame(el.__btFeed.syncUnreadLine);
+    }
+    return;
+  }
+  if (method === "scrollToBottom") {
+    const [beh, guard] = arg.split("|");
+    if (guard === "unless-input-overflows") {
+      const ae = document.activeElement;
+      if (ae && (ae.tagName === "TEXTAREA" || ae.tagName === "INPUT") && ae.scrollHeight > ae.clientHeight + 2) return;
+    }
+    if (el.__btFeed) {
+      el.__btFeed.progUntil = performance.now() + (beh === "smooth" ? 900 : 200);
       el.__btFeed.pinnedBottom = true;
       el.__btFeed.anchor = null;
     }
-    if (arg === "smooth") el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    if (beh === "smooth") el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
     else el.scrollTop = el.scrollHeight;
+    if (el.__btFeed) {
+      el.__btFeed.prevTop = el.scrollTop;
+      requestAnimationFrame(el.__btFeed.syncUnreadLine);
+    }
+    return;
+  }
+  if (method === "scrollByPage") {
+    const dir = Number(arg || 0) < 0 ? -1 : 1;
+    const step = Math.max(120, Math.round((el.clientHeight || 400) * 0.85)) * dir;
+    const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
+    const nextTop = Math.max(0, Math.min(maxTop, el.scrollTop + step));
+    if (el.__btFeed) {
+      el.__btFeed.progUntil = performance.now() + 500;
+      el.__btFeed.anchor = null;
+      el.__btFeed.forward = dir > 0;
+      el.__btFeed.pinnedBottom = dir > 0 && (maxTop - nextTop) < 40 && !el.querySelector(".newer-status");
+    }
+    el.scrollTo({ top: nextTop, behavior: "smooth" });
     if (el.__btFeed) {
       el.__btFeed.prevTop = el.scrollTop;
       requestAnimationFrame(el.__btFeed.syncUnreadLine);
@@ -635,7 +680,12 @@ function audioParam({ data }) {
   }
 }
 
+function envPlatform() {
+  return TE.encode(navigator.platform || navigator.userAgent || "");
+}
+
 export const bridge = {
+  "web.env.platform": envPlatform,
   "web.storage.get": storageGet,
   "web.storage.set": storageSet,
   "web.storage.remove": storageRemove,

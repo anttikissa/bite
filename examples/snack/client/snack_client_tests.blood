@@ -95,3 +95,109 @@ test "snack isolates composer input, memoizes layout, and emits depth-based view
     assert bite.str_eq(app.draft.peek(), "hello bite")
     assert rt.owners.len() == owners_before
 }
+
+priv fn bytes_contains_ascii(hay: [u8], needle: str) -> bool {
+    let n = needle.len()
+    if n == 0u64 { return true }
+    if hay.len() < n { return false }
+    for i in 0u64..(hay.len() - n + 1u64) {
+        let ok = true
+        for j in 0u64..n {
+            if hay[i + j] != needle.byte(j) { ok = false; break }
+        }
+        if ok { return true }
+    }
+    false
+}
+
+test "snack handles Home, End, PageUp, and PageDown for feed scrolling" {
+    let app = SnackApp.new()
+    let rt = bite.Runtime.new()
+    rt.url = "/snack/channel/c7k9m2x"
+    let root_id = rt.mount_root<SnackApp, Node>(app, Node.Workspace)
+    let root_gen = rt.owners[root_id.to_u64()].gen
+    app.at_bottom = true
+    app.last_scroll_height = 2000.0f32
+    app.last_client_height = 600.0f32
+
+    // GlobalKey Home scrolls feed to top and prevents default.
+    rt.ops.clear()
+    rt.dispatch_handler<SnackApp, Node>(
+        mut app,
+        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(Msg.GlobalKey) },
+        bite.Event.Key { key: "Home", mods: 0u8, composing: false },
+    )
+    assert !app.at_bottom
+    assert (rt.ops.flags & bite.FLAG_PREVENT_DEFAULT) != 0u32
+    assert bytes_contains_ascii(rt.ops.ops.view_of(), "scrollToTop")
+
+    // GlobalKey End jumps to bottom and prevents default.
+    rt.ops.clear()
+    rt.dispatch_handler<SnackApp, Node>(
+        mut app,
+        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(Msg.GlobalKey) },
+        bite.Event.Key { key: "End", mods: 0u8, composing: false },
+    )
+    assert app.at_bottom
+    assert (rt.ops.flags & bite.FLAG_PREVENT_DEFAULT) != 0u32
+    assert bytes_contains_ascii(rt.ops.ops.view_of(), "scrollToBottom")
+
+    // GlobalKey PageUp scrolls up one page.
+    rt.ops.clear()
+    rt.dispatch_handler<SnackApp, Node>(
+        mut app,
+        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(Msg.GlobalKey) },
+        bite.Event.Key { key: "PageUp", mods: 0u8, composing: false },
+    )
+    assert !app.at_bottom
+    assert (rt.ops.flags & bite.FLAG_PREVENT_DEFAULT) != 0u32
+    assert bytes_contains_ascii(rt.ops.ops.view_of(), "scrollByPage")
+
+    // ComposerKeyDown Home with empty draft scrolls feed.
+    rt.ops.clear()
+    rt.dispatch_handler<SnackApp, Node>(
+        mut app,
+        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(Msg.ComposerKeyDown) },
+        bite.Event.Key { key: "Home", mods: bite.MOD_EDITING, composing: false },
+    )
+    assert (rt.ops.flags & bite.FLAG_PREVENT_DEFAULT) != 0u32
+    assert bytes_contains_ascii(rt.ops.ops.view_of(), "scrollToTop")
+
+    // Non-empty draft on non-Mac leaves Home to native caret movement.
+    rt.dispatch_handler<SnackApp, Node>(
+        mut app,
+        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(Msg.DraftInput) },
+        bite.Event.Input { text: "hello", sel_start_u16: 5u32, sel_end_u16: 5u32, input_type: "insertText", composing: false },
+    )
+    app.is_mac = false
+    rt.ops.clear()
+    rt.dispatch_handler<SnackApp, Node>(
+        mut app,
+        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(Msg.ComposerKeyDown) },
+        bite.Event.Key { key: "Home", mods: bite.MOD_EDITING, composing: false },
+    )
+    assert (rt.ops.flags & bite.FLAG_PREVENT_DEFAULT) == 0u32
+    assert !bytes_contains_ascii(rt.ops.ops.view_of(), "scrollToTop")
+
+    // Non-empty draft on Mac scrolls feed unless textarea overflows.
+    app.is_mac = true
+    rt.ops.clear()
+    rt.dispatch_handler<SnackApp, Node>(
+        mut app,
+        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(Msg.ComposerKeyDown) },
+        bite.Event.Key { key: "Home", mods: bite.MOD_EDITING, composing: false },
+    )
+    assert (rt.ops.flags & bite.FLAG_PREVENT_DEFAULT) == 0u32
+    assert bytes_contains_ascii(rt.ops.ops.view_of(), "unless-input-overflows")
+
+    // Modal open suppresses feed scroll keys.
+    let cx0 = bite.Cx.new(0u32, 0u32, bite.LocalStore.new())
+    app.search_open.set(mut cx0, true)
+    rt.ops.clear()
+    rt.dispatch_handler<SnackApp, Node>(
+        mut app,
+        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(Msg.GlobalKey) },
+        bite.Event.Key { key: "Home", mods: 0u8, composing: false },
+    )
+    assert (rt.ops.flags & bite.FLAG_PREVENT_DEFAULT) == 0u32
+}
