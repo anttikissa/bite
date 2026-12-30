@@ -638,6 +638,33 @@
       document.addEventListener("focusin", () => { syncKb(); setTimeout(syncKb, 250); });
       document.addEventListener("focusout", () => { setTimeout(syncKb, 60); setTimeout(syncKb, 300); });
     }
+
+    const isTextField = el => el instanceof HTMLElement && el.matches('input:not([type="checkbox"],[type="radio"],[type="range"],[type="button"],[type="submit"],[type="reset"],[type="file"],[type="color"]),textarea,[contenteditable=""],[contenteditable="true"]');
+    const clearIosUndo = () => {
+      if (isTextField(document.activeElement)) return;
+      const f = document.createElement("iframe");
+      f.setAttribute("aria-hidden", "true");
+      f.tabIndex = -1;
+      f.src = "about:blank";
+      f.style.cssText = "position:fixed;width:0;height:0;border:0;opacity:0;pointer-events:none";
+      document.body.appendChild(f);
+      void f.contentDocument;
+      f.remove();
+    };
+    document.addEventListener("focusout", e => {
+      if (!isTextField(e.target)) return;
+      setTimeout(clearIosUndo, 0);
+      setTimeout(clearIosUndo, 350);
+    });
+    document.addEventListener("close", e => {
+      if (e.target instanceof HTMLDialogElement) clearIosUndo();
+    }, true);
+    document.addEventListener("visibilitychange", () => {
+      const ae = document.activeElement;
+      if (document.hidden && isTextField(ae) && !(ae.value ?? ae.textContent)) ae.blur();
+      clearIosUndo();
+    });
+    window.addEventListener("pageshow", clearIosUndo);
   </script>
 </body>
 </html>

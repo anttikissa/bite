@@ -282,7 +282,7 @@ function stage({el,emit,signal}) {
     return {kind:'move',ids:obj.active(),copy:e.altKey?obj.snapshot():null};
   }
   const fingers=new Map();
-  let pending;
+  let pending,tap=null;
   function begin(e) {
     const p=world(e),g=gesture(e,p);if(!g)return;
     drag={...g,p,pid:e.pointerId,dx:0,dy:0};
@@ -292,8 +292,14 @@ function stage({el,emit,signal}) {
     if(root.dataset.open){delete root.dataset.open;return;}
     if(e.pointerType==='touch') {
       fingers.set(e.pointerId,{x:e.offsetX,y:e.offsetY});
-      if(fingers.size===1)pending={pointerId:e.pointerId,offsetX:e.offsetX,offsetY:e.offsetY,pointerType:'touch',moved:false};
-      else {
+      if(fingers.size===1) {
+        pending={pointerId:e.pointerId,offsetX:e.offsetX,offsetY:e.offsetY,pointerType:'touch',moved:false};
+        tap={max:1,t:Date.now(),moved:false,starts:new Map([[e.pointerId,{x:e.offsetX,y:e.offsetY}]]),view:{tx,ty,s,auto}};
+      } else {
+        if(tap) {
+          tap.max=Math.max(tap.max,fingers.size);
+          tap.starts.set(e.pointerId,{x:e.offsetX,y:e.offsetY});
+        }
         pending=null;
         if(drag?.kind==='pen')pen.points.pop();
         if(drag)discardDrag();
@@ -305,6 +311,10 @@ function stage({el,emit,signal}) {
   function touchMove(e) {
     const finger=fingers.get(e.pointerId);if(!finger)return;
     const x=e.offsetX,y=e.offsetY;
+    if(tap) {
+      const originPt=tap.starts.get(e.pointerId);
+      if(originPt&&Math.hypot(x-originPt.x,y-originPt.y)>14)tap.moved=true;
+    }
     if(fingers.size===2) {
       const [a,b]=fingers.values(),span=distance(a,b),cx=(a.x+b.x)/2,cy=(a.y+b.y)/2;
       finger.x=x;finger.y=y;
@@ -406,11 +416,19 @@ function stage({el,emit,signal}) {
     fingers.delete(e.pointerId);
     if(pending?.pointerId===e.pointerId){begin(pending);pending=null;}
     finish(e);
+    if(e.pointerType==='touch'&&!fingers.size&&tap) {
+      const done=tap;tap=null;
+      if(!done.moved&&Date.now()-done.t<320&&(done.max===2||done.max===3)) {
+        if(done.view){tx=done.view.tx;ty=done.view.ty;s=done.view.s;auto=done.view.auto;schedule();}
+        send(done.max===2?'undo':'redo');
+      }
+    }
   });
   function discardDrag(){drag=null;preview.clear();send('drag',{x:0,y:0});schedule();}
   function cancel(){discardDrag();tool('select');}
   listen(el,'pointercancel',e=>{
     fingers.delete(e.pointerId);
+    tap=null;
     if(pending?.pointerId===e.pointerId)pending=null;
     if(drag?.pid===e.pointerId)cancel();
   });
@@ -513,6 +531,22 @@ function stage({el,emit,signal}) {
   listen(window,'blur',()=>{space=false;alt=false;schedule();});
   listen(root,'compositionstart',()=>composing=true);
   listen(root,'compositionend',()=>composing=false);
+  const isField=t=>t instanceof HTMLElement&&t.matches('input:not([type=checkbox],[type=radio],[type=range],[type=button],[type=submit],[type=reset],[type=file],[type=color]),textarea,[contenteditable=""],[contenteditable="true"]');
+  const clearIosUndo=()=>{
+    if(isField(document.activeElement))return;
+    const f=document.createElement('iframe');
+    f.setAttribute('aria-hidden','true');f.tabIndex=-1;f.src='about:blank';
+    f.style.cssText='position:fixed;width:0;height:0;border:0;opacity:0;pointer-events:none';
+    document.body.appendChild(f);void f.contentDocument;f.remove();
+  };
+  listen(document,'focusout',e=>{if(!isField(e.target))return;setTimeout(clearIosUndo,0);setTimeout(clearIosUndo,350);});
+  listen(document,'close',e=>{if(e.target instanceof HTMLDialogElement)clearIosUndo();},true);
+  listen(document,'visibilitychange',()=>{
+    const ae=document.activeElement;
+    if(document.hidden&&isField(ae)&&!(ae.value??ae.textContent))ae.blur();
+    clearIosUndo();
+  });
+  listen(window,'pageshow',clearIosUndo);
   const observer=new ResizeObserver(resize);observer.observe(el);
   listen(matchMedia('(prefers-color-scheme: dark)'),'change',schedule);
   function patch(data) {
