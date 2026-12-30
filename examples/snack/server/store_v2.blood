@@ -45,6 +45,12 @@ pub fn user_sse_topic(user_id: u64) -> str {
     "snack:user:${user_id}"
 }
 
+pub fn truncate_utf8(s: str, max_bytes: u64) -> str {
+    if s.len() <= max_bytes { return s.clone() }
+    let cut = s.floor_char_boundary(max_bytes)
+    "${s[0u64..cut]}..."
+}
+
 pub fn json_escape(s: str) -> str {
     let out = std.bytes.Bytes.with_capacity(s.len() + 8u64)
     for i in 0u64..s.len() {
@@ -685,7 +691,7 @@ pub fn add_reply_rich(
     let root_author = val_str(p_rows.items[0u64], 0u64)
     let root_text = val_str(p_rows.items[0u64], 1u64)
     let prev_preview = "${root_author}: ${clean_wire_field(root_text)}"
-    let short_preview = if prev_preview.len() > 96u64 { "${prev_preview[0u64..93u64]}..." } else { prev_preview }
+    let short_preview = truncate_utf8(prev_preview, 93u64)
 
     let upd = try {
         run_returning_rows(.Auto, "UPDATE messages SET replies = replies + 1 WHERE id = ? AND channel_id = ? RETURNING replies", [sql.int(parent_id.to_i64()), sql.int(ch_id.to_i64())], 0u64)?
@@ -1059,8 +1065,71 @@ pub fn search_messages(query_raw: str, ch_filter: u64, limit: u64) -> str needs 
     std.text.from_utf8_lossy(out.view_of())
 }
 
-/// Retention GC: purges non-pinned messages older than `retention_days` and deletes unreferenced blob files from disk.
+/// Increments a reaction count for a bot (never flipping the viewer's `mine` flag) and broadcasts SSE.
+pub fn add_bot_reaction(ch_id: u64, msg_id: u64, raw_emoji: str) -> str needs { sql.Db, std.sys.Clock, http.SseHub } fails { SnackErr } {
+    let emoji = clean_emoji(raw_emoji)
+    let em = if emoji.is_empty() { "🔥" } else { emoji }
+    let res: Option<str> = try {
+        sql.tx_write(|mut tx: sql.Tx| -> Option<str> {
+            let scope = sql.TxScope.In(tx.id())
+            let chk = run_query_rows(
+                scope,
+                "SELECT 1 FROM messages WHERE id = ? AND channel_id = ?",
+                [sql.int(msg_id.to_i64()), sql.int(ch_id.to_i64())],
+                STMT_CHECK_MSG,
+            )?
+            if chk.items.len() == 0u64 { return .None }
+            let cur = run_query_rows(
+                scope,
+                "SELECT count, mine FROM reactions WHERE message_id = ? AND emoji = ?",
+                [sql.int(msg_id.to_i64()), sql.text(em.clone())],
+                STMT_GET_RX_ONE,
+            )?
+            if cur.items.len() == 0u64 {
+                let _ = sql.Db.run(
+                    scope,
+                    .Exec,
+                    "INSERT INTO reactions(message_id, emoji, count, mine) VALUES(?, ?, 1, 0)",
+                    [sql.int(msg_id.to_i64()), sql.text(em)],
+                    STMT_INSERT_RX,
+                )?
+            } else {
+                let cnt = val_i64(cur.items[0u64], 0u64)
+                let mine = val_i64(cur.items[0u64], 1u64)
+                let next_cnt = if cnt >= 99i64 { 1i64 } else { cnt + 1i64 }
+                let _ = sql.Db.run(
+                    scope,
+                    .Exec,
+                    "UPDATE reactions SET count = ?, mine = ? WHERE message_id = ? AND emoji = ?",
+                    [sql.int(next_cnt), sql.int(mine), sql.int(msg_id.to_i64()), sql.text(em)],
+                    STMT_UPDATE_RX_ONE,
+                )?
+            }
+            let all = run_query_rows(
+                scope,
+                "SELECT emoji, count, mine FROM reactions WHERE message_id = ? ORDER BY emoji",
+                [sql.int(msg_id.to_i64())],
+                STMT_LIST_RX_ONE,
+            )?
+            .Some("react\t${ch_id}\t${msg_id}\t${format_rx_rows(all)}")
+        })?
+    } catch { e => fail map_sql_err(e) }
+    let line = res ?? fail SnackErr.NotFound { reason: "Message not found" }
+    let _ = publish_change_sse(sse_topic(ch_id), "react", ch_id, 0u64, line.clone())
+    line
+}
+
+/// Retention GC: purges non-pinned messages older than `retention_days`, prunes stale SSE replay rows,
+/// and deletes unreferenced blob files from disk.
 pub fn run_retention_gc(blobs_dir: str, retention_days: u64) -> (u64, u64) needs { sql.Db, std.sys.Fs, std.sys.Clock } {
+    // Keep only the latest 10,000 reconnect replay rows so `changes` stays lean over long runs
+    let _ = try sql.Db.run(
+        .Auto,
+        .Exec,
+        "DELETE FROM changes WHERE seq < (SELECT COALESCE(MAX(seq), 0) - 10000 FROM changes)",
+        [],
+        0u64,
+    )
     let days = if retention_days == 0u64 { 30u64 } else { retention_days }
     let now_s: i64 = std.sys.Clock.wall().ns / 1_000_000_000i64
     let cutoff = now_s - (days.to_i64() * 86400i64)

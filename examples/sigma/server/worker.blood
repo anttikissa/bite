@@ -1,6 +1,10 @@
 namespace ex_sigma.server
 
-priv struct BotState { rev: i64, edition: str, number: str }
+priv struct BotState {
+    epoch: u64
+    rev: i64
+    texts: ex_sigma.BotTexts
+}
 
 priv struct BotProtocol { message: str }
 
@@ -9,10 +13,7 @@ priv fn BotState.receive(mut state: BotState, record: Record) fails { BotProtoco
     if record.rev != state.rev + 1i64 { fail BotProtocol { message: "Missing revision after ${state.rev}" } }
     state.rev = record.rev
     for op in record.changes {
-        if op.field != "text" || (op.id != 9u64 && op.id != 10u64) { continue }
-        let .Some(edit) = bite.ot_decode(op.value) else { fail BotProtocol { message: "Invalid text edit" } }
-        if op.id == 9u64 { state.edition = bite.ot_apply(state.edition, edit) }
-        else { state.number = bite.ot_apply(state.number, edit) }
+        if !state.texts.apply(op) { fail BotProtocol { message: "Invalid text edit" } }
     }
 }
 
@@ -32,42 +33,36 @@ priv fn bot_request<T: std.Json>(req: http.ClientRequest) -> T needs { std.sys.P
     std.json.decode<T>(stream.read_all_text()?)?
 }
 
-priv fn close_bots(move streams: Vec<http.HttpStream>) needs { std.sys.Poll, std.sys.Net, http.Tls } {
-    for stream in move streams { stream.close() }
+priv fn sync_state(url: str) -> BotState needs { std.sys.Poll, std.sys.Net, std.sys.Clock, http.HostLookup, http.Tls } fails { http.ClientError, BotProtocol, std.json.Bad } {
+    let snap = bot_request<StateSnapshot>(http.ClientRequest.get("${url}/state"))?
+    BotState {
+        epoch: snap.epoch
+        rev: snap.rev
+        texts: ex_sigma.BotTexts.from_layers(snap.layers)
+    }
 }
 
 priv fn run_bots(url: str, count: u64) needs { std.sys.Poll, std.sys.Net, std.sys.Clock, http.HostLookup, http.Tls } fails { http.ClientError, BotProtocol, std.json.Bad } {
-    let streams: Vec<http.HttpStream> = []
-    defer close_bots(move streams)
-    let parsers: Vec<http.SseParser> = []
-    for _ in 0u64..count {
-        let req = http.ClientRequest.get("${url}/events").with_timeout(http.ClientTimeout { total_ms: 0u64, idle_ms: 2000u64 })
-        streams.push(connect_bot(req)?)
-        parsers.push(http.SseParser.new())
-    }
-    let poster = ex_sigma.poster()
-    let initial = BotState { rev: 0i64, edition: poster[8].text.clone(), number: poster[9].text.clone() }
-    for record in bot_request<Vec<Record>>(http.ClientRequest.get("${url}/after/0"))? { initial.receive(record)? }
-    let head = initial.rev
-    let states = Vec.filled(count, move initial)
+    let state = sync_state(url)?
     let run = std.sys.Clock.now()
     let step = 1u64
     let next = run
+    let step_ns = 1_000_000_000u64 / count
     while true {
         for i in 0u64..count {
             let now = std.sys.Clock.now()
             if next > now { std.sys.Clock.sleep(std.time.nanos(next - now)) }
-            next = std.num.max(next, now) + 1000000000u64 / count
-            while states[i].rev < head {
-                let .Some(event) = streams[i].next_sse(mut parsers[i])? else { fail BotProtocol { message: "Event stream closed" } }
-                states[i].receive(std.json.decode<Record>(event.data)?)?
+            next = std.num.max(next, now) + step_ns
+            let op = ex_sigma.bot_edit_studio(state.texts, i, step)
+            let form = Submission {
+                client: "Bot ${i + 1u64}:${run}"
+                base: state.rev
+                serial: step.to_i64()
+                changes: [move op]
             }
-            let form = Submission { client: "Bot ${i + 1u64}:${run}", base: states[i].rev, serial: step.to_i64(), changes: [ex_sigma.bot_edit(states[i].edition, states[i].number, i, step)] }
             let records = bot_request<Vec<Record>>(http.ClientRequest.post(url).with_json(form))?
             if records.is_empty() { fail BotProtocol { message: "Missing acknowledgement" } }
-            let ack = records[records.len() - 1u64]
-            if ack.client != form.client || ack.serial != form.serial || ack.rev <= head { fail BotProtocol { message: "Unexpected acknowledgement" } }
-            head = ack.rev
+            for rec in records { state.receive(rec)? }
         }
         if bot_request<BotCount>(http.ClientRequest.get("${url}/bots"))?.count != count { return }
         step += 1u64
@@ -86,7 +81,7 @@ pub fn worker(port: u16) -> u8 needs { std.sys.Poll, std.sys.Net, std.sys.Clock,
                 std.json.Bad { .. } => std.sys.Stdio.eprintln("[bots] Invalid JSON response"),
                 err => std.sys.Stdio.eprintln("[bots] ${std.text.show(err)}"),
             }
-            std.sys.Clock.sleep(std.time.nanos(500000000u64))
+            std.sys.Clock.sleep(std.time.nanos(500_000_000u64))
         }
         0u8
     }

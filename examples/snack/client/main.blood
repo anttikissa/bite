@@ -257,6 +257,23 @@ pub enum Msg {
     ToggleDemoTyping
     StageDemoComposerAtts
     OpenDemoLightboxDraft
+    StatsTimer
+    StatsRes
+}
+
+@derive(Copy, Eq, bind.Pack, bite.Schema, std.Json)
+pub struct ServerStats {
+    pub rss_kb: u64 = 0u64
+    pub cpu_tenths: u64 = 0u64
+    pub active_conns: u64 = 0u64
+    pub requests: u64 = 0u64
+    pub bytes_in: u64 = 0u64
+    pub bytes_out: u64 = 0u64
+    pub bytes_per_sec: u64 = 0u64
+    pub bots: u64 = 0u64
+    pub changes_per_sec: u64 = 0u64
+    pub reset_in_secs: u64 = 0u64
+    pub uptime_secs: u64 = 0u64
 }
 
 @derive(Eq, bind.Pack, bite.Schema)
@@ -603,6 +620,7 @@ pub struct SnackApp {
     pub comp_filter: bite.Cell<u8>
     pub comp_unread_drawn: bite.Cell<bool>
     pub comp_unread_fading: bite.Cell<bool>
+    pub server_stats: bite.Cell<ServerStats>
 }
 
 @derive(Eq, bind.Pack, bite.Schema)
@@ -803,6 +821,7 @@ pub fn SnackApp.new() -> SnackApp {
         comp_filter: c.cell<u8>(0u8)
         comp_unread_drawn: c.cell<bool>(true)
         comp_unread_fading: c.cell<bool>(false)
+        server_stats: c.cell<ServerStats>(ServerStats {})
     }
 }
 
@@ -1338,7 +1357,7 @@ priv fn SnackApp.find_channel_by_slug(a: SnackApp, slug: str) -> Option<u64> {
 priv fn SnackApp.start_sse(mut a: SnackApp, mut cx: bite.Cx, ch_id: u64) {
     if a.sse_req_id != 0u32 { cx.abort(a.sse_req_id) }
     let since = a.sse_sync.last_event_id
-    let url = "/api/snack/events?channel=${ch_id}&since=${since}"
+    let url = "/api/snack/events?channel=${ch_id}&sidebar=1&since=${since}"
     a.sse_ch = ch_id
     a.sse_req_id = cx.sse(url, cx.on(Msg.SseEvent))
     a.sse_framer.reset(a.sse_req_id)
@@ -1862,6 +1881,19 @@ priv fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, i
     if p.is_empty() { return false }
     let tag = p[0u64]
 
+    if bite.str_eq(tag, "reset") {
+        a.sse_sync.last_event_id = 0u64
+        a.messages.clear(mut cx)
+        a.replies.clear(mut cx)
+        a.thread_parent.set(mut cx, 0u64)
+        a.oldest_id = 0u64
+        a.newest_id = 0u64
+        a.toast.set(mut cx, "Workspace reset to clean baseline")
+        let _ = cx.fetch_get("/api/snack/channels", cx.on(Msg.ChannelsRes))
+        a.load_channel(mut cx, a.active_ch.peek(), "")
+        return true
+    }
+
     if bite.str_eq(tag, "hello") {
         if p.len() >= 4u64 {
             let last_tok = p[p.len() - 1u64]
@@ -1984,6 +2016,21 @@ priv fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, i
         let is_mine = bite.str_eq(author, me_name) || bite.str_eq(author, "You")
         let is_new = a.messages.peek(id) is .None
         let is_active = cid == a.active_ch.peek()
+        // For live messages in non-active sidebar channels, only bump the channel unread badge
+        // so browser WASM memory stays flat when 100 bots are active across many channels.
+        if is_live && !is_active {
+            if !is_mine && !deleted {
+                if a.channels.peek(cid) is .Some(c0) {
+                    let c1 = Channel {
+                        id: c0.id, slug: c0.slug.clone(), kind: c0.kind.clone(), name: c0.name.clone(),
+                        topic: c0.topic.clone(), unread: c0.unread + 1u32, presence: c0.presence.clone(),
+                        last_read_id: c0.last_read_id, marked_unread: c0.marked_unread, pin_count: c0.pin_count,
+                    }
+                    a.channels.put(mut cx, cid, move c1)
+                }
+            }
+            return true
+        }
         // When viewing an older window (90+ unreads), keep the live message out of the rendered
         // slice so there is no gap, while still updating the unread count badge.
         if is_live && is_new && is_active && a.has_newer.peek() {
@@ -2035,6 +2082,18 @@ priv fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, i
                     a.enter_glow_timer = cx.timer(1300u32, cx.on(Msg.EnterGlowTimer))
                 }
                 if a.at_bottom {
+                    // Keep the live DOM slice lean when pinned at the bottom for long sessions
+                    let gids = a.messages.peek_group_ids(cid)
+                    if gids.len() > 120u64 {
+                        let drop_n = gids.len() - 100u64
+                        for di in 0u64..drop_n {
+                            a.messages.remove(mut cx, gids[di])
+                        }
+                        if drop_n < gids.len() {
+                            a.oldest_id = gids[drop_n]
+                            a.has_more.set(mut cx, true)
+                        }
+                    }
                     cx.dom_call(a.feed_ref, "scrollToBottom", "smooth")
                 }
             } else if !is_mine {
@@ -2147,6 +2206,9 @@ priv fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, i
     if bite.str_eq(tag, "reply") && p.len() >= 8u64 {
         let cid = ex_snack.common.parse_u64_default(p[1u64], 1u64)
         let pid = ex_snack.common.parse_u64_default(p[2u64], 0u64)
+        if is_live && cid != a.active_ch.peek() && pid != a.thread_parent.peek() {
+            return true
+        }
         let rid = ex_snack.common.parse_u64_default(p[3u64], 0u64)
         let total = ex_snack.common.parse_u64_default(p[6u64], 1u64).to_u32()
         let rep = Reply {
@@ -2550,7 +2612,21 @@ impl bite.Ui<Node> for SnackApp {
                 let _ = cx.fetch_get("/api/snack/users", cx.on(Msg.UsersRes))
                 let _ = cx.fetch_get("/api/snack/channels", cx.on(Msg.ChannelsRes))
                 let _ = cx.fetch_get("/api/snack/drafts", cx.on(Msg.DraftsRes))
+                let _ = cx.fetch_get("/api/snack/stats", cx.on(Msg.StatsRes))
+                let _ = cx.timer(2000u32, cx.on(Msg.StatsTimer))
                 a.apply_route(mut cx, u)
+            }
+            .StatsTimer => {
+                let _ = cx.fetch_get("/api/snack/stats", cx.on(Msg.StatsRes))
+                let _ = cx.timer(2000u32, cx.on(Msg.StatsTimer))
+            }
+            .StatsRes => {
+                if ev is .Net { kind: .Done, status: 200u16, data, .. } {
+                    let body = bite.bytes_to_str(data)
+                    if (try std.json.decode<ServerStats>(body)).ok() is .Some(st) {
+                        a.server_stats.set(mut cx, st)
+                    }
+                }
             }
             .PlatformRes => {
                 if ev is .Js { kind: .Done, data, .. } {

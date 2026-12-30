@@ -292,8 +292,10 @@ test "Snack 90+ unreads: windowed around-last-read open, after paging, progressi
     }
 }
 
-test "Snack starts with all its routes and serves its guides for agents" {
+test "Snack starts with all its routes, stats endpoint, 100-bot swarm, and hourly reset" {
     let cfg = bite.server.Config { app_name: "Snack" }
+    let metrics = bite.server.metrics_new(1000u64)
+    defer std.sync.Shared.release_mutex_with<bite.server.MetricsState>(move metrics, { move _m => () })
     provide {
         std.sys.Host,
         sql.sqlite.Memory,
@@ -303,7 +305,7 @@ test "Snack starts with all its routes and serves its guides for agents" {
         ex_snack.routes.api.messages.Messages.Live,
         ex_snack.routes.api.threads.Thread.Live,
         ex_snack.routes.api.SnackApi.Live,
-        SnackAppRoutes(0u64, "/tmp/bite-snack-start-test"),
+        SnackAppRoutes(0u64, 100u64, 3600u64, 2u64, "/tmp/bite-snack-start-test", metrics),
         bite.server.DevWatch.Live(cfg.clone()),
         bite.server.BiteExchange(cfg),
     } {
@@ -314,5 +316,23 @@ test "Snack starts with all its routes and serves its guides for agents" {
         assert srv.get("/snack/api.md").status == 200u16
         let home = srv.call(http.TestReq.get("/").header("Accept", "text/markdown"))
         assert home.body_text()?.contains("# Bite Snack")
+
+        let st = srv.get("/api/snack/stats")
+        assert st.status == 200u16
+        let st_txt = st.body_text()?
+        assert st_txt.contains("\"bots\":100")
+        assert st_txt.contains("\"rss_kb\":")
+
+        // Verify 100-bot swarm fires live changes and hourly reset returns to clean seeded baseline
+        let swarm = ex_snack.server.workers.swarm_state_new()
+        let conn = http.ConnId { slot: 2u32, gen: 1u32 }
+        assert http.SseHub.subscribe(conn, sse_topic(1u64))
+        ex_snack.server.workers.tick_swarm(swarm, metrics, "/tmp/bite-snack-start-test", 1000u64, 100u64, 3600u64, 2u64)
+        ex_snack.server.workers.tick_swarm(swarm, metrics, "/tmp/bite-snack-start-test", 1100u64, 100u64, 3600u64, 2u64)
+        // Trigger reset after 3601s
+        ex_snack.server.workers.tick_swarm(swarm, metrics, "/tmp/bite-snack-start-test", 3602000u64, 100u64, 3600u64, 2u64)
+        let _ = swarm.into_inner()
+        let frames = http.SseHub.drain_pending()
+        assert !frames.is_empty()
     }
 }

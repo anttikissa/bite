@@ -25,6 +25,7 @@ priv struct Gesture {
     text: str = ""
     ids: Vec<u64> = []
     changes: Vec<Change> = []
+    layers: Vec<Layer> = []
     cursor: Selection = Selection {}
 }
 
@@ -101,10 +102,24 @@ priv fn Workspace.gesture(mut a: Workspace, g: Gesture, mut cx: bite.Cx) {
         "drag" => a.drag.set(mut cx, (g.x, g.y))
         "text" => a.type_text(g.id, g.text, mut cx)
         "bot" => {
-            let .Some(edition) = a.doc.layers.peek(9u64) else { return }
-            let .Some(number) = a.doc.layers.peek(10u64) else { return }
-            let op = bot_edit(edition.text, number.text, g.id, g.x.to_u64())
+            let rows: Vec<Layer> = []
+            for id in [9u64, 10u64, 14u64, 39u64, 86u64, 145u64] {
+                if a.doc.layers.peek(id) is .Some(l) { rows.push(l.to_owned()) }
+            }
+            let op = bot_edit_studio(BotTexts.from_layers(rows), g.id, g.x.to_u64())
             a.edit([move op], "bot", mut cx)
+        }
+        "reset" => {
+            let rows = if g.layers.is_empty() { poster() } else { g.layers.clone() }
+            a.doc.reset(rows.clone(), mut cx)
+            let ids = a.selected.peek()
+            ids.retain({ id => a.doc.visible(id) })
+            a.selected.set(mut cx, ids.clone())
+            a.tree.set(mut cx, a.tree.peek() + 1u64)
+            a.revision.set(mut cx, a.revision.peek() + 1u64)
+            let scene = Patch { selected: move ids, layers: move rows }
+            cx.post_js(.Some(a.canvas), "reset", std.json.encode(scene))
+            a.send_next(mut cx)
         }
         "edit" | "create" | "undo" | "redo" => {
             a.drag.set(mut cx, (0.0f64, 0.0f64))

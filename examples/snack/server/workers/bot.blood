@@ -1,7 +1,7 @@
-/// Alive Snack bot worker (`BiteBot`):
-/// - Replies immediately when a human or agent posts a message (including procedural canvas images on request).
-/// - Periodically shares status updates and freshly rendered PNG/JPEG artwork (capped at 100 bot blobs).
-/// - Runs periodic retention GC to purge expired non-pinned messages and orphan blobs.
+/// Alive Snack bot workers:
+/// - `BiteBot`: replies immediately when a human or agent posts a message (including procedural canvas images).
+/// - 100-bot MMO swarm: simulates 100 teammates producing ~100 live changes/sec (messages, reactions,
+///   thread replies, message edits, typing indicators) across the workspace, with scheduled hourly reset.
 namespace ex_snack.server.workers
 
 pub struct BotState {
@@ -14,6 +14,24 @@ pub fn bot_state_new() -> std.sync.Mutex<BotState> {
     std.sync.Mutex.new(BotState { last_post_ms: 0u64, last_gc_ms: 0u64, seq: 0u64 })
 }
 
+pub struct SwarmState {
+    pub last_tick_ms: u64
+    pub last_reset_ms: u64
+    pub last_gc_ms: u64
+    pub budget_milli: u64
+    pub seq: u64
+}
+
+pub fn swarm_state_new() -> std.sync.Mutex<SwarmState> {
+    std.sync.Mutex.new(SwarmState {
+        last_tick_ms: 0u64
+        last_reset_ms: 0u64
+        last_gc_ms: 0u64
+        budget_milli: 0u64
+        seq: 0u64
+    })
+}
+
 priv fn bot_line(seq: u64) -> str {
     let lines: Vec<str> = [
         "Build green on *Blood 0.0.28* — zero WASM imports verified. Here is a fresh telemetry chart:",
@@ -22,6 +40,267 @@ priv fn bot_line(seq: u64) -> str {
         "BiteBot heartbeat: dev and prod workers share the exact same runtime and SQLite store.",
     ]
     lines[seq % lines.len()].clone()
+}
+
+priv fn swarm_bot_name(idx: u64) -> str {
+    let names: Vec<str> = [
+        "Aino", "Mika", "Linnea", "Olli", "Sami", "Kerttu", "Eero", "Noora", "Tapio", "Veera",
+        "Joonas", "Siiri", "Lauri", "Emilia", "Antti", "Riikka", "Ville", "Helmi", "Tuomas", "Venla",
+        "Kaisa", "Ilkka", "Sanna", "Petri", "Anni", "Mikko", "Hanna", "Juha", "Laura", "Timo",
+        "Päivi", "Jari", "Tiina", "Marko", "Minna", "Kari", "Katja", "Janne", "Sari", "Harri",
+        "Marika", "Teemu", "Johanna", "Elina", "Pekka", "Mari", "Tomi", "Katri", "Saku", "Suvi",
+        "Risto", "Nelli", "Akseli", "Roosa", "Elias", "Sofia", "Onni", "Aada", "Leo", "Eevi",
+        "Väinö", "Lilja", "Oliver", "Olivia", "Eino", "Iida", "Noel", "Isla", "Toivo", "Mila",
+        "Lukas", "Ellen", "Joel", "Alina", "Matias", "Pinja", "Otso", "Enni", "Vilho", "Aava",
+        "Kasper", "Viivi", "Arttu", "Pihla", "Julius", "Saaga", "Niklas", "Ronja", "Aleksi", "Iina",
+        "Samuel", "Lotta", "Emil", "Minea", "Rasmus", "Oona", "Topias", "Fanni", "Konsta", "Alisa",
+    ]
+    names[idx % names.len()].clone()
+}
+
+priv fn swarm_short_msg(seq: u64) -> str {
+    let lines: Vec<str> = [
+        "Pushed WAL checkpoint tuning to eu-north — p99 write latency sitting at 0.4 ms.",
+        "Live SSE fanout held steady under 100 concurrent writers with zero dropped frames.",
+        "Quick sanity check on the dark surface contrast in #design — looks crisp on OLED.",
+        "Merged the zero-import WASM check for the latest release candidate.",
+        "Anyone grabbing coffee in the 4th floor kitchen before standup?",
+        "Telemetry graph shows steady RSS around 14 MB across all connected rooms.",
+        "Verified SQLite composite index on channel timelines — no table scans in EXPLAIN.",
+        "Heads up: staging deploy rolling out now, zero reconnect drops expected.",
+        "Just tested scroll pinning while 20 reactions arrive per second — zero drift.",
+        "Confirmed the Safari touch-action fix on iPhone — double-tap no longer zooms.",
+        "Shipped the new live server stats pill so everyone can watch CPU and RAM live.",
+        "Thread unread badges and `Cmd+K` channel jump feel instant over SSE.",
+        "Benchmarked 100 active bots against single-core SQLite WAL — under 2% CPU.",
+        "Replaying missed frames after a brief network flap caught up in 3 ms.",
+        "Sauna stove is warming up for the Friday demo session, bring a towel.",
+        "Cold weather sensor run in Espoo passed 48 hours with zero packet loss.",
+        "Reviewing the snapshot compaction patch for Sigma — load time dropped to 4 ms.",
+        "Just uploaded a fresh procedural canvas chart from pure Blood.",
+        "Reminder: hourly demo reset keeps the shared workspace fresh for new visitors.",
+        "Verified Brotli bundle size stayed under 35 KB with zero JS dependencies.",
+        "Checked `/api/snack/stats` — active connections and byte counters match kernel stats.",
+        "Testing live message edits across two browser tabs side by side.",
+        "Clean build on Blood 0.0.28 across every example in the workspace.",
+        "Anyone free to review the multiplayer cursor fade curve in Sigma?",
+    ]
+    lines[seq % lines.len()].clone()
+}
+
+priv fn swarm_reply_line(seq: u64) -> str {
+    let lines: Vec<str> = [
+        "Confirmed on my end too — numbers match.",
+        "Just checked the trace, zero contention on that index.",
+        "Looks super clean! Shipping it.",
+        "Nice catch, updating the runbook now.",
+        "Verified in Chrome and Safari — feels instant.",
+        "Tested with 100 bots running and RSS barely moved.",
+        "Agreed, let's keep this as the default.",
+        "Following up in #engineering with the full graph.",
+        "On it — pushing the tweak in two minutes.",
+        "Love how smooth the live updates feel now.",
+    ]
+    lines[seq % lines.len()].clone()
+}
+
+priv fn swarm_edit_suffix(seq: u64) -> str {
+    let lines: Vec<str> = [
+        " (verified in prod)",
+        " — updated metrics attached",
+        " (p99 down another 12%)",
+        " — confirmed zero regressions",
+        " (all checks green)",
+        " — tested with 100 concurrent clients",
+    ]
+    lines[seq % lines.len()].clone()
+}
+
+priv fn swarm_hash(x0: u64) -> u64 {
+    let z = x0.wrapping_add(0x9e3779b97f4a7c15u64)
+    let z1 = (z ^ (z >> 30u64)).wrapping_mul(0xbf58476d1ce4e5b9u64)
+    let z2 = (z1 ^ (z1 >> 27u64)).wrapping_mul(0x94d049bb133111ebu64)
+    z2 ^ (z2 >> 31u64)
+}
+
+priv fn pick_swarm_channel(h: u64) -> u64 {
+    let bucket = h % 100u64
+    if bucket < 15u64 { return 1u64 } // #general (landing channel)
+    if bucket < 27u64 { return 2u64 } // #engineering
+    if bucket < 37u64 { return 3u64 } // #design
+    if bucket < 45u64 { return 4u64 } // #random
+    if bucket < 75u64 {
+        // Popular sidebar channels 8..23 (16 channels)
+        return 8u64 + ((h >> 8u64) % 16u64)
+    }
+    // Rest of the 500 workspace channels 24..503
+    24u64 + ((h >> 8u64) % 480u64)
+}
+
+priv fn pick_recent_message_id(ch_id: u64, offset: u64) -> u64 needs { sql.Db } {
+    let res = try {
+        let out = sql.Db.run(
+            .Auto,
+            .Query,
+            "SELECT id FROM messages WHERE channel_id = ? ORDER BY id DESC LIMIT 1 OFFSET ?",
+            [sql.int(ch_id.to_i64()), sql.int(offset.to_i64())],
+            0u64,
+        )?
+        match move out {
+            .Rows { rows } => {
+                if rows.items.is_empty() { 0u64 } else { (rows.items[0u64].vals[0u64].as_i64() ?? 0i64).to_u64() }
+            }
+            .Exec { .. } => 0u64,
+        }
+    }
+    match move res {
+        .Ok { value } => value,
+        .Err { .. } => 0u64,
+    }
+}
+
+priv fn run_one_swarm_action(
+    seq: u64,
+    metrics: std.sync.Shared<std.sync.Mutex<bite.server.MetricsState>>,
+    blobs_dir: str,
+) needs { sql.Db, std.sys.Fs, std.sys.Clock, http.SseHub } {
+    let h = swarm_hash(seq.wrapping_mul(0x517cc1b727220a95u64).wrapping_add(1337u64))
+    let bot_idx = seq % 100u64
+    let author = swarm_bot_name(bot_idx)
+    let ch_id = pick_swarm_channel(h)
+    let kind = (h >> 16u64) % 100u64
+
+    if kind < 24u64 {
+        // Post a fresh message (with generated Blood art every ~30s so images appear live without burning CPU)
+        let text = swarm_short_msg(seq)
+        let att_wire = ""
+        if (seq % 3000u64) == 0u64 {
+            let (bytes, mime, fname, _, _) = ex_snack.server.generate_bot_art(seq / 3000u64)
+            if (try ex_snack.server.store_media_blob(blobs_dir, bytes, mime, fname, true)).ok() is .Some(v) {
+                att_wire = "${v.0}|${fname}|Live chart #${seq / 3000u64}"
+            }
+        }
+        if (try ex_snack.server.post_message_rich(ch_id, "", author, text, att_wire)).ok() is .Some((_, line)) {
+            bite.server.metrics_record_sse(metrics, line.len() + 12u64, true)
+        }
+        return
+    }
+
+    if kind < 60u64 {
+        // React to one of the latest 6 messages in this channel
+        let off = (h >> 24u64) % 6u64
+        let emojis: Vec<str> = ["🚀", "🔥", "👀", "🎉", "✅", "👍", "🙌", "⚡", "💡"]
+        let em = emojis[(h >> 32u64) % emojis.len()].clone()
+        let mid = pick_recent_message_id(ch_id, off)
+        if mid > 0u64 {
+            if (try ex_snack.server.add_bot_reaction(ch_id, mid, em)).ok() is .Some(line) {
+                bite.server.metrics_record_sse(metrics, line.len() + 12u64, true)
+            }
+        }
+        return
+    }
+
+    if kind < 80u64 {
+        // Add a thread reply to one of the latest 5 messages in this channel
+        let off = (h >> 24u64) % 5u64
+        let mid = pick_recent_message_id(ch_id, off)
+        if mid > 0u64 {
+            let reply_txt = swarm_reply_line(seq)
+            if (try ex_snack.server.add_reply_rich(1u64, ch_id, mid, author, reply_txt, false)).ok() is .Some((rline, _)) {
+                bite.server.metrics_record_sse(metrics, rline.len() + 12u64, true)
+            }
+        }
+        return
+    }
+
+    if kind < 90u64 {
+        // Edit a recent message in place (keep length crisp so repeated edits never grow unbounded)
+        let off = (h >> 24u64) % 6u64
+        let mid = pick_recent_message_id(ch_id, off)
+        if mid > 0u64 {
+            let next_txt = "${swarm_short_msg(seq)}${swarm_edit_suffix(seq)}"
+            if (try ex_snack.server.edit_message_rich(ch_id, mid, next_txt, "", false)).ok() is .Some(eline) {
+                bite.server.metrics_record_sse(metrics, eline.len() + 12u64, true)
+            }
+        }
+        return
+    }
+
+    // Typing indicator (lightweight SSE-only pulse)
+    let frame_str = "typing\t${ch_id}\t${author}\t1"
+    let _ = http.SseHub.publish(ex_snack.server.sse_topic(ch_id), http.SseFrame.data(frame_str.clone()))
+    bite.server.metrics_record_sse(metrics, frame_str.len() + 12u64, true)
+}
+
+/// Drives the 100-bot MMO swarm (~`bot_count` changes/sec) and periodic hourly workspace reset.
+pub fn tick_swarm(
+    st: std.sync.Mutex<SwarmState>,
+    metrics: std.sync.Shared<std.sync.Mutex<bite.server.MetricsState>>,
+    blobs_dir: str,
+    now_ms: u64,
+    bot_count: u64,
+    reset_secs: u64,
+    seed_users: u64,
+) needs { sql.Db, std.sys.Fs, std.sys.Clock, http.SseHub, std.sys.Stdio } {
+    let (due_count, start_seq, do_reset, do_gc): (u64, u64, bool, bool) = st.with({ mut s =>
+        if s.last_tick_ms == 0u64 {
+            s.last_tick_ms = now_ms
+            s.last_reset_ms = now_ms
+            s.last_gc_ms = now_ms
+            return (0u64, 0u64, false, false)
+        }
+        let reset = reset_secs > 0u64 && now_ms >= s.last_reset_ms && (now_ms - s.last_reset_ms) >= reset_secs * 1000u64
+        if reset {
+            s.last_reset_ms = now_ms
+            s.last_tick_ms = now_ms
+            s.budget_milli = 0u64
+            return (0u64, 0u64, true, false)
+        }
+        let gc = now_ms >= s.last_gc_ms && (now_ms - s.last_gc_ms) >= 60_000u64
+        if gc { s.last_gc_ms = now_ms }
+        let n = 0u64
+        let base_seq = s.seq
+        if bot_count > 0u64 && now_ms > s.last_tick_ms {
+            let dt = now_ms - s.last_tick_ms
+            let clamped_dt = if dt > 250u64 { 250u64 } else { dt }
+            s.last_tick_ms = now_ms
+            s.budget_milli += clamped_dt * bot_count
+            if s.budget_milli > 15_000u64 { s.budget_milli = 15_000u64 }
+            let raw_n = s.budget_milli / 1000u64
+            let capped = if raw_n > 10u64 { 10u64 } else { raw_n }
+            s.budget_milli -= capped * 1000u64
+            s.seq += capped
+            n = capped
+        } else {
+            s.last_tick_ms = now_ms
+        }
+        (n, base_seq, false, gc)
+    })
+
+    if do_reset {
+        ex_snack.server.reset_workspace_to_seed(blobs_dir, seed_users)
+        return
+    }
+
+    for k in 0u64..due_count {
+        run_one_swarm_action(start_seq + k, metrics, blobs_dir)
+    }
+
+    if do_gc {
+        let _ = ex_snack.server.run_retention_gc(blobs_dir, 30u64)
+    }
+}
+
+pub fn swarm_reset_remaining_secs(st: std.sync.Mutex<SwarmState>, now_ms: u64, reset_secs: u64) -> u64 {
+    if reset_secs == 0u64 { return 0u64 }
+    st.with({ s =>
+        if s.last_reset_ms == 0u64 || now_ms < s.last_reset_ms {
+            reset_secs
+        } else {
+            let elapsed = (now_ms - s.last_reset_ms) / 1000u64
+            if reset_secs > elapsed { reset_secs - elapsed } else { 0u64 }
+        }
+    })
 }
 
 priv fn wants_image_reply(lower: str) -> bool {
@@ -65,7 +344,7 @@ pub fn reply_to_user_message(
     } else if trimmed.is_empty() {
         "Nice image upload, *${clean_author}*! Click it to open the swipe/arrow lightbox, or click *Edit* on your message to reorder or add more images."
     } else {
-        let snippet = if trimmed.len() > 64u64 { "${trimmed[0u64..61u64]}..." } else { trimmed.clone() }
+        let snippet = ex_snack.server.truncate_utf8(trimmed, 61u64)
         "Heard you, *${clean_author}*: _\"${snippet}\"_ — logged to SQLite and broadcast live over SSE."
     }
 

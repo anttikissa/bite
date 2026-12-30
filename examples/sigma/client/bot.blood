@@ -1,16 +1,93 @@
 namespace ex_sigma
 
-pub fn bot_edit(edition: str, number: str, index: u64, step: u64) -> Change {
-    let phase = (step + index / 5u64) % 12u64
-    let wave = if phase <= 6u64 { phase } else { 12u64 - phase }
-    match index % 5u64 {
-        0u64 => {
-            let colors = ["#ff562d", "#ff632f", "#ff7032", "#ff7d35", "#ff8a38", "#ff973b", "#ffa43e"]
-            set(2u64, "fill", colors[wave].clone())
-        }
-        1u64 => set(2u64, "x", "${306u64 + wave * 4u64}"),
-        2u64 => set(10u64, "text", bite.ot_encode(bite.ot_diff(number, "0${phase % 6u64 + 1u64}   /   06"))),
-        3u64 => set(9u64, "text", bite.ot_encode(bite.ot_diff(edition, "KESÄYÖT   ${2020u64 + phase}"))),
-        _ => set(6u64, "opacity", "${64u64 + wave * 6u64}"),
+pub struct BotTexts {
+    pub edition: str
+    pub number: str
+    pub plate: str
+    pub issue: str
+    pub iphone_rem: str
+    pub desktop_rem: str
+}
+
+pub fn BotTexts.from_layers(layers: [Layer]) -> BotTexts {
+    let t = BotTexts {
+        edition: "KESÄYÖT"
+        number: "01   /   06"
+        plate: "PLATE 02 / 03"
+        issue: "VOL. 01   Nº 03"
+        iphone_rem: "9 min"
+        desktop_rem: "9 min"
     }
+    for l in layers {
+        if l.id == 9u64 { t.edition = l.text.clone() }
+        else if l.id == 10u64 { t.number = l.text.clone() }
+        else if l.id == 14u64 { t.plate = l.text.clone() }
+        else if l.id == 39u64 { t.issue = l.text.clone() }
+        else if l.id == 86u64 { t.iphone_rem = l.text.clone() }
+        else if l.id == 145u64 { t.desktop_rem = l.text.clone() }
+    }
+    t
+}
+
+pub fn BotTexts.apply(mut t: BotTexts, op: Change) -> bool {
+    if op.field != "text" { return true }
+    if op.id != 9u64 && op.id != 10u64 && op.id != 14u64 && op.id != 39u64 && op.id != 86u64 && op.id != 145u64 {
+        return true
+    }
+    let .Some(edit) = bite.ot_decode(op.value) else { return false }
+    if op.id == 9u64 { t.edition = bite.ot_apply(t.edition, edit) }
+    else if op.id == 10u64 { t.number = bite.ot_apply(t.number, edit) }
+    else if op.id == 14u64 { t.plate = bite.ot_apply(t.plate, edit) }
+    else if op.id == 39u64 { t.issue = bite.ot_apply(t.issue, edit) }
+    else if op.id == 86u64 { t.iphone_rem = bite.ot_apply(t.iphone_rem, edit) }
+    else { t.desktop_rem = bite.ot_apply(t.desktop_rem, edit) }
+    true
+}
+
+pub fn bot_edit_studio(t: BotTexts, index: u64, step: u64) -> Change {
+    let phase = (step + index / 6u64) % 12u64
+    let wave = if phase <= 6u64 { phase } else { 12u64 - phase }
+    let sunset = ["#ff562d", "#ff632f", "#ff7032", "#ff7d35", "#ff8a38", "#ff973b", "#ffa43e"]
+    let signal = ["#ff562d", "#f96d2f", "#f28432", "#e89a38", "#f28432", "#f96d2f", "#ff562d"]
+    match index % 18u64 {
+        // Kajo poster (frame 1)
+        0u64 => set(2u64, "fill", sunset[wave].clone()),
+        1u64 => set(2u64, "x", "${302u64 + wave * 5u64}"),
+        2u64 => set(10u64, "text", bite.ot_encode(bite.ot_diff(t.number, "0${phase % 6u64 + 1u64}   /   06"))),
+        3u64 => set(9u64, "text", bite.ot_encode(bite.ot_diff(t.edition, "KESÄYÖT   ${2020u64 + phase}"))),
+        4u64 => set(6u64, "opacity", "${64u64 + wave * 6u64}"),
+        // Sigma poster (frame 12)
+        5u64 => set(22u64, "fill", sunset[wave].clone()),
+        6u64 => set(30u64, "x", "${320u64 + wave * 24u64}"),
+        7u64 => set(30u64, "y", "${478u64 - wave * 14u64}"),
+        8u64 => set(18u64, "opacity", "${46u64 + wave * 8u64}"),
+        9u64 => set(14u64, "text", bite.ot_encode(bite.ot_diff(t.plate, "PLATE 0${phase % 6u64 + 1u64} / 06"))),
+        // Bite journal poster (frame 36)
+        10u64 => set(52u64, "x", "${248u64 + wave * 9u64}"),
+        11u64 => set(52u64, "fill", signal[wave].clone()),
+        12u64 => {
+            let num = phase + 1u64
+            let nstr = if num < 10u64 { "0${num}" } else { "${num}" }
+            set(39u64, "text", bite.ot_encode(bite.ot_diff(t.issue, "VOL. 01   Nº ${nstr}")))
+        }
+        // Luoto iPhone (frame 63)
+        13u64 => set(82u64, "x", "${136u64 + wave * 11u64}"),
+        14u64 => set(86u64, "text", bite.ot_encode(bite.ot_diff(t.iphone_rem, "${10u64 - wave} min"))),
+        // Luoto desktop (frame 108)
+        15u64 => set(137u64, "x", "${485u64 + wave * 18u64}"),
+        16u64 => set(137u64, "y", "${286u64 + wave * 8u64}"),
+        _ => set(145u64, "text", bite.ot_encode(bite.ot_diff(t.desktop_rem, "${10u64 - wave} min"))),
+    }
+}
+
+pub fn bot_edit(edition: str, number: str, index: u64, step: u64) -> Change {
+    let t = BotTexts {
+        edition: edition.clone()
+        number: number.clone()
+        plate: "PLATE 02 / 03"
+        issue: "VOL. 01   Nº 03"
+        iphone_rem: "9 min"
+        desktop_rem: "9 min"
+    }
+    bot_edit_studio(t, index % 5u64, step)
 }

@@ -1,6 +1,23 @@
 const alphabet='0123456789abcdefghjkmnpqrstvwxyz';
 const clientId=()=>Array.from(crypto.getRandomValues(new Uint8Array(10)),b=>alphabet[b%32]).join('');
 
+function fmtBytes(n) {
+  if(n<1024)return n+' B';
+  if(n<1024*1024)return (n/1024).toFixed(1)+' KB';
+  if(n<1024*1024*1024)return (n/(1024*1024)).toFixed(1)+' MB';
+  return (n/(1024*1024*1024)).toFixed(2)+' GB';
+}
+function fmtMemKb(kb) {
+  if(!kb)return '--';
+  if(kb<1024)return kb+' KB';
+  return (kb/1024).toFixed(1)+' MB';
+}
+function fmtReset(secs) {
+  if(!secs)return 'Off';
+  const m=Math.floor(secs/60),s=secs%60;
+  return m?m+'m '+(s<10?'0':'')+s+'s':s+'s';
+}
+
 function localRoom(signal,receive) {
   const key='Sigma:'+location.pathname+':'+(new URLSearchParams(location.search).get('room')||'poster');
   const events=new BroadcastChannel(key);
@@ -32,13 +49,15 @@ function localRoom(signal,receive) {
   };
 }
 
-export function connect(root,send,signal,scene) {
+export function connect(root,send,signal,scene,onActor) {
   const panel=root.querySelector('.Activity'),list=panel.querySelector('ol');
   const status=panel.querySelector('.connection'),stats=panel.querySelector('output');
+  const statsBox=root.querySelector('.ServerStats');
   const local=document.documentElement.hasAttribute('data-preview');
-  const client=clientId(),api='./api/sigma',buffer=new Map();
+  const client=clientId(),api='/api/sigma',buffer=new Map();
   const label=local?'Local preview · same browser':'Shared project';
-  let rev=0, pending, busy=false, timer, retry, count=0, tick=0, initial=true;
+  let rev=0, epoch=0, pending, busy=false, timer, retry, statsTimer, count=0, tick=0;
+  let initial=true, needSnap=!local;
   let actor='You', changed=0, last=performance.now(), elapsed=0, paints=0;
   const entries=[];
   function log(l,old) {
@@ -75,7 +94,11 @@ export function connect(root,send,signal,scene) {
   }
   async function json(url,body) {
     const response=await fetch(url,body?{signal,method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{signal});
-    if(!response.ok)throw Error('HTTP '+response.status);
+    if(!response.ok) {
+      const err=new Error('HTTP '+response.status);
+      err.status=response.status;
+      throw err;
+    }
     return response.json();
   }
   const exchange=local?localRoom(signal,receive):(base,form)=>form?json(api,form):json(api+'/after/'+base);
@@ -83,14 +106,37 @@ export function connect(root,send,signal,scene) {
     for(const record of records)if(record.rev>rev)buffer.set(record.rev,record);
     pump();
   }
+  function syncSnapshot() {
+    if(busy||signal.aborted||retry||local)return;
+    busy=true;
+    json(api+'/state').then(snap=>{
+      needSnap=false;initial=false;
+      const wasReset=epoch&&snap.epoch!==epoch;
+      epoch=snap.epoch;rev=snap.rev;buffer.clear();
+      status.textContent=label;
+      waiting=true;
+      if(wasReset) {
+        entries.push(['Server','Reset studio to clean baseline']);
+        if(entries.length>100)entries.shift();
+        if(!panel.hidden)append('Server','Reset studio to clean baseline');
+      }
+      send('reset',{layers:snap.layers});
+    }).catch(err=>{
+      if(signal.aborted)return;
+      status.textContent='Retrying: '+err.message;
+      busy=false;retry=setTimeout(()=>{retry=0;pump();},1200);
+    });
+  }
   function pump() {
     if(busy||signal.aborted||retry)return;
+    if(needSnap) {syncSnapshot();return;}
     const next=buffer.get(rev+1);
     if(next) {
       busy=true;waiting=true;buffer.delete(++rev);changed++;
       if(next.client===client)send('ack',{id:next.serial});
       else {
         actor=next.client.startsWith('Bot ')?next.client.split(':')[0]:'Editor '+next.client.slice(0,4);
+        onActor?.(actor,next.changes);
         send('remote',{changes:next.changes});
       }
       return;
@@ -102,6 +148,9 @@ export function connect(root,send,signal,scene) {
       initial=false;busy=false;status.textContent=label;receive(records);
     }).catch(err=>{
       if(signal.aborted)return;
+      if(!local&&(err.status===409||err.status===410)) {
+        needSnap=true;busy=false;syncSnapshot();return;
+      }
       status.textContent='Retrying: '+err.message;
       busy=false;retry=setTimeout(()=>{retry=0;pump();},1200);
     });
@@ -126,6 +175,25 @@ export function connect(root,send,signal,scene) {
       queueMicrotask(()=>actor='You');
     },1000/count);
   }
+  function updateStats(s) {
+    if(!statsBox)return;
+    const pill=statsBox.querySelector('.pill');
+    const cpu=(s.cpu_tenths/10).toFixed(1)+'%';
+    const mem=fmtMemKb(s.rss_kb);
+    if(pill)pill.textContent=mem+' · '+cpu;
+    const set=(k,v)=>{const el=statsBox.querySelector('[data-stat="'+k+'"]');if(el)el.textContent=v;};
+    set('mem',mem);
+    set('cpu',cpu);
+    set('conns',String(s.active_conns)+' active');
+    set('bytes',fmtBytes(s.bytes_in+s.bytes_out));
+    set('rate',fmtBytes(s.bytes_per_sec)+'/s');
+    set('activity',s.bots+' bots · '+s.changes_per_sec+'/s');
+    set('reset',fmtReset(s.reset_in_secs));
+  }
+  async function pollStats() {
+    if(local||signal.aborted||document.hidden)return;
+    try{updateStats(await json(api+'/stats'));}catch{}
+  }
   function measure() {
     const now=performance.now();
     stats.textContent='Revision '+rev+' · '+Math.round(changed*1000/(now-last))+' edits/s · '+(paints?(elapsed/paints).toFixed(1):'0')+' ms/draw';
@@ -134,11 +202,19 @@ export function connect(root,send,signal,scene) {
   let events;
   if(!local) {
     events=new EventSource(api+'/events');
-    events.onmessage=e=>receive([JSON.parse(e.data)]);
-    events.onopen=()=>{initial=true;pump();};
+    events.onmessage=e=>{
+      const msg=JSON.parse(e.data);
+      if(msg&&msg.reset){needSnap=true;buffer.clear();pump();return;}
+      receive([msg]);
+    };
+    events.onopen=()=>{if(!needSnap)initial=true;pump();};
     events.onerror=()=>status.textContent='Reconnecting...';
+    statsTimer=setInterval(pollStats,2000);
+    pollStats();
+  } else if(statsBox) {
+    statsBox.hidden=true;
   }
-  signal.addEventListener('abort',()=>{clearInterval(timer);clearTimeout(retry);events?.close();});
+  signal.addEventListener('abort',()=>{clearInterval(timer);clearTimeout(retry);clearInterval(statsTimer);events?.close();});
   bots();pump();
   return {log,toggle,bots,outbox,measure,draw(ms){elapsed+=ms;paints++;}};
 }

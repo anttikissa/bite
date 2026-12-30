@@ -35,6 +35,61 @@ function stage({el,emit,signal}) {
   const {layer,kids,origin,visible,unlocked,bounds,pick,preview}=scene;
   let selected=[],mode='select',s=1,tx=0,ty=0,w=0,h=0,drag,frameId,typing,auto=true;
   let room,space=false,alt=false,hoverWorld=null,pen,node=-1,dropId,composing=false;
+  const cursors=new Map();
+  const CURSOR_COLORS=['#ff562d','#2b7cff','#10b981','#a855f7','#f59e0b','#ec4899','#06b6d4','#ef4444','#84cc16','#6366f1'];
+  function cursorColor(name) {
+    let h=0;for(let i=0;i<name.length;i++)h=(h*31+name.charCodeAt(i))|0;
+    return CURSOR_COLORS[Math.abs(h)%CURSOR_COLORS.length];
+  }
+  function onActor(who,changes) {
+    if(!changes?.length)return;
+    const id=changes[0].id;
+    if(!visible(id))return;
+    const [bx,by,bw,bh]=bounds(id);
+    let h=0;for(let i=0;i<who.length;i++)h=(h*33+who.charCodeAt(i))|0;
+    const rx=((Math.abs(h)%7)-3)*8,ry=(((Math.abs(h)>>3)%7)-3)*8;
+    const x=bx+Math.min(bw,120)*0.55+rx,y=by+Math.min(bh,80)*0.45+ry;
+    const prev=cursors.get(who);
+    cursors.delete(who);
+    cursors.set(who,{x:prev?prev.x+(x-prev.x)*0.45:x,y:prev?prev.y+(y-prev.y)*0.45:y,color:cursorColor(who),seen:performance.now()});
+    while(cursors.size>12)cursors.delete(cursors.keys().next().value);
+    schedule();
+  }
+  function drawCursors(now) {
+    let active=false;
+    c.save();
+    c.font='600 11px Inter';
+    c.letterSpacing='0px';
+    c.textAlign='left';
+    c.textBaseline='middle';
+    for(const [name,cur] of cursors) {
+      const age=now-cur.seen;
+      if(age>1500){cursors.delete(name);continue;}
+      active=true;
+      const alpha=age>1000?Math.max(0,(1500-age)/500):1;
+      const sx=tx+cur.x*s,sy=ty+cur.y*s;
+      if(sx<-80||sy<-40||sx>w+80||sy>h+40)continue;
+      c.globalAlpha=alpha;
+      // Sleek Figma-style pointer arrow
+      c.beginPath();
+      c.moveTo(sx,sy);
+      c.lineTo(sx+11,sy+8);
+      c.lineTo(sx+5.5,sy+9.2);
+      c.lineTo(sx+2.8,sy+14.5);
+      c.closePath();
+      c.fillStyle=cur.color;c.fill();
+      c.lineWidth=1.2;c.strokeStyle='#ffffff';c.stroke();
+      // Rounded name tag
+      const tw=c.measureText(name).width+12,th=18,px=sx+10,py=sy+11;
+      c.beginPath();
+      if(c.roundRect)c.roundRect(px,py,tw,th,5);else c.rect(px,py,tw,th);
+      c.fillStyle=cur.color;c.fill();
+      c.fillStyle='#ffffff';
+      c.fillText(name,px+6,py+th/2+0.5);
+    }
+    c.restore();
+    return active;
+  }
   const obj=objects(scene,send,()=>selected);
   const world=e=>({x:(e.offsetX-tx)/s,y:(e.offsetY-ty)/s});
   function select(ids) {
@@ -154,8 +209,10 @@ function stage({el,emit,signal}) {
       c.fillStyle='#1574ef22';c.fillRect(...device(drag.area));c.strokeRect(...device(drag.area));
     }
     drawMeasure(items);
+    const hasCursors=drawCursors(start);
     if(typing)placeText();
     fitButton.textContent=round(100*s)+'%';room.draw(performance.now()-start);
+    if(hasCursors)schedule();
   }
   function schedule(){if(!frameId)frameId=requestAnimationFrame(draw);}
   function fit(selection=false) {
@@ -567,15 +624,24 @@ function stage({el,emit,signal}) {
     if(typing&&!visible(typing.id))typing.el.blur();
     schedule();
   }
+  function resetScene(data) {
+    scene.layers.clear();
+    scene.children.clear();
+    cursors.clear();
+    for(const l of data.layers)scene.update(l);
+    selected=data.selected;
+    if(typing&&!visible(typing.id))typing.el.blur();
+    schedule();
+  }
   stages.set(el,{
     scene(data){
-      patch(data);room=connect(root,send,signal,scene);resize();
+      patch(data);room=connect(root,send,signal,scene,onActor);resize();
       const clock=setInterval(()=>{
         if(el.width!==Math.round(w*devicePixelRatio))schedule();
         room.measure();
       },1000);
       signal.addEventListener('abort',()=>clearInterval(clock));
-    },patch,
+    },reset:resetScene,patch,
     outbox(data){room.outbox(data);}
   });
   send('ready');
@@ -583,4 +649,4 @@ function stage({el,emit,signal}) {
 }
 
 const deliver=key=>({el,data})=>stages.get(el)[key](JSON.parse(decode.decode(data)));
-export const bridge={stage,scene:deliver('scene'),patch:deliver('patch'),outbox:deliver('outbox')};
+export const bridge={stage,scene:deliver('scene'),reset:deliver('reset'),patch:deliver('patch'),outbox:deliver('outbox')};

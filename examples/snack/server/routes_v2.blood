@@ -41,6 +41,7 @@ pub const R_DRAFTS_LIST: u32 = 1034u32
 pub const R_DRAFTS_OP: u32 = 1035u32
 pub const R_TYPING: u32 = 1036u32
 pub const R_CHANGES: u32 = 1037u32
+pub const R_STATS: u32 = 1038u32
 
 pub const ROUTE_SNACK_API_V2_BASE: u32 = 1100u32
 
@@ -82,6 +83,7 @@ pub fn register_v2_routes(mut b: http.RouterBuilder) fails { http.RouteConflict 
     b.add(.Post, "/api/snack/drafts/op", R_DRAFTS_OP)?
     b.add(.Post, "/api/snack/typing", R_TYPING)?
     b.add(.Get, "/api/snack/changes", R_CHANGES)?
+    b.add(.Get, "/api/snack/stats", R_STATS)?
 }
 
 priv fn req_origin(req: http.Request) -> str {
@@ -174,6 +176,7 @@ pub fn handle_sse_events_v2(meta: http.RequestMeta, req: http.Request) -> http.O
     let _ = http.SseHub.subscribe(meta.conn_id, user_sse_topic(sub_uid))
 
     let cid_tag = "c${meta.conn_id.slot}_${meta.conn_id.gen}"
+    let want_sidebar = query_str_param(req, "sidebar") == "1"
     if uid > 0u64 {
         let chs = SnackStore.list_user_channel_ids(uid)
         for i in 0u64..chs.len() {
@@ -184,6 +187,13 @@ pub fn handle_sse_events_v2(meta: http.RequestMeta, req: http.Request) -> http.O
     } else {
         let ch_id = ex_snack.common.parse_u64_default(query_str_param(req, "channel"), 1u64)
         let _ = http.SseHub.subscribe(meta.conn_id, ex_snack.common.sse_topic(ch_id))
+        if want_sidebar {
+            for sid in 1u64..24u64 {
+                if sid != ch_id {
+                    let _ = http.SseHub.subscribe(meta.conn_id, ex_snack.common.sse_topic(sid))
+                }
+            }
+        }
         let seq = latest_change_seq()
         let _ = http.SseHub.push_to(meta.conn_id, http.SseFrame { id: "${seq}", event: "", data: "hello\t${ch_id}\t${seq}\t${cid_tag}" })
     }

@@ -268,6 +268,7 @@ pub fn user_joined_channels(user_id: u64) -> Vec<u64> {
 pub fn init_schema_and_seed(raw_seed_users: u64) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     let seed_users = if raw_seed_users == 0u64 { 1u64 } else { raw_seed_users }
     sql.Db.exec_script("""
+PRAGMA synchronous = NORMAL;
 PRAGMA cache_size = -16384;
 PRAGMA wal_autocheckpoint = 4000;
 CREATE TABLE IF NOT EXISTS channels (
@@ -684,6 +685,52 @@ pub fn ensure_user_channels(user_id: u64) needs { sql.Db } fails { sql.Error } {
             let _ = sql.Db.run(scope, .Exec, ins_sql, [sql.int(uid.to_i64()), sql.int(chs[i].to_i64())], STMT_INSERT_USER_CH)?
         }
     })?
+}
+
+/// Resets the Snack SQLite database and blobs directory back to the deterministic seeded baseline,
+/// runs a WAL truncate checkpoint, and notifies live SSE listeners to refresh cleanly.
+pub fn reset_workspace_to_seed(blobs_dir: str, raw_seed_users: u64) needs { sql.Db, std.sys.Fs, std.sys.Clock, http.SseHub, std.sys.Stdio } {
+    let seed_users = if raw_seed_users == 0u64 { 1u64 } else { raw_seed_users }
+    // Remove stored blob files on disk
+    if (try std.sys.Fs.list(blobs_dir)).ok() is .Some(entries) {
+        for entry in entries {
+            let _ = try std.sys.Fs.remove(bite.server.join_path(blobs_dir, entry.name))
+        }
+    }
+    let now_s: i64 = std.sys.Clock.wall().ns / 1_000_000_000i64
+    match try {
+        let _ = sql.tx_write(|mut tx: sql.Tx| -> () {
+            let scope = sql.TxScope.In(tx.id())
+            let tables: Vec<str> = [
+                "message_attachments", "message_meta", "pins", "reactions", "replies",
+                "messages", "channel_reads", "thread_reads", "drafts", "draft_ops",
+                "changes", "pairing_codes", "sessions", "blobs", "preferences",
+                "user_channels", "users", "channels",
+            ]
+            for tbl in tables {
+                let _ = sql.Db.run(scope, .Exec, "DELETE FROM ${tbl}", [], 0u64)?
+            }
+            let _ = try sql.Db.run(scope, .Exec, "DELETE FROM sqlite_sequence WHERE name = 'changes'", [], 0u64)
+            ()
+        })?
+        seed_initial_data(now_s)?
+        seed_workspace_users(now_s)?
+        if seed_users > 0u64 {
+            seed_user_memberships(seed_users)?
+        }
+        let _ = sql.Db.run(.Auto, .Exec, "PRAGMA wal_checkpoint(TRUNCATE)", [], 0u64)?
+    } {
+        .Ok { .. } => {
+            let _ = http.SseHub.publish(user_sse_topic(1u64), http.SseFrame.data("reset\t1"))
+            for ch in 1u64..504u64 {
+                let _ = http.SseHub.publish(sse_topic(ch), http.SseFrame.data("reset\t1"))
+            }
+            std.sys.Stdio.eprintln("[snack] reset workspace to clean seeded state")
+        }
+        .Err { error } => {
+            std.sys.Stdio.eprintln("[snack] workspace reset failed: ${std.text.show(error)}")
+        }
+    }
 }
 
 /// Bulk-seeds `user_channels` for users `1..=max_users` inside a single transaction (fast startup for perf tests).

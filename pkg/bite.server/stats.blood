@@ -1,0 +1,190 @@
+/// Live server process telemetry (RSS memory, CPU%, active connections, bytes transferred).
+namespace bite.server
+
+@derive(std.Json)
+pub struct ServerStatsSnapshot {
+    pub rss_kb: u64
+    pub cpu_tenths: u64
+    pub active_conns: u64
+    pub requests: u64
+    pub bytes_in: u64
+    pub bytes_out: u64
+    pub bytes_per_sec: u64
+    pub bots: u64
+    pub changes_per_sec: u64
+    pub reset_in_secs: u64
+    pub uptime_secs: u64
+}
+
+pub struct MetricsState {
+    pub started_ms: u64
+    pub last_sample_ms: u64
+    pub last_cpu_ticks: u64
+    pub last_total_bytes: u64
+    pub last_changes: u64
+    pub rss_kb: u64
+    pub cpu_tenths: u64
+    pub bytes_per_sec: u64
+    pub changes_per_sec: u64
+    pub requests: u64
+    pub changes: u64
+    pub bytes_in: u64
+    pub bytes_out: u64
+    pub conns: Vec<u64>
+}
+
+pub fn metrics_new(now_ms: u64) -> std.sync.Shared<std.sync.Mutex<MetricsState>> {
+    std.sync.Shared.new_mutex<MetricsState>(MetricsState {
+        started_ms: now_ms
+        last_sample_ms: 0u64
+        last_cpu_ticks: 0u64
+        last_total_bytes: 0u64
+        last_changes: 0u64
+        rss_kb: 0u64
+        cpu_tenths: 0u64
+        bytes_per_sec: 0u64
+        changes_per_sec: 0u64
+        requests: 0u64
+        changes: 0u64
+        bytes_in: 0u64
+        bytes_out: 0u64
+        conns: []
+    })
+}
+
+priv fn conn_key(id: http.ConnId) -> u64 {
+    (id.slot.to_u64() << 32u64) | id.gen.to_u64()
+}
+
+pub fn metrics_conn_open(m: std.sync.Shared<std.sync.Mutex<MetricsState>>, id: http.ConnId) {
+    let key = conn_key(id)
+    std.sync.Shared.with_mutex(m, { mut st =>
+        if !st.conns.contains(key) { st.conns.push(key) }
+    })
+}
+
+pub fn metrics_conn_close(m: std.sync.Shared<std.sync.Mutex<MetricsState>>, id: http.ConnId) {
+    let key = conn_key(id)
+    std.sync.Shared.with_mutex(m, { mut st =>
+        st.conns.retain({ x => x != key })
+    })
+}
+
+pub fn metrics_record_io(m: std.sync.Shared<std.sync.Mutex<MetricsState>>, req_bytes: u64, resp_bytes: u64) {
+    std.sync.Shared.with_mutex(m, { mut st =>
+        st.requests += 1u64
+        st.bytes_in += req_bytes
+        st.bytes_out += resp_bytes
+    })
+}
+
+pub fn metrics_record_sse(m: std.sync.Shared<std.sync.Mutex<MetricsState>>, frame_bytes: u64, is_change: bool) {
+    std.sync.Shared.with_mutex(m, { mut st =>
+        let subs = st.conns.len()
+        if subs > 0u64 { st.bytes_out += frame_bytes * subs }
+        if is_change { st.changes += 1u64 }
+    })
+}
+
+pub fn metrics_record_change(m: std.sync.Shared<std.sync.Mutex<MetricsState>>, count: u64) {
+    std.sync.Shared.with_mutex(m, { mut st =>
+        st.changes += count
+    })
+}
+
+priv fn read_proc_rss_kb() -> u64 needs { std.sys.Fs } {
+    let text = try {
+        std.text.from_utf8_lossy(std.sys.Fs.read("/proc/self/status")?.view_of())
+    } catch {
+        std.sys.IoError { .. } => return 0u64
+    }
+    for line in text.split("\n") {
+        if line.starts_with("VmRSS:") {
+            let rest = line[6u64..].trim()
+            let acc = 0u64
+            for i in 0u64..rest.len() {
+                let b = rest.byte(i)
+                if b >= 48u8 && b <= 57u8 {
+                    acc = acc * 10u64 + (b - 48u8).to_u64()
+                } else if acc > 0u64 {
+                    break
+                }
+            }
+            return acc
+        }
+    }
+    0u64
+}
+
+priv fn read_proc_cpu_ticks() -> u64 needs { std.sys.Fs } {
+    let text = try {
+        std.text.from_utf8_lossy(std.sys.Fs.read("/proc/self/stat")?.view_of())
+    } catch {
+        std.sys.IoError { .. } => return 0u64
+    }
+    // Find last ')' closing the process comm name
+    let close_idx = 0u64
+    for i in 0u64..text.len() {
+        if text.byte(i) == 41u8 { close_idx = i }
+    }
+    if close_idx == 0u64 || close_idx + 2u64 >= text.len() { return 0u64 }
+    let tail = text[(close_idx + 2u64)..].clone()
+    let parts = tail.split(" ")
+    // Token 11 = utime (field 14), Token 12 = stime (field 15) in 100 Hz jiffies
+    if parts.len() <= 12u64 { return 0u64 }
+    let ut = parse_u64_default(parts[11u64], 0u64)
+    let st = parse_u64_default(parts[12u64], 0u64)
+    ut + st
+}
+
+pub fn metrics_snapshot(
+    m: std.sync.Shared<std.sync.Mutex<MetricsState>>,
+    now_ms: u64,
+    bots: u64,
+    reset_in_secs: u64,
+) -> ServerStatsSnapshot needs { std.sys.Fs } {
+    let need_sample = std.sync.Shared.with_mutex(m, { st =>
+        st.last_sample_ms == 0u64 || (now_ms >= st.last_sample_ms && now_ms - st.last_sample_ms >= 1000u64)
+    })
+    let rss = if need_sample { read_proc_rss_kb() } else { 0u64 }
+    let ticks = if need_sample { read_proc_cpu_ticks() } else { 0u64 }
+    std.sync.Shared.with_mutex(m, { mut st =>
+        if st.started_ms == 0u64 { st.started_ms = now_ms }
+        if need_sample {
+            if rss > 0u64 { st.rss_kb = rss }
+            let total_bytes = st.bytes_in + st.bytes_out
+            if st.last_sample_ms > 0u64 && now_ms > st.last_sample_ms {
+                let dt_ms = now_ms - st.last_sample_ms
+                if ticks >= st.last_cpu_ticks {
+                    // ticks are 1/100 s -> delta_ticks * 10 ms CPU time; cpu_tenths = (cpu_ms * 1000) / dt_ms = delta_ticks * 10000 / dt_ms
+                    let dticks = ticks - st.last_cpu_ticks
+                    st.cpu_tenths = (dticks * 10000u64) / dt_ms
+                }
+                if total_bytes >= st.last_total_bytes {
+                    st.bytes_per_sec = ((total_bytes - st.last_total_bytes) * 1000u64) / dt_ms
+                }
+                if st.changes >= st.last_changes {
+                    st.changes_per_sec = ((st.changes - st.last_changes) * 1000u64) / dt_ms
+                }
+            }
+            st.last_sample_ms = now_ms
+            st.last_cpu_ticks = ticks
+            st.last_total_bytes = total_bytes
+            st.last_changes = st.changes
+        }
+        let uptime = if now_ms >= st.started_ms { (now_ms - st.started_ms) / 1000u64 } else { 0u64 }
+        ServerStatsSnapshot {
+            rss_kb: st.rss_kb
+            cpu_tenths: st.cpu_tenths
+            active_conns: st.conns.len()
+            requests: st.requests
+            bytes_in: st.bytes_in
+            bytes_out: st.bytes_out
+            bytes_per_sec: st.bytes_per_sec
+            bots
+            changes_per_sec: st.changes_per_sec
+            reset_in_secs
+            uptime_secs: uptime
+        }
+    })
+}

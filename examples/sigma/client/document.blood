@@ -124,6 +124,112 @@ pub fn Document.new(mut cs: bite.Cells) -> Document {
     d
 }
 
+pub fn Document.reset(mut d: Document, rows: Vec<Layer>, mut cx: bite.Cx) {
+    d.layers.clear(mut cx)
+    d.children.clear(mut cx)
+    d.past.clear()
+    d.future.clear()
+    d.pending.clear()
+    d.placements.clear()
+    for l in rows {
+        d.add_child(l.parent, l.id, mut cx)
+        d.layers.put(mut cx, l.id, l.clone())
+    }
+}
+
+priv fn allows_in_rows(rows: [Layer], id: u64, next: u64) -> bool {
+    let parent = next
+    let hops = 0u64
+    while parent != 0u64 && hops <= rows.len() {
+        if parent == id { return false }
+        let found: Option<Layer> = .None
+        for r in rows {
+            if r.id == parent { found = .Some(r.clone()); break }
+        }
+        let .Some(l) = move found else { return false }
+        if l.kind != "frame" && l.kind != "group" { return false }
+        parent = l.parent
+        hops += 1u64
+    }
+    true
+}
+
+pub fn apply_change_to_rows(mut rows: Vec<Layer>, op: Change) -> bool {
+    let id = op.id
+    let v = op.value
+    if op.field == "create" {
+        if id == 0u64 { return false }
+        for r in rows { if r.id == id { return false } }
+        let .Some(row) = (try std.json.decode<Layer>(v)).ok() else { return false }
+        if row.id != id || !allows_in_rows(rows, id, row.parent) { return false }
+        rows.push(move row)
+        return true
+    }
+    let idx_opt: Option<u64> = .None
+    for i in 0u64..rows.len() {
+        if rows[i].id == id { idx_opt = .Some(i); break }
+    }
+    let .Some(idx) = idx_opt else { return false }
+    let l = rows[idx].clone()
+    match op.field {
+        "text" => {
+            let .Some(edit) = bite.ot_decode(v) else { return false }
+            let text = bite.ot_apply(l.text, edit)
+            if text == l.text { return false }
+            l.text = move text
+        }
+        "parent" => {
+            let .Some(parent) = (try std.num.parse_u64(v)).ok() else { return false }
+            if l.parent == parent || !allows_in_rows(rows, id, parent) { return false }
+            l.parent = parent
+        }
+        "points" => {
+            let .Some(points) = (try std.json.decode<Vec<Point>>(v)).ok() else { return false }
+            l.points = move points
+        }
+        "name" => l.name = v.clone(),
+        "fill" => l.fill = v.clone(),
+        "face" => l.face = v.clone(),
+        "stroke" => l.stroke = v.clone(),
+        "align" => l.align = v.clone(),
+        "theme" => l.theme = v.clone(),
+        "layout" => l.layout = v.clone(),
+        "fill_var" => l.fill_var = v.clone(),
+        "stroke_var" => l.stroke_var = v.clone(),
+        "hidden" => l.hidden = v == "true",
+        "deleted" => l.deleted = v == "true",
+        "locked" => l.locked = v == "true",
+        "closed" => l.closed = v == "true",
+        "underline" => l.underline = v == "true",
+        "strike" => l.strike = v == "true",
+        "liga" => l.liga = v == "true",
+        "dlig" => l.dlig = v == "true",
+        "calt" => l.calt = v == "true",
+        _ => {
+            let .Some(n) = (try std.num.parse_f64(v)).ok() else { return false }
+            if !std.f64.is_finite(n) { return false }
+            match op.field {
+                "x" => l.x = n,
+                "y" => l.y = n,
+                "w" => l.w = n,
+                "h" => l.h = n,
+                "size" => l.size = std.num.max(1.0, n),
+                "weight" => l.weight = std.num.clamp(n, 100.0, 900.0),
+                "tracking" => l.tracking = n,
+                "leading" => l.leading = std.num.max(1.0, n),
+                "opacity" => l.opacity = std.num.clamp(n, 0.0, 100.0),
+                "radius" => l.radius = std.num.max(0.0, n),
+                "thickness" => l.thickness = std.num.max(0.0, n),
+                "pad" => l.pad = std.num.max(0.0, n),
+                "gap" => l.gap = std.num.max(0.0, n),
+                _ => return false,
+            }
+        }
+    }
+    rows[idx] = move l
+    true
+}
+
 pub fn Document.siblings(d: Document, parent: u64) -> Vec<u64> {
     if d.children.peek(parent) is .Some(ids) { return ids.to_owned() }
     []
