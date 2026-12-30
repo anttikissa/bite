@@ -43,7 +43,7 @@ Bite lets you write heavy browser compute, reactive UI, and a real-time server i
   - Match or beat Solid 2 on browser DOM speed.
   - Keep the Hello World download floor under 50 KB Brotli (a WASM runtime and bridge will never beat VanillaJS on an empty page, so the floor stays tight instead).
   - Use less memory and server hardware than JS stacks on real-world apps, both in the browser and on the server.
-- **Developer experience for humans and agents:** Fast hot reloading that works out of the box, paired with predictable Blood code that both developers and AI agents can change reliably (to be tested empirically against matching Solid 2 and React versions of the Slack example).
+- **Developer experience for humans and agents:** Fast hot reloading that works out of the box, paired with predictable Blood code that both developers and AI agents can change reliably (to be tested empirically against matching Solid 2 and React versions of the Snack example).
 
 ## Benchmarks
 
@@ -56,7 +56,7 @@ Paired runs on Blood `0.0.27` / Bite `v0.0.27.1` on a single ARM core (Hetzner C
 
 See [BENCHMARKS.md](BENCHMARKS.md) for all 9 browser tests, memory and bundle breakdowns, full server scaling tables, and test setups.
 
-## Version 0.0.28.1
+## Version 0.0.28.2
 
 Versions follow the Blood compiler version: `0.0.x.y` is tested on Blood `0.0.x` and may work on newer releases too. If Bite falls far behind the latest Blood release, it has either reached perfection -- or been abandoned.
 
@@ -115,7 +115,7 @@ Every Bite app is **one Blood package** (no scaffolding generator needed):
 ```sh
 blood new myapp
 cd myapp
-blood pkg add github:anttikissa/bite@v0.0.28.1 --path pkg/bite
+blood pkg add github:anttikissa/bite@v0.0.28.2 --path pkg/bite
 ```
 
 Add `ffi: Ffi { symbols: ["bite_*"] }` to `package.blood`, implement `bite.Ui<Node>` in `client/main.blood`, and run:
@@ -131,7 +131,7 @@ Open `http://127.0.0.1:4177`. `bite dev` compiles WASM automatically, serves a d
 Add `pkg/bite.server` to the same project:
 
 ```sh
-blood pkg add github:anttikissa/bite@v0.0.28.1 --path pkg/bite.server
+blood pkg add github:anttikissa/bite@v0.0.28.2 --path pkg/bite.server
 ```
 
 Organize your project cleanly inside one folder:
@@ -153,7 +153,7 @@ bite build  # builds dist/app.wasm (zero imports) + dist/server
 bite serve  # runs the exact same server and workers in prod
 ```
 
-See `examples/slack/` for a complete single-project full-stack app with SQLite, `@derive(http.Api)`, `@derive(http.Query)`, `http.SseHub`, and a periodic bot worker.
+See `examples/snack/` for a complete single-project full-stack app with SQLite, `@derive(http.Api)`, `@derive(http.Query)`, `http.SseHub`, and a periodic bot worker.
 
 ## Hot module replacement (HMR)
 
@@ -197,7 +197,7 @@ Open `http://127.0.0.1:4177`.
 Tests and release build (`wasm-opt` and `brotli` are optional):
 
 ```sh
-blood test pkg/bite/ pkg/bite.server/ server/ examples/slack/
+blood test pkg/bite/ pkg/bite.server/ server/ examples/snack/
 ./build.sh
 ```
 
@@ -205,7 +205,7 @@ blood test pkg/bite/ pkg/bite.server/ server/ examples/slack/
 
 Try all 15 apps live at [bite.kissa.dev](https://bite.kissa.dev) or run them locally with `./dev`:
 
-- **[Snack](https://bite.kissa.dev/snack)** (`examples/slack`) -- Single-project full-stack chat app with SQLite, `@derive(http.Api)`, `http.SseHub` live streaming, channels, DMs, threads, reactions, History API routing, and a periodic bot worker.
+- **[Snack](https://bite.kissa.dev/snack)** (`examples/snack`) -- Single-project full-stack chat app with SQLite, `@derive(http.Api)`, `http.SseHub` live streaming, channels, DMs, threads, reactions, History API routing, and a periodic bot worker.
 - **[Auth & Devices](https://bite.kissa.dev/auth)** (`examples/auth`) -- SQLite accounts with Blood Argon2id hashing, guarded routes, live SSE device sessions, user-agent parsing, and remote sign-out.
 - **[Kanban](https://bite.kissa.dev/kanban)** (`examples/kanban`) -- 4-column board with cross-column DOM adoption, live search, priority filters, and local card state.
 - **[Markdown Editor](https://bite.kissa.dev/editor)** (`examples/editor`) -- Editor with undo/redo, IME handling, caret-anchored slash menu portal, and live preview.

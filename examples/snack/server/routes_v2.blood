@@ -1,0 +1,607 @@
+/// Extended Snack HTTP routes: agent discovery (`/llms.txt`, `/api.md`), Argon2id auth,
+/// anonymous guests, 4-char Crockford pairing codes, content-addressed blobs, avatars,
+/// channels/DMs/pins/members, full message edit/delete, Hello unreads, real-time OT drafts,
+/// full-text search, typing indicators, and SSE `Last-Event-ID` replay.
+namespace ex_snack.server
+
+pub const R_LLMS_TXT: u32 = 1001u32
+pub const R_API_MD: u32 = 1002u32
+pub const R_AUTH_ANON: u32 = 1003u32
+pub const R_AUTH_REGISTER: u32 = 1004u32
+pub const R_AUTH_LOGIN: u32 = 1005u32
+pub const R_AUTH_LOGOUT: u32 = 1006u32
+pub const R_ME_GET: u32 = 1007u32
+pub const R_ME_PROFILE: u32 = 1008u32
+pub const R_ME_STATUS: u32 = 1009u32
+pub const R_ME_PASSWORD: u32 = 1010u32
+pub const R_ME_PREFS: u32 = 1011u32
+pub const R_ME_AVATAR: u32 = 1012u32
+pub const R_USERS_LIST: u32 = 1013u32
+pub const R_USER_CARD: u32 = 1014u32
+pub const R_PAIR_CREATE: u32 = 1015u32
+pub const R_PAIR_REDEEM: u32 = 1016u32
+pub const R_AGENT_TOKENS_LIST: u32 = 1017u32
+pub const R_AGENT_TOKEN_REVOKE: u32 = 1018u32
+pub const R_CH_CREATE: u32 = 1019u32
+pub const R_CH_EDIT: u32 = 1020u32
+pub const R_CH_MEMBERS: u32 = 1021u32
+pub const R_CH_PINS: u32 = 1022u32
+pub const R_CH_READ: u32 = 1023u32
+pub const R_DM_OPEN: u32 = 1024u32
+pub const R_MSG_PUT: u32 = 1025u32
+pub const R_MSG_DELETE: u32 = 1026u32
+pub const R_MSG_PIN: u32 = 1027u32
+pub const R_MSG_UNPIN: u32 = 1028u32
+pub const R_THREAD_READ: u32 = 1029u32
+pub const R_BLOB_POST: u32 = 1030u32
+pub const R_BLOB_GET: u32 = 1031u32
+pub const R_AVATAR_GET: u32 = 1032u32
+pub const R_SEARCH: u32 = 1033u32
+pub const R_DRAFTS_LIST: u32 = 1034u32
+pub const R_DRAFTS_OP: u32 = 1035u32
+pub const R_TYPING: u32 = 1036u32
+pub const R_CHANGES: u32 = 1037u32
+
+pub const ROUTE_SNACK_API_V2_BASE: u32 = 1100u32
+
+pub fn register_v2_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(.Get, "/llms.txt", R_LLMS_TXT)?
+    b.add(.Get, "/api.md", R_API_MD)?
+    b.add(.Post, "/api/snack/auth/anon", R_AUTH_ANON)?
+    b.add(.Post, "/api/snack/auth/register", R_AUTH_REGISTER)?
+    b.add(.Post, "/api/snack/auth/login", R_AUTH_LOGIN)?
+    b.add(.Post, "/api/snack/auth/logout", R_AUTH_LOGOUT)?
+    b.add(.Get, "/api/snack/me", R_ME_GET)?
+    b.add(.Put, "/api/snack/me/profile", R_ME_PROFILE)?
+    b.add(.Put, "/api/snack/me/status", R_ME_STATUS)?
+    b.add(.Put, "/api/snack/me/password", R_ME_PASSWORD)?
+    b.add(.Put, "/api/snack/me/preferences", R_ME_PREFS)?
+    b.add(.Post, "/api/snack/me/avatar", R_ME_AVATAR)?
+    b.add(.Get, "/api/snack/users", R_USERS_LIST)?
+    b.add(.Get, "/api/snack/users/{username}", R_USER_CARD)?
+    b.add(.Post, "/api/snack/pairing-codes", R_PAIR_CREATE)?
+    b.add(.Post, "/api/snack/pairing-codes/redeem", R_PAIR_REDEEM)?
+    b.add(.Get, "/api/snack/agent-tokens", R_AGENT_TOKENS_LIST)?
+    b.add(.Delete, "/api/snack/agent-tokens/{id}", R_AGENT_TOKEN_REVOKE)?
+    b.add(.Post, "/api/snack/channels", R_CH_CREATE)?
+    b.add(.Put, "/api/snack/channels/{id}", R_CH_EDIT)?
+    b.add(.Get, "/api/snack/channels/{id}/members", R_CH_MEMBERS)?
+    b.add(.Get, "/api/snack/channels/{id}/pins", R_CH_PINS)?
+    b.add(.Put, "/api/snack/channels/{id}/read", R_CH_READ)?
+    b.add(.Post, "/api/snack/dm", R_DM_OPEN)?
+    b.add(.Put, "/api/snack/messages/{id}", R_MSG_PUT)?
+    b.add(.Delete, "/api/snack/messages/{id}", R_MSG_DELETE)?
+    b.add(.Put, "/api/snack/messages/{id}/pin", R_MSG_PIN)?
+    b.add(.Delete, "/api/snack/messages/{id}/pin", R_MSG_UNPIN)?
+    b.add(.Put, "/api/snack/threads/{id}/read", R_THREAD_READ)?
+    b.add(.Post, "/api/snack/blobs", R_BLOB_POST)?
+    b.add(.Get, "/api/snack/blobs/{hash}", R_BLOB_GET)?
+    b.add(.Get, "/api/snack/avatar/{name}", R_AVATAR_GET)?
+    b.add(.Get, "/api/snack/search", R_SEARCH)?
+    b.add(.Get, "/api/snack/drafts", R_DRAFTS_LIST)?
+    b.add(.Post, "/api/snack/drafts/op", R_DRAFTS_OP)?
+    b.add(.Post, "/api/snack/typing", R_TYPING)?
+    b.add(.Get, "/api/snack/changes", R_CHANGES)?
+}
+
+priv fn req_origin(req: http.Request) -> str {
+    let host = req.header("Host") ?? ""
+    if host.is_empty() { return "" }
+    let proto = req.header("X-Forwarded-Proto") ?? "http"
+    "${proto}://${host}"
+}
+
+priv fn query_str_param(req: http.Request, key: str) -> str {
+    let q = std.text.from_utf8_lossy(req.query())
+    if q.is_empty() { return "" }
+    for pair in q.split("&") {
+        let kv = try { pair.split_once("=")? } catch { std.NotFound {} => continue }
+        if kv.before == key { return url_decode_simple(kv.after) }
+    }
+    ""
+}
+
+priv fn url_hex_val(b: u8) -> u8 {
+    if b >= 48u8 && b <= 57u8 { return b - 48u8 }
+    if b >= 65u8 && b <= 70u8 { return b - 55u8 }
+    if b >= 97u8 && b <= 102u8 { return b - 87u8 }
+    255u8
+}
+
+priv fn url_decode_simple(s: str) -> str {
+    let n = s.len()
+    let out = std.bytes.Bytes.with_capacity(n)
+    let i: u64 = 0u64
+    while i < n {
+        let b = s.byte(i)
+        if b == 43u8 {
+            out.push_byte(32u8)
+            i += 1u64
+        } else if b == 37u8 && i + 2u64 < n {
+            let hi = url_hex_val(s.byte(i + 1u64))
+            let lo = url_hex_val(s.byte(i + 2u64))
+            if hi < 16u8 && lo < 16u8 {
+                out.push_byte((hi << 4u8) | lo)
+                i += 3u64
+            } else {
+                out.push_byte(b)
+                i += 1u64
+            }
+        } else {
+            out.push_byte(b)
+            i += 1u64
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn err_response(err: SnackErr) -> http.Response {
+    match err {
+        .BadInput { reason } => http.Response.text(400u16, reason.clone()),
+        .NotFound { reason } => http.Response.text(404u16, reason.clone()),
+        .Storage { reason } => http.Response.text(500u16, reason.clone()),
+    }
+}
+
+priv fn set_session_cookie(move resp: http.Response, token: str) -> http.Response {
+    resp.with_header("Set-Cookie", "s=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000")
+}
+
+priv fn clear_session_cookie(move resp: http.Response) -> http.Response {
+    resp.with_header("Set-Cookie", "s=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0")
+}
+
+pub fn resolve_request_auth(req: http.Request) -> AuthCtx needs { sql.Db, std.sys.Clock } {
+    resolve_auth(req)
+}
+
+/// Handles `GET /api/snack/events` with user topic subscription + `Last-Event-ID` / `?since=` replay.
+pub fn handle_sse_events_v2(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs {
+    http.SseHub,
+    SnackStore,
+    sql.Db,
+    std.sys.Clock,
+} {
+    let auth = resolve_request_auth(req)
+    let q_str = std.text.from_utf8_lossy(req.query())
+    let uid = ex_snack.common.parse_u64_default(query_str_param(req, "user"), 0u64)
+    let since_q = ex_snack.common.parse_u64_default(query_str_param(req, "since"), 0u64)
+    let last_hdr = req.header("Last-Event-ID") ?? ""
+    let since_hdr = ex_snack.common.parse_u64_default(last_hdr.trim(), 0u64)
+    let since = if since_hdr > since_q { since_hdr } else { since_q }
+
+    let sub_uid = if uid > 0u64 { uid } else { auth.user_id }
+    let _ = http.SseHub.subscribe(meta.conn_id, user_sse_topic(sub_uid))
+
+    let cid_tag = "c${meta.conn_id.slot}_${meta.conn_id.gen}"
+    if uid > 0u64 {
+        let chs = SnackStore.list_user_channel_ids(uid)
+        for i in 0u64..chs.len() {
+            let _ = http.SseHub.subscribe(meta.conn_id, ex_snack.common.sse_topic(chs[i]))
+        }
+        let seq = latest_change_seq()
+        let _ = http.SseHub.push_to(meta.conn_id, http.SseFrame { id: "${seq}", event: "", data: "hello\tuser\t${uid}\t${chs.len()}\t${seq}\t${cid_tag}" })
+    } else {
+        let ch_id = ex_snack.common.parse_u64_default(query_str_param(req, "channel"), 1u64)
+        let _ = http.SseHub.subscribe(meta.conn_id, ex_snack.common.sse_topic(ch_id))
+        let seq = latest_change_seq()
+        let _ = http.SseHub.push_to(meta.conn_id, http.SseFrame { id: "${seq}", event: "", data: "hello\t${ch_id}\t${seq}\t${cid_tag}" })
+    }
+
+    // Replay missed change frames immediately on reconnect
+    if since > 0u64 {
+        let replay = list_changes_since(since, sub_uid, 100u64)
+        for line in replay.split("\n") {
+            let t = line.trim()
+            if !t.starts_with("change\t") { continue }
+            let rest = t[7u64..]
+            let p1 = try { rest.split_once("\t")? } catch { std.NotFound {} => continue }
+            let seq_s = p1.before
+            let p2 = try { p1.after.split_once("\t")? } catch { std.NotFound {} => continue }
+            let p3 = try { p2.after.split_once("\t")? } catch { std.NotFound {} => continue }
+            let _ = http.SseHub.push_to(meta.conn_id, http.SseFrame { id: seq_s.clone(), event: "", data: p3.after.clone() })
+        }
+    }
+
+    let _ = q_str
+    http.Outcome.Sse { head: http.ResponseHead {} }
+}
+
+/// Dispatches all v2 Snack routes and agent discovery routes.
+pub fn handle_v2_route(
+    rid: u32,
+    req: http.Request,
+    blobs_dir: str,
+    limiter: std.sync.Mutex<Vec<RateBucket>>,
+) -> http.Outcome needs {
+    sql.Db,
+    std.sys.Fs,
+    std.sys.Clock,
+    std.sys.Random,
+    http.SseHub,
+} {
+    let origin = req_origin(req)
+    let auth = resolve_request_auth(req)
+    let now_s: i64 = std.sys.Clock.wall().ns / 1_000_000_000i64
+    let rl_key = "u:${auth.user_id}"
+
+    // Discovery (`GET /llms.txt`, `GET /api.md`, or `Accept: text/markdown` routed to ROUTE_APP_BASE)
+    if rid == R_LLMS_TXT || rid == bite.server.ROUTE_APP_BASE {
+        return http.Outcome.Reply(
+            http.Response.text(200u16, render_llms_txt(origin))
+                .with_content_type("text/markdown; charset=utf-8")
+                .with_header("Link", "</llms.txt>; rel=\"service-doc\"")
+                .with_header("Cache-Control", "no-store"),
+        )
+    }
+    if rid == R_API_MD {
+        return http.Outcome.Reply(
+            http.Response.text(200u16, render_api_md(origin))
+                .with_content_type("text/markdown; charset=utf-8")
+                .with_header("Link", "</llms.txt>; rel=\"service-doc\"")
+                .with_header("Cache-Control", "no-store"),
+        )
+    }
+
+    // Auth endpoints (shared rate limit: 15/min)
+    if rid == R_AUTH_ANON {
+        if !rate_limit_allow(limiter, "auth:${rl_key}", 15u32, 60i64, now_s) {
+            return http.Outcome.Reply(http.Response.text(429u16, "Too many auth requests"))
+        }
+        let body = std.text.from_utf8_lossy(req.body_bytes())
+        let dname = json_get_str(body, "display_name")
+        match try create_anon_account(dname) {
+            .Ok { value } => {
+                let json = "{\"id\":${value.0},\"username\":\"${json_escape(value.1)}\",\"display_name\":\"${json_escape(value.2)}\",\"token\":\"${json_escape(value.3)}\",\"is_anon\":true}"
+                let resp = http.Response.text(200u16, move json)
+                    .with_content_type("application/json; charset=utf-8")
+                    .with_header("Cache-Control", "no-store")
+                return http.Outcome.Reply(set_session_cookie(move resp, value.3))
+            }
+            .Err { error } => return http.Outcome.Reply(err_response(error)),
+        }
+    }
+    if rid == R_AUTH_REGISTER {
+        if !rate_limit_allow(limiter, "auth:${rl_key}", 15u32, 60i64, now_s) {
+            return http.Outcome.Reply(http.Response.text(429u16, "Too many auth requests"))
+        }
+        let body = std.text.from_utf8_lossy(req.body_bytes())
+        let uname = json_get_str(body, "username")
+        let dname = json_get_str(body, "display_name")
+        let pw = json_get_str(body, "password")
+        match try register_password_account(uname, dname, pw) {
+            .Ok { value } => {
+                let json = "{\"id\":${value.0},\"username\":\"${json_escape(value.1)}\",\"display_name\":\"${json_escape(value.2)}\",\"token\":\"${json_escape(value.3)}\",\"is_anon\":false}"
+                let resp = http.Response.text(200u16, move json)
+                    .with_content_type("application/json; charset=utf-8")
+                    .with_header("Cache-Control", "no-store")
+                return http.Outcome.Reply(set_session_cookie(move resp, value.3))
+            }
+            .Err { error } => return http.Outcome.Reply(err_response(error)),
+        }
+    }
+    if rid == R_AUTH_LOGIN {
+        if !rate_limit_allow(limiter, "auth:${rl_key}", 15u32, 60i64, now_s) {
+            return http.Outcome.Reply(http.Response.text(429u16, "Too many auth requests"))
+        }
+        let body = std.text.from_utf8_lossy(req.body_bytes())
+        let uname = json_get_str(body, "username")
+        let pw = json_get_str(body, "password")
+        match try login_password_account(uname, pw) {
+            .Ok { value } => {
+                let json = "{\"id\":${value.0},\"username\":\"${json_escape(value.1)}\",\"display_name\":\"${json_escape(value.2)}\",\"token\":\"${json_escape(value.3)}\",\"is_anon\":false}"
+                let resp = http.Response.text(200u16, move json)
+                    .with_content_type("application/json; charset=utf-8")
+                    .with_header("Cache-Control", "no-store")
+                return http.Outcome.Reply(set_session_cookie(move resp, value.3))
+            }
+            .Err { error } => return http.Outcome.Reply(err_response(error)),
+        }
+    }
+    if rid == R_AUTH_LOGOUT {
+        logout_session(auth.token_hash)
+        let resp = http.Response.text(200u16, "{\"ok\":true}")
+            .with_content_type("application/json; charset=utf-8")
+        return http.Outcome.Reply(clear_session_cookie(move resp))
+    }
+
+    // Profile & settings
+    if rid == R_ME_GET {
+        return http.Outcome.Reply(
+            http.Response.text(200u16, get_me_json(auth))
+                .with_content_type("application/json; charset=utf-8")
+                .with_header("Cache-Control", "no-store"),
+        )
+    }
+    if rid == R_ME_PROFILE {
+        if auth.read_only { return http.Outcome.Reply(http.Response.text(403u16, "Read-only agent token")) }
+        let body = std.text.from_utf8_lossy(req.body_bytes())
+        match try update_profile(auth.user_id, json_get_str(body, "display_name"), json_get_str(body, "title"), json_get_str(body, "bio"), json_get_str(body, "timezone")) {
+            .Ok { .. } => return http.Outcome.Reply(http.Response.text(200u16, get_me_json(auth)).with_content_type("application/json; charset=utf-8")),
+            .Err { error } => return http.Outcome.Reply(err_response(error)),
+        }
+    }
+    if rid == R_ME_STATUS {
+        if auth.read_only { return http.Outcome.Reply(http.Response.text(403u16, "Read-only agent token")) }
+        let body = std.text.from_utf8_lossy(req.body_bytes())
+        let em = json_get_str(body, "status_emoji")
+        let tx = json_get_str(body, "status_text")
+        let pr = json_get_str(body, "presence")
+        match try update_status(auth.user_id, em, tx, pr) {
+            .Ok { .. } => return http.Outcome.Reply(http.Response.text(200u16, get_me_json(auth)).with_content_type("application/json; charset=utf-8")),
+            .Err { error } => return http.Outcome.Reply(err_response(error)),
+        }
+    }
+    if rid == R_ME_PASSWORD {
+        if auth.is_agent { return http.Outcome.Reply(http.Response.text(403u16, "Agent tokens cannot change passwords")) }
+        let body = std.text.from_utf8_lossy(req.body_bytes())
+        match try update_password(auth.user_id, json_get_str(body, "current_password"), json_get_str(body, "new_password")) {
+            .Ok { .. } => return http.Outcome.Reply(http.Response.text(200u16, "{\"ok\":true}").with_content_type("application/json; charset=utf-8")),
+            .Err { error } => return http.Outcome.Reply(err_response(error)),
+        }
+    }
+    if rid == R_ME_PREFS {
+        if auth.read_only { return http.Outcome.Reply(http.Response.text(403u16, "Read-only agent token")) }
+        let body = std.text.from_utf8_lossy(req.body_bytes())
+        let theme = json_get_str(body, "theme")
+        let compact = json_get_bool(body, "compact_mode", false)
+        let enter_s = json_get_bool(body, "enter_sends", true)
+        let unread_f = json_get_bool(body, "unread_first", false)
+        match try update_preferences(auth.user_id, theme, compact, enter_s, unread_f) {
+            .Ok { .. } => return http.Outcome.Reply(http.Response.text(200u16, get_me_json(auth)).with_content_type("application/json; charset=utf-8")),
+            .Err { error } => return http.Outcome.Reply(err_response(error)),
+        }
+    }
+    if rid == R_ME_AVATAR {
+        if auth.read_only { return http.Outcome.Reply(http.Response.text(403u16, "Read-only agent token")) }
+        if !rate_limit_allow(limiter, "upload_m:${rl_key}", 12u32, 60i64, now_s)
+            || !rate_limit_allow(limiter, "upload_h:${rl_key}", 60u32, 3600i64, now_s) {
+            return http.Outcome.Reply(http.Response.text(429u16, "Upload rate limit exceeded"))
+        }
+        let ct = req.header("Content-Type") ?? "image/png"
+        let fname = url_decode_simple(req.header("X-Filename") ?? "avatar.png")
+        match try store_media_blob(blobs_dir, req.body_bytes(), ct, fname, false) {
+            .Ok { value } => {
+                let _ = try update_user_avatar(auth.user_id, value.0.clone())
+                return http.Outcome.Reply(http.Response.text(200u16, "blob\t${value.0}\t${value.1}\t${value.2}\t${value.3}\n"))
+            }
+            .Err { error } => return http.Outcome.Reply(err_response(error)),
+        }
+    }
+
+    // Users
+    if rid == R_USERS_LIST {
+        return http.Outcome.Reply(http.Response.text(200u16, list_users_wire()).with_header("Cache-Control", "no-store"))
+    }
+    if rid == R_USER_CARD {
+        let uname = url_decode_simple(req.param(0u64) ?? "")
+        return http.Outcome.Reply(http.Response.text(200u16, get_user_card_wire(uname)).with_header("Cache-Control", "no-store"))
+    }
+
+    // Agent pairing codes & token management
+    if rid == R_PAIR_CREATE {
+        if auth.is_agent { return http.Outcome.Reply(http.Response.text(403u16, "Agent tokens cannot mint pairing codes")) }
+        let body = std.text.from_utf8_lossy(req.body_bytes())
+        let ro = json_get_bool(body, "read_only", false)
+        match try create_pairing_code(auth.user_id, ro) {
+            .Ok { value } => return http.Outcome.Reply(http.Response.text(200u16, "{\"code\":\"${value.0}\",\"expires_at\":${value.1}}").with_content_type("application/json; charset=utf-8")),
+            .Err { error } => return http.Outcome.Reply(err_response(error)),
+        }
+    }
+    if rid == R_PAIR_REDEEM {
+        if !rate_limit_allow(limiter, "pair:${rl_key}", 10u32, 60i64, now_s) {
+            return http.Outcome.Reply(http.Response.text(429u16, "Too many pairing attempts"))
+        }
+        let body = std.text.from_utf8_lossy(req.body_bytes())
+        let code = json_get_str(body, "code")
+        let label = json_get_str(body, "label")
+        match try redeem_pairing_code(code, label) {
+            .Ok { value } => {
+                let ro_s = if value.4 { "true" } else { "false" }
+                let json = "{\"id\":${value.0},\"username\":\"${json_escape(value.1)}\",\"display_name\":\"${json_escape(value.2)}\",\"token\":\"${json_escape(value.3)}\",\"read_only\":${ro_s}}"
+                return http.Outcome.Reply(http.Response.text(200u16, move json).with_content_type("application/json; charset=utf-8"))
+            }
+            .Err { error } => return http.Outcome.Reply(err_response(error)),
+        }
+    }
+    if rid == R_AGENT_TOKENS_LIST {
+        if auth.is_agent { return http.Outcome.Reply(http.Response.text(403u16, "Forbidden for agent tokens")) }
+        return http.Outcome.Reply(http.Response.text(200u16, list_agent_tokens_wire(auth.user_id)).with_header("Cache-Control", "no-store"))
+    }
+    if rid == R_AGENT_TOKEN_REVOKE {
+        if auth.is_agent { return http.Outcome.Reply(http.Response.text(403u16, "Forbidden for agent tokens")) }
+        let tid = ex_snack.common.parse_u64_default(req.param(0u64) ?? "", 0u64)
+        revoke_agent_token(auth.user_id, tid)
+        return http.Outcome.Reply(http.Response.text(200u16, "{\"ok\":true}").with_content_type("application/json; charset=utf-8"))
+    }
+
+    // Channels, DMs, Pins, Members, Unreads
+    if rid == R_CH_CREATE {
+        if auth.read_only { return http.Outcome.Reply(http.Response.text(403u16, "Read-only agent token")) }
+        let body = std.text.from_utf8_lossy(req.body_bytes())
+        let (name, topic) = if body.trim_start().starts_with("{") {
+            (json_get_str(body, "name"), json_get_str(body, "topic"))
+        } else {
+            let p = body.split("\t")
+            (if p.len() > 0u64 { p[0u64].clone() } else { "" }, if p.len() > 1u64 { p[1u64].clone() } else { "" })
+        }
+        match try create_channel(auth.user_id, name, topic) {
+            .Ok { value } => return http.Outcome.Reply(http.Response.text(200u16, "${value}\n")),
+            .Err { error } => return http.Outcome.Reply(err_response(error)),
+        }
+    }
+    if rid == R_CH_EDIT {
+        if auth.read_only { return http.Outcome.Reply(http.Response.text(403u16, "Read-only agent token")) }
+        let ch_id = ex_snack.common.parse_u64_default(req.param(0u64) ?? "", 0u64)
+        let body = std.text.from_utf8_lossy(req.body_bytes())
+        let (name, topic) = if body.trim_start().starts_with("{") {
+            (json_get_str(body, "name"), json_get_str(body, "topic"))
+        } else {
+            let p = body.split("\t")
+            (if p.len() > 0u64 { p[0u64].clone() } else { "" }, if p.len() > 1u64 { p[1u64].clone() } else { "" })
+        }
+        match try edit_channel(ch_id, name, topic) {
+            .Ok { value } => return http.Outcome.Reply(http.Response.text(200u16, "${value}\n")),
+            .Err { error } => return http.Outcome.Reply(err_response(error)),
+        }
+    }
+    if rid == R_CH_MEMBERS {
+        let ch_id = ex_snack.common.parse_u64_default(req.param(0u64) ?? "", 1u64)
+        return http.Outcome.Reply(http.Response.text(200u16, list_channel_members(ch_id)))
+    }
+    if rid == R_CH_PINS {
+        let ch_id = ex_snack.common.parse_u64_default(req.param(0u64) ?? "", 1u64)
+        return http.Outcome.Reply(http.Response.text(200u16, list_channel_pins(ch_id)))
+    }
+    if rid == R_CH_READ {
+        let ch_id = ex_snack.common.parse_u64_default(req.param(0u64) ?? "", 0u64)
+        let body = std.text.from_utf8_lossy(req.body_bytes())
+        let (last_read, mu) = if body.trim_start().starts_with("{") {
+            (json_get_u64(body, "last_read_id", 0u64), json_get_bool(body, "marked_unread", false))
+        } else {
+            let p = body.split("\t")
+            let lr = if p.len() > 0u64 { ex_snack.common.parse_u64_default(p[0u64], 0u64) } else { 0u64 }
+            let m = p.len() > 1u64 && p[1u64].trim() == "1"
+            (lr, m)
+        }
+        let line = set_channel_read(auth.user_id, ch_id, last_read, mu)
+        return http.Outcome.Reply(http.Response.text(200u16, "${line}\n"))
+    }
+    if rid == R_DM_OPEN {
+        if auth.read_only { return http.Outcome.Reply(http.Response.text(403u16, "Read-only agent token")) }
+        let body = std.text.from_utf8_lossy(req.body_bytes())
+        let target = if body.trim_start().starts_with("{") { json_get_str(body, "user") } else { body.trim().clone() }
+        match try open_dm(auth.user_id, target) {
+            .Ok { value } => return http.Outcome.Reply(http.Response.text(200u16, "${value}\n")),
+            .Err { error } => return http.Outcome.Reply(err_response(error)),
+        }
+    }
+
+    // Message PUT / DELETE / Pin / Thread read
+    if rid == R_MSG_PUT {
+        if auth.read_only { return http.Outcome.Reply(http.Response.text(403u16, "Read-only agent token")) }
+        let mid = ex_snack.common.parse_u64_default(req.param(0u64) ?? "", 0u64)
+        let body = std.text.from_utf8_lossy(req.body_bytes())
+        let p = body.split("\t")
+        let ch_id = if p.len() >= 2u64 { ex_snack.common.parse_u64_default(p[0u64], 1u64) } else { 1u64 }
+        let text = if p.len() >= 2u64 { p[1u64].clone() } else { body.clone() }
+        let has_att = p.len() >= 3u64
+        let att_wire = if has_att { p[2u64].clone() } else { "" }
+        match try edit_message_rich(ch_id, mid, text, att_wire, has_att) {
+            .Ok { value } => return http.Outcome.Reply(http.Response.text(200u16, "${value}\n")),
+            .Err { error } => return http.Outcome.Reply(err_response(error)),
+        }
+    }
+    if rid == R_MSG_DELETE {
+        if auth.read_only { return http.Outcome.Reply(http.Response.text(403u16, "Read-only agent token")) }
+        let mid = ex_snack.common.parse_u64_default(req.param(0u64) ?? "", 0u64)
+        let ch_id = ex_snack.common.parse_u64_default(query_str_param(req, "channel"), 1u64)
+        match try delete_message_tombstone(ch_id, mid) {
+            .Ok { value } => return http.Outcome.Reply(http.Response.text(200u16, "${value}\n")),
+            .Err { error } => return http.Outcome.Reply(err_response(error)),
+        }
+    }
+    if rid == R_MSG_PIN || rid == R_MSG_UNPIN {
+        if auth.read_only { return http.Outcome.Reply(http.Response.text(403u16, "Read-only agent token")) }
+        let mid = ex_snack.common.parse_u64_default(req.param(0u64) ?? "", 0u64)
+        let ch_id = ex_snack.common.parse_u64_default(query_str_param(req, "channel"), 1u64)
+        match try set_pin(ch_id, mid, auth.user_id, rid == R_MSG_PIN) {
+            .Ok { value } => return http.Outcome.Reply(http.Response.text(200u16, "${value}\n")),
+            .Err { error } => return http.Outcome.Reply(err_response(error)),
+        }
+    }
+    if rid == R_THREAD_READ {
+        let root_id = ex_snack.common.parse_u64_default(req.param(0u64) ?? "", 0u64)
+        let body = std.text.from_utf8_lossy(req.body_bytes())
+        let p = body.split("\t")
+        let lr = if p.len() > 0u64 { ex_snack.common.parse_u64_default(p[0u64], 0u64) } else { 0u64 }
+        let mu = p.len() > 1u64 && p[1u64].trim() == "1"
+        return http.Outcome.Reply(http.Response.text(200u16, "${set_thread_read(auth.user_id, root_id, lr, mu)}\n"))
+    }
+
+    // Media blobs & procedural avatars
+    if rid == R_BLOB_POST {
+        if auth.read_only { return http.Outcome.Reply(http.Response.text(403u16, "Read-only agent token")) }
+        if !rate_limit_allow(limiter, "upload_m:${rl_key}", 12u32, 60i64, now_s)
+            || !rate_limit_allow(limiter, "upload_h:${rl_key}", 60u32, 3600i64, now_s) {
+            return http.Outcome.Reply(http.Response.text(429u16, "Upload rate limit exceeded"))
+        }
+        let ct = req.header("Content-Type") ?? "image/png"
+        let fname = url_decode_simple(req.header("X-Filename") ?? "image.png")
+        match try store_media_blob(blobs_dir, req.body_bytes(), ct, fname, false) {
+            .Ok { value } => return http.Outcome.Reply(http.Response.text(200u16, "blob\t${value.0}\t${value.1}\t${value.2}\t${value.3}\t${fname}\n")),
+            .Err { error } => return http.Outcome.Reply(err_response(error)),
+        }
+    }
+    if rid == R_BLOB_GET {
+        let h = req.param(0u64) ?? ""
+        match get_blob_disk_path(blobs_dir, h) {
+            .Some((dp, mime)) => {
+                let raw = try { std.sys.Fs.read(dp)? } catch {
+                    std.sys.IoError { .. } => return http.Outcome.Reply(http.Response.text(404u16, "Blob missing"))
+                }
+                return http.Outcome.Reply(
+                    http.Response.bytes(200u16, move raw)
+                        .with_content_type(mime)
+                        .with_header("Cache-Control", "public, max-age=31536000, immutable")
+                        .with_header("X-Content-Type-Options", "nosniff")
+                        .with_header("Content-Security-Policy", "sandbox"),
+                )
+            }
+            .None => return http.Outcome.Reply(http.Response.text(404u16, "Blob not found")),
+        }
+    }
+    if rid == R_AVATAR_GET {
+        let raw_name = url_decode_simple(req.param(0u64) ?? "User")
+        let (bytes, mime) = get_user_avatar_bytes(blobs_dir, raw_name)
+        return http.Outcome.Reply(
+            http.Response.bytes(200u16, move bytes)
+                .with_content_type(mime)
+                .with_header("Cache-Control", "public, max-age=3600")
+                .with_header("X-Content-Type-Options", "nosniff"),
+        )
+    }
+
+    // Search, OT Drafts, Typing, SSE Replay Changes
+    if rid == R_SEARCH {
+        let q = query_str_param(req, "q")
+        let ch = ex_snack.common.parse_u64_default(query_str_param(req, "channel"), 0u64)
+        let lim = ex_snack.common.parse_u64_default(query_str_param(req, "limit"), 40u64)
+        return http.Outcome.Reply(http.Response.text(200u16, search_messages(q, ch, lim)).with_header("Cache-Control", "no-store"))
+    }
+    if rid == R_DRAFTS_LIST {
+        return http.Outcome.Reply(http.Response.text(200u16, list_drafts(auth.user_id)).with_header("Cache-Control", "no-store"))
+    }
+    if rid == R_DRAFTS_OP {
+        if auth.read_only { return http.Outcome.Reply(http.Response.text(403u16, "Read-only agent token")) }
+        let body = std.text.from_utf8_lossy(req.body_bytes())
+        let p = body.split("\t")
+        if p.len() < 4u64 {
+            return http.Outcome.Reply(http.Response.text(400u16, "Expected scope\\tbase_rev\\tclient_id\\top_wire"))
+        }
+        let scope = p[0u64].clone()
+        let base_rev = ex_snack.common.parse_u64_default(p[1u64], 0u64)
+        let client_id = p[2u64].clone()
+        let op_wire = p[3u64].clone()
+        match try apply_draft_ot_op(auth.user_id, scope, base_rev, client_id, op_wire) {
+            .Ok { value } => return http.Outcome.Reply(http.Response.text(200u16, "draft_ack\t${value.0}\t${value.1}\t${clean_wire_field(value.2)}\n")),
+            .Err { error } => return http.Outcome.Reply(err_response(error)),
+        }
+    }
+    if rid == R_TYPING {
+        let body = std.text.from_utf8_lossy(req.body_bytes())
+        let p = body.split("\t")
+        let ch_id = if p.len() > 0u64 { ex_snack.common.parse_u64_default(p[0u64], 1u64) } else { 1u64 }
+        let who = if p.len() > 1u64 && !p[1u64].trim().is_empty() { clean_wire_field(p[1u64]) } else { auth.display_name.clone() }
+        let active = if p.len() > 2u64 { p[2u64].trim() } else { "1" }
+        let _ = http.SseHub.publish(sse_topic(ch_id), http.SseFrame.data("typing\t${ch_id}\t${who}\t${active}"))
+        return http.Outcome.Reply(http.Response.text(200u16, "ok\n"))
+    }
+    if rid == R_CHANGES {
+        let since = ex_snack.common.parse_u64_default(query_str_param(req, "since"), 0u64)
+        let lim = ex_snack.common.parse_u64_default(query_str_param(req, "limit"), 100u64)
+        return http.Outcome.Reply(http.Response.text(200u16, list_changes_since(since, auth.user_id, lim)).with_header("Cache-Control", "no-store"))
+    }
+
+    http.Outcome.Reply(http.Response.text(404u16, "Not found"))
+}

@@ -1,0 +1,78 @@
+/// Right-hand Thread pane (full-screen on mobile) with Also send to #channel checkbox.
+namespace ex_snack.client
+
+pub fn view_thread(a: SnackApp, parent_id: u64, mut cx: bite.Cx) -> bite.View {
+    let .Some(root) = a.messages.get(mut cx, parent_id) else { return bite.none() }
+    let reply_ids = a.replies.group_ids(mut cx, parent_id)
+    let r_draft = a.reply_draft.get(mut cx)
+    let also = a.reply_also_channel.get(mut cx)
+    let ch = a.channels.get(mut cx, root.channel)
+    let ch_name = match ch { .Some(c) => c.name.clone(), .None => "general" }
+    let pres = user_presence_of(a, mut cx, root.author)
+
+    bite.html"""
+    <aside class="Thread" aria-label="Thread">
+      <header class="head">
+        <div>
+          <h3>Thread</h3>
+          <span>#${ch_name}</span>
+        </div>
+        <button type="button" class="close" aria-label="Close thread" on:click=${cx.on(Msg.CloseThread)}>×</button>
+      </header>
+
+      <div class="scroll">
+        <div class="root">
+          <div class="entry">
+            ${view_avatar(root.author, "md", pres, true, mut cx)}
+            <div class="content">
+              <div class="meta"><strong>${root.author}</strong><span>${root.time}</span></div>
+              ${if !root.text.is_empty() {
+                  bite.html"<div class='rich'>${bite.raw_html(render_snack_markdown(root.text))}</div>"
+              } else { bite.none() }}
+              ${view_gallery(root.id, root.attachments, mut cx)}
+            </div>
+          </div>
+        </div>
+
+        <div class="count">
+          <span>${if reply_ids.len() == 1u64 { "1 reply" } else { "${reply_ids.len()} replies" }}</span>
+        </div>
+
+        <div class="list">
+          ${bite.each_view(reply_ids, |rid| {
+              let .Some(rp) = a.replies.get(mut cx, rid) else { return bite.none() }
+              let rpres = user_presence_of(a, mut cx, rp.author)
+              bite.html"""
+              <div class="entry">
+                ${view_avatar(rp.author, "sm", rpres, true, mut cx)}
+                <div class="content">
+                  <div class="meta"><strong>${rp.author}</strong><span>${rp.time}</span></div>
+                  <div class="rich">${bite.raw_html(render_snack_markdown(rp.text))}</div>
+                </div>
+              </div>
+              """
+          })}
+        </div>
+      </div>
+
+      <form class="form" on:submit=${cx.on(Msg.SendReply)}>
+        <textarea
+          class="input"
+          rows="2"
+          placeholder="Reply in thread..."
+          ${a.reply_ref}
+          on:input=${cx.on(Msg.ReplyInput)}
+          on:compositionend=${cx.on(Msg.ReplyInput)}
+          on:keydown=${cx.on(Msg.ReplyKeyDown)}
+        >${r_draft}</textarea>
+        <div class="foot">
+          <label class="also">
+            <input type="checkbox" checked=${also} on:change=${cx.on(Msg.ToggleReplyAlsoChannel)} />
+            <span>Also send to #${ch_name}</span>
+          </label>
+          <button type="submit" class="btn primary" disabled=${r_draft.trim().is_empty()}>Reply</button>
+        </div>
+      </form>
+    </aside>
+    """
+}

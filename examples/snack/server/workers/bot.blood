@@ -1,0 +1,133 @@
+/// Alive Snack bot worker (`BiteBot`):
+/// - Replies immediately when a human or agent posts a message (including procedural canvas images on request).
+/// - Periodically shares status updates and freshly rendered PNG/JPEG artwork (capped at 100 bot blobs).
+/// - Runs periodic retention GC to purge expired non-pinned messages and orphan blobs.
+namespace ex_snack.server.workers
+
+pub struct BotState {
+    pub last_post_ms: u64
+    pub last_gc_ms: u64
+    pub seq: u64
+}
+
+pub fn bot_state_new() -> std.sync.Mutex<BotState> {
+    std.sync.Mutex.new(BotState { last_post_ms: 0u64, last_gc_ms: 0u64, seq: 0u64 })
+}
+
+priv fn bot_line(seq: u64) -> str {
+    let lines: Vec<str> = [
+        "Build green on *Blood 0.0.28* — zero WASM imports verified. Here is a fresh telemetry chart:",
+        "Daily digest: check #engineering for SQLite + SSE replay numbers and memory snapshots.",
+        "Rendered a fresh procedural canvas snapshot directly from Blood `image` (PNG/JPEG, SHA-256 deduplicated):",
+        "BiteBot heartbeat: dev and prod workers share the exact same runtime and SQLite store.",
+    ]
+    lines[seq % lines.len()].clone()
+}
+
+priv fn wants_image_reply(lower: str) -> bool {
+    lower.contains("image") || lower.contains("chart") || lower.contains("pic")
+        || lower.contains("photo") || lower.contains("art") || lower.contains("draw")
+        || lower.contains("graph") || lower.contains("screenshot")
+}
+
+/// Immediately responds to a user or agent message so the test workspace feels alive.
+pub fn reply_to_user_message(
+    st: std.sync.Mutex<BotState>,
+    blobs_dir: str,
+    ch_id: u64,
+    author: str,
+    user_text: str,
+) needs { sql.Db, std.sys.Fs, std.sys.Clock, http.SseHub, std.sys.Stdio } {
+    let clean_author = author.trim()
+    if clean_author == "BiteBot" || clean_author == "bitebot" { return }
+    let trimmed = user_text.trim()
+    let lower = trimmed.lower()
+    let seq = st.with({ mut b =>
+        let s = b.seq
+        b.seq += 1u64
+        s
+    })
+
+    let att_wire = ""
+    let reply_text = if wants_image_reply(lower) {
+        let (bytes, mime, fname, _, _) = ex_snack.server.generate_bot_art(seq)
+        match try ex_snack.server.store_media_blob(blobs_dir, bytes, mime, fname, true) {
+            .Ok { value } => {
+                att_wire = "${value.0}|${fname}|Generated canvas artwork #${seq}"
+                "Hey *${clean_author}* — rendered `${fname}` (${value.2}×${value.3}, SHA-256 `${value.0[0u64..8u64]}`) directly in pure Blood!"
+            }
+            .Err { .. } => "Hey *${clean_author}* — got your image request! (Blob storage unavailable in this environment.)"
+        }
+    } else if lower.contains("hello") || lower.contains("hi") || lower.contains("hey") || lower.contains("moi") {
+        "Hey *${clean_author}*! Welcome to Bite Snack — try `Cmd+K` to jump channels, `Cmd+F` to search, or ask me to _draw a chart_."
+    } else if lower.contains("?") {
+        "Good question, *${clean_author}*! Everything here runs from one Blood package (SQLite + SSE replay + real-time OT drafts). Ask for a _chart_ if you want a generated PNG/JPEG."
+    } else if trimmed.is_empty() {
+        "Nice image upload, *${clean_author}*! Click it to open the swipe/arrow lightbox, or click *Edit* on your message to reorder or add more images."
+    } else {
+        let snippet = if trimmed.len() > 64u64 { "${trimmed[0u64..61u64]}..." } else { trimmed.clone() }
+        "Heard you, *${clean_author}*: _\"${snippet}\"_ — logged to SQLite and broadcast live over SSE."
+    }
+
+    match try ex_snack.server.post_message_rich(ch_id, "", "BiteBot", reply_text, att_wire) {
+        .Ok { .. } => {}
+        .Err { error } => {
+            std.sys.Stdio.eprintln("[worker:bot] immediate reply failed: ${std.text.show(error)}")
+        }
+    }
+}
+
+/// Periodic bot worker tick:
+/// - Posts a lively message (with procedural PNG/JPEG artwork on even ticks, capped at 100 bot blobs).
+/// - Runs retention GC every 10 minutes to purge non-pinned messages older than 30 days and orphan blobs.
+pub fn tick_bot_with_blobs(
+    st: std.sync.Mutex<BotState>,
+    blobs_dir: str,
+    now_ms: u64,
+    interval_ms: u64,
+) needs { sql.Db, std.sys.Fs, std.sys.Clock, http.SseHub, std.sys.Stdio } {
+    if interval_ms == 0u64 { return }
+    let (due_seq, do_gc): (Option<u64>, bool) = st.with({ mut b =>
+        let seq_opt: Option<u64> = .None
+        if b.last_post_ms == 0u64 {
+            b.last_post_ms = now_ms
+            b.last_gc_ms = now_ms
+        } else if now_ms >= b.last_post_ms && (now_ms - b.last_post_ms) >= interval_ms {
+            b.last_post_ms = now_ms
+            let s = b.seq
+            b.seq += 1u64
+            seq_opt = .Some(s)
+        }
+        let gc = now_ms >= b.last_gc_ms && (now_ms - b.last_gc_ms) >= 600_000u64
+        if gc { b.last_gc_ms = now_ms }
+        (seq_opt, gc)
+    })
+
+    if due_seq is .Some(seq) {
+        let text = bot_line(seq)
+        let ch_id: u64 = if (seq % 3u64) == 0u64 { 1u64 } else if (seq % 3u64) == 1u64 { 2u64 } else { 3u64 }
+        let att_wire = ""
+        if (seq % 2u64) == 0u64 {
+            let (bytes, mime, fname, _, _) = ex_snack.server.generate_bot_art(seq)
+            match try ex_snack.server.store_media_blob(blobs_dir, bytes, mime, fname, true) {
+                .Ok { value } => {
+                    att_wire = "${value.0}|${fname}|BiteBot canvas #${seq}"
+                }
+                .Err { .. } => {}
+            }
+        }
+        match try ex_snack.server.post_message_rich(ch_id, "", "BiteBot", text, att_wire) {
+            .Ok { .. } => {}
+            .Err { error } => {
+                std.sys.Stdio.eprintln("[worker:bot] failed to post: ${std.text.show(error)}")
+            }
+        }
+    }
+
+    if do_gc {
+        let (pm, pb) = ex_snack.server.run_retention_gc(blobs_dir, 30u64)
+        if pm > 0u64 || pb > 0u64 {
+            std.sys.Stdio.eprintln("[worker:gc] purged ${pm} old messages and ${pb} orphan blobs")
+        }
+    }
+}

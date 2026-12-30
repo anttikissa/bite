@@ -1,8 +1,8 @@
 /// Bite CLI (`bite dev`, `bite build`, `bite serve`, `--check-wasm`) and workspace showcase runner.
 /// App-agnostic: delegates HTTP/SSE/HMR/worker hosting to `pkg/bite.server`.
 /// For full-stack one-project apps (`client/` + `server/`), builds both targets and runs the app's
-/// own server binary identically in dev and prod. In showcase mode, supervises `slack-server` as a
-/// managed child process and proxies `/api/slack` to it.
+/// own server binary identically in dev and prod. In showcase mode, supervises `snack-server` as a
+/// managed child process and proxies `/api/snack` to it.
 namespace bite_server
 
 priv fn showcase_targets(root: str) -> Vec<bite.server.WasmTarget> {
@@ -29,11 +29,11 @@ priv fn showcase_targets(root: str) -> Vec<bite.server.WasmTarget> {
             build_out: bite.server.join_path(root, "dist/examples/editor.wasm"),
         },
         bite.server.WasmTarget {
-            route: "/wasm/examples/slack.wasm",
-            file: bite.server.join_path(root, "dist/examples/slack.wasm"),
-            entry: "ex_slack.client.main",
-            dir: bite.server.join_path(root, "examples/slack"),
-            build_out: bite.server.join_path(root, "dist/examples/slack.wasm"),
+            route: "/wasm/examples/snack.wasm",
+            file: bite.server.join_path(root, "dist/examples/snack.wasm"),
+            entry: "ex_snack.client.main",
+            dir: bite.server.join_path(root, "examples/snack"),
+            build_out: bite.server.join_path(root, "dist/examples/snack.wasm"),
         },
         bite.server.WasmTarget {
             route: "/wasm/examples/auth.wasm",
@@ -519,19 +519,19 @@ pub fn main() -> u8 {
             }
         }
 
-        // Showcase mode: supervises `dist/examples/slack-server` via `bite.server.Supervisor`
-        // and routes `/api/slack/*` to it through `http.Outcome.Pipe`.
-        let slack_port: u16 = if port < 65535u16 { port + 1u16 } else { port - 1u16 }
-        let slack_bin = bite.server.join_path(root, "dist/examples/slack-server")
-        let resolved_db = if db_path.is_empty() { bite.server.join_path(root, ".bite/slack.db") } else { db_path.clone() }
+        // Showcase mode: supervises `dist/examples/snack-server` via `bite.server.Supervisor`
+        // and routes `/api/snack/*` to it through `http.Outcome.Pipe`.
+        let snack_port: u16 = if port < 65535u16 { port + 1u16 } else { port - 1u16 }
+        let snack_bin = bite.server.join_path(root, "dist/examples/snack-server")
+        let resolved_db = if db_path.is_empty() { bite.server.join_path(root, ".bite/snack.db") } else { db_path.clone() }
         let processes: Vec<bite.server.ProcessSpec> = []
-        if bite.server.file_exists(slack_bin) {
-            let s_args = build_server_args(true, slack_port, max_conns, resolved_db, seed_users, bot_ms, bite.server.join_path(root, "examples/slack"), true)
+        if bite.server.file_exists(snack_bin) {
+            let s_args = build_server_args(true, snack_port, max_conns, resolved_db, seed_users, bot_ms, bite.server.join_path(root, "examples/snack"), true)
             processes.push(bite.server.ProcessSpec {
-                name: "slack-api",
-                program: slack_bin,
-                dev_entry: "ex_slack.server.main",
-                dev_dir: bite.server.join_path(root, "examples/slack"),
+                name: "snack-api",
+                program: snack_bin,
+                dev_entry: "ex_snack.server.main",
+                dev_dir: bite.server.join_path(root, "examples/snack"),
                 args: s_args,
                 cwd: root.clone(),
                 restart_backoff_ms: 500u64,
@@ -539,19 +539,19 @@ pub fn main() -> u8 {
                 stop_timeout_ms: 2000u64,
             })
             proxies.push(bite.server.ProxyRule {
-                prefix: "/api/slack",
-                upstream: "http://127.0.0.1:${slack_port}",
+                prefix: "/api/snack",
+                upstream: "http://127.0.0.1:${snack_port}",
             })
             proxies.push(bite.server.ProxyRule {
                 prefix: "/llms.txt",
-                upstream: "http://127.0.0.1:${slack_port}",
+                upstream: "http://127.0.0.1:${snack_port}",
             })
             proxies.push(bite.server.ProxyRule {
                 prefix: "/api.md",
-                upstream: "http://127.0.0.1:${slack_port}",
+                upstream: "http://127.0.0.1:${snack_port}",
             })
         } else {
-            std.sys.Stdio.eprintln("bite showcase: ${slack_bin} not found (run `./build.sh` to enable Slack backend)")
+            std.sys.Stdio.eprintln("bite showcase: ${snack_bin} not found (run `./build.sh` to enable Snack backend)")
         }
 
         let auth_port: u16 = if port < 65534u16 { port + 2u16 } else { port - 2u16 }

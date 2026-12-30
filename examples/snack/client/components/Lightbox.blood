@@ -1,0 +1,102 @@
+/// Slack-style Image Lightbox supporting sent messages, composer drafts, and message edits,
+/// with left/right arrows, keyboard navigation, mobile swipe, zoom controls, and inline caption editing.
+namespace ex_snack.client
+
+pub fn view_lightbox(a: SnackApp, mut cx: bite.Cx) -> bite.View {
+    let src_kind = a.lightbox_source.get(mut cx)
+    let mid = a.lightbox_msg.get(mut cx)
+    let (atts, author_label): (Vec<Attachment>, str) = if src_kind == 1u8 {
+        (a.draft_atts.get(mut cx), "Draft attachment")
+    } else if src_kind == 2u8 {
+        (a.edit_atts.get(mut cx), "Editing message")
+    } else if mid != 0u64 {
+        match a.messages.get(mut cx, mid) {
+            .Some(m) => (m.attachments.clone(), m.author.clone()),
+            .None => ([], ""),
+        }
+    } else {
+        ([], "")
+    }
+    if atts.is_empty() { return bite.none() }
+
+    let idx = a.lightbox_idx.get(mut cx).to_u64()
+    let safe_idx = if idx >= atts.len() { 0u64 } else { idx }
+    let att = atts[safe_idx]
+    let total = atts.len()
+    let has_prev = total > 1u64 && safe_idx > 0u64
+    let has_next = total > 1u64 && safe_idx + 1u64 < total
+    let src = "/api/snack/blobs/${att.hash}"
+    let label = if !att.alt.is_empty() { att.alt.clone() } else { att.filename.clone() }
+    let zoom = a.lightbox_zoom.get(mut cx)
+    let edit_details = a.lightbox_edit_details.get(mut cx)
+    let can_edit_details = src_kind == 1u8 || src_kind == 2u8
+    let img_style = if zoom == 100u16 { "" } else { "transform:scale(${zoom}%);" }
+
+    bite.html"""
+    <div
+      class="Lightbox"
+      role="dialog"
+      aria-label="Image preview"
+      on:click=${cx.on(Msg.CloseLightbox)}
+      on:pointerdown=${cx.on(Msg.LightboxPointerDown)}
+      on:pointerup=${cx.on(Msg.LightboxPointerUp)}
+    >
+      <div class="sheet" on:click=${cx.on(Msg.StopProp)}>
+        <div class="bar">
+          <div class="meta">
+            <div class="title-row">
+              <strong>${att.filename}</strong>
+              <span class="pos">${"${safe_idx + 1u64} / ${total}"} · ${author_label}</span>
+            </div>
+            ${if can_edit_details {
+                if edit_details {
+                    bite.html"""
+                    <div class="details-edit">
+                      <input
+                        type="text"
+                        class="caption-input"
+                        placeholder="Add alt text or caption..."
+                        value=${att.alt}
+                        on:input=${cx.on(Msg.LightboxAltInput { idx: safe_idx.to_u16() })}
+                      />
+                      <button type="button" class="link-btn" on:click=${cx.on(Msg.ToggleLightboxDetails)}>Done</button>
+                    </div>
+                    """
+                } else {
+                    bite.html"""
+                    <button type="button" class="link-btn" on:click=${cx.on(Msg.ToggleLightboxDetails)}>
+                      ${if att.alt.is_empty() { "Edit file details" } else { "Caption: ${att.alt} · Edit" }}
+                    </button>
+                    """
+                }
+            } else if !att.alt.is_empty() {
+                bite.html"<span class='caption'>${att.alt}</span>"
+            } else { bite.none() }}
+          </div>
+          <div class="controls">
+            <a class="btn" href=${src} download=${att.filename}>Download</a>
+            <button type="button" class="close" aria-label="Close preview" on:click=${cx.on(Msg.CloseLightbox)}>×</button>
+          </div>
+        </div>
+
+        <div class="stage">
+          ${if has_prev {
+              bite.html"<button type='button' class='nav prev' aria-label='Previous image' on:click=${cx.on(Msg.LightboxStep { delta: -1i8 })}>←</button>"
+          } else { bite.none() }}
+          <img class="img" src=${src} alt=${label} style=${img_style} draggable="false" />
+          ${if has_next {
+              bite.html"<button type='button' class='nav next' aria-label='Next image' on:click=${cx.on(Msg.LightboxStep { delta: 1i8 })}>→</button>"
+          } else { bite.none() }}
+        </div>
+
+        <div class="zoom-bar" role="toolbar" aria-label="Zoom controls">
+          <button type="button" class="zbtn" aria-label="Reset zoom" on:click=${cx.on(Msg.LightboxZoom { delta: 0i16 })}>↺</button>
+          <span class="sep"></span>
+          <button type="button" class="zbtn" aria-label="Zoom out" on:click=${cx.on(Msg.LightboxZoom { delta: -25i16 })}>−</button>
+          <span class="pct">${"${zoom}%"}</span>
+          <button type="button" class="zbtn" aria-label="Zoom in" on:click=${cx.on(Msg.LightboxZoom { delta: 25i16 })}>+</button>
+        </div>
+      </div>
+    </div>
+    """
+}

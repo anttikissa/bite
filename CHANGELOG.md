@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.28.2 — 2026-12-30
+
+- Renamed the `examples/slack` directory, package, API routes, styles, and build targets to `snack`.
+
 ## 0.0.28.1 — 2026-12-30
 
 - Upgraded to Blood `0.0.28` and enabled `blood lint` in the build script.

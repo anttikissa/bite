@@ -99,7 +99,7 @@ All Brotli sizes use `brotli -q 11`. Bite totals combine the `.wasm` module and 
 | `kanban.wasm` (4-column board) | 120,158 B (120.2 KB) | 44,571 B (44.6 KB) |
 | `editor.wasm` (Markdown editor + undo/OT) | 149,966 B (150.0 KB) | 55,024 B (55.0 KB) |
 | `auth.wasm` (Auth, sessions & devices) | 179,678 B (179.7 KB) | 63,236 B (63.2 KB) |
-| `slack.wasm` (Full-featured Slack clone) | 458,900 B (458.9 KB) | 133,470 B (133.5 KB) |
+| `snack.wasm` (Full-featured Slack clone) | 458,900 B (458.9 KB) | 133,470 B (133.5 KB) |
 
 ---
 
@@ -109,14 +109,14 @@ All server runs execute on one **Hetzner Cloud CAX21** (4 vCPU ARM64 Ampere Neov
 
 ### 4.1 Idle HTTP server memory
 
-Measured from `/proc/<pid>/smaps_rollup` after warming one request to `/api/slack/channels`.
+Measured from `/proc/<pid>/smaps_rollup` after warming one request to `/api/snack/channels`.
 
 | Metric | Winner | Bite (Blood `0.0.27`) | Bun `1.4.4` (baseline) |
 |---|---|---|---|
 | Resident set size (RSS) | **Bite (-85.0%)** | **2.8 MB** (2,816 KB) | 18.3 MB (18,728 KB) |
 | Proportional set size (PSS) | **Bite (-61.8%)** | **1.6 MB** (1,628 KB) | 4.2 MB (4,259 KB) |
 
-### 4.2 Realistic Slack workload (SQLite + multi-channel SSE)
+### 4.2 Realistic Snack workload (SQLite + multi-channel SSE)
 
 Each simulated user holds 2 persistent TCP sockets (one API socket + one live SSE stream) and belongs to 50 channels out of 500 total (~9,800 seeded messages). Operations mix 70% new messages and thread replies, 20% reaction toggles, and 10% edits (recent and up to 24 hours old), each committed to SQLite and fanned out over SSE to every online member of that channel. Each run measures 10 seconds after ramp-up.
 
@@ -133,7 +133,7 @@ At 2,000 users, Bite delivers nearly double the live SSE throughput (`95.2k` vs 
 
 ### 4.3 High-concurrency HTTP keep-alive scaling
 
-Persistent HTTP/1.1 keep-alive connections, each sending 1 `GET /api/slack/channels` request per second over a 6-second measurement window after ramp-up.
+Persistent HTTP/1.1 keep-alive connections, each sending 1 `GET /api/snack/channels` request per second over a 6-second measurement window after ramp-up.
 
 | Connections | Engine | Req/s | p50 | p95 | p99 | Max | Peak RSS | Avg CPU | Drops / errs |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|

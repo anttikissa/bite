@@ -1,0 +1,92 @@
+/// Channel modal: Create Channel (0), Edit Channel (1), Start New DM (2), Members (3), Pins (4).
+namespace ex_snack.client
+
+pub fn view_channel_modal(a: SnackApp, mut cx: bite.Cx) -> bite.View {
+    if !a.ch_modal_open.get(mut cx) { return bite.none() }
+    let mode = a.ch_modal_mode.get(mut cx)
+    let name_val = a.ch_form_name.get(mut cx)
+    let topic_val = a.ch_form_topic.get(mut cx)
+    let members = a.ch_members.get(mut cx)
+    let pins = a.ch_pins.get(mut cx)
+    let users = a.users_list.get(mut cx)
+    let title = if mode == 0u8 { "Create a channel" } else if mode == 1u8 { "Edit channel" } else if mode == 2u8 { "Start a direct message" } else if mode == 3u8 { "Channel members" } else { "Pinned messages" }
+
+    bite.html"""
+    <div class="modal" on:click=${cx.on(Msg.CloseModals)}>
+      <div class="card ChannelModal" role="dialog" aria-label=${title} on:click=${cx.on(Msg.StopProp)}>
+        <div class="head">
+          <h3>${title}</h3>
+          <button type="button" class="close" on:click=${cx.on(Msg.CloseModals)}>×</button>
+        </div>
+
+        <div class="body">
+          ${if mode == 0u8 || mode == 1u8 {
+              bite.html"""
+              <div class="form">
+                <label class="field"><span>Channel name</span><input class="input" placeholder="e.g. launch-plan" value=${name_val} on:input=${cx.on(Msg.SetChFormField { field: 0u8 })} /></label>
+                <label class="field"><span>Topic</span><input class="input" placeholder="What is this channel about?" value=${topic_val} on:input=${cx.on(Msg.SetChFormField { field: 1u8 })} /></label>
+                <div class="foot">
+                  <button type="button" class="btn" on:click=${cx.on(Msg.CloseModals)}>Cancel</button>
+                  <button type="button" class="btn primary" on:click=${cx.on(Msg.SubmitChannelModal)}>${if mode == 0u8 { "Create channel" } else { "Save changes" }}</button>
+                </div>
+              </div>
+              """
+          } else if mode == 2u8 {
+              let uidxs: Vec<u64> = []
+              for i in 0u64..users.len() { uidxs.push(i) }
+              bite.html"""
+              <div class="list">
+                ${bite.each_view(uidxs, |i| {
+                    let u = users[i]
+                    bite.html"""
+                    <button type="button" class="row" on:click=${cx.on(Msg.StartDmWith { name: u.display_name.clone() })}>
+                      ${view_avatar(u.display_name, "sm", u.presence, false, mut cx)}
+                      <div class="info"><strong>${u.display_name}</strong><span>${u.title}</span></div>
+                      <span class="act">Message ›</span>
+                    </button>
+                    """
+                })}
+              </div>
+              """
+          } else if mode == 3u8 {
+              let midxs: Vec<u64> = []
+              for i in 0u64..members.len() { midxs.push(i) }
+              bite.html"""
+              <div class="list">
+                ${bite.each_view(midxs, |i| {
+                    let m = members[i]
+                    bite.html"""
+                    <button type="button" class="row" on:click=${cx.on(Msg.StartDmWith { name: m.display_name.clone() })}>
+                      ${view_avatar(m.display_name, "sm", m.presence, false, mut cx)}
+                      <div class="info"><strong>${m.display_name}</strong><span>${m.title} ${m.status_emoji} ${m.status_text}</span></div>
+                    </button>
+                    """
+                })}
+              </div>
+              """
+          } else {
+              let pidxs: Vec<u64> = []
+              for i in 0u64..pins.len() { pidxs.push(i) }
+              if pins.is_empty() {
+                  bite.html"<p class='hint'>No pinned messages in this channel yet. Hover any message and click 📌 to pin it.</p>"
+              } else {
+                  bite.html"""
+                  <div class="list">
+                    ${bite.each_view(pidxs, |i| {
+                        let p = pins[i]
+                        bite.html"""
+                        <div class="pin">
+                          <div class="meta"><strong>${p.author}</strong><span>${p.time}</span></div>
+                          <div class="rich">${bite.raw_html(render_snack_markdown(p.text))}</div>
+                        </div>
+                        """
+                    })}
+                  </div>
+                  """
+              }
+          }}
+        </div>
+      </div>
+    </div>
+    """
+}

@@ -1,0 +1,713 @@
+/// Deterministic SQLite schema and seed data for the Snack example.
+namespace ex_snack.server
+
+pub const TOTAL_CHANNELS: u64 = 500u64
+pub const TOTAL_CATALOG_ROWS: u64 = 503u64 // 500 channels (ids 1..4, 8..503) + 3 DMs (ids 5..7)
+pub const JOINED_PER_USER: u64 = 50u64
+
+pub const STMT_CH_COUNT: u64 = 1u64
+pub const STMT_INSERT_CH: u64 = 2u64
+pub const STMT_INSERT_MSG: u64 = 3u64
+pub const STMT_INSERT_MSG_RET: u64 = 4u64
+pub const STMT_INSERT_REPLY: u64 = 5u64
+pub const STMT_INSERT_REPLY_RET: u64 = 6u64
+pub const STMT_INSERT_RX: u64 = 7u64
+pub const STMT_INSERT_USER_CH: u64 = 8u64
+pub const STMT_LIST_USER_CHS: u64 = 9u64
+pub const STMT_LIST_USER_CH_IDS: u64 = 10u64
+pub const STMT_RESOLVE_SLUG: u64 = 11u64
+pub const STMT_MSGS_LATEST: u64 = 12u64
+pub const STMT_MSGS_BEFORE: u64 = 13u64
+pub const STMT_MSGS_OLDER_EXISTS: u64 = 14u64
+pub const STMT_RX_RANGE: u64 = 15u64
+pub const STMT_LIST_OVERVIEW: u64 = 16u64
+pub const STMT_LIST_THREAD: u64 = 17u64
+pub const STMT_CHECK_MSG: u64 = 18u64
+pub const STMT_GET_RX_ONE: u64 = 19u64
+pub const STMT_UPDATE_RX_ONE: u64 = 20u64
+pub const STMT_DELETE_RX_ONE: u64 = 21u64
+pub const STMT_LIST_RX_ONE: u64 = 22u64
+pub const STMT_TOGGLE_SAVE: u64 = 23u64
+pub const STMT_INC_REPLY: u64 = 24u64
+pub const STMT_EDIT_MSG: u64 = 25u64
+pub const STMT_SIM_LATEST_MSG: u64 = 26u64
+pub const STMT_USER_CH_COUNT: u64 = 27u64
+
+priv fn splitmix64(x0: u64) -> u64 {
+    let z = x0.wrapping_add(0x9e3779b97f4a7c15u64)
+    let z1 = (z ^ (z >> 30u64)).wrapping_mul(0xbf58476d1ce4e5b9u64)
+    let z2 = (z1 ^ (z1 >> 27u64)).wrapping_mul(0x94d049bb133111ebu64)
+    z2 ^ (z2 >> 31u64)
+}
+
+/// Deterministic lowercase Crockford base32 slug (`c` + 6 chars) for channel IDs >= 8.
+pub fn channel_slug_for(id: u64) -> str {
+    if id == 1u64 { return "c7k9m2x" }
+    if id == 2u64 { return "c4p8n3q" }
+    if id == 3u64 { return "c2r6v5w" }
+    if id == 4u64 { return "c9t3y8z" }
+    if id == 5u64 { return "d6m4p2k" }
+    if id == 6u64 { return "d3h8w5r" }
+    if id == 7u64 { return "d9v2x7n" }
+    let alphabet = "0123456789abcdefghjkmnpqrstvwxyz"
+    let h = splitmix64(id.wrapping_mul(0x517cc1b727220a95u64).wrapping_add(73u64))
+    let out = std.bytes.Bytes.with_capacity(7u64)
+    out.push_byte(99u8) // 'c'
+    for shift in 0u64..6u64 {
+        let idx = (h >> (shift * 5u64)) & 31u64
+        out.push_byte(alphabet.byte(idx))
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// 96 hand-crafted realistic Kallio Systems channel names (ids 8..103),
+/// complementing ids 1..4 (general, engineering, design, random) for 100 named channels.
+priv fn named_channel_info(idx: u64) -> (str, str, i64) {
+    // Popular company-wide & core channels (popularity 5 = ~55% membership, 4 = ~35%)
+    let names: Vec<str> = [
+        "announcements", "incidents", "releases", "deploy-prod", "product",
+        "frontend", "backend", "infra", "security", "mobile",
+        "support", "customer-feedback", "qa", "watercooler", "coffee-and-sauna",
+        "helsinki-office",
+        // Engineering & product teams (popularity 3)
+        "platform", "compiler", "wasm-runtime", "database", "sqlite-engine",
+        "networking", "observability", "billing", "auth", "search",
+        "notifications", "api-design", "docs", "devex", "ci-cd",
+        "perf", "benchmarks", "telemetry", "firmware", "robotics",
+        "sensors", "fleet-ops", "field-testing", "hardware", "pcb-review",
+        "supply-chain", "logistics", "manufacturing", "design-systems", "typography",
+        "accessibility", "ios-app", "android-app", "web-app", "onboarding",
+        "hiring", "recruiting", "people-ops", "finance", "legal",
+        "sales", "enterprise", "partnerships", "marketing", "brand",
+        "content", "events", "community", "open-source", "hackdays",
+        "demos", "show-and-tell", "book-club", "running", "cycling",
+        "climbing", "gaming", "music", "food-helsinki", "lunch-crew",
+        "travel", "remote-life", "pets", "photography", "home-lab",
+        "linux", "editors", "type-systems", "systems-programming", "ai-tools",
+        "data-eng", "analytics", "growth", "pricing", "roadmap",
+        "okr-2026", "postmortems", "oncall-handoff", "alerts-critical", "alerts-staging",
+    ]
+    let name = names[idx % names.len()].clone()
+    let pop: i64 = if idx < 6u64 { 5i64 } else if idx < 16u64 { 4i64 } else if idx < 56u64 { 3i64 } else { 2i64 }
+    let topic = "Kallio Systems #${name} discussions and updates"
+    (name, topic, pop)
+}
+
+/// Generated names for channels 104..503 (400 long-tail channels).
+priv fn generated_channel_info(id: u64) -> (str, str, i64) {
+    let prefixes: Vec<str> = [
+        "proj", "team", "squad", "wg", "cust", "ops", "lab", "region", "ext", "guild",
+    ]
+    let domains: Vec<str> = [
+        "grid", "edge", "mesh", "sync", "core", "volt", "pulse", "route", "cache", "trace",
+        "queue", "store", "vault", "proxy", "codec", "frame", "relay", "beacon", "probe", "delta",
+    ]
+    let k = id - 104u64
+    let p = prefixes[(k / 40u64) % prefixes.len()]
+    let d = domains[k % domains.len()]
+    let cohort = (k / 20u64) % 20u64 + 1u64
+    let name = "${p}-${d}-${cohort}"
+    let pop: i64 = if (k % 10u64) == 0u64 { 2i64 } else { 1i64 }
+    let topic = "Working channel for ${name}"
+    (name, topic, pop)
+}
+
+/// Varied realistic Kallio Systems message corpus: mix of crisp one-liners,
+/// medium engineering updates, and multi-paragraph posts.
+pub fn message_templates() -> Vec<str> {
+    [
+        // Short one-liners
+        "Deployed build 4.18.2 to eu-north staging — p99 latency looks flat so far.",
+        "Anyone free for a quick 10-minute review on the retry backoff state machine?",
+        "Just pushed the WAL checkpoint metrics dashboard; links are in the pinned post.",
+        "Heads up: rotating the staging TLS cert at 14:00 Helsinki time, zero downtime expected.",
+        "Confirmed the repro on Linux arm64 — fixing the off-by-one slice bound now.",
+        "Coffee beans in the 4th floor kitchen are freshly roasted Ethiopian Guji today.",
+        "Can someone approve PR #1482 so we can unblock the mobile nightly build?",
+        "Telemetry ingestion held steady at 42k events/sec through the morning peak.",
+        "Found the cause of the memory spike: unclosed prepared cursor in the import worker.",
+        "Lunch crew heading to Hakaniemi market hall in 15 minutes — react if joining.",
+        "Verified zero WASM imports on the new Snack client build after adding thread edits.",
+        "Reminder: on-call handoff starts at 10:00 sharp, notes are ready in #oncall-handoff.",
+        "Shipped the dark contrast pass on reaction pills; much easier to scan on OLED.",
+        "Who owns the nightly backup check for the Tampere test rig? Got a soft alert.",
+        "Benchmarks look clean: 30k idle keep-alive connections sitting at 7.8 MB RSS.",
+        "Merged the SQLite index tweak — channel pagination dropped from 4.2 ms to 0.3 ms.",
+        "Sauna stove is warming up for the Friday release party, towels are by the lockers.",
+        "Fixed the flaky SSE reconnect test by flushing the pending frame queue before close.",
+        "Customer pilot in Espoo reported zero packet loss across 72 hours of cold weather.",
+        "Please tag any Q1 roadmap blockers before Thursday's planning review.",
+        // Medium 2-3 sentence messages
+        "We rolled out the new connection pool cap across all three Nordic gateways this morning. Error rates stayed at 0.00% and tail latency dropped by 18% during the 09:00 login wave. Let me know if any regional alerts look unusual.",
+        "I benchmarked both WAL synchronous=NORMAL and FULL on the NVMe node overnight. NORMAL sustains roughly 8x higher write throughput with predictable checkpoint pauses under 4 ms. Updating our production runbook with the numbers today.",
+        "Quick update from the Espoo field test: the revised sensor housing survived the -18C overnight soak without drift. Battery voltage stayed well inside margin and the firmware watchdog never tripped. Ready to sign off on batch two.",
+        "The new mobile navigation drawer feels much snappier after removing the layout thrash on channel switch. One small snag remains when jumping from an old notification into a deep thread. I will land a follow-up patch before lunch.",
+        "Just finished auditing our channel permissions table for the enterprise pilot. Every workspace query now filters through the composite primary key on user_channels with zero full table scans. Added regression checks to CI.",
+        "Heads up for everyone touching the wire protocol this week: please keep TSV fields sanitized and avoid breaking backward compatibility for older mobile clients. If you add a new event prefix, document it in the API readme.",
+        "Spoke with two design partners about notification overload in large workspaces. They love per-channel mute defaults and want an easier way to triage threads that got edits after they replied. Capturing notes in #product.",
+        "Our nightly fuzzing run hit 40 million iterations on the HTTP/1.1 header parser with zero crashes or leaks. It did surface one overly strict whitespace rule on folded headers which we relaxed to match RFC 9112.",
+        "Investigated the brief CPU bump at 06:15 UTC: the scheduled analytics rollup overlapped with a WAL autocheckpoint on the primary store. Staggering the cron job by 20 minutes eliminated the contention completely.",
+        "Thanks everyone for jumping onto the webhook retry incident so quickly yesterday. We identified the dead-letter backlog within four minutes and drained all 12,000 queued deliveries cleanly once the upstream proxy recovered.",
+        "Drafted the architecture note for multi-shard SO_REUSEPORT listeners on Linux. Keeping state local per shard avoids cross-core lock bouncing, though SSE fanout will need a lightweight pub/sub bridge between workers.",
+        "Checked the latest Brotli bundle sizes across all four showcase apps: every module stayed well under 30 KB compressed with zero JS dependencies. The host script is still under 6 KB unminified.",
+        "We are onboarding three new engineers next Monday — @Aino and @Mika will host the Blood runtime walkthrough at 13:00. Drop any helpful starter links in #onboarding before Friday afternoon.",
+        "Testing the new message edit flow against 24-hour-old history worked smoothly. Edits update the SQLite row in place, flip the edited flag, and broadcast a compact delta over SSE to everyone in that channel.",
+        "Power draw on the revision C controller board measured 14% lower than rev B under continuous load. Thermal camera shots are uploaded to the hardware drive for anyone reviewing the enclosure vents.",
+        "Reminder that the Helsinki office will have building maintenance on Saturday morning between 08:00 and 11:00. Lab power stays on via UPS, and remote VPN access will not be affected.",
+        "Ran a full restore drill from last night's encrypted snapshot onto a fresh VM. Cold boot to serving live traffic took 38 seconds, and every integrity check passed on the first try.",
+        "The typography refresh for small UI headings looks noticeably sharper on non-Retina external monitors. Open counters and Finnish diacritics read cleanly even at 13px in dense message lists.",
+        "Anyone else seeing faster incremental compiles after trimming unused imports in the API package? My edit-build-test loop just dropped below three seconds on the laptop.",
+        "Published the Q4 reliability summary to #announcements. Overall uptime came in at 99.98%, with two minor staging regressions caught before they reached production.",
+        // Multi-paragraph detailed posts (incident reports, RFCs, release notes, field reports)
+        "Incident #412 summary — brief notification delay in eu-north.\n\nRoot cause: a sudden burst of 18,000 simultaneous reconnects after an ISP route flap filled the default listen backlog on edge-02. Connections retried cleanly, causing a 9-second delivery lag for channels with more than 200 members.\n\nFollow-ups: raised default max_conns to 32,768, widened the kernel somaxconn limit, and added synthetic reconnect storms to our weekly load suite.",
+        "Release 4.19 checklist for Thursday afternoon:\n\n1. Freeze schema migrations by 12:00 and verify WAL checkpoint latency under load.\n2. Run the zero-import WASM check across Todo, Kanban, Editor, and Snack builds.\n3. Confirm live SSE fanout stays under 10 ms p99 with 1,000 concurrent users across 500 channels.\n\nPlease drop a green check reaction once your team's verification passes.",
+        "Architecture note: moving the Snack store from in-memory slices to SQLite.\n\nEvery read and write now executes directly against prepared statements on SQLite in WAL mode. Channel timelines use a descending composite index on (channel_id, id), while reactions use a compact WITHOUT ROWID table keyed by (message_id, emoji).\n\nNext step is measuring sustained write + SSE fanout throughput against our Bun baseline on identical hardware.",
+        "Espoo cold-weather robotics trial — Day 3 log.\n\nMorning run covered 14 km of mixed slush and gravel at -12C. Lidar de-icing heaters kept the front optics clear the entire shift, and wheel-slip telemetry matched our lab simulation within 3%.\n\nAfternoon focus is stress-testing cellular handoffs when units move through the underground loading bay.",
+        "Design critique notes from today's Snack mobile review:\n\nFirst, the Home view feels calm and scannable with the flat row layout and 36px avatars. Unread badges stand out without adding visual clutter.\n\nSecond, tapping into a thread preserves exact scroll position on back navigation, even when live reactions arrive while the thread drawer is open. Ready to mark this milestone complete.",
+        "Database tuning observations from this week's stress runs:\n\nUsing INTEGER PRIMARY KEY without AUTOINCREMENT avoids touching sqlite_sequence on every insert, shaving ~8% off single-row insert latency. Keeping a 16 MB page cache keeps the hot tail of all 500 channels resident in memory.\n\nOne caveat: long-running read snapshots delay WAL reuse, so read queries should finish promptly and never hold transactions open across network I/O.",
+        "Security review summary for the public API gateway:\n\nAll route parameters are now decoded through typed query structs before reaching storage handlers, rejecting malformed IDs with HTTP 400 automatically. SQL inputs go strictly through positional parameter bindings with zero string interpolation.\n\nNo blocking findings; two minor hardening items were filed for next sprint.",
+        "On-call handoff — Tuesday 10:00 EET:\n\nNight shift was completely quiet with zero pages. One staging alert fired at 03:40 during a routine certificate dry run and auto-resolved within 60 seconds.\n\nWatchlist for today: keep an eye on disk usage on metrics-03 until the retention compaction finishes around 16:00.",
+        "Hardware bring-up report for Rev C telemetry node:\n\nAll six boards passed boundary scan and flashed cleanly over SWD on the first attempt. CAN bus throughput held 1 Mbps with zero frame errors across a four-hour soak test.\n\nTwo boards are headed to the firmware team this afternoon; remaining four stay in the thermal chamber.",
+        "Proposal: smarter notification batching for ultra-popular channels.\n\nIn channels like #general where hundreds of teammates are subscribed, rapid-fire reactions and typo edits can generate unnecessary wakeups on mobile clients. Coalescing reaction counts over a 100 ms window would cut fanout frames by roughly 40% without feeling delayed.\n\nThoughts? Should we keep raw immediate delivery for messages and only coalesce reactions?",
+        "Hiring update for Q1 engineering roles:\n\nWe have four final-round interviews scheduled across systems, compiler tooling, and mobile UI this week. Feedback turnarounds have been super prompt — thank you to everyone on the panels.\n\nPlease make sure scorecards are submitted within 24 hours so we can keep candidates moving quickly.",
+        "Postmortem action items from last Friday's billing export timeout:\n\nThe CSV generator streamed rows sequentially while holding a read snapshot for 95 seconds, which stalled WAL checkpointing on the reporting replica.\n\nWe rewrote the export to paginate in 2,000-row keyed batches so each query finishes in under 5 ms. Verified in staging this morning.",
+        "Weekly performance digest — Blood vs Bun backend:\n\nOn pure in-memory keep-alive HTTP, Blood sustained 30,000 active users on a single core in 7.8 MB RSS. Now we are moving to the real test: persistent SQLite writes plus live 50-channel SSE fanout per user.\n\nFull paired numbers and raw JSONL traces will be posted here as soon as the runs wrap up.",
+        "Field support feedback from our northern Finland depot:\n\nOperators really appreciated the offline queue indicator added in build 4.17 — they can immediately tell when a shift log is synced versus waiting for LTE.\n\nTop request for next release is quick message editing right from the tablet keyboard when they spot a serial number typo.",
+        "Open-source release prep for Bite:\n\nDocumentation now covers standalone apps, API route macros, SSE hubs, and zero-import WASM verification. All four showcase apps build cleanly with zero npm or JS runtime dependencies.\n\nLet's do one final pass over the README examples before tagging the next release.",
+        "Capacity planning check for 500-channel workspaces:\n\nWith 50 joined channels per employee, #general and the top 15 engineering channels account for over half of all real-time notifications. Long-tail project channels stay quiet most of the week and spike briefly during launches.\n\nOur new benchmark models this exact popularity skew so we optimize for real workspace traffic rather than uniform noise.",
+        "Quick note on keyboard shortcuts in the web client:\n\nCmd/Ctrl+K jumps directly to channel switcher, Up arrow on an empty composer edits your most recent message, and Escape closes the active thread pane without shifting feed scroll.\n\nGive it a spin and let #design know if any binding conflicts on Finnish layouts.",
+        "Build pipeline speedup update:\n\nCaching the Blood toolchain artifacts on the local NVMe runner cut full CI verification from 4m 10s down to 52 seconds. Release binaries now publish automatically on tag push.\n\nPing #devex if any branch hits a stale cache key.",
+        "Customer workshop recap — Helsinki energy grid team:\n\nWalked through live incident response channels, threaded triage, and historical search across 24 hours of sensor alerts. Sub-second page reloads on deep channel URLs stood out immediately.\n\nThey want to start a 200-seat pilot next month.",
+        "Weekend reading recommendations from #book-club:\n\nFinished Designing Data-Intensive Applications chapter 7 on weak isolation levels and started Database Internals on B-tree latching and WAL recovery.\n\nNext discussion meetup is Wednesday at 16:30 in the sauna lounge or over video.",
+    ]
+}
+
+pub fn author_roster() -> Vec<str> {
+    [
+        "Aino", "Mika", "Linnea", "Olli", "Sami", "Kerttu",
+        "Eero", "Noora", "Tapio", "Veera", "Joonas", "Siiri",
+        "Lauri", "Emilia", "Antti", "Riikka", "Ville", "Helmi",
+        "Tuomas", "Venla",
+    ]
+}
+
+priv fn format_time_hm(idx: u64) -> str {
+    let total_min = (9u64 * 60u64 + idx * 7u64) % (24u64 * 60u64)
+    let h = total_min / 60u64
+    let m = total_min % 60u64
+    let hs = if h < 10u64 { "0${h}" } else { "${h}" }
+    let ms = if m < 10u64 { "0${m}" } else { "${m}" }
+    "${hs}:${ms}"
+}
+
+/// Deterministic popularity-weighted set of joined channel IDs for `user_id`.
+/// - User 1 (default UI user): gets channels 1..4, DMs 5..7, plus 46 more channels (50 channels + 3 DMs).
+/// - Users >= 2 (real benchmark users): gets exactly 50 distinct channels (never DMs 5..7),
+///   heavily favoring `#general` (id 1, ~80%), popular core channels (ids 2..4, 8..23),
+///   moderately sampling mid channels (24..103), and sparsely sampling long-tail (104..503).
+priv fn push_unique_ch(id: u64, mut out: Vec<u64>, mut seen: Vec<u8>) -> bool {
+    if id == 0u64 || id > TOTAL_CATALOG_ROWS { return false }
+    if seen[id] != 0u8 { return false }
+    seen[id] = 1u8
+    out.push(id)
+    true
+}
+
+pub fn user_joined_channels(user_id: u64) -> Vec<u64> {
+    let uid = if user_id == 0u64 { 1u64 } else { user_id }
+    let out: Vec<u64> = Vec.with_capacity<u64>(56u64)
+    let seen: Vec<u8> = Vec.with_capacity<u8>(TOTAL_CATALOG_ROWS + 1u64)
+    for _ in 0u64..(TOTAL_CATALOG_ROWS + 1u64) {
+        seen.push(0u8)
+    }
+
+    let target: u64 = if uid == 1u64 {
+        // Default UI user: keep original 4 channels + 3 DMs first, plus 46 more channels = 53 rows (50 ch + 3 dm).
+        for base in 1u64..8u64 {
+            let _ = push_unique_ch(base, mut out, mut seen)
+        }
+        // Include top core channels 8..23 for rich UI sidebar
+        for core in 8u64..24u64 {
+            let _ = push_unique_ch(core, mut out, mut seen)
+        }
+        JOINED_PER_USER + 3u64
+    } else {
+        // Real test user: 50 distinct channels (ids in 1..4, 8..503)
+        let h0 = splitmix64(uid.wrapping_mul(0x9e3779b97f4a7c15u64).wrapping_add(17u64))
+        // ~80% join #general (id 1)
+        if (h0 % 10u64) < 8u64 {
+            let _ = push_unique_ch(1u64, mut out, mut seen)
+        }
+        // ~50% join #engineering (2), #design (3), #random (4)
+        if ((h0 >> 8u64) % 10u64) < 6u64 { let _ = push_unique_ch(2u64, mut out, mut seen) }
+        if ((h0 >> 16u64) % 10u64) < 4u64 { let _ = push_unique_ch(3u64, mut out, mut seen) }
+        if ((h0 >> 24u64) % 10u64) < 5u64 { let _ = push_unique_ch(4u64, mut out, mut seen) }
+        JOINED_PER_USER
+    }
+
+    let step: u64 = 1u64
+    while out.len() < target {
+        let r = splitmix64(uid.wrapping_mul(1000003u64).wrapping_add(step.wrapping_mul(0x2545f4914f6cdd1du64)))
+        step += 1u64
+        let bucket = r % 100u64
+        let cand: u64 = if bucket < 32u64 {
+            // Popular core channels: ids 8..23 (16 channels)
+            8u64 + ((r >> 12u64) % 16u64)
+        } else if bucket < 68u64 {
+            // Mid-popularity named channels: ids 24..103 (80 channels)
+            24u64 + ((r >> 12u64) % 80u64)
+        } else {
+            // Long-tail channels: ids 104..503 (400 channels)
+            104u64 + ((r >> 12u64) % 400u64)
+        }
+        let _ = push_unique_ch(cand, mut out, mut seen)
+    }
+    out
+}
+
+pub fn init_schema_and_seed(raw_seed_users: u64) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let seed_users = if raw_seed_users == 0u64 { 1u64 } else { raw_seed_users }
+    sql.Db.exec_script("""
+PRAGMA cache_size = -16384;
+PRAGMA wal_autocheckpoint = 4000;
+CREATE TABLE IF NOT EXISTS channels (
+    id INTEGER PRIMARY KEY,
+    slug TEXT NOT NULL UNIQUE,
+    kind TEXT NOT NULL,
+    name TEXT NOT NULL,
+    topic TEXT NOT NULL,
+    unread INTEGER NOT NULL DEFAULT 0,
+    presence TEXT NOT NULL DEFAULT '',
+    popularity INTEGER NOT NULL DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS user_channels (
+    user_id INTEGER NOT NULL,
+    channel_id INTEGER NOT NULL,
+    PRIMARY KEY (user_id, channel_id)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS messages (
+    id INTEGER PRIMARY KEY,
+    channel_id INTEGER NOT NULL,
+    author TEXT NOT NULL,
+    time_label TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    edited INTEGER NOT NULL DEFAULT 0,
+    replies INTEGER NOT NULL DEFAULT 0,
+    saved INTEGER NOT NULL DEFAULT 0,
+    nonce TEXT NOT NULL DEFAULT '',
+    text TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_messages_ch_id ON messages(channel_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_messages_ch_created ON messages(channel_id, created_at);
+CREATE TABLE IF NOT EXISTS reactions (
+    message_id INTEGER NOT NULL,
+    emoji TEXT NOT NULL,
+    count INTEGER NOT NULL DEFAULT 1,
+    mine INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (message_id, emoji)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS replies (
+    id INTEGER PRIMARY KEY,
+    channel_id INTEGER NOT NULL,
+    parent_id INTEGER NOT NULL,
+    author TEXT NOT NULL,
+    time_label TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    text TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_replies_parent ON replies(channel_id, parent_id, id);
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY,
+    username TEXT NOT NULL UNIQUE,
+    display_name TEXT NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    bio TEXT NOT NULL DEFAULT '',
+    status_emoji TEXT NOT NULL DEFAULT '',
+    status_text TEXT NOT NULL DEFAULT '',
+    presence TEXT NOT NULL DEFAULT 'online',
+    timezone TEXT NOT NULL DEFAULT 'Europe/Helsinki',
+    avatar_hash TEXT NOT NULL DEFAULT '',
+    password_hash TEXT NOT NULL DEFAULT '',
+    theme TEXT NOT NULL DEFAULT 'dark',
+    compact_mode INTEGER NOT NULL DEFAULT 0,
+    enter_sends INTEGER NOT NULL DEFAULT 1,
+    unread_first INTEGER NOT NULL DEFAULT 0,
+    is_anon INTEGER NOT NULL DEFAULT 0,
+    is_bot INTEGER NOT NULL DEFAULT 0,
+    last_seen_at INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    is_agent INTEGER NOT NULL DEFAULT 0,
+    read_only INTEGER NOT NULL DEFAULT 0,
+    label TEXT NOT NULL DEFAULT 'Browser',
+    created_at INTEGER NOT NULL,
+    last_used_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS pairing_codes (
+    code TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    read_only INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    used INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS blobs (
+    hash TEXT PRIMARY KEY,
+    mime TEXT NOT NULL,
+    width INTEGER NOT NULL DEFAULT 0,
+    height INTEGER NOT NULL DEFAULT 0,
+    size_bytes INTEGER NOT NULL DEFAULT 0,
+    filename TEXT NOT NULL DEFAULT '',
+    is_bot INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS message_attachments (
+    message_id INTEGER NOT NULL,
+    pos INTEGER NOT NULL,
+    blob_hash TEXT NOT NULL,
+    alt TEXT NOT NULL DEFAULT '',
+    filename TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (message_id, pos)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS message_meta (
+    message_id INTEGER PRIMARY KEY,
+    deleted INTEGER NOT NULL DEFAULT 0,
+    broadcast_root_id INTEGER NOT NULL DEFAULT 0,
+    broadcast_preview TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS pins (
+    channel_id INTEGER NOT NULL,
+    message_id INTEGER NOT NULL,
+    pinned_by TEXT NOT NULL DEFAULT '',
+    pinned_at INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (channel_id, message_id)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS channel_reads (
+    user_id INTEGER NOT NULL,
+    channel_id INTEGER NOT NULL,
+    last_read_id INTEGER NOT NULL DEFAULT 0,
+    marked_unread INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id, channel_id)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS thread_reads (
+    user_id INTEGER NOT NULL,
+    root_id INTEGER NOT NULL,
+    last_read_id INTEGER NOT NULL DEFAULT 0,
+    marked_unread INTEGER NOT NULL DEFAULT 0,
+    watched INTEGER NOT NULL DEFAULT 1,
+    updated_at INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id, root_id)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS drafts (
+    user_id INTEGER NOT NULL,
+    scope_key TEXT NOT NULL,
+    rev INTEGER NOT NULL DEFAULT 0,
+    text TEXT NOT NULL DEFAULT '',
+    updated_at INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id, scope_key)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS draft_ops (
+    user_id INTEGER NOT NULL,
+    scope_key TEXT NOT NULL,
+    rev INTEGER NOT NULL,
+    client_id TEXT NOT NULL,
+    op_wire TEXT NOT NULL,
+    PRIMARY KEY (user_id, scope_key, rev)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS changes (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,
+    channel_id INTEGER NOT NULL DEFAULT 0,
+    user_id INTEGER NOT NULL DEFAULT 0,
+    payload TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS preferences (
+    user_id INTEGER PRIMARY KEY,
+    theme TEXT NOT NULL DEFAULT 'dark',
+    compact_mode INTEGER NOT NULL DEFAULT 0,
+    enter_sends INTEGER NOT NULL DEFAULT 1,
+    unread_first INTEGER NOT NULL DEFAULT 1
+);
+""")?
+
+    let .Rows { rows: cnt_rows } = sql.Db.run(
+        .Auto,
+        .Query,
+        "SELECT COUNT(*) FROM channels",
+        [],
+        STMT_CH_COUNT,
+    )? else { return }
+
+    let existing_ch: i64 = if cnt_rows.items.len() > 0u64 {
+        cnt_rows.items[0u64].vals[0u64].as_i64() ?? 0i64
+    } else {
+        0i64
+    }
+
+    let now_s: i64 = std.sys.Clock.wall().ns / 1_000_000_000i64
+    if existing_ch == 0i64 {
+        seed_initial_data(now_s)?
+    }
+    seed_workspace_users(now_s)?
+
+    if seed_users > 0u64 {
+        seed_user_memberships(seed_users)?
+    }
+}
+
+priv fn seed_workspace_users(now_s: i64) needs { sql.Db } fails { sql.Error } {
+    let .Rows { rows: ucnt } = sql.Db.run(.Auto, .Query, "SELECT COUNT(*) FROM users", [], 0u64)? else { return }
+    let existing: i64 = if ucnt.items.len() > 0u64 { ucnt.items[0u64].vals[0u64].as_i64() ?? 0i64 } else { 0i64 }
+    if existing > 0i64 { return }
+
+    let titles: Vec<str> = [
+        "Staff Systems Engineer", "Principal Compiler Architect", "Design Systems Lead",
+        "Distributed Storage Engineer", "Product Designer", "Performance Engineer",
+        "Security Lead", "Frontend Runtime Engineer", "Infrastructure Lead",
+        "UX Researcher", "Site Reliability Engineer", "Hardware Prototyping Lead",
+        "Database Internals Engineer", "Developer Experience Lead", "Founder & Architect",
+        "Mobile Experience Lead", "Network Protocol Engineer", "Technical Writer",
+        "Release Engineering Lead", "QA Automation Architect",
+    ]
+    let statuses: Vec<(str, str)> = [
+        ("⚡", "Benchmarking WASM"), ("🔧", "Compiler pass"), ("🎨", "Polishing popovers"),
+        ("📦", "WAL tuning"), ("☕", "Coffee break"), ("📊", "Profiling p99"),
+        ("🔒", "Reviewing Argon2"), ("✨", "Shipping Bite"), ("🚀", "Deploy window"),
+        ("💬", "User interviews"), ("📡", "Watching SSE"), ("🔬", "Lab testing"),
+        ("🗄️", "B-tree checks"), ("🛠️", "Dev tooling"), ("🔥", "Building Bite"),
+        ("📱", "iOS Safari pass"), ("🌐", "HTTP keep-alive"), ("📝", "Writing SPEC.md"),
+        ("🏷️", "Tagging release"), ("✅", "E2E green"),
+    ]
+    let authors = author_roster()
+    let ins_u = "INSERT OR IGNORE INTO users(id, username, display_name, title, bio, status_emoji, status_text, timezone, avatar_hash, password_hash, is_anon, is_bot, last_seen_at, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, 'Europe/Helsinki', '', '', 0, ?, ?, ?)"
+    let _ = sql.tx_write(|mut tx: sql.Tx| -> () {
+        let scope = sql.TxScope.In(tx.id())
+        // User 1: default workspace demo viewer ("you")
+        let _ = sql.Db.run(scope, .Exec, ins_u, [
+            sql.int(1i64), sql.text("you"), sql.text("You"),
+            sql.text("Workspace Guest"), sql.text("Exploring Bite Snack in real time."),
+            sql.text("👋"), sql.text("Trying Bite"),
+            sql.int(0i64), sql.int(now_s), sql.int(now_s),
+        ], 0u64)?
+        // User 2: BiteBot
+        let _ = sql.Db.run(scope, .Exec, ins_u, [
+            sql.int(2i64), sql.text("bitebot"), sql.text("BiteBot"),
+            sql.text("Automated Workspace Assistant"), sql.text("Replies immediately to your posts and generates procedural PNG/JPEG charts in pure Blood."),
+            sql.text("🤖"), sql.text("Always online"),
+            sql.int(1i64), sql.int(now_s), sql.int(now_s),
+        ], 0u64)?
+        // Users 3..22: 20 seeded workspace team members
+        for i in 0u64..authors.len() {
+            let name = authors[i]
+            let uname = name.lower()
+            let title = titles[i % titles.len()]
+            let st = statuses[i % statuses.len()]
+            let bio = "${title} at Kallio Systems. Building reactive Blood + WebAssembly software."
+            let _ = sql.Db.run(scope, .Exec, ins_u, [
+                sql.int((i + 3u64).to_i64()), sql.text(uname), sql.text(name),
+                sql.text(title), sql.text(bio),
+                sql.text(st.0), sql.text(st.1),
+                sql.int(0i64), sql.int(now_s - (i.to_i64() * 90i64)), sql.int(now_s),
+            ], 0u64)?
+        }
+        // Seed initial Hello-style read positions for default user 1 using channel-local message offsets
+        let _ = sql.Db.run(scope, .Exec, "INSERT OR IGNORE INTO channel_reads(user_id, channel_id, last_read_id, marked_unread, updated_at) SELECT 1, 1, COALESCE(MAX(id), 0), 0, ? FROM messages WHERE channel_id = 1", [sql.int(now_s)], 0u64)?
+        let _ = sql.Db.run(scope, .Exec, "INSERT OR IGNORE INTO channel_reads(user_id, channel_id, last_read_id, marked_unread, updated_at) SELECT 1, 2, COALESCE((SELECT id FROM messages WHERE channel_id = 2 ORDER BY id DESC LIMIT 1 OFFSET 3), 0), 0, ?", [sql.int(now_s)], 0u64)?
+        let _ = sql.Db.run(scope, .Exec, "INSERT OR IGNORE INTO channel_reads(user_id, channel_id, last_read_id, marked_unread, updated_at) SELECT 1, 3, COALESCE((SELECT id FROM messages WHERE channel_id = 3 ORDER BY id DESC LIMIT 1 OFFSET 1), 0), 0, ?", [sql.int(now_s)], 0u64)?
+        let _ = sql.Db.run(scope, .Exec, "INSERT OR IGNORE INTO channel_reads(user_id, channel_id, last_read_id, marked_unread, updated_at) SELECT 1, 4, COALESCE(MAX(id), 0), 0, ? FROM messages WHERE channel_id = 4", [sql.int(now_s)], 0u64)?
+        let _ = sql.Db.run(scope, .Exec, "INSERT OR IGNORE INTO channel_reads(user_id, channel_id, last_read_id, marked_unread, updated_at) SELECT 1, 5, COALESCE((SELECT id FROM messages WHERE channel_id = 5 ORDER BY id DESC LIMIT 1 OFFSET 1), 0), 0, ?", [sql.int(now_s)], 0u64)?
+        let _ = sql.Db.run(scope, .Exec, "INSERT OR IGNORE INTO channel_reads(user_id, channel_id, last_read_id, marked_unread, updated_at) SELECT 1, 6, COALESCE(MAX(id), 0), 0, ? FROM messages WHERE channel_id = 6", [sql.int(now_s)], 0u64)?
+        let _ = sql.Db.run(scope, .Exec, "INSERT OR IGNORE INTO channel_reads(user_id, channel_id, last_read_id, marked_unread, updated_at) SELECT 1, 7, COALESCE(MAX(id), 0), 0, ? FROM messages WHERE channel_id = 7", [sql.int(now_s)], 0u64)?
+        ()
+    })?
+}
+
+priv fn seed_initial_data(now_s: i64) needs { sql.Db } fails { sql.Error } {
+    let templates = message_templates()
+    let authors = author_roster()
+    let ins_ch_sql = "INSERT INTO channels(id, slug, kind, name, topic, unread, presence, popularity) VALUES(?, ?, ?, ?, ?, ?, ?, ?)"
+    let ins_msg_sql = "INSERT INTO messages(id, channel_id, author, time_label, created_at, edited, replies, saved, nonce, text) VALUES(?, ?, ?, ?, ?, 0, ?, ?, '', ?)"
+    let ins_rx_sql = "INSERT INTO reactions(message_id, emoji, count, mine) VALUES(?, ?, ?, ?)"
+    let ins_rep_sql = "INSERT INTO replies(id, channel_id, parent_id, author, time_label, created_at, text) VALUES(?, ?, ?, ?, ?, ?, ?)"
+
+    let _ = sql.tx_write(|mut tx: sql.Tx| -> () {
+        let scope = sql.TxScope.In(tx.id())
+        // 1. Seed channels 1..4 and DMs 5..7 preserving exact UI slugs & names
+        let base_rows: Vec<(i64, str, str, str, str, i64, str, i64)> = [
+            (1i64, "c7k9m2x", "ch", "general", "Kallio Systems company-wide announcements and daily shipping", 0i64, "", 5i64),
+            (2i64, "c4p8n3q", "ch", "engineering", "WASM runtime, SQLite engine, zero-import builds, and benchmarks", 3i64, "", 5i64),
+            (3i64, "c2r6v5w", "ch", "design", "Typography, contrast, mobile flows, and touch targets", 1i64, "", 4i64),
+            (4i64, "c9t3y8z", "ch", "random", "Coffee, saunas, Helsinki spots, and weekend builds", 0i64, "", 4i64),
+            (5i64, "d6m4p2k", "dm", "Aino", "Engineering lead", 1i64, "online", 1i64),
+            (6i64, "d3h8w5r", "dm", "Mika", "Compiler & WASM runtime", 0i64, "online", 1i64),
+            (7i64, "d9v2x7n", "dm", "Linnea", "Design systems", 0i64, "away", 1i64),
+        ]
+        for i in 0u64..base_rows.len() {
+            let b = base_rows[i]
+            let _ = sql.Db.run(scope, .Exec, ins_ch_sql, [
+                sql.int(b.0), sql.text(b.1), sql.text(b.2), sql.text(b.3),
+                sql.text(b.4), sql.int(b.5), sql.text(b.6), sql.int(b.7),
+            ], STMT_INSERT_CH)?
+        }
+        // Channels 8..103 (96 named company channels)
+        for id in 8u64..104u64 {
+            let info = named_channel_info(id - 8u64)
+            let unread: i64 = if (id % 9u64) == 0u64 { 2i64 } else if (id % 5u64) == 0u64 { 1i64 } else { 0i64 }
+            let _ = sql.Db.run(scope, .Exec, ins_ch_sql, [
+                sql.int(id.to_i64()), sql.text(channel_slug_for(id)), sql.text("ch"),
+                sql.text(info.0), sql.text(info.1), sql.int(unread), sql.text(""), sql.int(info.2),
+            ], STMT_INSERT_CH)?
+        }
+        // Channels 104..503 (400 generated channels)
+        for id in 104u64..504u64 {
+            let info = generated_channel_info(id)
+            let _ = sql.Db.run(scope, .Exec, ins_ch_sql, [
+                sql.int(id.to_i64()), sql.text(channel_slug_for(id)), sql.text("ch"),
+                sql.text(info.0), sql.text(info.1), sql.int(0i64), sql.text(""), sql.int(info.2),
+            ], STMT_INSERT_CH)?
+        }
+
+        // 2. Seed messages across all 503 channels/DMs spanning the last 24 hours.
+        // Popular channels (1..4) get 60 messages (preserving test msg ID 60 in ch 1!),
+        // DMs (5..7) get 8 messages, named channels (8..103) get 24 messages,
+        // generated channels (104..503) get 18 messages (~9,800 messages total).
+        let next_mid: i64 = 1i64
+        let next_rid: i64 = 1i64
+        let day_s: i64 = 86400i64
+
+        for ch in 1u64..504u64 {
+            let count: u64 = if ch <= 4u64 {
+                60u64
+            } else if ch <= 7u64 {
+                8u64
+            } else if ch <= 103u64 {
+                24u64
+            } else {
+                18u64
+            }
+            for n in 0u64..count {
+                let mid = next_mid
+                next_mid += 1i64
+                let h = splitmix64(ch.wrapping_mul(1315423911u64).wrapping_add(n.wrapping_mul(2654435761u64)))
+                let author: str = if ch == 5u64 {
+                    if n % 2u64 == 0u64 { "Aino" } else { "You" }
+                } else if ch == 6u64 {
+                    if n % 2u64 == 0u64 { "Mika" } else { "You" }
+                } else if ch == 7u64 {
+                    if n % 2u64 == 0u64 { "Linnea" } else { "You" }
+                } else {
+                    authors[h % authors.len()].clone()
+                }
+                let tmpl = templates[(h >> 8u64) % templates.len()]
+                let text: str = if ch <= 4u64 && n < 54u64 {
+                    "[#${n + 1u64}] ${tmpl}"
+                } else {
+                    tmpl.clone()
+                }
+                // Spread timestamps evenly across the last 24h (oldest ~24h ago, newest ~1m ago)
+                let age_s: i64 = if count > 1u64 {
+                    day_s - ((n.to_i64() * (day_s - 60i64)) / (count.to_i64() - 1i64))
+                } else {
+                    60i64
+                }
+                let created_at = now_s - age_s
+                let is_thread = (ch <= 4u64 && (n == 57u64 || n == 59u64)) || (ch == 5u64 && n == 7u64) || (ch > 7u64 && n == count - 2u64 && (ch % 5u64) == 0u64)
+                let rep_count: i64 = if is_thread { 2i64 } else { 0i64 }
+                let saved: i64 = if (ch == 1u64 && n == 58u64) || (ch == 2u64 && n == 59u64) { 1i64 } else { 0i64 }
+
+                let _ = sql.Db.run(scope, .Exec, ins_msg_sql, [
+                    sql.int(mid), sql.int(ch.to_i64()), sql.text(author),
+                    sql.text(format_time_hm(n)), sql.int(created_at),
+                    sql.int(rep_count), sql.int(saved), sql.text(text),
+                ], STMT_INSERT_MSG)?
+
+                // Seed initial reactions on recent & popular messages
+                if ch <= 4u64 && n == 59u64 {
+                    let _ = sql.Db.run(scope, .Exec, ins_rx_sql, [sql.int(mid), sql.text("🚀"), sql.int(3i64), sql.int(0i64)], STMT_INSERT_RX)?
+                    let _ = sql.Db.run(scope, .Exec, ins_rx_sql, [sql.int(mid), sql.text("🎉"), sql.int(2i64), sql.int(1i64)], STMT_INSERT_RX)?
+                    let _ = sql.Db.run(scope, .Exec, ins_rx_sql, [sql.int(mid), sql.text("👀"), sql.int(1i64), sql.int(0i64)], STMT_INSERT_RX)?
+                } else if ch <= 4u64 && n == 58u64 {
+                    let _ = sql.Db.run(scope, .Exec, ins_rx_sql, [sql.int(mid), sql.text("✅"), sql.int(4i64), sql.int(0i64)], STMT_INSERT_RX)?
+                    let _ = sql.Db.run(scope, .Exec, ins_rx_sql, [sql.int(mid), sql.text("🔥"), sql.int(2i64), sql.int(0i64)], STMT_INSERT_RX)?
+                } else if ch <= 4u64 && n == 57u64 {
+                    let _ = sql.Db.run(scope, .Exec, ins_rx_sql, [sql.int(mid), sql.text("👍"), sql.int(3i64), sql.int(1i64)], STMT_INSERT_RX)?
+                    let _ = sql.Db.run(scope, .Exec, ins_rx_sql, [sql.int(mid), sql.text("🙌"), sql.int(2i64), sql.int(0i64)], STMT_INSERT_RX)?
+                } else if (n + ch) % 9u64 == 0u64 {
+                    let _ = sql.Db.run(scope, .Exec, ins_rx_sql, [sql.int(mid), sql.text("👍"), sql.int(2i64), sql.int(0i64)], STMT_INSERT_RX)?
+                }
+
+                if is_thread {
+                    let _ = sql.Db.run(scope, .Exec, ins_rep_sql, [
+                        sql.int(next_rid), sql.int(ch.to_i64()), sql.int(mid),
+                        sql.text("Linnea"), sql.text(format_time_hm(n + 1u64)),
+                        sql.int(created_at + 120i64),
+                        sql.text("Confirmed locally — SQLite query plan hits the composite index cleanly."),
+                    ], STMT_INSERT_REPLY)?
+                    next_rid += 1i64
+                    let _ = sql.Db.run(scope, .Exec, ins_rep_sql, [
+                        sql.int(next_rid), sql.int(ch.to_i64()), sql.int(mid),
+                        sql.text("Olli"), sql.text(format_time_hm(n + 2u64)),
+                        sql.int(created_at + 300i64),
+                        sql.text("Looks sharp on mobile too. Shipping this now."),
+                    ], STMT_INSERT_REPLY)?
+                    next_rid += 1i64
+                }
+            }
+        }
+    })?
+}
+
+/// Ensures `user_id` has their deterministic 50 joined channels stored in SQLite `user_channels`.
+pub fn ensure_user_channels(user_id: u64) needs { sql.Db } fails { sql.Error } {
+    let uid = if user_id == 0u64 { 1u64 } else { user_id }
+    let .Rows { rows } = sql.Db.run(
+        .Auto,
+        .Query,
+        "SELECT COUNT(*) FROM user_channels WHERE user_id = ?",
+        [sql.int(uid.to_i64())],
+        STMT_USER_CH_COUNT,
+    )? else { return }
+    let cnt: i64 = if rows.items.len() > 0u64 { rows.items[0u64].vals[0u64].as_i64() ?? 0i64 } else { 0i64 }
+    if cnt > 0i64 { return }
+
+    let chs = user_joined_channels(uid)
+    let ins_sql = "INSERT OR IGNORE INTO user_channels(user_id, channel_id) VALUES(?, ?)"
+    let _ = sql.tx_write(|mut tx: sql.Tx| -> () {
+        let scope = sql.TxScope.In(tx.id())
+        for i in 0u64..chs.len() {
+            let _ = sql.Db.run(scope, .Exec, ins_sql, [sql.int(uid.to_i64()), sql.int(chs[i].to_i64())], STMT_INSERT_USER_CH)?
+        }
+    })?
+}
+
+/// Bulk-seeds `user_channels` for users `1..=max_users` inside a single transaction (fast startup for perf tests).
+pub fn seed_user_memberships(max_users: u64) needs { sql.Db } fails { sql.Error } {
+    if max_users == 0u64 { return }
+    // Check if the highest user already exists to skip redundant work on reopen.
+    let .Rows { rows } = sql.Db.run(
+        .Auto,
+        .Query,
+        "SELECT COUNT(*) FROM user_channels WHERE user_id = ?",
+        [sql.int(max_users.to_i64())],
+        STMT_USER_CH_COUNT,
+    )? else { return }
+    let already: i64 = if rows.items.len() > 0u64 { rows.items[0u64].vals[0u64].as_i64() ?? 0i64 } else { 0i64 }
+    if already >= JOINED_PER_USER.to_i64() { return }
+
+    let ins_sql = "INSERT OR IGNORE INTO user_channels(user_id, channel_id) VALUES(?, ?)"
+    let _ = sql.tx_write(|mut tx: sql.Tx| -> () {
+        let scope = sql.TxScope.In(tx.id())
+        for uid in 1u64..(max_users + 1u64) {
+            let chs = user_joined_channels(uid)
+            for i in 0u64..chs.len() {
+                let _ = sql.Db.run(scope, .Exec, ins_sql, [sql.int(uid.to_i64()), sql.int(chs[i].to_i64())], STMT_INSERT_USER_CH)?
+            }
+        }
+    })?
+}

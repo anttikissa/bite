@@ -1,0 +1,173 @@
+/// Real Slack-style split DMs view: left list pane with filter & Unreads toggle + latest message snippets,
+/// right conversation pane with profile intro card, full message feed, and live composer.
+namespace ex_snack.client
+
+pub fn view_dms_page(a: SnackApp, mut cx: bite.Cx) -> bite.View {
+    let filter_q = a.dm_filter.get(mut cx)
+    let fl = filter_q.trim().lower()
+    let only_unreads = a.dm_unreads_only.get(mut cx)
+    let previews = a.dm_previews.get(mut cx)
+    let active = a.active_ch.get(mut cx)
+    let all_ids = a.channels.ids(mut cx)
+
+    let dm_ids: Vec<u64> = []
+    let first_dm: u64 = 0u64
+    let active_is_dm = false
+    for cid in all_ids {
+        if a.channels.get(mut cx, cid) is .Some(c) {
+            if !bite.str_eq(c.kind, "dm") { continue }
+            if first_dm == 0u64 { first_dm = cid }
+            if cid == active { active_is_dm = true }
+            if only_unreads && c.unread == 0u32 && !c.marked_unread { continue }
+            if !fl.is_empty() && !c.name.lower().contains(fl) && !c.topic.lower().contains(fl) { continue }
+            dm_ids.push(cid)
+        }
+    }
+
+    let sel_cid = if active_is_dm { active } else { first_dm }
+    let sel_ch = a.channels.get(mut cx, sel_cid)
+    let sel_name = match sel_ch { .Some(c) => c.name.clone(), .None => "Aino" }
+    let sel_pres = match sel_ch { .Some(c) => c.presence.clone(), .None => "online" }
+    let sel_topic = match sel_ch { .Some(c) => c.topic.clone(), .None => "Direct message" }
+    let sel_user = find_user_by_name(a, mut cx, sel_name)
+    let sel_handle = if !sel_user.username.is_empty() { sel_user.username.clone() } else { sel_name.lower() }
+    let sel_title = if !sel_user.title.is_empty() { sel_user.title.clone() } else { sel_topic.clone() }
+
+    let msg_ids = a.messages.group_ids(mut cx, sel_cid)
+    let grouped_flags: Vec<bool> = Vec.with_capacity(msg_ids.len())
+    let prev_author = ""
+    let prev_time = ""
+    for i in 0u64..msg_ids.len() {
+        let is_grp = false
+        if a.messages.get(mut cx, msg_ids[i]) is .Some(m) {
+            if !m.deleted && !prev_author.is_empty() && bite.str_eq(m.author, prev_author) && bite.str_eq(m.time, prev_time) {
+                is_grp = true
+            }
+            prev_author = if m.deleted { "" } else { m.author.clone() }
+            prev_time = m.time.clone()
+        }
+        grouped_flags.push(is_grp)
+    }
+    let midxs: Vec<u64> = []
+    for i in 0u64..msg_ids.len() { midxs.push(i) }
+
+    bite.html"""
+    <main class="stage DmsView">
+      <div class="split">
+      <div class="list-pane">
+        <header class="pane-head">
+          <div class="top-row">
+            <a class="back" href=${a.href("/")} aria-label="Back">‹</a>
+            <h2>Direct messages</h2>
+            <div class="right">
+              <label class="unreads-toggle">
+                <span>Unreads</span>
+                <input type="checkbox" checked=${only_unreads} on:change=${cx.on(Msg.ToggleDmUnreads)} />
+              </label>
+              <button
+                type="button"
+                class="new-btn"
+                aria-label="New direct message"
+                on:click=${cx.on(Msg.OpenChannelModal { mode: 2u8 })}
+                on:pointerover=${cx.on(Msg.TipEnter { text: "New direct message", kbd: "" })}
+                on:pointerout=${cx.on(Msg.TipLeave)}
+              >✎</button>
+            </div>
+          </div>
+          <input
+            type="text"
+            class="find"
+            placeholder="Find a DM..."
+            value=${filter_q}
+            on:input=${cx.on(Msg.DmFilterInput)}
+          />
+        </header>
+
+        <div class="dm-list">
+          ${if dm_ids.is_empty() {
+              bite.html"<p class='empty-hint'>No matching conversations.</p>"
+          } else {
+              bite.html"""
+              <div class="rows-wrap">
+                ${bite.each_view(dm_ids, |cid| {
+                    let .Some(c) = a.channels.get(mut cx, cid) else { return bite.none() }
+                    let is_sel = cid == sel_cid
+                    let has_un = c.unread > 0u32 || c.marked_unread
+                    let prev = dm_preview_for(previews, cid)
+                    let snippet = if !prev.text.is_empty() {
+                        if bite.str_eq(prev.author, "You") || bite.str_eq(prev.author, a.me_display_name.get(mut cx)) {
+                            "You: ${prev.text}"
+                        } else {
+                            prev.text.clone()
+                        }
+                    } else {
+                        c.topic.clone()
+                    }
+                    let time_s = if !prev.time.is_empty() { prev.time.clone() } else { c.presence.clone() }
+                    bite.html"""
+                    <button
+                      type="button"
+                      class="dm-row"
+                      class:active=${is_sel}
+                      class:unread=${has_un && !is_sel}
+                      on:click=${cx.on(Msg.SelectDm { id: cid })}
+                    >
+                      ${view_avatar(c.name, "md", c.presence, false, mut cx)}
+                      <div class="copy">
+                        <div class="row-top">
+                          <strong class="name">${c.name}</strong>
+                          <span class="time">${time_s}</span>
+                        </div>
+                        <div class="snippet">${snippet}</div>
+                      </div>
+                    </button>
+                    """
+                })}
+              </div>
+              """
+          }}
+        </div>
+      </div>
+
+      <section class="chat-pane">
+        <header class="chat-head">
+          <div class="who">
+            ${view_avatar(sel_name, "sm", sel_pres, true, mut cx)}
+            <div class="meta">
+              <h3>${sel_name}</h3>
+              <span>${sel_title}</span>
+            </div>
+          </div>
+          <button type="button" class="pill" on:click=${cx.on(Msg.OpenUserCard { name: sel_name.clone() })}>View Profile</button>
+        </header>
+
+        <div class="feed" ${a.feed_ref} on:scroll=${cx.on(Msg.FeedScroll)}>
+          <div class="body" ${a.feed_body_ref.observe_resize(cx.on(Msg.FeedResize))}>
+            <div class="dm-intro">
+              <div class="person">
+                ${view_avatar(sel_name, "lg", sel_pres, false, mut cx)}
+                <div class="info">
+                  <h3>${sel_name}</h3>
+                  <p class="role">${sel_title}</p>
+                </div>
+              </div>
+              <p class="desc">This conversation is just between <strong>@${sel_handle}</strong> and you. Check out their profile to learn more about them.</p>
+              <button type="button" class="btn" on:click=${cx.on(Msg.OpenUserCard { name: sel_name.clone() })}>View Profile</button>
+            </div>
+
+            <div class="divider"><span>Today</span></div>
+
+            <div class="messages-list">
+              ${bite.each_view(midxs, |i| {
+                  view_message(a, msg_ids[i], grouped_flags[i], false, false, false, false, false, mut cx)
+              })}
+            </div>
+          </div>
+        </div>
+
+        ${view_composer(a, mut cx)}
+      </section>
+      </div>
+    </main>
+    """
+}

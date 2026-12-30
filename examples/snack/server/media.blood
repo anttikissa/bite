@@ -1,0 +1,269 @@
+/// Pure-Blood procedural PNG/JPEG generator (portraits + bot artwork) and SHA-256 content-addressed media store.
+namespace ex_snack.server
+
+pub const MAX_BOT_BLOBS: u64 = 100u64
+pub const MAX_UPLOAD_BYTES: u64 = 4_194_304u64 // 4 MiB per image
+pub const MAX_TOTAL_BLOB_BYTES: u64 = 2_147_483_648u64 // 2 GiB rolling total cap on disk
+
+priv fn hash_u64(s: str) -> u64 {
+    let h: u64 = 14695981039346656037u64
+    for i in 0u64..s.len() {
+        h = (h ^ s.byte(i).to_u64()).wrapping_mul(1099511628211u64)
+    }
+    h
+}
+
+priv fn put_px(mut px: Vec<u8>, w: u32, h: u32, x: i64, y: i64, r: u8, g: u8, b: u8, a: u8) {
+    if x < 0i64 || y < 0i64 || x >= w.to_i64() || y >= h.to_i64() { return }
+    let idx = ((y.to_u64() * w.to_u64()) + x.to_u64()) * 4u64
+    if a == 255u8 {
+        px[idx] = r
+        px[idx + 1u64] = g
+        px[idx + 2u64] = b
+        px[idx + 3u64] = 255u8
+    } else if a > 0u8 {
+        let af = a.to_u64()
+        let inv = 255u64 - af
+        px[idx] = ((r.to_u64() * af + px[idx].to_u64() * inv) / 255u64).to_u8()
+        px[idx + 1u64] = ((g.to_u64() * af + px[idx + 1u64].to_u64() * inv) / 255u64).to_u8()
+        px[idx + 2u64] = ((b.to_u64() * af + px[idx + 2u64].to_u64() * inv) / 255u64).to_u8()
+        px[idx + 3u64] = 255u8
+    }
+}
+
+priv fn fill_circle(mut px: Vec<u8>, w: u32, h: u32, cx: i64, cy: i64, rad: i64, r: u8, g: u8, b: u8, a: u8) {
+    let r2 = rad * rad
+    let y0 = cy - rad
+    let y1 = cy + rad
+    let x0 = cx - rad
+    let x1 = cx + rad
+    let y = y0
+    while y <= y1 {
+        let dy = y - cy
+        let x = x0
+        while x <= x1 {
+            let dx = x - cx
+            if dx * dx + dy * dy <= r2 {
+                put_px(mut px, w, h, x, y, r, g, b, a)
+            }
+            x += 1i64
+        }
+        y += 1i64
+    }
+}
+
+priv fn fill_rect(mut px: Vec<u8>, w: u32, h: u32, rx: i64, ry: i64, rw: i64, rh: i64, r: u8, g: u8, b: u8, a: u8) {
+    let y = ry
+    while y < ry + rh {
+        let x = rx
+        while x < rx + rw {
+            put_px(mut px, w, h, x, y, r, g, b, a)
+            x += 1i64
+        }
+        y += 1i64
+    }
+}
+
+/// Generates a crisp 96x96 stylized portrait PNG in pure Blood (zero bundled photo assets).
+/// Scales cleanly to any number of users (20, 300, or 10,000+) deterministically from `seed`.
+pub fn generate_avatar_png(seed: str) -> Vec<u8> {
+    let w: u32 = 96u32
+    let h: u32 = 96u32
+    let h0 = hash_u64(seed)
+    let h1 = hash_u64("face:${seed}")
+    let h2 = hash_u64("hair:${seed}")
+
+    // Rich studio backdrop palettes (top RGB -> bottom RGB)
+    let bgs: [(u8, u8, u8, u8, u8, u8); 8] = [
+        (38u8, 70u8, 128u8, 20u8, 36u8, 74u8),
+        (114u8, 42u8, 92u8, 56u8, 20u8, 54u8),
+        (28u8, 102u8, 96u8, 16u8, 52u8, 56u8),
+        (124u8, 66u8, 36u8, 66u8, 32u8, 22u8),
+        (68u8, 54u8, 134u8, 34u8, 26u8, 76u8),
+        (34u8, 94u8, 68u8, 18u8, 48u8, 38u8),
+        (118u8, 48u8, 62u8, 58u8, 24u8, 34u8),
+        (46u8, 86u8, 118u8, 24u8, 44u8, 66u8),
+    ]
+    let bg = bgs[(h0 % 8u64)]
+
+    // Natural skin tones
+    let skins: [(u8, u8, u8); 6] = [
+        (244u8, 212u8, 186u8),
+        (232u8, 192u8, 160u8),
+        (214u8, 166u8, 130u8),
+        (184u8, 130u8, 96u8),
+        (146u8, 96u8, 68u8),
+        (248u8, 222u8, 202u8),
+    ]
+    let skin = skins[(h1 % 6u64)]
+
+    // Hair / accent tones
+    let hairs: [(u8, u8, u8); 7] = [
+        (42u8, 34u8, 32u8),
+        (92u8, 62u8, 40u8),
+        (178u8, 134u8, 74u8),
+        (148u8, 62u8, 38u8),
+        (64u8, 68u8, 82u8),
+        (214u8, 186u8, 132u8),
+        (30u8, 44u8, 62u8),
+    ]
+    let hair = hairs[(h2 % 7u64)]
+
+    // Shirt tones
+    let shirts: [(u8, u8, u8); 6] = [
+        (236u8, 240u8, 248u8),
+        (58u8, 130u8, 218u8),
+        (224u8, 108u8, 86u8),
+        (66u8, 164u8, 124u8),
+        (176u8, 114u8, 224u8),
+        (226u8, 174u8, 72u8),
+    ]
+    let shirt = shirts[((h0 >> 5u64) % 6u64)]
+
+    let px: Vec<u8> = Vec.with_capacity((w * h * 4u32).to_u64())
+    for y in 0u32..h {
+        let t = y.to_u64()
+        let rr = ((bg.0.to_u64() * (95u64 - t) + bg.3.to_u64() * t) / 95u64).to_u8()
+        let gg = ((bg.1.to_u64() * (95u64 - t) + bg.4.to_u64() * t) / 95u64).to_u8()
+        let bb = ((bg.2.to_u64() * (95u64 - t) + bg.5.to_u64() * t) / 95u64).to_u8()
+        for _ in 0u32..w {
+            px.push(rr); px.push(gg); px.push(bb); px.push(255u8)
+        }
+    }
+
+    // Subtle studio rim light circle
+    fill_circle(mut px, w, h, 48i64, 38i64, 36i64, 255u8, 255u8, 255u8, 20u8)
+
+    if seed == "BiteBot" || seed == "bitebot" {
+        // Friendly geometric robot portrait for BiteBot
+        fill_circle(mut px, w, h, 48i64, 96i64, 34i64, 72u8, 110u8, 186u8, 255u8)
+        fill_rect(mut px, w, h, 24i64, 26i64, 48i64, 40i64, 224u8, 234u8, 252u8, 255u8)
+        fill_rect(mut px, w, h, 30i64, 34i64, 36i64, 22i64, 24u8, 34u8, 56u8, 255u8)
+        fill_circle(mut px, w, h, 40i64, 45i64, 4i64, 96u8, 218u8, 255u8, 255u8)
+        fill_circle(mut px, w, h, 56i64, 45i64, 4i64, 96u8, 218u8, 255u8, 255u8)
+        fill_rect(mut px, w, h, 46i64, 14i64, 4i64, 12i64, 160u8, 184u8, 224u8, 255u8)
+        fill_circle(mut px, w, h, 48i64, 13i64, 5i64, 96u8, 218u8, 255u8, 255u8)
+    } else {
+        // Shoulders & neck
+        fill_circle(mut px, w, h, 48i64, 98i64, 36i64, shirt.0, shirt.1, shirt.2, 255u8)
+        fill_rect(mut px, w, h, 42i64, 56i64, 12i64, 16i64, skin.0, skin.1, skin.2, 255u8)
+
+        // Back hair volume for long-hair styles
+        let style = (h2 >> 3u64) % 4u64
+        if style == 1u64 || style == 3u64 {
+            fill_circle(mut px, w, h, 48i64, 42i64, 25i64, hair.0, hair.1, hair.2, 255u8)
+            fill_rect(mut px, w, h, 24i64, 42i64, 48i64, 26i64, hair.0, hair.1, hair.2, 255u8)
+        }
+
+        // Head
+        fill_circle(mut px, w, h, 48i64, 42i64, 20i64, skin.0, skin.1, skin.2, 255u8)
+
+        // Top hair cap
+        fill_circle(mut px, w, h, 48i64, 31i64, 20i64, hair.0, hair.1, hair.2, 255u8)
+        // Re-carve lower face cleanly over hair cap
+        fill_circle(mut px, w, h, 48i64, 44i64, 18i64, skin.0, skin.1, skin.2, 255u8)
+        if style == 2u64 {
+            // Side part fringe
+            fill_circle(mut px, w, h, 36i64, 27i64, 11i64, hair.0, hair.1, hair.2, 255u8)
+        }
+
+        // Eyes & friendly smile
+        fill_circle(mut px, w, h, 41i64, 43i64, 2i64, 34u8, 30u8, 34u8, 255u8)
+        fill_circle(mut px, w, h, 55i64, 43i64, 2i64, 34u8, 30u8, 34u8, 255u8)
+        // Optional glasses on ~1/3 of portraits
+        if ((h1 >> 4u64) % 3u64) == 0u64 {
+            fill_rect(mut px, w, h, 35i64, 39i64, 12i64, 1i64, 30u8, 34u8, 42u8, 210u8)
+            fill_rect(mut px, w, h, 49i64, 39i64, 12i64, 1i64, 30u8, 34u8, 42u8, 210u8)
+            fill_rect(mut px, w, h, 46i64, 42i64, 4i64, 1i64, 30u8, 34u8, 42u8, 210u8)
+        }
+        // Subtle smile
+        fill_rect(mut px, w, h, 43i64, 52i64, 10i64, 2i64, 152u8, 86u8, 78u8, 190u8)
+    }
+
+    let img = image.Image { w, h, pixels: move px }
+    match try image.png_encode(img) { .Ok { value } => value, .Err { .. } => [] }
+}
+
+/// Generates varied procedural canvas artwork (alternating PNG and JPEG at varied dimensions)
+/// for the periodic BiteBot worker.
+pub fn generate_bot_art(seq: u64) -> (Vec<u8>, str, str, u32, u32) {
+    let dims: [(u32, u32); 4] = [
+        (280u32, 180u32),
+        (320u32, 200u32),
+        (240u32, 240u32),
+        (340u32, 190u32),
+    ]
+    let d = dims[seq % 4u64]
+    let w = d.0
+    let h = d.1
+    let use_jpg = (seq % 2u64) == 1u64
+
+    let h0 = hash_u64("art:${seq}")
+    let c1r = (40u64 + (h0 % 140u64)).to_u8()
+    let c1g = (50u64 + ((h0 >> 8u64) % 140u64)).to_u8()
+    let c1b = (80u64 + ((h0 >> 16u64) % 150u64)).to_u8()
+    let c2r = (20u64 + ((h0 >> 24u64) % 90u64)).to_u8()
+    let c2g = (26u64 + ((h0 >> 32u64) % 90u64)).to_u8()
+    let c2b = (42u64 + ((h0 >> 40u64) % 110u64)).to_u8()
+
+    let px: Vec<u8> = Vec.with_capacity((w * h * 4u32).to_u64())
+    for y in 0u32..h {
+        let ty = y.to_u64()
+        let hm = (h - 1u32).to_u64()
+        for x in 0u32..w {
+            let tx = x.to_u64()
+            let wm = (w - 1u32).to_u64()
+            let r = ((c1r.to_u64() * (wm - tx) + c2r.to_u64() * tx) / wm).to_u8()
+            let g = ((c1g.to_u64() * (hm - ty) + c2g.to_u64() * ty) / hm).to_u8()
+            let b = ((c1b.to_u64() * (hm - ty) + c2b.to_u64() * ty) / hm).to_u8()
+            px.push(r); px.push(g); px.push(b); px.push(255u8)
+        }
+    }
+
+    // Draw geometric shapes: bars, rings, and chart nodes
+    let bar_count: i64 = 7i64
+    let step = (w.to_i64() - 40i64) / bar_count
+    for bi in 0i64..bar_count {
+        let bh = 28i64 + (((h0.wrapping_add(bi.to_u64() * 97u64)) % 95u64).to_i64())
+        let bx = 22i64 + bi * step
+        let by = h.to_i64() - 24i64 - bh
+        fill_rect(mut px, w, h, bx, by, step - 10i64, bh, 240u8, 246u8, 255u8, 170u8)
+    }
+    fill_circle(mut px, w, h, (w / 4u32).to_i64(), (h / 3u32).to_i64(), 28i64, 255u8, 212u8, 118u8, 185u8)
+    fill_circle(mut px, w, h, ((w * 3u32) / 4u32).to_i64(), (h / 4u32).to_i64(), 20i64, 112u8, 224u8, 255u8, 195u8)
+
+    let img = image.Image { w, h, pixels: move px }
+    if use_jpg {
+        let bytes = match try image.jpeg_encode(img, 84u32) { .Ok { value } => value, .Err { .. } => [] }
+        (move bytes, "image/jpeg", "snapshot-${seq}.jpg", w, h)
+    } else {
+        let bytes = match try image.png_encode(img) { .Ok { value } => value, .Err { .. } => [] }
+        (move bytes, "image/png", "chart-${seq}.png", w, h)
+    }
+}
+
+/// Validates an uploaded image using Blood's first-party `image.decode` and returns `(mime, w, h)`.
+pub fn inspect_uploaded_image(bytes: [u8], fallback_mime: str) -> (str, u32, u32) fails { SnackErr } {
+    if bytes.is_empty() {
+        fail SnackErr.BadInput { reason: "Empty upload" }
+    }
+    if bytes.len() > MAX_UPLOAD_BYTES {
+        fail SnackErr.BadInput { reason: "Image exceeds 4 MiB limit" }
+    }
+    let caps = image.Caps { max_pixels: 16_000_000u64, max_chunks: 4096u64 }
+    let img = try { image.decode(bytes, caps)? } catch {
+        _ => fail SnackErr.BadInput { reason: "Unsupported or invalid image (PNG, JPEG, GIF, BMP supported)" }
+    }
+    let mime = if bytes.len() >= 8u64 && bytes[0u64] == 137u8 && bytes[1u64] == 80u8 {
+        "image/png"
+    } else if bytes.len() >= 3u64 && bytes[0u64] == 255u8 && bytes[1u64] == 216u8 {
+        "image/jpeg"
+    } else if bytes.len() >= 4u64 && bytes[0u64] == 71u8 && bytes[1u64] == 73u8 {
+        "image/gif"
+    } else if !fallback_mime.is_empty() {
+        fallback_mime.clone()
+    } else {
+        "image/png"
+    }
+    (move mime, img.w, img.h)
+}

@@ -30,19 +30,19 @@ if [ "${1:-}" = "--unminified" ]; then
   UNMINIFIED=1
 fi
 
-blood check pkg/bite/ pkg/bite.server/ server/ examples/todo/ examples/kanban/ examples/editor/ examples/slack/ examples/auth/ examples/bench/ examples/kanban_stats/ examples/orderbook/ examples/outline/ examples/sheet/ examples/datagrid/ examples/collab/ examples/apilab/ examples/logs/ examples/monitor/
+blood check pkg/bite/ pkg/bite.server/ server/ examples/todo/ examples/kanban/ examples/editor/ examples/snack/ examples/auth/ examples/bench/ examples/kanban_stats/ examples/orderbook/ examples/outline/ examples/sheet/ examples/datagrid/ examples/collab/ examples/apilab/ examples/logs/ examples/monitor/
 blood lint
 
 # Pure native Blood CLI/showcase server + standalone full-stack servers (zero JS runtime required).
 blood build bite_server.main -o dist/bite-server
-blood build ex_slack.server.main -o dist/examples/slack-server
+blood build ex_snack.server.main -o dist/examples/snack-server
 blood build ex_auth.server.main -o dist/examples/auth-server
 
 TARGETS="
 ex_todo.root:dist/examples/todo
 ex_kanban.root:dist/examples/kanban
 ex_editor.root:dist/examples/editor
-ex_slack.client.main:dist/examples/slack
+ex_snack.client.main:dist/examples/snack
 ex_auth.client.main:dist/examples/auth
 ex_bench.root:dist/examples/bench
 ex_kanban_stats.root:dist/examples/kanban_stats

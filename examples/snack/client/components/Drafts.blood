@@ -1,0 +1,50 @@
+/// Drafts & Sent view listing all live OT-synced drafts across channels and threads.
+namespace ex_snack.client
+
+pub fn view_drafts(a: SnackApp, mut cx: bite.Cx) -> bite.View {
+    let drafts = a.drafts_list.get(mut cx)
+    let idxs: Vec<u64> = []
+    for i in 0u64..drafts.len() { idxs.push(i) }
+
+    bite.html"""
+    <main class="stage Drafts">
+      <header class="ChannelHeader">
+        <div class="left">
+          <a class="back" href=${a.href("/")} aria-label="Back">‹</a>
+          <div class="titles">
+            <div class="row"><h2 class="title">Drafts &amp; Sent</h2></div>
+            <p class="topic">Synced live across devices via Operational Transform (OT)</p>
+          </div>
+        </div>
+      </header>
+
+      <div class="feed">
+        <div class="wrap">
+          ${if drafts.is_empty() {
+              bite.html"""
+              <div class="empty">
+                <h3>No unsent drafts</h3>
+                <p>Start typing in any channel — your draft syncs character-by-character across every open tab and device.</p>
+              </div>
+              """
+          } else {
+              bite.html"""
+              <div class="list">
+                ${bite.each_view(idxs, |i| {
+                    let d = drafts[i]
+                    let (label, href) = resolve_draft_target(a, mut cx, d.scope)
+                    bite.html"""
+                    <a class="item" href=${href}>
+                      <div class="meta"><strong>${label}</strong><span class="rev">OT rev ${d.rev}</span></div>
+                      <p>${d.text}</p>
+                    </a>
+                    """
+                })}
+              </div>
+              """
+          }}
+        </div>
+      </div>
+    </main>
+    """
+}
