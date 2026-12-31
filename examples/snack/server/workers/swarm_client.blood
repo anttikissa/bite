@@ -1,0 +1,317 @@
+/// Real connected Snack bot worker process.
+/// Opens `bot_count` persistent TCP/SSE connections to `snack-server` using one `std.sys.Poll`
+/// loop, actively drains every SSE event sent by the server, and drives realistic edits/sec
+/// over a persistent HTTP/1.1 keep-alive connection.
+namespace ex_snack.server.workers
+
+@derive(Copy)
+priv enum ReadStep {
+    Moved { n: u64 }
+    Blocked
+    Closed
+}
+
+priv fn step_of_io(err: std.sys.IoError) -> ReadStep {
+    match err.kind {
+        .WouldBlock => .Blocked,
+        .Other { code } => if code == std.os.EINTR { .Blocked } else { .Closed },
+        _ => .Closed,
+    }
+}
+
+priv fn close_raw_fd(fd: i32) needs { std.sys.Net } {
+    if fd < 0i32 { return }
+    let f = std.os.from_raw(fd)
+    std.sys.Net.close_quiet(move f)
+}
+
+priv fn drain_sse_fd(fd: i32, mut buf: std.bytes.Bytes) -> ReadStep needs { std.sys.Net } {
+    let f = std.os.from_raw(fd)
+    let st: ReadStep = try {
+        let n = std.sys.Net.recv_upto(f, mut buf, 8192u64)?
+        if n == 0u64 { .Closed } else { .Moved { n } }
+    } catch { err => step_of_io(err) }
+    let _ = std.os.into_raw(move f)
+    st
+}
+
+priv fn bot_channel_for_slot(slot: u64) -> u64 {
+    let m = slot % 5u64
+    if m == 0u64 { return 1u64 } // #general
+    if m == 1u64 { return 2u64 } // #engineering
+    if m == 2u64 { return 3u64 } // #design
+    if m == 3u64 { return 4u64 } // #random
+    8u64 + ((slot / 5u64) % 16u64)
+}
+
+priv fn open_sse_bot_fd(
+    addr: std.sys.SocketAddr,
+    port: u16,
+    slot: u64,
+    worker_token: str,
+) -> i32 needs { std.sys.Net } {
+    let timeout = std.os.Timespec { sec: 2i64, nsec: 0i64 }
+    let fd_res = try { std.sys.Net.connect(addr, .Some(timeout))? }
+    let .Ok { value: fd } = move fd_res else { return -1i32 }
+    let ch_id = bot_channel_for_slot(slot)
+    let req = "GET /api/snack/events?channel=${ch_id} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nAccept: text/event-stream\r\nX-Snack-Worker: ${worker_token}\r\nConnection: keep-alive\r\n\r\n"
+    let sent = try {
+        std.sys.Net.send(fd, std.bytes.of_str(req))?
+        std.sys.Net.set_nonblocking(fd, true)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if !sent {
+        std.sys.Net.close_quiet(move fd)
+        return -1i32
+    }
+    std.os.into_raw(move fd)
+}
+
+priv fn find_header_end(bs: [u8]) -> Option<u64> {
+    if bs.len() < 4u64 { return .None }
+    let i: u64 = 0u64
+    while i + 3u64 < bs.len() {
+        if bs[i] == 13u8 && bs[i + 1u64] == 10u8 && bs[i + 2u64] == 13u8 && bs[i + 3u64] == 10u8 {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn parse_content_length(hdr_text: str) -> u64 {
+    for line in hdr_text.split("\r\n") {
+        let lower = line.lower()
+        if lower.starts_with("content-length:") {
+            return ex_snack.common.parse_u64_default(line[15u64..].trim(), 0u64)
+        }
+    }
+    0u64
+}
+
+priv fn open_action_fd(addr: std.sys.SocketAddr) -> i32 needs { std.sys.Net } {
+    let timeout = std.os.Timespec { sec: 2i64, nsec: 0i64 }
+    let fd_res = try { std.sys.Net.connect(addr, .Some(timeout))? }
+    let .Ok { value: fd } = move fd_res else { return -1i32 }
+    let ok = try {
+        std.sys.Net.set_nonblocking(fd, true)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if !ok {
+        std.sys.Net.close_quiet(move fd)
+        return -1i32
+    }
+    std.os.into_raw(move fd)
+}
+
+priv fn send_all_nonblocking(fd: i32, data: [u8], deadline_ns: u64) -> bool needs { std.sys.Net, std.sys.Clock } {
+    let tx = std.bytes.Bytes.with_capacity(data.len())
+    tx.push_bytes(data)
+    let off: u64 = 0u64
+    while off < tx.len() {
+        let f = std.os.from_raw(fd)
+        let step: ReadStep = try {
+            let n = std.sys.Net.send_from(f, tx, off)?
+            if n == 0u64 { .Closed } else { .Moved { n } }
+        } catch { err => step_of_io(err) }
+        let _ = std.os.into_raw(move f)
+        match step {
+            .Moved { n } => off += n,
+            .Blocked => {
+                if std.sys.Clock.now() >= deadline_ns { return false }
+                std.sys.Clock.sleep(std.time.nanos(1_000_000u64))
+            }
+            .Closed => return false,
+        }
+    }
+    true
+}
+
+priv fn send_bot_action(
+    mut action_fd: i32,
+    addr: std.sys.SocketAddr,
+    port: u16,
+    worker_token: str,
+    bot_idx: u64,
+    seq: u64,
+    mut rx: std.bytes.Bytes,
+) -> bool needs { std.sys.Net, std.sys.Clock } {
+    if action_fd < 0i32 {
+        action_fd = open_action_fd(addr)
+        if action_fd < 0i32 { return false }
+    }
+    let body = "${bot_idx}\t${seq}"
+    let req = "POST /internal/bot-action HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nX-Snack-Worker: ${worker_token}\r\nContent-Type: text/plain\r\nContent-Length: ${body.len()}\r\nConnection: keep-alive\r\n\r\n${body}"
+    let deadline = std.sys.Clock.now() + 2_000_000_000u64
+    if !send_all_nonblocking(action_fd, std.bytes.of_str(req), deadline) {
+        close_raw_fd(action_fd)
+        action_fd = -1i32
+        return false
+    }
+    rx.clear()
+    let hdr_end_opt: Option<u64> = .None
+    let total_need: u64 = 0u64
+    while true {
+        match drain_sse_fd(action_fd, mut rx) {
+            .Moved { .. } => {
+                if hdr_end_opt is .None {
+                    if find_header_end(rx.view_of()) is .Some(he) {
+                        hdr_end_opt = .Some(he)
+                        let hdr_txt = std.text.from_utf8_lossy(rx.view_of()[0u64..he])
+                        let cl = parse_content_length(hdr_txt)
+                        total_need = he + 4u64 + cl
+                    }
+                }
+                if hdr_end_opt is .Some(_) && rx.len() >= total_need {
+                    return true
+                }
+            }
+            .Blocked => {
+                if std.sys.Clock.now() >= deadline {
+                    close_raw_fd(action_fd)
+                    action_fd = -1i32
+                    return false
+                }
+                std.sys.Clock.sleep(std.time.nanos(1_000_000u64))
+            }
+            .Closed => {
+                close_raw_fd(action_fd)
+                action_fd = -1i32
+                return false
+            }
+        }
+    }
+    false
+}
+
+/// Runs the real connected bot swarm process for `snack-server`.
+pub fn run_bot_worker(port: u16, bot_count: u64, worker_token: str) -> u8 needs {
+    std.sys.Net,
+    std.sys.Poll,
+    std.sys.Clock,
+    std.sys.Stdio,
+} {
+    if bot_count == 0u64 { return 0u8 }
+    let poll_res = try { std.sys.Poll.open()? }
+    let .Ok { value: poller } = move poll_res else {
+        std.sys.Stdio.eprintln("snack-bots: failed to open poller")
+        return 1u8
+    }
+
+    let addr = std.sys.SocketAddr.localhost(port)
+    let slots: Vec<i32> = Vec.with_capacity(bot_count)
+    for _ in 0u64..bot_count { slots.push(-1i32) }
+
+    // Realistic edit pace: ~1 edit every 2s per bot (50 bots -> ~25 edits/sec)
+    let edits_per_sec = if bot_count >= 2u64 { bot_count / 2u64 } else { 1u64 }
+    let step_ns = 1_000_000_000u64 / edits_per_sec
+
+    let events: Vec<std.sys.PollEvent> = Vec.with_capacity(std.sys.POLL_BATCH)
+    let rx_buf = std.bytes.Bytes.with_capacity(8192u64)
+    let action_rx = std.bytes.Bytes.with_capacity(1024u64)
+    let action_fd: i32 = -1i32
+    let connected: u64 = 0u64
+    let seq: u64 = 1u64
+    let next_sweep_ns = std.sys.Clock.now()
+    let next_action_ns = std.sys.Clock.now() + 250_000_000u64
+
+    while true {
+        let now = std.sys.Clock.now()
+
+        // Smoothly open or reconnect any disconnected bot SSE sockets (up to 10 per 200 ms)
+        if connected < bot_count && now >= next_sweep_ns {
+            next_sweep_ns = now + 200_000_000u64
+            let opened: u64 = 0u64
+            for i in 0u64..bot_count {
+                if slots[i] >= 0i32 { continue }
+                let fd = open_sse_bot_fd(addr, port, i, worker_token)
+                if fd < 0i32 { break }
+                let reg_ok = try {
+                    std.sys.Poll.register(mut poller, fd, std.sys.Token { raw: i }, std.sys.Interest.of(.Readable))?
+                    true
+                } catch { std.sys.IoError { .. } => false }
+                if !reg_ok {
+                    close_raw_fd(fd)
+                    break
+                }
+                slots[i] = fd
+                connected += 1u64
+                opened += 1u64
+                if opened >= 10u64 { break }
+            }
+        }
+
+        // Wait on SSE sockets until the next action or reconnect sweep
+        let wait_ns: u64 = if connected > 0u64 {
+            let until_act = if next_action_ns > now { next_action_ns - now } else { 0u64 }
+            if until_act > 25_000_000u64 { 25_000_000u64 } else { until_act }
+        } else {
+            150_000_000u64
+        }
+        events.clear()
+        let poll_err = try {
+            let _ = std.sys.Poll.wait(mut poller, mut events, .Some(wait_ns))?
+            ""
+        } catch {
+            std.sys.IoError { kind, .. } => std.text.show(kind),
+        }
+        if !poll_err.is_empty() && poll_err != "WouldBlock" {
+            std.sys.Clock.sleep(std.time.nanos(5_000_000u64))
+        }
+
+        for ei in 0u64..events.len() {
+            let ev = events[ei]
+            let idx = ev.token.raw
+            if idx >= bot_count { continue }
+            let fd = slots[idx]
+            if fd < 0i32 { continue }
+            let drop_conn = ev.hangup || ev.error
+            if !drop_conn {
+                for _ in 0u64..8u64 {
+                    rx_buf.clear()
+                    match drain_sse_fd(fd, mut rx_buf) {
+                        .Moved { .. } => {}
+                        .Blocked => break,
+                        .Closed => {
+                            drop_conn = true
+                            break
+                        }
+                    }
+                }
+            }
+            if drop_conn {
+                let _dereg = try {
+                    std.sys.Poll.deregister(mut poller, fd)?
+                    true
+                } catch {
+                    std.sys.IoError { .. } => false,
+                }
+                close_raw_fd(fd)
+                slots[idx] = -1i32
+                if connected > 0u64 { connected -= 1u64 }
+            }
+        }
+
+        // Drive one real HTTP bot edit when due and at least one bot is connected
+        let now2 = std.sys.Clock.now()
+        if connected > 0u64 && now2 >= next_action_ns {
+            let bot_idx = seq % bot_count
+            if slots[bot_idx] < 0i32 {
+                // Pick the next connected bot slot
+                for off in 0u64..bot_count {
+                    let cand = (bot_idx + off) % bot_count
+                    if slots[cand] >= 0i32 {
+                        bot_idx = cand
+                        break
+                    }
+                }
+            }
+            let _ = send_bot_action(mut action_fd, addr, port, worker_token, bot_idx, seq, mut action_rx)
+            seq += 1u64
+            let target = next_action_ns + step_ns
+            next_action_ns = if target + 250_000_000u64 < now2 { now2 + step_ns } else { target }
+        }
+    }
+
+    0u8
+}
