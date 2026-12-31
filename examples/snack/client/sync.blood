@@ -54,7 +54,7 @@ pub fn SnackApp.on_stats_res(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) {
 
 pub fn SnackApp.on_toggle_stats(mut a: SnackApp, mut cx: bite.Cx) {
     cx.stop_propagation()
-    a.stats_open.set(mut cx, !a.stats_open.peek())
+    a.stats_open.set(mut cx, !a.stats_open.untrack())
 }
 
 pub fn SnackApp.on_platform_res(mut a: SnackApp, ev: bite.Event) {
@@ -102,7 +102,7 @@ pub fn SnackApp.on_channels_res(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event
     if ev is .Net { kind: .Done, data, .. } {
         let txt = bite.bytes_to_str(data)
         for line in txt.split("\n") { let _ = a.apply_record(mut cx, line, false) }
-        let req_slug = a.requested_slug.peek()
+        let req_slug = a.requested_slug.untrack()
         if !req_slug.is_empty() {
             if a.find_channel_by_slug(req_slug) is .Some(cid) {
                 a.active_ch.set(mut cx, cid)
@@ -164,7 +164,7 @@ pub fn SnackApp.on_feed_res(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) {
             .Done => {
                 let lines = a.feed_framer.feed(req_id, data, true)
                 for line in lines { let _ = a.apply_record(mut cx, line, false) }
-                let cid = a.active_ch.peek()
+                let cid = a.active_ch.untrack()
                 let _ = a.feed_query.resolve(mut cx, req_id, cid)
                 let mode = a.pending_open_scroll
                 a.pending_open_scroll = 0u8
@@ -181,7 +181,7 @@ pub fn SnackApp.on_feed_res(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) {
                     a.feed_opening = false
                     a.at_bottom = false
                     feed_call(mut cx, a.feed_ref, "scrollToChild", ".UnreadLine > .line|64|smooth")
-                } else if a.channel_has_divider.peek() {
+                } else if a.channel_has_divider.untrack() {
                     a.feed_opening = false
                     a.at_bottom = false
                     feed_call(mut cx, a.feed_ref, "setFeedForward", "0")
@@ -245,14 +245,14 @@ pub fn SnackApp.on_drafts_res(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) 
     if ev is .Net { kind: .Done, data, .. } {
         let txt = bite.bytes_to_str(data)
         let out: Vec<DraftEntry> = []
-        let cur_scope = "ch:${a.active_ch.peek()}"
+        let cur_scope = "ch:${a.active_ch.untrack()}"
         for line in txt.split("\n") {
             let p = ex_snack.common.trim_cr(line).split("\t")
             if p.len() >= 5u64 && bite.str_eq(p[0u64], "draft") {
                 let sc = p[1u64].clone()
                 let rev = ex_snack.common.parse_u64_default(p[2u64], 0u64)
                 let dtxt = unescape_wire_text(p[4u64])
-                if bite.str_eq(sc, cur_scope) && a.draft.peek().is_empty() {
+                if bite.str_eq(sc, cur_scope) && a.draft.untrack().is_empty() {
                     a.draft.set(mut cx, dtxt.clone())
                     a.draft_rev.set(mut cx, rev)
                 }
@@ -266,12 +266,12 @@ pub fn SnackApp.on_drafts_res(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) 
 pub fn SnackApp.on_draft_op_res(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) {
     a.ot_inflight = false
     a.ot_inflight_op = StringHolder { value: "" }
-    let acked_txt = a.draft.peek()
+    let acked_txt = a.draft.untrack()
     if ev is .Net { kind: .Done, data, .. } {
         let txt = bite.bytes_to_str(data).trim()
         let p = txt.split("\t")
         if p.len() >= 2u64 && bite.str_eq(p[0u64], "draft_ack") {
-            let next_rev = ex_snack.common.parse_u64_default(p[1u64], a.draft_rev.peek())
+            let next_rev = ex_snack.common.parse_u64_default(p[1u64], a.draft_rev.untrack())
             a.draft_rev.set(mut cx, next_rev)
         }
         if p.len() >= 4u64 {
@@ -280,7 +280,7 @@ pub fn SnackApp.on_draft_op_res(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event
     }
     if !a.ot_pending_op.value.is_empty() {
         a.ot_pending_op = StringHolder { value: "" }
-        let cur_txt = a.draft.peek()
+        let cur_txt = a.draft.untrack()
         if !bite.str_eq(acked_txt, cur_txt) {
             a.send_ot_draft_diff(mut cx, acked_txt, cur_txt)
         }

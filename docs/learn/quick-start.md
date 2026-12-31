@@ -54,12 +54,12 @@ pub enum Msg { Inc, Dec, Reset }
 
 @derive(bind.Pack, bite.Schema)
 pub struct App {
-    pub count: bite.Cell<i64>
+    pub count: bite.Signal<i64>
 }
 
 priv fn App.new() -> App {
-    let cs = bite.Cells.new()
-    App { count: cs.cell(0i64) }
+    let ids = bite.Ids.new()
+    App { count: ids.signal(0i64) }
 }
 
 impl bite.Ui<Node> for App {
@@ -80,8 +80,8 @@ impl bite.Ui<Node> for App {
 
     fn on(mut a: Self, _n: Node, msg: [u8], _ev: bite.Event, mut cx: bite.Cx) {
         match bite.unpack<Msg>(msg) {
-            .Some(.Inc) => a.count.set(mut cx, a.count.peek() + 1i64)
-            .Some(.Dec) => a.count.set(mut cx, a.count.peek() - 1i64)
+            .Some(.Inc) => a.count.set(mut cx, a.count.untrack() + 1i64)
+            .Some(.Dec) => a.count.set(mut cx, a.count.untrack() - 1i64)
             .Some(.Reset) => a.count.set(mut cx, 0i64)
             .None => {}
         }
@@ -113,4 +113,4 @@ bite serve
 ## Next steps
 
 - Learn how projects scale from client-only to full-stack in [Project shapes](/docs/project-shapes).
-- Explore how `Cell<T>`, `Memo<T>`, and `Store<T>` track updates in [Reactivity & State](/docs/concepts/reactivity).
+- Explore how `Signal<T>`, `Memo<T>`, and `Store<T>` track updates in [Reactivity & State](/docs/concepts/reactivity).

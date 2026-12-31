@@ -55,20 +55,21 @@ Bite answers `Accept: text/markdown` for every page listed in `bite.server.Confi
 - `GET /api.md`: complete contract for every shipped HTTP/SSE endpoint, error codes, pagination cursors, and rate limits.
 - 4-character Crockford base32 single-use pairing codes generated in Settings so users can grant an external agent a scoped, revocable bearer token without sharing their password.
 
-## 7. Coordinated Suspense & Error Boundaries (`bite.Boundary`, `bite.await_view`)
+## 7. Loading and Error Boundaries (`bite.Loading`, `bite.Errored`, `bite.await_view`)
 
-Allocate `boundary: cs.boundary()` on your `App` and wrap any subtree without adding wrapper DOM elements (safe inside `<table>` / `<tbody>` / flex / grid):
+Allocate `waiting: ids.loading()` and `errored: ids.errored()` on your `App` and wrap any subtree without adding wrapper DOM elements (safe inside `<table>` / `<tbody>` / flex / grid):
 
 ```blood
-a.boundary.show(mut cx, body, loading_view, { err, mut cx =>
+let guarded = a.waiting.show(mut cx, body, loading_view)
+a.errored.show(mut cx, guarded, { err, mut cx =>
     bite.html"<div class='error'>${err} <button on:click=${cx.on(Msg.Retry)}>Retry</button></div>"
 })
 ```
 
-- Descendants render `bite.await_view(query.state(mut cx), { data => ... })` or `bite.failed(msg)`.
+- Descendants render `bite.await_view(query.state(mut cx), { data => ... })` or `bite.errored(msg)`.
 - While any descendant is `Pending`, `body` stays live in a parked `DocumentFragment` (`OP_PARK`) and `loading_view` displays until **all** descendants settle, then reveals atomically in one frame.
-- `Async.Refreshing(old)` keeps existing DOM visible without triggering Suspense.
-- Any `Failed { old: .None }` latches the nearest boundary to error state, disposes failed child owners, and renders `failed(err, mut cx)` until `a.boundary.reset(mut cx)` is called.
+- `Async.Refreshing(old)` keeps existing DOM visible without showing the `Loading` fallback.
+- Any `Failed { old: .None }` makes the nearest `Errored` remove its body and render its fallback until `a.errored.reset(mut cx)` is called.
 
 ## 8. Zero-Bundler JS / Web API Interop & DOM Ref Lifecycle
 
@@ -150,7 +151,7 @@ For an AudioWorklet, see the [app bridge](../examples/bite-106/client/bridge.js)
 
 ## 9. Cached Derived Computations (`bite.Memo<T>`)
 
-Allocate `summary: cs.memo<Summary>()` on `App` (a small copyable ID, zero closures on `App`, full HMR compatibility) and evaluate with `get` or `get_key`:
+Allocate `summary: ids.memo<Summary>()` on `App` (a small copyable ID, zero closures on `App`, full HMR compatibility) and evaluate with `get` or `get_key`:
 
 ```blood
 let sum = a.summary.get(mut cx, { mut cx =>
@@ -161,9 +162,9 @@ let sum = a.summary.get(mut cx, { mut cx =>
 })
 ```
 
-- Automatically tracks every `Cell`, `Store`, `Selector`, `Url`, and nested `Memo` read inside the closure.
+- Automatically tracks every `Signal`, `Store`, `Projection`, `Url`, and nested `Memo` read inside the closure.
 - Compares packed output bytes on recomputation; unchanged outputs skip downstream memos and soft-dirty owners.
-- Immediately invalidates on writes during `Ui.on`, so reading a memo right after `Cell.set` or `Store.put` always returns the updated value.
+- Immediately invalidates on writes during `Ui.on`, so reading a memo right after `Signal.set` or `Store.put` always returns the updated value.
 - Use `get_key(mut cx, key, ...)` for per-entity caches (such as filtered Kanban columns) and `evict_key(mut cx, key)` when dropping keys.
 
 ## 10. Route Transitions (`data-transition`, `cx.navigate_transition`)

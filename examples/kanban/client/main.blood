@@ -38,11 +38,11 @@ pub enum Msg {
 @derive(bind.Pack, bite.Schema)
 pub struct KanbanApp {
     pub cards: bite.Store<Card>
-    pub draft: bite.Cell<str>
-    pub draft_prio: bite.Cell<u32>
-    pub search: bite.Cell<str>
-    pub prio_filter: bite.Cell<u32>
-    pub mobile_col: bite.Cell<u32>
+    pub draft: bite.Signal<str>
+    pub draft_prio: bite.Signal<u32>
+    pub search: bite.Signal<str>
+    pub prio_filter: bite.Signal<u32>
+    pub mobile_col: bite.Signal<u32>
     pub next_id: u64
     pub add_ref: bite.DomRef
     pub editing: bite.Local<bool>
@@ -110,19 +110,19 @@ priv fn seed(mut cards: bite.Store<Card>, id: u64, title: str, owner: str, prio:
 }
 
 priv fn KanbanApp.new() -> KanbanApp {
-    let cs = bite.Cells.new()
-    let cards: bite.Store<Card> = cs.store()
-    let draft = cs.cell("")
-    let draft_prio = cs.cell(1u32)
-    let search = cs.cell("")
-    let prio_filter = cs.cell(3u32)
-    let mobile_col = cs.cell(0u32)
-    let add_ref = cs.dom_ref()
-    let editing: bite.Local<bool> = cs.local()
-    let edit_draft: bite.Local<str> = cs.local()
-    let menu_open: bite.Local<bool> = cs.local()
-    let card_notes: bite.Local<u64> = cs.local()
-    let col_visible: bite.Memo<Vec<u64>> = cs.memo()
+    let ids = bite.Ids.new()
+    let cards: bite.Store<Card> = ids.store()
+    let draft = ids.signal("")
+    let draft_prio = ids.signal(1u32)
+    let search = ids.signal("")
+    let prio_filter = ids.signal(3u32)
+    let mobile_col = ids.signal(0u32)
+    let add_ref = ids.dom_ref()
+    let editing: bite.Local<bool> = ids.local()
+    let edit_draft: bite.Local<str> = ids.local()
+    let menu_open: bite.Local<bool> = ids.local()
+    let card_notes: bite.Local<u64> = ids.local()
+    let col_visible: bite.Memo<Vec<u64>> = ids.memo()
 
     seed(mut cards, 1u64, "Pre-parse directive extraction before HTML parser", "Core", 0u32, 0u32)
     seed(mut cards, 2u64, "Two-pass order-independent column adoption", "Runtime", 0u32, 0u32)
@@ -230,12 +230,12 @@ impl bite.Ui<Node> for KanbanApp {
             }
             .AddCard => {
                 cx.prevent_default()
-                let title = trim_ascii(a.draft.peek())
+                let title = trim_ascii(a.draft.untrack())
                 if !title.is_empty() {
                     let id = a.next_id
                     a.next_id += 1u64
-                    let prio = a.draft_prio.peek()
-                    let col = a.mobile_col.peek()
+                    let prio = a.draft_prio.untrack()
+                    let col = a.mobile_col.untrack()
                     a.cards.put_grouped(mut cx, id, col.to_u64(), Card { title: move title, owner: "You", prio, col })
                     a.draft.set(mut cx, "")
                     cx.focus(a.add_ref)
@@ -247,14 +247,14 @@ impl bite.Ui<Node> for KanbanApp {
             .FilterPrio { prio } => a.prio_filter.set(mut cx, prio)
             .SetMobileCol { col } => a.mobile_col.set(mut cx, col)
             .MoveCard { id, to } => {
-                if a.cards.peek(id) is .Some(c) && c.col != to {
+                if a.cards.untrack(id) is .Some(c) && c.col != to {
                     a.cards.put_grouped(mut cx, id, to.to_u64(), Card { title: c.title.clone(), owner: c.owner.clone(), prio: c.prio, col: to })
                 }
             }
             .ToggleEdit => {
                 let cur = a.editing.of(mut cx)
                 if !cur && node is .Card { id } {
-                    if a.cards.peek(id) is .Some(c) {
+                    if a.cards.untrack(id) is .Some(c) {
                         a.edit_draft.set(mut cx, c.title.clone())
                     }
                 }
@@ -266,7 +266,7 @@ impl bite.Ui<Node> for KanbanApp {
             .SaveEdit { id } => {
                 cx.prevent_default()
                 let next_title = trim_ascii(a.edit_draft.of(mut cx))
-                if !next_title.is_empty() && a.cards.peek(id) is .Some(c) {
+                if !next_title.is_empty() && a.cards.untrack(id) is .Some(c) {
                     a.cards.put_grouped(mut cx, id, c.col.to_u64(), Card { title: move next_title, owner: c.owner.clone(), prio: c.prio, col: c.col })
                 }
                 a.editing.set(mut cx, false)
@@ -279,7 +279,7 @@ impl bite.Ui<Node> for KanbanApp {
                 a.menu_open.set(mut cx, !cur)
             }
             .MoveAndTag { id, to } => {
-                if a.cards.peek(id) is .Some(c) {
+                if a.cards.untrack(id) is .Some(c) {
                     let next_title = "${c.title} [${col_name(to)}]"
                     a.cards.put_grouped(mut cx, id, to.to_u64(), Card { title: move next_title, owner: c.owner.clone(), prio: c.prio, col: to })
                 }

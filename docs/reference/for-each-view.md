@@ -1,17 +1,17 @@
-# bite.each_view
+# bite.for_each_view
 
 Maps a slice of items into a flat `ViewList` of inline `View` fragments without creating separate child component owners.
 
 > **Compared to Solid 2 and React:**
 > - Useful for lightweight inline markup (badges, `<option>` elements, static lists, and pure SSR pages rendered with `bite.render_html`).
-> - Unlike `bite.each`, `bite.each_view` does not create independent reactive owners or `Local<T>` scopes; updates rerun the enclosing owner.
+> - Unlike `bite.for_each`, `bite.for_each_view` does not create independent reactive owners or `Local<T>` scopes; updates rerun the enclosing owner.
 
 ## Type signature
 
 ```blood
 pub struct ViewList { pub items: Vec<View> }
 
-pub fn each_view<T>(xs: [T], item: T -> View) -> ViewList
+pub fn for_each_view<T>(xs: [T], item: T -> View) -> ViewList
 ```
 
 ## Parameters
@@ -29,18 +29,18 @@ Returns a `ViewList` that implements `IntoHole` and flattens directly into sibli
 let tabs: Vec<str> = ["All", "Active", "Done"]
 bite.html"""
 <nav class="tabs">
-  ${bite.each_view(tabs, { name =>
+  ${bite.for_each_view(tabs, { name =>
       bite.html"<button class='tab'>${name}</button>"
   })}
 </nav>
 """
 ```
 
-## When to prefer `bite.each_view` vs `bite.each`
+## When to prefer `bite.for_each_view` vs `bite.for_each`
 
-- Use `bite.each_view` for small lists (< ~30 items), `<select>` options, and all stateless SSR views rendered by `bite.render_html`.
-- Use `bite.each` for dynamic, filterable, reorderable, or large interactive lists backed by `Store<T>`.
+- Use `bite.for_each_view` for small lists (< ~30 items), `<select>` options, and all stateless SSR views rendered by `bite.render_html`.
+- Use `bite.for_each` for dynamic, filterable, reorderable, or large interactive lists backed by `Store<T>`.
 
 ## Related
 
-- `bite.each`, `bite.html`, `bite.render_html`
+- `bite.for_each`, `bite.html`, `bite.render_html`

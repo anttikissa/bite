@@ -139,66 +139,66 @@ priv fn KeyIndex.after(idx: KeyIndex, pos: u64) -> u64 {
     if idx.next.is_empty() { pos + 1u64 } else { idx.next[pos].to_u64() }
 }
 
-/// One entry per cell, with a separate subscriber list for each row or group
+/// One entry per source, with a separate subscriber list for each row or group
 /// key. Recycle a list's index when its last owner stops reading that key.
-pub struct SubCell {
+pub struct SubSource {
     map: U64Map
     lists: Vec<Vec<u32>>
     free: Vec<u32>
 }
 
-priv fn SubCell.new() -> SubCell {
-    SubCell { map: U64Map.new(), lists: [], free: [] }
+priv fn SubSource.new() -> SubSource {
+    SubSource { map: U64Map.new(), lists: [], free: [] }
 }
 
-/// Maps `Dep { cell, key }` to deduplicated subscriber IDs. Shared by owner
+/// Maps `Dep { source, key }` to deduplicated subscriber IDs. Shared by owner
 /// subscriptions (`Runtime.subs`) and memo reverse dependencies (`MemoStore.rev_deps`).
 pub struct DepIndex {
-    pub cells: Vec<SubCell>
+    pub sources: Vec<SubSource>
 }
 
 pub fn DepIndex.new() -> DepIndex {
-    DepIndex { cells: [] }
+    DepIndex { sources: [] }
 }
 
 pub fn DepIndex.add(mut idx: DepIndex, d: Dep, sub_id: u32) {
-    let ci = d.cell.to_u64()
-    while idx.cells.len() <= ci { idx.cells.push(SubCell.new()) }
-    match idx.cells[ci].map.get(d.key) {
+    let ci = d.source.to_u64()
+    while idx.sources.len() <= ci { idx.sources.push(SubSource.new()) }
+    match idx.sources[ci].map.get(d.key) {
         .Some(slot) => {
             let su = slot.to_u64()
-            let n = idx.cells[ci].lists[su].len()
-            if n > 0u64 && idx.cells[ci].lists[su][n - 1u64] == sub_id { return }
-            if !idx.cells[ci].lists[su].contains(sub_id) {
-                idx.cells[ci].lists[su].push(sub_id)
+            let n = idx.sources[ci].lists[su].len()
+            if n > 0u64 && idx.sources[ci].lists[su][n - 1u64] == sub_id { return }
+            if !idx.sources[ci].lists[su].contains(sub_id) {
+                idx.sources[ci].lists[su].push(sub_id)
             }
         }
         .None => {
-            let slot: u32 = if idx.cells[ci].free.try_pop() is .Some(fid) {
-                idx.cells[ci].lists[fid.to_u64()].push(sub_id)
+            let slot: u32 = if idx.sources[ci].free.try_pop() is .Some(fid) {
+                idx.sources[ci].lists[fid.to_u64()].push(sub_id)
                 fid
             } else {
-                let id = idx.cells[ci].lists.len().to_u32()
-                idx.cells[ci].lists.push([sub_id])
+                let id = idx.sources[ci].lists.len().to_u32()
+                idx.sources[ci].lists.push([sub_id])
                 id
             }
-            idx.cells[ci].map.set(d.key, slot)
+            idx.sources[ci].map.set(d.key, slot)
         }
     }
 }
 
 pub fn DepIndex.remove(mut idx: DepIndex, d: Dep, sub_id: u32) {
-    let ci = d.cell.to_u64()
-    if ci >= idx.cells.len() { return }
-    let .Some(slot) = idx.cells[ci].map.get(d.key) else { return }
+    let ci = d.source.to_u64()
+    if ci >= idx.sources.len() { return }
+    let .Some(slot) = idx.sources[ci].map.get(d.key) else { return }
     let su = slot.to_u64()
-    let len = idx.cells[ci].lists[su].len()
+    let len = idx.sources[ci].lists[su].len()
     for i in 0..len {
-        if idx.cells[ci].lists[su][i] == sub_id {
-            let _ = try idx.cells[ci].lists[su].swap_remove(i)
-            if idx.cells[ci].lists[su].is_empty() {
-                idx.cells[ci].map.remove(d.key)
-                idx.cells[ci].free.push(slot)
+        if idx.sources[ci].lists[su][i] == sub_id {
+            let _ = try idx.sources[ci].lists[su].swap_remove(i)
+            if idx.sources[ci].lists[su].is_empty() {
+                idx.sources[ci].map.remove(d.key)
+                idx.sources[ci].free.push(slot)
             }
             return
         }
@@ -206,10 +206,10 @@ pub fn DepIndex.remove(mut idx: DepIndex, d: Dep, sub_id: u32) {
 }
 
 pub fn DepIndex.list_copy(idx: DepIndex, d: Dep) -> Vec<u32> {
-    let ci = d.cell.to_u64()
-    if ci >= idx.cells.len() { return [] }
-    let .Some(slot) = idx.cells[ci].map.get(d.key) else { return [] }
-    idx.cells[ci].lists[slot.to_u64()].clone()
+    let ci = d.source.to_u64()
+    if ci >= idx.sources.len() { return [] }
+    let .Some(slot) = idx.sources[ci].map.get(d.key) else { return [] }
+    idx.sources[ci].lists[slot.to_u64()].clone()
 }
 
 /// Match the fixed headers in host/bite.js before reading any fields. Input
@@ -338,7 +338,8 @@ pub struct ChunkInst {
     pub sub_insts: Vec<(u32, Vec<u32>)>
     pub kid_owners: Vec<(u32, Vec<u32>)>
     pub attach_reqs: Vec<(u32, u32)>
-    pub boundary_cell: u32
+    pub boundary_source: u32
+    pub boundary_errored: bool
     pub parked: bool
 }
 
@@ -436,7 +437,8 @@ priv fn new_inst(owner: u32, dense_tid: u32, parent_inst: u32) -> ChunkInst {
         sub_insts: []
         kid_owners: []
         attach_reqs: []
-        boundary_cell: 0u32
+        boundary_source: 0u32
+        boundary_errored: false
         parked: false
     }
 }
@@ -744,7 +746,7 @@ priv fn Runtime.destroy_inst_opts(mut rt: Runtime, inst_id: u32, orphan_kids: bo
     }
     rt.insts[iu].live = false
     rt.insts[iu].parent_inst = 0u32
-    rt.insts[iu].boundary_cell = 0u32
+    rt.insts[iu].boundary_source = 0u32
     rt.insts[iu].parked = false
     rt.insts[iu].holes.clear()
     rt.free_insts.push(inst_id)
@@ -919,8 +921,9 @@ priv fn Runtime.patch_chunk(
                 if reply is .Some(h) { rt.pending_async.push((req_id, h.clone())) }
                 rt.ops.js_call(req_id, r.id, name, data)
             }
-            .BoundaryMark { cell } => {
-                rt.insts[iu].boundary_cell = cell
+            .BoundaryMark { source, errored } => {
+                rt.insts[iu].boundary_source = source
+                rt.insts[iu].boundary_errored = errored
                 if !rt.boundary_insts.contains(inst_id) {
                     rt.boundary_insts.push(inst_id)
                 }
@@ -1267,13 +1270,13 @@ priv fn Runtime.run_owner<S: Ui<N>, N: bind.Pack>(mut rt: Runtime, a: S, id: u32
 }
 
 priv fn Runtime.wake_dep_owners(mut rt: Runtime, d: Dep, hard: bool) {
-    let ci = d.cell.to_u64()
-    if ci >= rt.subs.cells.len() { return }
-    if rt.subs.cells[ci].map.get(d.key) is .Some(slot) {
+    let ci = d.source.to_u64()
+    if ci >= rt.subs.sources.len() { return }
+    if rt.subs.sources[ci].map.get(d.key) is .Some(slot) {
         let su = slot.to_u64()
-        let n = rt.subs.cells[ci].lists[su].len()
+        let n = rt.subs.sources[ci].lists[su].len()
         for k in 0..n {
-            let s = rt.subs.cells[ci].lists[su][k]
+            let s = rt.subs.sources[ci].lists[su][k]
             rt.mark_dirty_opts(s, hard)
         }
     }
@@ -1370,25 +1373,31 @@ priv fn Runtime.emit_cmds(mut rt: Runtime, cmds: [Cmd]) {
 }
 
 priv struct BoundaryScan {
+    errored: bool
     status: u8
     err: str
     portals: Vec<u32>
 }
 
-/// Start at the boundary's body (slot 1). A nested boundary catches its own
-/// failures and pending work, so only its fallback (slot 2) can affect us. When
+/// Start at the boundary's body (slot 1). Loading looks only for pending work and
+/// Errored only for failures. A nested boundary of the same kind catches its own,
+/// so only its fallback (slot 2) can affect us; the other kind lets ours pass. When
 /// parking, visit both branches instead: portals mount outside the body and must
 /// be hidden separately, even inside another boundary.
 priv fn Runtime.scan_boundary(rt: Runtime, id: u32, slot: u32, parking: bool, mut scan: BoundaryScan) {
-    if id == 0u32 || !rt.insts[id.to_u64()].live || scan.status == BOUNDARY_ERROR { return }
+    if id == 0u32 || !rt.insts[id.to_u64()].live || (!parking && scan.status != BOUNDARY_READY) { return }
     let inst = rt.insts[id.to_u64()]
-    let only = if !parking && slot == std.u32.MAX && inst.boundary_cell != 0u32 { 2u32 } else { slot }
+    let catches = inst.boundary_source != 0u32 && inst.boundary_errored == scan.errored
+    let only = if !parking && slot == std.u32.MAX && catches { 2u32 } else { slot }
     if !parking {
         for i in 0..inst.holes.len() {
             if only != std.u32.MAX && i.to_u32() != only { continue }
             match inst.holes[i] {
-                .Suspend => scan.status = BOUNDARY_PENDING
-                .Fail { msg } => {
+                .Suspend if !scan.errored => {
+                    scan.status = BOUNDARY_PENDING
+                    return
+                }
+                .Fail { msg } if scan.errored => {
                     scan.status = BOUNDARY_ERROR
                     scan.err = msg.clone()
                     return
@@ -1424,19 +1433,20 @@ priv fn Runtime.set_parked(mut rt: Runtime, id: u32, parked: bool) {
 /// the last pass changes visibility, after newly mounted portals have a root.
 /// A portal remains hidden if any enclosing body still needs its fallback.
 priv fn Runtime.step_boundaries(mut rt: Runtime, parking: bool) -> bool {
-    rt.boundary_insts.retain({ id => rt.insts[id.to_u64()].boundary_cell != 0u32 })
+    rt.boundary_insts.retain({ id => rt.insts[id.to_u64()].boundary_source != 0u32 })
     let changed = false
-    let scan = BoundaryScan { status: BOUNDARY_READY, err: "", portals: [] }
+    let scan = BoundaryScan { errored: false, status: BOUNDARY_READY, err: "", portals: [] }
     for i in 0..rt.boundary_insts.len() {
         let id = rt.boundary_insts[i]
         let inst = rt.insts[id.to_u64()]
         let owner = inst.owner
-        let key = LocalKey { owner, gen: rt.owners[owner.to_u64()].gen, cell: inst.boundary_cell }
+        let key = LocalKey { owner, gen: rt.owners[owner.to_u64()].gen, source: inst.boundary_source }
         let status = if bound_index(rt.locals, key) is .Some(pos) { rt.locals.bounds[pos].1 } else { BOUNDARY_READY }
         if parking {
             rt.set_parked(id, status == BOUNDARY_PENDING)
             if status == BOUNDARY_PENDING { rt.scan_boundary(id, 1u32, true, mut scan) }
         } else if status != BOUNDARY_ERROR {
+            scan.errored = inst.boundary_errored
             scan.status = BOUNDARY_READY
             rt.scan_boundary(id, 1u32, false, mut scan)
             if status != scan.status {

@@ -12,7 +12,7 @@ Cached derived computation that tracks every reactive read made inside its closu
 ```blood
 pub struct Memo<T>
 
-pub fn Memo.new<T>(cell: u32) -> Memo<T>
+pub fn Memo.new<T>(source: u32) -> Memo<T>
 pub fn Memo.get<T: bind.Pack>(m: Memo<T>, mut cx: Cx, compute: (mut Cx) -> T) -> T
 pub fn Memo.get_key<T: bind.Pack>(m: Memo<T>, mut cx: Cx, key: u64, compute: (mut Cx) -> T) -> T
 pub fn Memo.evict_key<T>(m: Memo<T>, mut cx: Cx, key: u64)
@@ -45,9 +45,9 @@ let sum = a.summary.get(mut cx, { mut cx =>
 ## Caveats
 
 - `T` must implement `bind.Pack` (add `@derive(bind.Pack)` on your struct). Bite compares packed bytes to detect unchanged outputs.
-- Allocate with `Cells.memo()`.
+- Allocate with `Ids.memo()`.
 - Keep `compute` pure: do not queue network or DOM commands inside a memo closure.
 
 ## Related
 
-- `Cell<T>`, `Store<T>`, `Cells`, `bite.Schema`
+- `Signal<T>`, `Store<T>`, `Ids`, `bite.Schema`

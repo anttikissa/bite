@@ -3,14 +3,14 @@
 Keyed asynchronous query state machine with automatic request cancellation, stale-while-revalidate transitions, and race-condition guards.
 
 > **Compared to TanStack Query, Solid 2, and SWR:**
-> - [TanStack Query `useQuery`](https://tanstack.com/query/latest/docs/framework/react/reference/useQuery) / [Solid 2 `createAsync`](https://docs.solidjs.com/concepts/async) / [SWR](https://swr.vercel.app): `Query<K, T>` tracks the active key (`K`), keeps the previous value visible while refreshing (`Async.Refreshing(T)`), automatically calls `cx.abort` on superseded requests, and ignores late responses whose `req_id` no longer matches.
+> - [TanStack Query `useQuery`](https://tanstack.com/query/latest/docs/framework/react/reference/useQuery) / Solid 2 async [`createMemo`](https://docs.solidjs.com/reference/solid-js/reactivity/create-memo) / [SWR](https://swr.vercel.app): `Query<K, T>` tracks the active key (`K`), keeps the previous value visible while refreshing (`Async.Refreshing(T)`), automatically calls `cx.abort` on superseded requests, and ignores late responses whose `req_id` no longer matches.
 
 ## Type signature
 
 ```blood
 pub struct Query<K, T>
 
-pub fn Query.new<K, T>(cell: u32) -> Query<K, T>
+pub fn Query.new<K, T>(source: u32) -> Query<K, T>
 pub fn Query.state<K, T: std.Clone>(q: Query<K, T>, mut cx: Cx) -> Async<T>
 pub fn Query.shown_key<K: std.Clone, T>(q: Query<K, T>, mut cx: Cx) -> Option<K>
 pub fn Query.pending_key<K: std.Clone, T>(q: Query<K, T>, mut cx: Cx) -> Option<K>
@@ -56,4 +56,4 @@ let _ = a.channel_q.fetch_get(mut cx, ch_id, "/api/channels/${ch_id}", cx.on(Msg
 
 ## Related
 
-- `Async<T>`, `Boundary`, `LineFramer`, `Cx`, `Cells`
+- `Async<T>`, `Loading`, `Errored`, `LineFramer`, `Cx`, `Ids`

@@ -15,8 +15,8 @@ pub fn render_app<S: Ui<N>, N: bind.Pack>(app: S, root: N, url: str) -> str fail
 
 ## Functions
 
-- `bite.render_html(view)` — renders a stateless `View` (including nested `View`s and `bite.each_view` lists) straight to escaped HTML. Fails with `RenderError` if `view` contains stateful child owners (`bite.each`, `bite.child`), `bite.portal`, or `Boundary` (use `bite.render_app` for those).
-- `bite.render_app(app, root, url)` — mounts an initialized `Ui<N>` application synchronously inside a native `Runtime` with `cx.url()` set to `url`, resolves all child owners, `Memo<T>`, and `Boundary` states, and serializes the rendered tree to clean HTML. Never executes boot messages, timers, or network commands.
+- `bite.render_html(view)` — renders a stateless `View` (including nested `View`s and `bite.for_each_view` lists) straight to escaped HTML. Fails with `RenderError` if `view` contains stateful child owners (`bite.for_each`, `bite.child`), `bite.portal`, `Loading`, or `Errored` (use `bite.render_app` for those).
+- `bite.render_app(app, root, url)` — mounts an initialized `Ui<N>` application synchronously inside a native `Runtime` with `cx.url()` set to `url`, resolves all child owners, `Memo<T>`, `Loading`, and `Errored` states, and serializes the rendered tree to clean HTML. Never executes boot messages, timers, or network commands.
 
 ## Directive parity with `host/bite.js`
 
@@ -25,7 +25,7 @@ pub fn render_app<S: Ui<N>, N: bind.Pack>(app: S, root: N, url: str) -> str fail
 - `prop:checked`, `prop:disabled`, `prop:selected`, `prop:readonly`, `prop:required`, and other standard boolean properties map to HTML attributes.
 - `prop:value` maps to `<input value="...">`, `<textarea>...</textarea>` (preserving leading newlines), and `<option selected>` inside `<select>` (including options rendered by child components).
 - `on:*`, `DomRef`, and `DomRef.attach` are omitted cleanly.
-- Partial attribute interpolations, dynamic `<script>`/`<style>` holes, unsupported `prop:*` names, unsettled `suspend()`/`failed()` outside a `Boundary`, and visible `bite.portal` targets return explicit `RenderError`s.
+- Partial attribute interpolations, dynamic `<script>`/`<style>` holes, unsupported `prop:*` names, `suspend()` outside a `Loading`, `errored()` outside an `Errored`, and visible `bite.portal` targets return explicit `RenderError`s.
 
 ## Example
 
@@ -37,7 +37,7 @@ let html = bite.render_html(bite.html"""
 <body>
   <main class="Page" class:dark=${dark}>
     <h1>${title}</h1>
-    ${bite.each_view(items, { item => bite.html"<p>${item}</p>" })}
+    ${bite.for_each_view(items, { item => bite.html"<p>${item}</p>" })}
   </main>
 </body>
 </html>
@@ -46,4 +46,4 @@ let html = bite.render_html(bite.html"""
 
 ## Related
 
-- `PublicPage`, `bite.html`, `Ui<N>`, `Boundary`, `bite.each_view`
+- `PublicPage`, `bite.html`, `Ui<N>`, `Loading`, `Errored`, `bite.for_each_view`

@@ -1,15 +1,15 @@
 # Async, Streams & Boundaries
 
-Bite treats asynchronous loading, HTTP/SSE streaming, and error recovery as first-class reactive primitives. Browser requests run through `Cx`, state lives in `Async<T>` or `Query<K, T>`, and loading/error fallbacks are coordinated by `Boundary` and `loading`.
+Bite treats asynchronous loading, HTTP/SSE streaming, and error recovery as first-class reactive primitives. Browser requests run through `Cx`, state lives in `Async<T>` or `Query<K, T>`, and loading/error fallbacks come from `Loading`, `Errored`, and `loading`.
 
 > **Compared to Solid 2, React, and TanStack Query:**
-> - `Query<K, T>` is Bite's equivalent of [TanStack Query](https://tanstack.com/query) or [Solid 2 `createAsync`](https://docs.solidjs.com/concepts/async): it keeps previous data visible while refreshing (`Refreshing`), cancels superseded requests automatically, and rejects stale out-of-order responses.
+> - `Query<K, T>` is Bite's equivalent of [TanStack Query](https://tanstack.com/query) or Solid 2 async [`createMemo`](https://docs.solidjs.com/reference/solid-js/reactivity/create-memo): it keeps previous data visible while refreshing (`Refreshing`), cancels superseded requests automatically, and rejects stale out-of-order responses.
 > - `loading` mirrors [Solid 2 `<Loading>`](https://docs.solidjs.com/reference/solid-js/components-jsx/loading): it shows a fallback only on initial load and keeps stale data visible during refresh.
-> - `Boundary` combines [Solid `<Suspense>` + `<ErrorBoundary>`](https://docs.solidjs.com/concepts/boundaries) (or [React `<Suspense>`](https://react.dev/reference/react/Suspense) + ErrorBoundary) into one zero-wrapper primitive that parks pending DOM subtrees instead of destroying them.
+> - `Loading` and `Errored` are [Solid `<Loading>`](https://docs.solidjs.com/reference/solid-js/components-jsx/loading) and [Solid `<Errored>`](https://docs.solidjs.com/reference/solid-js/components-jsx/errored) (or [React `<Suspense>`](https://react.dev/reference/react/Suspense) and an error boundary). A waiting subtree stays mounted but hidden.
 
 ## Stale-while-revalidate with `Query<K, T>`
 
-Allocate a `Query<K, T>` from `Cells`:
+Allocate a `Query<K, T>` from `Ids`:
 
 ```blood
 // Start a keyed GET request (cancels any earlier in-flight request automatically)
@@ -44,9 +44,9 @@ for line in lines {
 
 For resilient SSE connections, store a `SseSyncState` on your app. It tracks `last_event_id`, deduplicates replayed sequence numbers with `SseSyncState.on_event`, computes exponential reconnect delays (1 s to 15 s) with `SseSyncState.on_disconnect`, and appends `?since=<id>` with `SseSyncState.resume_url`.
 
-## Coordinated loading and error states with `Boundary`
+## Loading and error states with `Loading` and `Errored`
 
-Wrap any async subtree in `Boundary.show`:
+Wrap an async subtree in `Loading.show`, then in `Errored.show`:
 
 ```blood
 let body = bite.html"""
@@ -55,14 +55,14 @@ let body = bite.html"""
   ${bite.await_view(a.feed.state(mut cx), { f => view_feed(f) })}
 </section>
 """
-a.boundary.show(
+let workspace = a.waiting.show(mut cx, body, bite.html"<div class='spinner'>Loading workspace...</div>")
+a.errored.show(
     mut cx,
-    body,
-    bite.html"<div class='spinner'>Loading workspace...</div>",
+    workspace,
     { err, mut cx => bite.html"<div class='err'>${err} <button on:click=${cx.on(Msg.Retry)}>Retry</button></div>" },
 )
 ```
 
-While any descendant emits `bite.suspend()` (via `bite.await_view` on `Async.Pending`), `Boundary` **parks** the body DOM off-screen and shows the loading view until every descendant settles. If any descendant emits `bite.failed(msg)`, the boundary latches into error mode and renders the error view until `Boundary.reset` is called.
+While any descendant emits `bite.suspend()` (via `bite.await_view` on `Async.Pending`), `Loading` hides the body and shows its fallback until every descendant is ready. If any descendant emits `bite.errored(msg)`, `Errored` removes the body and shows its fallback until you call `Errored.reset`.
 
-When you want local fallback behavior without parking an enclosing boundary, use `bite.loading` instead.
+When you want local fallback behavior that does not affect an enclosing `Loading`, use `bite.loading` instead.

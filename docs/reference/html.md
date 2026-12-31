@@ -4,7 +4,7 @@
 
 > **Compared to Solid 2, React, Svelte, and Vue:**
 > - Like [Solid JSX](https://docs.solidjs.com/concepts/components-and-jsx) or [lit-html](https://lit.dev/docs/templates/overview/), static HTML is cloned from a `<template>` element once and never re-parsed.
-> - Directives (`class:`, `style:`, `prop:`, `on:`) mirror [Solid](https://docs.solidjs.com/reference/jsx-attributes/classlist) and [Svelte](https://svelte.dev/docs/svelte/class) directives, and work identically in browser WASM and native SSR (`bite.render_html`).
+> - Directives (`class:`, `style:`, `prop:`, `on:`) mirror [Svelte](https://svelte.dev/docs/svelte/class) directives. In Solid 2, `class={{ active: on }}` does the same as `class:active`. They work identically in browser WASM and native SSR (`bite.render_html`).
 
 ## Type signature
 
@@ -24,10 +24,10 @@ pub fn raw_html(html: str) -> Hole
 
 You can place any of these directly inside `${...}`:
 - `str`, `i64`, `u64`, `u32`, `bool`
-- `View` (nested `bite.html` fragment) and `ViewList` (from `bite.each_view`)
+- `View` (nested `bite.html` fragment) and `ViewList` (from `bite.for_each_view`)
 - `Handler` (from `cx.on(...)` inside `on:*=`)
 - `DomRef` (inside an opening tag)
-- `Hole` (`bite.empty()`, `bite.raw_html(...)`, `bite.child(...)`, `bite.each(...)`, `bite.portal(...)`, `DomRef.attach(...)`, `bite.attach(...)`)
+- `Hole` (`bite.empty()`, `bite.raw_html(...)`, `bite.child(...)`, `bite.for_each(...)`, `bite.portal(...)`, `DomRef.attach(...)`, `bite.attach(...)`)
 
 ## Directives
 
@@ -63,4 +63,4 @@ bite.html"""
 
 ## Related
 
-- `Ui<N>`, `bite.each`, `bite.each_view`, `bite.child`, `bite.portal`, `bite.render_html`
+- `Ui<N>`, `bite.for_each`, `bite.for_each_view`, `bite.child`, `bite.portal`, `bite.render_html`

@@ -33,7 +33,7 @@ pub fn decode_uri_component(s: str) -> str
 
 // On Cx:
 pub fn Cx.url(mut cx: Cx) -> Url
-pub fn Cx.url_peek(cx: Cx) -> Url
+pub fn Cx.untrack_url(cx: Cx) -> Url
 pub fn Cx.navigate(mut cx: Cx, url: str)
 pub fn Cx.replace_url(mut cx: Cx, url: str)
 pub fn Cx.view_transition(mut cx: Cx, name: str)

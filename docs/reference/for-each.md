@@ -1,10 +1,10 @@
-# bite.each
+# bite.for_each
 
 Renders a keyed list of child component owners (`Node`). When items are added, removed, or reordered, Bite computes the Longest Increasing Subsequence (LIS) to move the minimum number of DOM nodes while preserving each owner's DOM state and `Local<T>` state.
 
 > **Compared to Solid 2, React, Svelte, and Vue:**
 > - [Solid `<For>`](https://docs.solidjs.com/reference/solid-js/components-jsx/for): direct equivalent with explicit `u64` key extraction (`key: T -> u64`).
-> - [React lists with `key`](https://react.dev/learn/rendering-lists) / [Svelte `{#each items as item (item.id)}`](https://svelte.dev/docs/svelte/each) / [Vue `v-for :key`](https://vuejs.org/guide/essentials/list.html): same keyed identity guarantee, PLUS cross-container DOM adoption when a key moves between two `bite.each` lists in the same flush!
+> - [React lists with `key`](https://react.dev/learn/rendering-lists) / [Svelte `{#each items as item (item.id)}`](https://svelte.dev/docs/svelte/each) / [Vue `v-for :key`](https://vuejs.org/guide/essentials/list.html): same keyed identity guarantee, PLUS cross-container DOM adoption when a key moves between two `bite.for_each` lists in the same flush!
 
 ## Type signature
 
@@ -29,21 +29,21 @@ Returns a `Hole` (`Hole.Kids`) to interpolate directly inside `bite.html"""...""
 let visible_ids = a.summary.get(mut cx, ...).visible
 bite.html"""
 <ul class="list">
-  ${bite.each(visible_ids, { id => id }, { id => Node.Row { id } })}
+  ${bite.for_each(visible_ids, { id => id }, { id => Node.Row { id } })}
 </ul>
 """
 ```
 
 ### Cross-column adoption (Kanban)
 
-When a card moves from column 0 to column 2 via `Store.move_grouped`, column 0's `bite.each` releases the key and column 2's `bite.each` claims it in the same flush. Bite moves the existing DOM element directly into column 2 with zero remounts and keeps its `Local<T>` state intact.
+When a card moves from column 0 to column 2 via `Store.move_grouped`, column 0's `bite.for_each` releases the key and column 2's `bite.for_each` claims it in the same flush. Bite moves the existing DOM element directly into column 2 with zero remounts and keeps its `Local<T>` state intact.
 
 ## Caveats & common problems
 
 - **Keys must be unique within a list:** Duplicate `u64` keys cause extra work and ambiguous adoption.
 - **Avoid packing huge structs into `Node`:** Pass only the `id: u64` (and small layout flags if needed) in `Node.Row { id }`, and read the row inside `Row` via `Store.get`.
-- **Stateless SSR (`bite.render_html`):** `bite.each` creates child `Ui<N>` owners, so it requires `bite.render_app` (or `bite.each_view` for stateless HTML rendering).
+- **Stateless SSR (`bite.render_html`):** `bite.for_each` creates child `Ui<N>` owners, so it requires `bite.render_app` (or `bite.for_each_view` for stateless HTML rendering).
 
 ## Related
 
-- `bite.each_view`, `Store<T>`, `Local<T>`, `Selector`
+- `bite.for_each_view`, `Store<T>`, `Local<T>`, `Projection`

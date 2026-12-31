@@ -4,7 +4,7 @@
 
 > **Compared to React, Solid, and Svelte:**
 > - `DomRef` corresponds to [React `useRef`](https://react.dev/reference/react/useRef) / Solid `ref`, remaining serializable via `bind.Pack` so refs survive HMR.
-> - `DomRef.attach` corresponds to [Svelte `use:` actions](https://svelte.dev/docs/svelte/use) and [Solid `use:` directives](https://docs.solidjs.com/reference/jsx-attributes/use).
+> - `DomRef.attach` corresponds to [Svelte `use:` actions](https://svelte.dev/docs/svelte/use) and Solid 2 `ref={directive(options)}` factories.
 
 ## Type signature
 
@@ -59,4 +59,4 @@ let pos = bite.compute_popover_pos(ar.x, ar.y, ar.w, ar.h, 240.0f32, 180.0f32, v
 
 ## Related
 
-- `Cx`, `Browser APIs (bite-web)`, `bite.portal`, `Cells`
+- `Cx`, `Browser APIs (bite-web)`, `bite.portal`, `Ids`

@@ -26,9 +26,9 @@ pub fn SnackApp.ch_href(a: SnackApp, slug: str, thread: u64) -> str {
 }
 
 pub fn SnackApp.find_channel_by_slug(a: SnackApp, slug: str) -> Option<u64> {
-    let ids = a.channels.peek_ids()
+    let ids = a.channels.untrack_ids()
     for cid in ids {
-        if a.channels.peek(cid) is .Some(c) {
+        if a.channels.untrack(cid) is .Some(c) {
             if bite.str_eq(c.slug, slug) || bite.str_eq(c.name, slug) {
                 return .Some(cid)
             }
@@ -67,7 +67,7 @@ pub fn SnackApp.load_channel_in_tab(mut a: SnackApp, mut cx: bite.Cx, ch_id: u64
 
     if ch_id > 0u64 {
         a.active_ch.set(mut cx, ch_id)
-        if a.channels.peek(ch_id) is .Some(c) {
+        if a.channels.untrack(ch_id) is .Some(c) {
             let has_un = c.unread > 0u32 || c.marked_unread
             a.channel_has_divider.set(mut cx, has_un)
             a.channel_divider_id.set(mut cx, if has_un { c.last_read_id } else { 0u64 })
@@ -79,7 +79,7 @@ pub fn SnackApp.load_channel_in_tab(mut a: SnackApp, mut cx: bite.Cx, ch_id: u64
         let scope = "ch:${ch_id}"
         let found_txt = ""
         let found_rev: u64 = 0u64
-        for d in a.drafts_list.peek() {
+        for d in a.drafts_list.untrack() {
             if bite.str_eq(d.scope, scope) {
                 found_txt = d.text.clone()
                 found_rev = d.rev
@@ -152,7 +152,7 @@ pub fn SnackApp.apply_route(mut a: SnackApp, mut cx: bite.Cx, u: bite.Url) {
 
     if bite.str_eq(norm_path, "/components") {
         a.active_tab.set(mut cx, TAB_COMPONENTS)
-        if !is_demo_msg(a.thread_parent.peek()) {
+        if !is_demo_msg(a.thread_parent.untrack()) {
             a.thread_parent.set(mut cx, 0u64)
         }
         a.seed_component_demos(mut cx, false)
@@ -195,13 +195,13 @@ pub fn SnackApp.apply_route(mut a: SnackApp, mut cx: bite.Cx, u: bite.Url) {
         // Pick first DM if active channel isn't a DM
         let target_dm: u64 = 5u64
         let target_slug = "d6m4p2k"
-        let cur = a.active_ch.peek()
-        if a.channels.peek(cur) is .Some(c) && bite.str_eq(c.kind, "dm") {
+        let cur = a.active_ch.untrack()
+        if a.channels.untrack(cur) is .Some(c) && bite.str_eq(c.kind, "dm") {
             target_dm = c.id
             target_slug = c.slug.clone()
         } else {
-            for cid in a.channels.peek_ids() {
-                if a.channels.peek(cid) is .Some(c) && bite.str_eq(c.kind, "dm") {
+            for cid in a.channels.untrack_ids() {
+                if a.channels.untrack(cid) is .Some(c) && bite.str_eq(c.kind, "dm") {
                     target_dm = cid
                     target_slug = c.slug.clone()
                     break
@@ -257,9 +257,9 @@ pub fn SnackApp.apply_route(mut a: SnackApp, mut cx: bite.Cx, u: bite.Url) {
 }
 
 pub fn SnackApp.step_channel(mut a: SnackApp, mut cx: bite.Cx, dir: i8, unread_only: bool) {
-    let all = a.channels.peek_ids()
+    let all = a.channels.untrack_ids()
     if all.is_empty() { return }
-    let cur = a.active_ch.peek()
+    let cur = a.active_ch.untrack()
     let pos: i64 = 0i64
     for i in 0u64..all.len() {
         if all[i] == cur { pos = i.to_i64(); break }
@@ -268,7 +268,7 @@ pub fn SnackApp.step_channel(mut a: SnackApp, mut cx: bite.Cx, dir: i8, unread_o
     for step in 1i64..(n + 1i64) {
         let next_i = ((pos + step * dir.to_i64()) % n + n) % n
         let cid = all[next_i.to_u64()]
-        if a.channels.peek(cid) is .Some(c) {
+        if a.channels.untrack(cid) is .Some(c) {
             if !unread_only || c.unread > 0u32 || c.marked_unread {
                 let href = a.ch_href(c.slug, 0u64)
                 cx.navigate(href)

@@ -1,28 +1,28 @@
-# Selector
+# Projection
 
-O(1) active-selection signal for lists and tables. When the selected ID changes, Bite wakes only the previously selected row and the newly selected row instead of every row in the list.
+Tracks one active ID for lists and tables. When the selected ID changes, Bite wakes only the previously selected row and the newly selected row instead of every row in the list.
 
 > **Compared to Solid 2 and React:**
-> - [Solid `createSelector`](https://docs.solidjs.com/reference/solid-js/reactivity/create-selector): exact equivalent.
+> - Solid `createProjection`: covers its most common use, one active row. Solid 2 replaced `createSelector` with `createProjection`.
 > - React: avoids passing `selectedId` down through every row or writing custom `React.memo` comparators.
 
 ## Type signature
 
 ```blood
-pub struct Selector
+pub struct Projection
 
-pub fn Selector.new(cell: u32, val: Option<u64>) -> Selector
-pub fn Selector.is_selected(s: Selector, mut cx: Cx, id: u64) -> bool
-pub fn Selector.get(s: Selector, mut cx: Cx) -> Option<u64>
-pub fn Selector.peek(s: Selector) -> Option<u64>
-pub fn Selector.set(mut s: Selector, mut cx: Cx, next: Option<u64>)
+pub fn Projection.new(source: u32, val: Option<u64>) -> Projection
+pub fn Projection.is_selected(s: Projection, mut cx: Cx, id: u64) -> bool
+pub fn Projection.get(s: Projection, mut cx: Cx) -> Option<u64>
+pub fn Projection.untrack(s: Projection) -> Option<u64>
+pub fn Projection.set(mut s: Projection, mut cx: Cx, next: Option<u64>)
 ```
 
 ## Methods
 
 - `s.is_selected(mut cx, id)` — returns whether `id` is currently selected and subscribes this owner **only** to selection transitions involving `id`.
 - `s.get(mut cx)` — returns the current `Option<u64>` and subscribes to every selection change (use for a detail panel that needs to know which item is active).
-- `s.peek()` — reads the current selection without subscribing.
+- `s.untrack()` — reads the current selection without subscribing.
 - `s.set(mut cx, next)` — updates the selection. If unchanged, does nothing. Otherwise wakes only the old ID's subscriber, the new ID's subscriber, and any `s.get` reader.
 
 ## Example
@@ -44,9 +44,9 @@ pub fn Selector.set(mut s: Selector, mut cx: Cx, next: Option<u64>)
 
 ## Caveats
 
-- Allocate with `Cells.selector()`.
+- Allocate with `Ids.projection()`.
 - Calling `s.get(mut cx) == .Some(id)` inside a row defeats the O(1) optimization — always call `s.is_selected(mut cx, id)` inside repeated items.
 
 ## Related
 
-- `Cell<T>`, `Store<T>`, `bite.each`, `Cells`
+- `Signal<T>`, `Store<T>`, `bite.for_each`, `Ids`

@@ -8,10 +8,10 @@ Every inline code symbol on `bite.kissa.dev` links directly to its reference pag
 
 | Primitive | Purpose | Closest equivalent |
 |---|---|---|
-| `Cells` | Monotonic ID allocator for reactive handles | — |
-| `Cell<T>` | Single reactive value | [Solid `createSignal`](https://docs.solidjs.com/reference/solid-js/reactivity/create-signal), [React `useState`](https://react.dev/reference/react/useState), Svelte `$state` |
+| `Ids` | Monotonic ID allocator for reactive handles | — |
+| `Signal<T>` | Single reactive value | [Solid `createSignal`](https://docs.solidjs.com/reference/solid-js/reactivity/create-signal), [React `useState`](https://react.dev/reference/react/useState), Svelte `$state` |
 | `Store<T>` | Keyed and grouped record collection | [Solid `createStore`](https://docs.solidjs.com/concepts/stores), Redux entity adapter |
-| `Selector` | O(1) active-ID selection signal | [Solid `createSelector`](https://docs.solidjs.com/reference/solid-js/reactivity/create-selector) |
+| `Projection` | One active ID; only the old and new rows update | Solid `createProjection` |
 | `Memo<T>` | Cached derived computation | [Solid `createMemo`](https://docs.solidjs.com/reference/solid-js/reactivity/create-memo), [React `useMemo`](https://react.dev/reference/react/useMemo), Vue `computed` |
 | `Local<T>` | Per-owner component-local state | React per-instance `useState` |
 
@@ -23,8 +23,8 @@ Looking for `createContext` / `useContext`? Read [Context considered harmful](/d
 |---|---|---|
 | `Ui<N>` & `Host` | App component trait and WASM host lifecycle | Component root + renderer |
 | `bite.html` | Native Blood HTML templates and directives | Solid JSX, Svelte templates |
-| `bite.each` | Keyed reactive child component list | [Solid `<For>`](https://docs.solidjs.com/reference/solid-js/components-jsx/for), React keyed `.map` |
-| `bite.each_view` | Inline sibling `ViewList` without owners | Inline fragment list |
+| `bite.for_each` | Keyed reactive child component list | [Solid `<For>`](https://docs.solidjs.com/reference/solid-js/components-jsx/for), React keyed `.map` |
+| `bite.for_each_view` | Inline sibling `ViewList` without owners | Inline fragment list |
 | `bite.child` | Mount one child component owner | Child component element |
 | `bite.portal` | Render child into another DOM element | [Solid `<Portal>`](https://docs.solidjs.com/reference/solid-js/components-jsx/portal), React `createPortal` |
 
@@ -32,9 +32,10 @@ Looking for `createContext` / `useContext`? Read [Context considered harmful](/d
 
 | Primitive | Purpose | Closest equivalent |
 |---|---|---|
-| `Async<T>` & `loading` | Async state enum, `loading`, `await_view`, `suspend`, `failed` | [Solid `<Loading>`](https://docs.solidjs.com/reference/solid-js/components-jsx/loading) |
-| `Boundary` | Coordinated Suspense + Error boundary | [Solid `<Suspense>` + `<ErrorBoundary>`](https://docs.solidjs.com/concepts/boundaries) |
-| `Query<K, T>` | Stale-while-revalidate keyed fetch/stream | [TanStack Query](https://tanstack.com/query), [Solid `createAsync`](https://docs.solidjs.com/concepts/async) |
+| `Async<T>` & `loading` | Async state enum, `loading`, `await_view`, `suspend`, `errored` | [Solid `<Loading>`](https://docs.solidjs.com/reference/solid-js/components-jsx/loading) |
+| `Loading` | Fallback while a subtree waits for data | [Solid `<Loading>`](https://docs.solidjs.com/reference/solid-js/components-jsx/loading), React `<Suspense>` |
+| `Errored` | Fallback after an error, until reset | [Solid `<Errored>`](https://docs.solidjs.com/reference/solid-js/components-jsx/errored), React error boundary |
+| `Query<K, T>` | Stale-while-revalidate keyed fetch/stream | [TanStack Query](https://tanstack.com/query), Solid 2 async [`createMemo`](https://docs.solidjs.com/reference/solid-js/reactivity/create-memo) |
 | `LineFramer` & `SseSyncState` | Incremental NDJSON line framer and SSE reconnect cursor | Streaming parser + EventSource cursor |
 
 ## Events, Routing, Browser APIs & SSR

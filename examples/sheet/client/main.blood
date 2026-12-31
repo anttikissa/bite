@@ -26,11 +26,11 @@ pub enum Msg {
 @derive(bind.Pack, bite.Schema)
 pub struct SheetApp {
     pub display: bite.Store<DisplayCell>
-    pub selected: bite.Cell<u32>
-    pub draft: bite.Cell<str>
-    pub preset: bite.Cell<u32>
-    pub patched: bite.Cell<str>
-    pub note: bite.Cell<str>
+    pub selected: bite.Signal<u32>
+    pub draft: bite.Signal<str>
+    pub preset: bite.Signal<u32>
+    pub patched: bite.Signal<str>
+    pub note: bite.Signal<str>
     pub input_ref: bite.DomRef
     pub raws: Vec<str>
     pub hits: Vec<u64>
@@ -108,7 +108,7 @@ priv fn apply_preset(mut a: SheetApp, mut cx: bite.Cx, preset: u32) {
         let text = show(cells[i].val)
         let kind = cells[i].val.kind
         let next = DisplayCell { shown: move text, kind, hit: false }
-        let changed = match a.display.peek(i) {
+        let changed = match a.display.untrack(i) {
             .Some(prev) => prev != next
             .None => true
         }
@@ -118,7 +118,7 @@ priv fn apply_preset(mut a: SheetApp, mut cx: bite.Cx, preset: u32) {
         }
     }
     a.preset.set(mut cx, preset)
-    let sel = a.selected.peek().to_u64()
+    let sel = a.selected.untrack().to_u64()
     a.draft.set(mut cx, a.raws[sel].clone())
     a.patched.set(mut cx, "${patched} / ${total_cells} cells patched")
     let label = if preset == 0u32 { "Budget" } else if preset == 1u32 { "Metrics" } else { "Chain stress" }
@@ -126,14 +126,14 @@ priv fn apply_preset(mut a: SheetApp, mut cx: bite.Cx, preset: u32) {
 }
 
 priv fn SheetApp.new() -> SheetApp {
-    let cs = bite.Cells.new()
-    let display: bite.Store<DisplayCell> = cs.store()
-    let selected = cs.cell(9u32) // B2
-    let draft = cs.cell("")
-    let preset = cs.cell(0u32)
-    let patched = cs.cell("")
-    let note = cs.cell("")
-    let input_ref = cs.dom_ref()
+    let ids = bite.Ids.new()
+    let display: bite.Store<DisplayCell> = ids.store()
+    let selected = ids.signal(9u32) // B2
+    let draft = ids.signal("")
+    let preset = ids.signal(0u32)
+    let patched = ids.signal("")
+    let note = ids.signal("")
+    let input_ref = ids.dom_ref()
     let raws: Vec<str> = []
     for _ in 0u32..ROWS * COLS { raws.push("") }
     let app = SheetApp { display, selected, draft, preset, patched, note, input_ref, raws: move raws, hits: [] }
@@ -201,12 +201,12 @@ impl bite.Ui<Node> for SheetApp {
             }
             .CommitBar => {
                 cx.prevent_default()
-                let sel = a.selected.peek()
+                let sel = a.selected.untrack()
                 let idx = sel.to_u64()
-                let next_raw = trim_ascii_local(a.draft.peek())
+                let next_raw = trim_ascii_local(a.draft.untrack())
                 // Clear previous highlights
                 for prev in a.hits {
-                    if a.display.peek(prev) is .Some(d) && d.hit {
+                    if a.display.untrack(prev) is .Some(d) && d.hit {
                         a.display.put(mut cx, prev, DisplayCell { shown: d.shown.clone(), kind: d.kind, hit: false })
                     }
                 }
@@ -219,7 +219,7 @@ impl bite.Ui<Node> for SheetApp {
                 for k in done {
                     let text = show(cells[k].val)
                     let kind = cells[k].val.kind
-                    let changed = match a.display.peek(k) {
+                    let changed = match a.display.untrack(k) {
                         .Some(prev) => prev.shown != text || prev.kind != kind
                         .None => true
                     }
@@ -241,7 +241,7 @@ impl bite.Ui<Node> for SheetApp {
                 a.hits.clear()
                 for i in 0u64..total_cells {
                     a.raws[i] = ""
-                    if a.display.peek(i) is .Some(prev) && (!prev.shown.is_empty() || prev.hit || prev.kind != K_EMPTY) {
+                    if a.display.untrack(i) is .Some(prev) && (!prev.shown.is_empty() || prev.hit || prev.kind != K_EMPTY) {
                         a.display.put(mut cx, i, DisplayCell { shown: "", kind: K_EMPTY, hit: false })
                         patched += 1u64
                     }

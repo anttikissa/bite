@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.28.8 — 2026-12-31
+
+- Breaking: the API uses Solid 2 names. `Cell` is now `Signal`, `Cells` is `Ids`, `Selector` is `Projection`, `each` is `for_each`, `each_view` is `for_each_view`, `peek` is `untrack`, and `failed` is `errored`.
+- Breaking: `Loading` and `Errored` replace `Boundary`. To handle both waiting and errors, put `Loading` inside `Errored`.
+- Breaking: signal values must implement `Eq`. Setting an equal value no longer updates the page.
+
 ## 0.0.28.7 — 2026-12-31
 
 - Restored Bite's browser APIs to their pre-Juno behavior and removed the Juno-106 example.

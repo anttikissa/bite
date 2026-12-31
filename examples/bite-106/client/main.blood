@@ -74,26 +74,26 @@ pub struct Synth {
     pub down: bite.Store<bool>
     /// Patches that the player wrote, as text from `hex`.
     pub written: bite.Store<str>
-    pub group: bite.Cell<u32>
-    pub bank: bite.Cell<u32>
-    pub patch: bite.Cell<u32>
-    pub manual: bite.Cell<bool>
-    pub writing: bite.Cell<bool>
+    pub group: bite.Signal<u32>
+    pub bank: bite.Signal<u32>
+    pub patch: bite.Signal<u32>
+    pub manual: bite.Signal<bool>
+    pub writing: bite.Signal<bool>
     /// True while the next key sets `shift`.
-    pub transpose: bite.Cell<bool>
+    pub transpose: bite.Signal<bool>
     /// Semitones added to every new note.
-    pub shift: bite.Cell<i32>
-    pub channel_mode: bite.Cell<bool>
+    pub shift: bite.Signal<i32>
+    pub channel_mode: bite.Signal<bool>
     /// 0 listens to every channel.
-    pub channel: bite.Cell<u32>
-    pub tape: bite.Cell<u32>
-    pub list_open: bite.Cell<bool>
-    pub shown: bite.Cell<u32>
-    pub octave: bite.Cell<u32>
-    pub midi_status: bite.Cell<str>
-    pub sound_error: bite.Cell<str>
-    pub below: bite.Cell<bool>
-    pub above: bite.Cell<bool>
+    pub channel: bite.Signal<u32>
+    pub tape: bite.Signal<u32>
+    pub list_open: bite.Signal<bool>
+    pub shown: bite.Signal<u32>
+    pub octave: bite.Signal<u32>
+    pub midi_status: bite.Signal<str>
+    pub sound_error: bite.Signal<str>
+    pub below: bite.Signal<bool>
+    pub above: bite.Signal<bool>
     pub slider_refs: Vec<bite.DomRef>
     pub keys_ref: bite.DomRef
     pub typed_ref: bite.DomRef
@@ -118,8 +118,8 @@ priv const NO_DEVICE: u32 = 999u32
 priv const KNOBS: [u32; 8] = [7u32, 8u32, 9u32, 0u32, 13u32, 14u32, 15u32, 16u32]
 
 priv fn Synth.new() -> Synth {
-    let cs = bite.Cells.new()
-    let controls: bite.Store<u32> = cs.store()
+    let ids = bite.Ids.new()
+    let controls: bite.Store<u32> = ids.store()
     let first = factory(5u32)
     for i in 0u64..PATCH_LEN { controls.seed(i, first[i]) }
     controls.seed(VOLUME.to_u64(), 100u32)
@@ -131,34 +131,34 @@ priv fn Synth.new() -> Synth {
     controls.seed(GLIDE_TIME.to_u64(), 30u32)
     controls.seed(ASSIGN.to_u64(), 1u32)
     let refs: Vec<bite.DomRef> = []
-    for _ in 0u32..32u32 { refs.push(cs.dom_ref()) }
+    for _ in 0u32..32u32 { refs.push(ids.dom_ref()) }
     let pickups: Vec<Pickup> = []
     for _ in 0u32..8u32 { pickups.push(Pickup { device: NO_DEVICE, value: 0u32, caught: false }) }
     Synth {
         controls: move controls,
-        down: cs.store(),
-        written: cs.store(),
-        group: cs.cell(0u32),
-        bank: cs.cell(0u32),
-        patch: cs.cell(5u32),
-        manual: cs.cell(false),
-        writing: cs.cell(false),
-        transpose: cs.cell(false),
-        shift: cs.cell(0i32),
-        channel_mode: cs.cell(false),
-        channel: cs.cell(0u32),
-        tape: cs.cell(0u32),
-        list_open: cs.cell(false),
-        shown: cs.cell(0u32),
-        octave: cs.cell(1u32),
-        midi_status: cs.cell("Connect MIDI keyboard"),
-        sound_error: cs.cell(""),
-        below: cs.cell(false),
-        above: cs.cell(false),
+        down: ids.store(),
+        written: ids.store(),
+        group: ids.signal(0u32),
+        bank: ids.signal(0u32),
+        patch: ids.signal(5u32),
+        manual: ids.signal(false),
+        writing: ids.signal(false),
+        transpose: ids.signal(false),
+        shift: ids.signal(0i32),
+        channel_mode: ids.signal(false),
+        channel: ids.signal(0u32),
+        tape: ids.signal(0u32),
+        list_open: ids.signal(false),
+        shown: ids.signal(0u32),
+        octave: ids.signal(1u32),
+        midi_status: ids.signal("Connect MIDI keyboard"),
+        sound_error: ids.signal(""),
+        below: ids.signal(false),
+        above: ids.signal(false),
         slider_refs: move refs,
-        keys_ref: cs.dom_ref(),
-        typed_ref: cs.dom_ref(),
-        audio_ref: cs.dom_ref(),
+        keys_ref: ids.dom_ref(),
+        typed_ref: ids.dom_ref(),
+        audio_ref: ids.dom_ref(),
         ready: false,
         grabs: [],
         held: [],
@@ -184,13 +184,13 @@ pub fn Synth.slot(a: Synth, mut cx: bite.Cx) -> u32 {
     a.group.get(mut cx) * 64u32 + a.bank.get(mut cx) * 8u32 + a.patch.get(mut cx)
 }
 
-priv fn Synth.slot_now(a: Synth) -> u32 { a.group.peek() * 64u32 + a.bank.peek() * 8u32 + a.patch.peek() }
+priv fn Synth.slot_now(a: Synth) -> u32 { a.group.untrack() * 64u32 + a.bank.untrack() * 8u32 + a.patch.untrack() }
 
 pub fn Synth.name_of(a: Synth, mut cx: bite.Cx, slot: u32) -> str {
     if a.written.get(mut cx, slot.to_u64()) is .Some(_) { "User patch" } else { factory_name(slot) }
 }
 
-priv fn Synth.value(a: Synth, id: u32) -> u32 { a.controls.peek(id.to_u64()) ?? 0u32 }
+priv fn Synth.value(a: Synth, id: u32) -> u32 { a.controls.untrack(id.to_u64()) ?? 0u32 }
 
 priv fn Synth.send(a: Synth, mut cx: bite.Cx, id: u32, value: f32) {
     if !a.ready { return }
@@ -240,11 +240,11 @@ priv fn Synth.apply(mut a: Synth, mut cx: bite.Cx, values: [u32]) {
 }
 
 priv fn Synth.recall(mut a: Synth, mut cx: bite.Cx) {
-    if a.manual.peek() { a.manual_values = a.snapshot() }
+    if a.manual.untrack() { a.manual_values = a.snapshot() }
     a.manual.set(mut cx, false)
     a.channel_mode.set(mut cx, false)
     let slot = a.slot_now()
-    let values = match a.written.peek(slot.to_u64()) {
+    let values = match a.written.untrack(slot.to_u64()) {
         .Some(text) => unhex(text)
         .None => factory(slot)
     }
@@ -257,13 +257,13 @@ priv fn Synth.choose(mut a: Synth, mut cx: bite.Cx, slot: u32) {
     a.shown.set(mut cx, slot / 64u32)
     a.bank.set(mut cx, slot % 64u32 / 8u32)
     a.patch.set(mut cx, slot % 8u32)
-    if a.writing.peek() {
+    if a.writing.untrack() {
         let text = hex(a.snapshot())
         a.written.put(mut cx, slot.to_u64(), move text)
         a.writing.set(mut cx, false)
         let all: str = ""
-        for id in a.written.peek_ids() {
-            if a.written.peek(id) is .Some(t) { all = "${all}${id}:${t};" }
+        for id in a.written.untrack_ids() {
+            if a.written.untrack(id) is .Some(t) { all = "${all}${id}:${t};" }
         }
         bite.storage_set(mut cx, STORE_KEY, all)
     }
@@ -281,14 +281,14 @@ priv fn Synth.press_pad(mut a: Synth, mut cx: bite.Cx, id: u32) {
     if id >= P_BANK && id < P_PATCH + 8u32 {
         let bank = id < P_PATCH
         let i = if bank { id - P_BANK } else { id - P_PATCH }
-        if a.channel_mode.peek() {
+        if a.channel_mode.untrack() {
             let picked = if bank { i + 1u32 } else { i + 9u32 }
-            a.channel.set(mut cx, if a.channel.peek() == picked { 0u32 } else { picked })
+            a.channel.set(mut cx, if a.channel.untrack() == picked { 0u32 } else { picked })
             a.release_midi(mut cx)
             return
         }
         // Choosing a bank first must not store the sound before the patch number.
-        if a.writing.peek() && bank { a.bank.set(mut cx, i); return }
+        if a.writing.untrack() && bank { a.bank.set(mut cx, i); return }
         let slot = a.slot_now()
         a.choose(mut cx, if bank { slot / 64u32 * 64u32 + i * 8u32 + slot % 8u32 } else { slot / 8u32 * 8u32 + i })
         return
@@ -297,18 +297,18 @@ priv fn Synth.press_pad(mut a: Synth, mut cx: bite.Cx, id: u32) {
         P_PULSE => a.set(mut cx, PULSE, 1u32 - a.value(PULSE))
         P_SAW => a.set(mut cx, SAW, 1u32 - a.value(SAW))
         P_TRANSPOSE => {
-            a.transpose.set(mut cx, !a.transpose.peek() && a.shift.peek() == 0i32)
+            a.transpose.set(mut cx, !a.transpose.untrack() && a.shift.untrack() == 0i32)
             a.shift.set(mut cx, 0i32)
         }
-        P_CHANNEL => a.channel_mode.set(mut cx, !a.channel_mode.peek())
+        P_CHANNEL => a.channel_mode.set(mut cx, !a.channel_mode.untrack())
         P_GROUP => {
-            let next = 1u32 - a.group.peek()
+            let next = 1u32 - a.group.untrack()
             a.shown.set(mut cx, next)
             a.group.set(mut cx, next)
-            if !a.writing.peek() { a.recall(mut cx) }
+            if !a.writing.untrack() { a.recall(mut cx) }
         }
         P_MANUAL => {
-            if a.manual.peek() { a.recall(mut cx); return }
+            if a.manual.untrack() { a.recall(mut cx); return }
             a.manual.set(mut cx, true)
             a.channel_mode.set(mut cx, false)
             let values = a.manual_values.clone()
@@ -316,7 +316,7 @@ priv fn Synth.press_pad(mut a: Synth, mut cx: bite.Cx, id: u32) {
         }
         P_WRITE => {
             a.channel_mode.set(mut cx, false)
-            a.writing.set(mut cx, !a.writing.peek())
+            a.writing.set(mut cx, !a.writing.untrack())
         }
         P_SAVE | P_VERIFY | P_LOAD => {
             if id == P_SAVE { a.saved = a.snapshot() }
@@ -413,12 +413,12 @@ priv fn Synth.slide_key(mut a: Synth, mut cx: bite.Cx, id: u32, key: str) {
 
 priv fn Synth.start_note(mut a: Synth, mut cx: bite.Cx, src: u64, note: u32, port: u32) {
     a.end_note(mut cx, src, true)
-    if a.transpose.peek() {
+    if a.transpose.untrack() {
         a.shift.set(mut cx, note.to_i32() - 60i32)
         a.transpose.set(mut cx, false)
         return
     }
-    let shifted = note.to_i32() + a.shift.peek()
+    let shifted = note.to_i32() + a.shift.untrack()
     if shifted < 0i32 || shifted > 127i32 { return }
     let sound = shifted.to_u32()
     for h in a.held { if h.sound == sound { a.send(mut cx, NOTE_OFF, sound.to_f32()); break } }
@@ -491,7 +491,7 @@ priv fn Synth.midi_message(mut a: Synth, mut cx: bite.Cx, device: u32, status: u
     let command = status / 16u32
     let channel = status % 16u32
     if command < 8u32 || command > 14u32 { return }
-    if a.channel.peek() != 0u32 && a.channel.peek() != channel + 1u32 { return }
+    if a.channel.untrack() != 0u32 && a.channel.untrack() != channel + 1u32 { return }
     let port = device * 16u32 + channel + 1u32
     let src = MIDI_KEY + (port * 256u32 + key).to_u64()
     if command == 9u32 && value > 0u32 { a.start_note(mut cx, src, key, port); return }
@@ -583,7 +583,7 @@ impl bite.Ui<Node> for Synth {
                     if kind == .Error { a.ready = false; a.sound_error.set(mut cx, bite.bytes_to_str(data)); return }
                     if kind != .Data { return }
                     a.ready = true
-                    for id in 0u32..33u32 { if a.controls.peek(id.to_u64()) is .Some(_) { a.send_control(mut cx, id) } }
+                    for id in 0u32..33u32 { if a.controls.untrack(id.to_u64()) is .Some(_) { a.send_control(mut cx, id) } }
                     for h in a.held { a.send(mut cx, NOTE_ON, h.sound.to_f32()) }
                     let _ = bite.storage_get(mut cx, STORE_KEY, cx.on(Msg.Stored))
                 }
@@ -633,7 +633,7 @@ impl bite.Ui<Node> for Synth {
                     }
                     let .Some(i) = typed_index(text[1u64..]) else { return }
                     let src = TYPED_KEY + data_code(text[1u64..])
-                    if text.starts_with("+") { a.start_note(mut cx, src, 36u32 + 12u32 * a.octave.peek() + i, 0u32) }
+                    if text.starts_with("+") { a.start_note(mut cx, src, 36u32 + 12u32 * a.octave.untrack() + i, 0u32) }
                     else { a.end_note(mut cx, src, true) }
                 }
             }
@@ -662,14 +662,14 @@ impl bite.Ui<Node> for Synth {
             .Flip { id } => a.set(mut cx, id, 1u32 - a.value(id))
             .TapeDone => { a.tape_req = 0u32; a.tape.set(mut cx, 0u32) }
             .Octave { up } => {
-                let now = a.octave.peek()
+                let now = a.octave.untrack()
                 if up && now < 2u32 { a.octave.set(mut cx, now + 1u32) }
                 if !up && now > 0u32 { a.octave.set(mut cx, now - 1u32) }
             }
             .ToggleList => {
                 a.channel_mode.set(mut cx, false)
-                a.shown.set(mut cx, a.group.peek())
-                a.list_open.set(mut cx, !a.list_open.peek())
+                a.shown.set(mut cx, a.group.untrack())
+                a.list_open.set(mut cx, !a.list_open.untrack())
             }
             .ListKey => { if ev is .Key { key, .. } { if key == "Escape" { a.list_open.set(mut cx, false) } } }
             .ShowGroup { group } => a.shown.set(mut cx, group)

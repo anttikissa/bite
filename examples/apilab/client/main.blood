@@ -27,18 +27,19 @@ pub enum Msg {
 
 @derive(bind.Pack, bite.Schema)
 pub struct ApiLabApp {
-    pub mode: bite.Cell<str>
-    pub url: bite.Cell<str>
-    pub body: bite.Cell<str>
-    pub status: bite.Cell<str>
-    pub chunks: bite.Cell<Vec<str>>
-    pub count: bite.Cell<u32>
-    pub bytes: bite.Cell<u64>
-    pub loading: bite.Cell<bool>
-    pub err: bite.Cell<str>
-    pub history: bite.Cell<Vec<ReqItem>>
-    pub active_req: bite.Cell<u32>
-    pub bound: bite.Boundary
+    pub mode: bite.Signal<str>
+    pub url: bite.Signal<str>
+    pub body: bite.Signal<str>
+    pub status: bite.Signal<str>
+    pub chunks: bite.Signal<Vec<str>>
+    pub count: bite.Signal<u32>
+    pub bytes: bite.Signal<u64>
+    pub loading: bite.Signal<bool>
+    pub err: bite.Signal<str>
+    pub history: bite.Signal<Vec<ReqItem>>
+    pub active_req: bite.Signal<u32>
+    pub waiting: bite.Loading
+    pub errored: bite.Errored
 }
 
 priv fn preset_item(idx: u32) -> ReqItem {
@@ -51,15 +52,15 @@ priv fn preset_item(idx: u32) -> ReqItem {
 }
 
 priv fn start_request(mut a: ApiLabApp, mut cx: bite.Cx) {
-    let prev = a.active_req.peek()
+    let prev = a.active_req.untrack()
     if prev != 0u32 { cx.abort(prev) }
-    a.bound.reset(mut cx)
-    let mode = a.mode.peek()
-    let url = a.url.peek()
-    let body = a.body.peek()
+    a.errored.reset(mut cx)
+    let mode = a.mode.untrack()
+    let url = a.url.untrack()
+    let body = a.body.untrack()
 
     // Record history
-    let h = a.history.peek()
+    let h = a.history.untrack()
     let next_h: Vec<ReqItem> = [ReqItem { mode: mode.clone(), url: url.clone(), body: body.clone() }]
     let lim = if h.len() > 15u64 { 15u64 } else { h.len() }
     for i in 0u64..lim { next_h.push(h[i].clone()) }
@@ -83,20 +84,21 @@ priv fn start_request(mut a: ApiLabApp, mut cx: bite.Cx) {
 }
 
 priv fn ApiLabApp.new() -> ApiLabApp {
-    let cs = bite.Cells.new()
+    let ids = bite.Ids.new()
     ApiLabApp {
-        mode: cs.cell("GET"),
-        url: cs.cell("/bite.js"),
-        body: cs.cell(""),
-        status: cs.cell("Ready"),
-        chunks: cs.cell([]),
-        count: cs.cell(0u32),
-        bytes: cs.cell(0u64),
-        loading: cs.cell(false),
-        err: cs.cell(""),
-        history: cs.cell([]),
-        active_req: cs.cell(0u32),
-        bound: cs.boundary(),
+        mode: ids.signal("GET"),
+        url: ids.signal("/bite.js"),
+        body: ids.signal(""),
+        status: ids.signal("Ready"),
+        chunks: ids.signal([]),
+        count: ids.signal(0u32),
+        bytes: ids.signal(0u64),
+        loading: ids.signal(false),
+        err: ids.signal(""),
+        history: ids.signal([]),
+        active_req: ids.signal(0u32),
+        waiting: ids.loading(),
+        errored: ids.errored(),
     }
 }
 
@@ -119,7 +121,7 @@ impl bite.Ui<Node> for ApiLabApp {
           ${api_presets(status, mut cx)}
           ${request_form(mode, url, body, active, mut cx)}
           <div class="panes">
-            ${response_pane(chunks, count, bytes, loading, err, a.bound, mut cx)}
+            ${response_pane(chunks, count, bytes, loading, err, a.waiting, a.errored, mut cx)}
             ${history_list(history, mut cx)}
           </div>
         </section>
@@ -144,7 +146,7 @@ impl bite.Ui<Node> for ApiLabApp {
                 start_request(mut a, mut cx)
             }
             .Stop => {
-                let req = a.active_req.peek()
+                let req = a.active_req.untrack()
                 if req != 0u32 { cx.abort(req) }
                 a.active_req.set(mut cx, 0u32)
                 a.loading.set(mut cx, false)
@@ -152,7 +154,7 @@ impl bite.Ui<Node> for ApiLabApp {
             }
             .Retry => start_request(mut a, mut cx)
             .Replay { idx } => {
-                let h = a.history.peek()
+                let h = a.history.untrack()
                 if idx.to_u64() < h.len() {
                     let p = h[idx.to_u64()].clone()
                     a.mode.set(mut cx, p.mode)
@@ -163,12 +165,12 @@ impl bite.Ui<Node> for ApiLabApp {
             }
             .StreamEv => {
                 if ev is .Net { req_id, kind, status, data } {
-                    if req_id != a.active_req.peek() { return }
+                    if req_id != a.active_req.untrack() { return }
                     match kind {
                         .Data => {
                             let text = std.text.from_utf8_lossy(data)
                             if !text.is_empty() {
-                                let cur = a.chunks.peek()
+                                let cur = a.chunks.untrack()
                                 // Cap rendered chunk preview to first 1200 chars per chunk, max 40 chunks
                                 let preview = if text.len() > 1200u64 { "${text[0u64..1200u64]}..." } else { text.clone() }
                                 if cur.len() >= 40u64 {
@@ -180,8 +182,8 @@ impl bite.Ui<Node> for ApiLabApp {
                                     cur.push(move preview)
                                     a.chunks.set(mut cx, move cur)
                                 }
-                                a.count.set(mut cx, a.count.peek() + 1u32)
-                                a.bytes.set(mut cx, a.bytes.peek() + data.len())
+                                a.count.set(mut cx, a.count.untrack() + 1u32)
+                                a.bytes.set(mut cx, a.bytes.untrack() + data.len())
                                 a.status.set(mut cx, "Receiving (HTTP ${status})")
                             }
                         }

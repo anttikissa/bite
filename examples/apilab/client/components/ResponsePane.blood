@@ -1,8 +1,8 @@
 namespace ex_apilab
 
-pub fn response_pane(chunks: Vec<str>, count: u32, bytes: u64, loading: bool, err: str, bound: bite.Boundary, mut cx: bite.Cx) -> bite.View {
+pub fn response_pane(chunks: Vec<str>, count: u32, bytes: u64, loading: bool, err: str, waiting: bite.Loading, errored: bite.Errored, mut cx: bite.Cx) -> bite.View {
     let body = if !err.is_empty() {
-        bite.failed(err.clone())
+        bite.errored(err.clone())
     } else if loading && chunks.is_empty() {
         bite.suspend()
     } else if chunks.is_empty() {
@@ -10,21 +10,25 @@ pub fn response_pane(chunks: Vec<str>, count: u32, bytes: u64, loading: bool, er
     } else {
         bite.html"""
         <div class="body">
-          ${bite.each_view(chunks, { c => bite.html"<pre>${c}</pre>" })}
+          ${bite.for_each_view(chunks, { c => bite.html"<pre>${c}</pre>" })}
         </div>
         """
     }
 
+    let guarded = waiting.show(
+        mut cx,
+        body,
+        bite.html"<div class='loading'>Waiting for first chunk from server...</div>"
+    )
     bite.html"""
     <section class="ResponsePane">
       <div class="head">
         <h2>Response stream</h2>
         <span class="counts">${count} chunks · ${bytes} bytes</span>
       </div>
-      ${bound.show(
+      ${errored.show(
           mut cx,
-          body,
-          bite.html"<div class='loading'>Waiting for first chunk from server...</div>",
+          guarded,
           { msg, mut rcx =>
               bite.html"<div class='error'><span>${msg}</span><button type='button' on:click=${rcx.on(Msg.Retry)}>Retry</button></div>"
           }

@@ -1,13 +1,13 @@
 /// Cached derived reactive computations with automatic dependency tracking,
 /// transitive invalidation, and byte-level equality cutoff. Memo handles hold
-/// only a cell ID so App structs remain packable and HMR-safe with zero closures.
+/// only a source ID so App structs remain packable and HMR-safe with zero closures.
 namespace bite
 
 /// Reactive cached computation handle (packable on `App`; cached values live in `Runtime`).
 @derive(Copy, Eq, bind.Pack)
-pub struct Memo<T> { pub cell: u32 }
+pub struct Memo<T> { pub source: u32 }
 
-pub fn Memo.new<T>(cell: u32) -> Memo<T> { Memo { cell } }
+pub fn Memo.new<T>(source: u32) -> Memo<T> { Memo { source } }
 
 /// Evaluates or returns the cached scalar value for this memo, subscribing the
 /// caller (owner or outer memo) to its output.
@@ -17,7 +17,7 @@ pub fn Memo.get<T: bind.Pack>(m: Memo<T>, mut cx: Cx, compute: (mut Cx) -> T) ->
 
 /// Evaluates or returns the cached value for one keyed instance of this memo.
 pub fn Memo.get_key<T: bind.Pack>(m: Memo<T>, mut cx: Cx, key: u64, compute: (mut Cx) -> T) -> T {
-    let d = Dep { cell: m.cell, key }
+    let d = Dep { source: m.source, key }
     let existing = cx.memos.find(d)
     if existing is .Some(idx) {
         let iu = idx.to_u64()
@@ -94,7 +94,7 @@ pub fn Memo.get_key<T: bind.Pack>(m: Memo<T>, mut cx: Cx, key: u64, compute: (mu
 
 /// Drops one cached keyed entry and unlinks its upstream dependencies.
 pub fn Memo.evict_key<T>(m: Memo<T>, mut cx: Cx, key: u64) {
-    cx.memos.evict(Dep { cell: m.cell, key })
+    cx.memos.evict(Dep { source: m.source, key })
 }
 
 pub struct MemoEntry {
@@ -132,7 +132,7 @@ pub fn MemoStore.new() -> MemoStore {
 }
 
 pub fn MemoStore.find(ms: MemoStore, d: Dep) -> Option<u32> {
-    let ci = d.cell.to_u64()
+    let ci = d.source.to_u64()
     if ci >= ms.by_dep.len() { return .None }
     ms.by_dep[ci].get(d.key)
 }
@@ -156,7 +156,7 @@ priv fn MemoStore.alloc(mut ms: MemoStore, d: Dep) -> u32 {
     } else {
         ms.entries[idx.to_u64()] = move entry
     }
-    let ci = d.cell.to_u64()
+    let ci = d.source.to_u64()
     while ms.by_dep.len() <= ci { ms.by_dep.push(U64Map.new()) }
     ms.by_dep[ci].set(d.key, idx)
     idx
@@ -229,7 +229,7 @@ pub fn MemoStore.owner_memos_unchanged(mut ms: MemoStore, epochs: [(u32, u64)]) 
 
 pub fn MemoStore.evict(mut ms: MemoStore, d: Dep) {
     let .Some(idx) = ms.find(d) else { return }
-    let ci = d.cell.to_u64()
+    let ci = d.source.to_u64()
     ms.by_dep[ci].remove(d.key)
     let iu = idx.to_u64()
     let old_deps = std.mem.take(mut ms.entries[iu].deps)
