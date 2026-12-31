@@ -172,25 +172,11 @@ priv fn clear_session_cookie(move resp: http.Response, is_secure: bool) -> http.
 /// Rejects cross-site browser CSRF requests on cookie-authenticated mutations.
 /// Bearer-token API clients are exempt because tokens are never sent ambiently by browsers.
 pub fn check_csrf(req: http.Request, public_origin: str) -> bool {
-    if req.method() == .Get || req.method() == .Head || req.method() == .Options { return true }
     if req.header("authorization") is .Some(auth) {
         let t = auth.trim()
         if t.starts_with("Bearer ") || t.starts_with("bearer ") { return true }
     }
-    let sfs = (req.header("sec-fetch-site") ?? "").trim().lower()
-    if sfs == "cross-site" { return false }
-    if req.header("origin") is .Some(raw_org) {
-        let org = raw_org.trim().lower()
-        if !org.is_empty() && org != "null" {
-            let expected = if !public_origin.is_empty() { public_origin.trim().lower() } else { req_origin(req).lower() }
-            if !expected.is_empty() && org != expected {
-                return false
-            }
-        } else if org == "null" {
-            return false
-        }
-    }
-    true
+    bite.server.check_same_origin(req, public_origin)
 }
 
 pub fn check_text_body_limit(req: http.Request) -> bool {

@@ -59,6 +59,7 @@ bite.html"""
 - **No partial attribute interpolations:** Write `href=${"/users/${id}"}`, never `href="/users/${id}"`.
 - **Boolean ARIA attributes:** Passing `bool` to `aria-expanded=${open}` toggles attribute presence (`aria-expanded` present vs absent). When ARIA requires the literal string `"true"` or `"false"`, pass `aria-expanded=${if open { "true" } else { "false" }}`.
 - **Only pass trusted HTML to `bite.raw_html`:** Never pass unsanitized user text to `bite.raw_html`; sanitize or escape user content first.
+- **Attribute and URL safety guards:** Dynamic inline event attributes (`on*=${...}`), `srcdoc=${...}`, and unsafe property targets (`prop:innerHTML`, `prop:outerHTML`, `prop:srcdoc`, `prop:on*`) are rejected in both browser templates and SSR. Dynamic URL attributes (`href`, `xlink:href`, `src`, `action`, `formaction`, `data`, `poster`, `cite`) allow relative URLs and `http:`, `https:`, `mailto:`, `tel:`, and `blob:`; unsafe schemes such as `javascript:` or `data:` remove the attribute instead of writing it.
 - **Returning `none()` vs `empty()`:** Use `bite.none()` where a `View` is expected (for example, an `if/else` returning `bite.html"..."`). Use `bite.empty()` where a `Hole` is expected (such as optional attributes or `bite.child` / `bite.portal` branches).
 
 ## Related

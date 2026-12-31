@@ -462,3 +462,66 @@ test "serve_page serves full SSR html and missing_html without index template" {
         }
     }
 }
+
+priv layer SameOriginTestRoutes(public_origin: str): AppRoutes {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/api/check", ROUTE_APP_BASE)?
+        b.add(.Post, "/api/check", ROUTE_APP_BASE + 1u32)?
+    }
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if check_same_origin(req, public_origin) {
+            http.Outcome.Reply(http.Response.text(200u16, "ok"))
+        } else {
+            http.Outcome.Reply(http.Response.text(403u16, "forbidden"))
+        }
+    }
+    fn pull(_meta: http.RequestMeta, _flight: http.FlightId, mut _out: std.bytes.Bytes) -> http.PullStep {
+        http.PullStep.Done
+    }
+    fn on_tick(_now_ms: u64) {}
+    fn on_close(_meta: http.RequestMeta, _reason: http.StreamCloseReason) {}
+}
+
+test "check_same_origin blocks cross-site, same-site, mismatched Origin, null Origin, and duplicate headers" {
+    provide { std.sys.Host } {
+        let cfg = Config { root: "/tmp/hal-91-gif-same-origin-test", prod: true }
+        provide {
+            http.SseHub.Memory(http.SseHubConfig { max_pending_per_conn: 128u64, max_topics: 128u64, max_topics_per_conn: 8u64 }),
+            SameOriginTestRoutes(""),
+            DevWatch.Live(cfg.clone()),
+            BiteExchange(cfg.clone()),
+        } {
+            let srv = http.TestServer.new()?
+            // Safe methods pass even with cross-site headers.
+            assert srv.call(http.TestReq.get("/api/check").header("Sec-Fetch-Site", "cross-site").header("Origin", "https://evil.example")).status == 200u16
+            // Non-browser POST without Sec-Fetch-Site or Origin passes.
+            assert srv.call(http.TestReq.post("/api/check")).status == 200u16
+            // Same-origin POST with matching Host passes.
+            assert srv.call(http.TestReq.post("/api/check").header("Sec-Fetch-Site", "same-origin").header("Origin", "http://localhost")).status == 200u16
+            assert srv.call(http.TestReq.post("/api/check").header("X-Forwarded-Proto", "https").header("Origin", "https://localhost")).status == 200u16
+            // X-Forwarded-Proto mismatch is rejected.
+            assert srv.call(http.TestReq.post("/api/check").header("X-Forwarded-Proto", "https").header("Origin", "http://localhost")).status == 403u16
+            // Cross-site and same-site Sec-Fetch-Site are rejected.
+            assert srv.call(http.TestReq.post("/api/check").header("Sec-Fetch-Site", "cross-site")).status == 403u16
+            assert srv.call(http.TestReq.post("/api/check").header("Sec-Fetch-Site", "same-site")).status == 403u16
+            // Mismatched or null Origin is rejected.
+            assert srv.call(http.TestReq.post("/api/check").header("Origin", "https://evil.example")).status == 403u16
+            assert srv.call(http.TestReq.post("/api/check").header("Origin", "null")).status == 403u16
+            // Duplicate security headers are rejected.
+            assert srv.call(http.TestReq.post("/api/check").header("Sec-Fetch-Site", "same-origin").header("Sec-Fetch-Site", "cross-site")).status == 403u16
+            assert srv.call(http.TestReq.post("/api/check").header("Origin", "http://localhost").header("Origin", "https://evil.example")).status == 403u16
+        }
+
+        // Explicit public_origin overrides Host/X-Forwarded-Proto and ignores trailing slashes.
+        provide {
+            http.SseHub.Memory(http.SseHubConfig { max_pending_per_conn: 128u64, max_topics: 128u64, max_topics_per_conn: 8u64 }),
+            SameOriginTestRoutes("https://bite.kissa.dev/"),
+            DevWatch.Live(cfg.clone()),
+            BiteExchange(cfg),
+        } {
+            let srv = http.TestServer.new()?
+            assert srv.call(http.TestReq.post("/api/check").header("Origin", "https://bite.kissa.dev")).status == 200u16
+            assert srv.call(http.TestReq.post("/api/check").header("Origin", "http://localhost")).status == 403u16
+        }
+    }
+}

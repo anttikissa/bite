@@ -203,6 +203,88 @@ pub fn is_contained_file(base_dir: str, path: str) -> bool needs { std.sys.Fs } 
     }
 }
 
+priv fn trim_trailing_slash(s: str) -> str {
+    let end = s.len()
+    while end > 0u64 && s.byte(end - 1u64) == 47u8 {
+        end -= 1u64
+    }
+    s[0u64..end].clone()
+}
+
+priv fn header_count(req: http.Request, name: str) -> u64 {
+    let span = req.head.headers
+    let rx = req.rx.view_of()
+    let start = span.off.to_u64()
+    let end = start + span.len.to_u64()
+    if start >= rx.len() || end > rx.len() { return 0u64 }
+    let target_len = name.len()
+    let count: u64 = 0u64
+    let i = start
+    while i < end {
+        let line_start = i
+        while i < end && rx[i] != 10u8 { i += 1u64 }
+        let line_end = i
+        if i < end && rx[i] == 10u8 { i += 1u64 }
+        if line_end > line_start && rx[line_end - 1u64] == 13u8 { line_end -= 1u64 }
+        let colon = line_start
+        while colon < line_end && rx[colon] != 58u8 { colon += 1u64 }
+        if colon < line_end && colon - line_start == target_len {
+            let eq = for k in 0..target_len {
+                let a = rx[line_start + k]
+                let b = name.byte(k)
+                let al = if a >= 65u8 && a <= 90u8 { a + 32u8 } else { a }
+                let bl = if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+                if al != bl { break false }
+            } else { true }
+            if eq { count += 1u64 }
+        }
+    }
+    count
+}
+
+/// Verifies that a mutating HTTP request comes from the same origin (CSRF guard).
+/// Safe methods (`GET`, `HEAD`, `OPTIONS`) always pass.
+/// Rejects duplicate `Sec-Fetch-Site`, `Origin`, `Host`, or `X-Forwarded-Proto` headers,
+/// any `Sec-Fetch-Site` value other than `same-origin` (blocking `cross-site` and `same-site`),
+/// `Origin: null`, and any `Origin` that does not match `public_origin` (or `Host` +
+/// `X-Forwarded-Proto` when `public_origin` is empty).
+pub fn check_same_origin(req: http.Request, public_origin: str = "") -> bool {
+    let m = req.method()
+    if m == .Get || m == .Head || m == .Options { return true }
+    if header_count(req, "sec-fetch-site") > 1u64
+        || header_count(req, "origin") > 1u64
+        || header_count(req, "host") > 1u64
+        || header_count(req, "x-forwarded-proto") > 1u64
+    {
+        return false
+    }
+    if req.header("sec-fetch-site") is .Some(raw_sfs) {
+        if raw_sfs.trim().lower() != "same-origin" {
+            return false
+        }
+    }
+    if req.header("origin") is .Some(raw_org) {
+        let org = trim_trailing_slash(raw_org.trim().lower())
+        if org.is_empty() || org == "null" { return false }
+        let pub_org = trim_trailing_slash(public_origin.trim().lower())
+        if !pub_org.is_empty() {
+            if org != pub_org { return false }
+        } else {
+            let host = (req.header("host") ?? "").trim().lower()
+            if host.is_empty() { return false }
+            let proto = (req.header("x-forwarded-proto") ?? "").trim().lower()
+            if proto.is_empty() {
+                if org != "http://${host}" && org != "https://${host}" { return false }
+            } else if proto == "http" || proto == "https" {
+                if org != "${proto}://${host}" { return false }
+            } else {
+                return false
+            }
+        }
+    }
+    true
+}
+
 pub struct CachedAsset {
     key: str
     raw: Vec<u8>

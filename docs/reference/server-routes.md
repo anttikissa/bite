@@ -47,6 +47,7 @@ pub struct ProcessSpec {
     pub stop_timeout_ms: u64 = 2000u64
 }
 
+pub fn check_same_origin(req: http.Request, public_origin: str = "") -> bool
 pub fn check_wasm_bytes(b: [u8]) -> Option<str>
 pub fn check_wasm_files(paths: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio }
 ```
@@ -75,6 +76,16 @@ fn access(app_url: str, req: http.Request) -> bite.server.AppAccess {
 
 - `ProxyRule` forwards requests matching `prefix` and `prefix/*` to `upstream` using Blood's `http.PipeLane`.
 - `ProcessSpec` supervises sibling native binaries with crash backoff and reverse-order clean shutdown (`SIGINT`/`SIGTERM`).
+
+## `check_same_origin`
+
+Verifies that a mutating HTTP request originates from the same origin (CSRF protection for cookie-authenticated `AppRoutes` endpoints). Safe methods (`GET`, `HEAD`, `OPTIONS`) always pass. For mutating methods (`POST`, `PUT`, `PATCH`, `DELETE`), it rejects duplicate `Sec-Fetch-Site`, `Origin`, `Host`, or `X-Forwarded-Proto` headers, any `Sec-Fetch-Site` value other than `same-origin` (blocking both `cross-site` and `same-site`), `Origin: null`, and any `Origin` that does not match `public_origin` (or `Host` + `X-Forwarded-Proto` when `public_origin` is empty).
+
+```blood
+if !bite.server.check_same_origin(req) {
+    return http.Outcome.Reply(http.Response.text(403u16, "Cross-site request rejected"))
+}
+```
 
 ## `check_wasm_bytes`
 

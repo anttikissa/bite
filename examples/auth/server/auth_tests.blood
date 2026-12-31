@@ -99,6 +99,8 @@ test "Auth routes deny guests, isolate devices, rotate passwords and share item 
         assert http.SseHub.subscribe(observer, "auth:items")
         let draft = "{\"title\":\"Agenda\",\"category\":\"Team\",\"body\":\"Lunch\"}"
         assert srv.call(post("/api/auth/items", draft, bob)).status == 200u16
+        assert srv.call(post("/api/auth/items", draft, bob).header("Origin", "https://evil.example")).status == 403u16
+        assert srv.call(post("/api/auth/items", draft, bob).header("Sec-Fetch-Site", "same-site")).status == 403u16
         assert srv.call(http.TestReq.get("/api/auth/items").header("Cookie", alice)).body_text()?.contains("Lunch")
         assert srv.call(http.TestReq.put("/api/auth/items/1").header("Cookie", alice).body_text(draft.replace("Lunch", "Dinner"))).status == 200u16
         assert srv.call(http.TestReq.get("/api/auth/items").header("Cookie", bob)).body_text()?.contains("Dinner")

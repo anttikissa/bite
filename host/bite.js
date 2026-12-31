@@ -54,6 +54,12 @@ const STRUCT_TAGS = new Set("TBODY THEAD TFOOT TABLE TR COLGROUP SELECT".split("
 const TD = new TextDecoder("utf-8", { ignoreBOM: true });
 const TE = new TextEncoder();
 const WALK_STACK = new Array(32);
+const BAD_ATTR = /^(on|srcdoc$)/i;
+const URL_ATTR = /^((xlink:)?href|src|(form)?action|data|poster|cite)$/i;
+const safeUrl = (v) => {
+  const m = /^([^:/?#]+):/.exec(String(v).replace(/[\u0000-\u0020\u007f]+/g, ""));
+  return !m || /^(https?|mailto|tel|blob)$/i.test(m[1]);
+};
 const fail = (m) => { throw new Error("bite: " + m); };
 const dvOf = (b, n = b.byteLength) => new DataView(b.buffer, b.byteOffset, n);
 const ERR_CSS = "background:#321820;color:#fda4af;border:1px solid #692e3f;";
@@ -149,8 +155,12 @@ function compileTemplate(rawHtml) {
       const prefix = m[1].slice(0, m[1].indexOf(":") + 1);
       const kind = directives[prefix] || SK_ATTR;
       const name = kind === SK_ATTR ? m[1] : m[1].slice(prefix.length);
+      if ((kind === SK_ATTR || kind === SK_PROP) && (BAD_ATTR.test(name) || (kind === SK_PROP && /^(inner|outer)html$/i.test(name)))) {
+        fail(`blocked ${kind === SK_PROP ? "prop" : "attribute"} "${name}"`);
+      }
       slotKinds[p] = kind;
       slotNames[p] = kind === SK_EV ? name.toLowerCase() : name;
+      if ((kind === SK_ATTR || kind === SK_PROP) && URL_ATTR.test(name)) slotDefFlag[p] = 2;
       if (kind === SK_EV) {
         (events ??= []).push(`${slotNames[p]}:${p}`);
       } else mark(p);
@@ -178,8 +188,8 @@ function compileTemplate(rawHtml) {
           if (slots) {
             nodeSlots.set(node, slots);
             for (const i of slots) {
-              if (slotKinds[i] === SK_CLS) slotDefFlag[i] = node.classList.contains(slotNames[i]);
-              if (slotKinds[i] === SK_ATTR) slotDefFlag[i] = node.hasAttribute(slotNames[i]);
+              if (slotKinds[i] === SK_CLS && node.classList.contains(slotNames[i])) slotDefFlag[i] |= 1;
+              if (slotKinds[i] === SK_ATTR && node.hasAttribute(slotNames[i])) slotDefFlag[i] |= 1;
             }
           }
         }
@@ -1202,11 +1212,13 @@ export async function mountModule(url, rootEl, opts = {}) {
             break;
           }
           const name = tpl.slotNames[slot];
+          const sf = tpl.slotDefFlag[slot];
+          const isUrl = !!(sf & 2);
           const bindFlag = flag && (kind === SK_CLS || kind === SK_ATTR);
           const cloneable = bindFlag || (!flag && (kind === SK_ATTR || kind === SK_STYLE));
           let node;
           if (stamping && cloneable) {
-            const def = !!tpl.slotDefFlag[slot];
+            const def = !!(sf & 1);
             if (flag && value === def) break;
             node = stamp.slots[dense];
             stamp.dirty.push([node, kind, name, def]);
@@ -1219,8 +1231,10 @@ export async function mountModule(url, rootEl, opts = {}) {
           }
           if (bindFlag) setFlag(node, kind, name, value);
           else if (kind === SK_TEXT) node.nodeValue = value;
-          else if (kind === SK_PROP) deferredProps.push([node, name, value]);
-          else if (kind === SK_NODE) {
+          else if (kind === SK_PROP) {
+            if (isUrl && !safeUrl(value)) node.removeAttribute(name);
+            else deferredProps.push([node, name, value]);
+          } else if (kind === SK_NODE) {
             let tn = node.previousSibling;
             if (tn?.nodeType === 3 && tn.__btSlot === slot) tn.nodeValue = value;
             else {
@@ -1229,7 +1243,10 @@ export async function mountModule(url, rootEl, opts = {}) {
               node.parentNode?.insertBefore(tn, node);
             }
           } else if (flag) fail(`boolean flag cannot bind to slot "${name}"`);
-          else if (kind === SK_ATTR) node.setAttribute(name, value);
+          else if (kind === SK_ATTR) {
+            if (isUrl && !safeUrl(value)) node.removeAttribute(name);
+            else node.setAttribute(name, value);
+          }
           else if (kind === SK_STYLE) node.style.setProperty(name, value);
           else if (kind === SK_RAWTEXT && typeof node.value === "string") node.value = value;
           else if (kind === SK_RAWTEXT || kind === SK_CONTAINER) node.textContent = value;
@@ -1399,7 +1416,7 @@ export async function mountModule(url, rootEl, opts = {}) {
         }
         case 24: { // OP_NAVIGATE
           const replace = !!bytes[p++], nextUrl = str();
-          if (nextUrl) {
+          if (nextUrl && safeUrl(nextUrl)) {
             const dest = new URL(nextUrl, location.href);
             if (!ownsUrl(dest)) { location[replace ? "replace" : "assign"](dest); break; }
             lastUrl = nextUrl;

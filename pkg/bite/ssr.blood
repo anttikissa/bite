@@ -109,6 +109,32 @@ priv fn is_raw_tag(lower: str) -> bool {
     lower == "textarea" || lower == "title" || lower == "script" || lower == "style"
 }
 
+priv fn is_blocked_attr(lower: str) -> bool {
+    lower.starts_with("on") || lower == "srcdoc"
+}
+
+priv fn is_url_attr(lower: str) -> bool {
+    lower == "href" || lower == "xlink:href" || lower == "src" ||
+    lower == "action" || lower == "formaction" || lower == "data" ||
+    lower == "poster" || lower == "cite"
+}
+
+priv fn is_safe_url(raw: str) -> bool {
+    let scheme = std.bytes.Bytes.new()
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if b <= 32u8 || b == 127u8 { continue }
+        if b == 47u8 || b == 63u8 || b == 35u8 { return true }
+        if b == 58u8 {
+            let sc = std.text.from_utf8_lossy(scheme.view_of())
+            return sc == "https" || sc == "http" || sc == "mailto" || sc == "tel" || sc == "blob"
+        }
+        let lo = if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+        scheme.push_byte(lo)
+    }
+    true
+}
+
 priv fn reflected_bool_prop(name: str) -> Option<str> {
     if name == "checked" { return .Some("checked") }
     if name == "selected" { return .Some("selected") }
@@ -831,6 +857,9 @@ priv fn parse_and_emit_open_tag(
 
         // Ordinary dynamic attribute
         let an_lower = attr_name.lower()
+        if is_blocked_attr(an_lower) {
+            fail RenderError { message: "blocked dynamic attribute '${attr_name}'" }
+        }
         if an_lower == "class" {
             classes.clear()
             match h {
@@ -858,7 +887,13 @@ priv fn parse_and_emit_open_tag(
                 if on { set_attr_val(mut attrs, attr_name, true, "") }
                 else { remove_attr(mut attrs, attr_name) }
             }
-            .Text { s } => set_attr_val(mut attrs, attr_name, false, s)
+            .Text { s } => {
+                if is_url_attr(an_lower) && !is_safe_url(s) {
+                    remove_attr(mut attrs, attr_name)
+                } else {
+                    set_attr_val(mut attrs, attr_name, false, s)
+                }
+            }
             .Int { n: iv } => set_attr_val(mut attrs, attr_name, false, "${iv}")
             _ => fail RenderError { message: "unsupported hole value for attribute '${attr_name}'" }
         }

@@ -49,4 +49,4 @@ Looking for `createContext` / `useContext`? Read [Context considered harmful](/d
 | Editing & OT | `utf16_to_utf8`, `diff_utf16_edit`, `apply_utf16_splice`, `OtOp`, `ot_diff`, `ot_transform` |
 | Native SSR | `bite.render_html`, `bite.render_app`, `RenderError` |
 | HMR & Snapshots | `bite.Schema`, `bind.Pack` |
-| Server (`bite.server`) | `bite.toml`, `Settings`, `Config`, `serve`, `serve_static`, `PublicPage`, `html_page_response`, `AppRoutes`, `AppAccess`, `ProxyRule`, `ProcessSpec`, `check_wasm_bytes` |
+| Server (`bite.server`) | `bite.toml`, `Settings`, `Config`, `serve`, `serve_static`, `PublicPage`, `html_page_response`, `AppRoutes`, `AppAccess`, `ProxyRule`, `ProcessSpec`, `check_same_origin`, `check_wasm_bytes` |

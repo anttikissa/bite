@@ -205,3 +205,41 @@ test "render_html omits ref-less bite.attach in tags and content, rejects DomRef
     let failed = try { let _ = render_html(bad)?; false } catch { RenderError { .. } => true }
     assert(failed)
 }
+
+test "render_html blocks dynamic on* and srcdoc attributes and strips unsafe URL schemes" {
+    let v_on = bite.html"<button onclick=${"alert(1)"}>x</button>"
+    let bad_on = try { let _ = render_html(v_on)?; false } catch { RenderError { .. } => true }
+    assert(bad_on)
+
+    let v_on_upper = bite.html"<img ONERROR=${"alert(1)"}>"
+    let bad_on_upper = try { let _ = render_html(v_on_upper)?; false } catch { RenderError { .. } => true }
+    assert(bad_on_upper)
+
+    let v_srcdoc = bite.html"<iframe srcdoc=${"<script>alert(1)</script>"}></iframe>"
+    let bad_srcdoc = try { let _ = render_html(v_srcdoc)?; false } catch { RenderError { .. } => true }
+    assert(bad_srcdoc)
+
+    let v_urls = bite.html"""
+    <div>
+      <a id="ok1" href=${"/docs/intro"}>a</a>
+      <a id="ok2" href=${"https://bite.kissa.dev"}>b</a>
+      <a id="ok3" href=${"mailto:hi@example.com"}>c</a>
+      <a id="ok4" href=${"blob:https://bite.kissa.dev/1"}>d</a>
+      <a id="ok5" href=${"foo/bar:baz"}>e</a>
+      <a id="bad1" href=${"javascript:alert(1)"}>f</a>
+      <a id="bad2" href=${"  JaVa\t\nScRiPt:alert(1)"}>g</a>
+      <img id="bad3" src=${"data:text/html,<script>alert(1)</script>"}>
+      <form id="bad4" action=${"vbscript:msgbox(1)"}><button formaction=${"javascript:void(0)"}>go</button></form>
+    </div>
+    """
+    let html = render_html(v_urls)?
+    assert(html.contains("id=\"ok1\" href=\"/docs/intro\""))
+    assert(html.contains("id=\"ok2\" href=\"https://bite.kissa.dev\""))
+    assert(html.contains("id=\"ok3\" href=\"mailto:hi@example.com\""))
+    assert(html.contains("id=\"ok4\" href=\"blob:https://bite.kissa.dev/1\""))
+    assert(html.contains("id=\"ok5\" href=\"foo/bar:baz\""))
+    assert(!html.contains("javascript:"))
+    assert(!html.contains("JaVa"))
+    assert(!html.contains("data:text/html"))
+    assert(!html.contains("vbscript:"))
+}
