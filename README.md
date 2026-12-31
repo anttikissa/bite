@@ -190,7 +190,7 @@ Run the exact same commands:
 
 ```sh
 bite dev    # builds WASM, server, and workers; hot-reloads UI; restarts changed processes
-bite build  # builds dist/apps/app.wasm (zero imports), dist/server, and dist/workers/*
+bite build  # builds dist/apps/app.wasm (zero imports), dist/server, and dist/workers/* (--full for full LTO)
 bite serve  # runs the server and workers in production
 ```
 
@@ -235,7 +235,7 @@ If you read the fields only on submit, the snapshot has no record of what you ty
 
 Open `http://127.0.0.1:4177`.
 
-Run `./build.sh` to build only Bite. Run `./build-showcase.sh` to build Bite and all examples (`wasm-opt` and `brotli` are optional).
+Run `./build.sh` to build only Bite. Run `./build-showcase.sh` to build Bite and all examples with fast defaults (thin LTO for WebAssembly without `wasm-opt`, `--opt 1` without LTO for native servers; `brotli` is optional). Run `./build-slow.sh` for a full-LTO build of Bite (pass `--showcase` to also run full LTO and `wasm-opt` on all examples).
 
 To test and build Bite:
 

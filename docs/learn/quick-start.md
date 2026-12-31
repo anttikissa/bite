@@ -115,7 +115,7 @@ bite build
 bite serve
 ```
 
-`bite build` compiles your WASM module with size optimization, verifies that it has zero WASM imports via `check_wasm_bytes`, and prepares `dist/apps/app.wasm`.
+`bite build` compiles your WASM module with size optimization and thin LTO, checks that it has zero WASM imports via `check_wasm_bytes`, and writes `dist/apps/app.wasm`. Pass `--full` for full LTO on critical releases.
 
 ## Next steps
 

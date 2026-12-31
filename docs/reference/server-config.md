@@ -29,6 +29,12 @@ dir = "engine"                        # optional relative package directory
 optimize = "speed"                    # "size" (default) or "speed"
 ```
 
+## CLI commands
+
+- `bite dev` builds unoptimized dev targets into `dist/dev/`, serves the app, and watches traced `.blood` and `.css` files.
+- `bite build` compiles production targets with fast defaults: thin LTO (`--opt z` or `--opt 3`) for WebAssembly modules and `--opt 1 --lto off` for `server` and `workers`. Pass `bite build --full` for full LTO (`--lto full`, plus `--opt 3` on native binaries).
+- `bite serve` starts the production server and supervises any configured `workers`.
+
 ## Loading config and `[settings]` in Blood
 
 ```blood
