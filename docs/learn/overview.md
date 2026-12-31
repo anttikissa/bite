@@ -2,9 +2,11 @@
 
 > **These docs cover Bite for Blood 0.0.28.** Bite is written in [Blood](https://blood-lang.org) and requires no Node.js, npm, or JavaScript bundler.
 
-Bite is a web framework for [Blood](https://blood-lang.org). You write your user interface, browser compute, and server in one language.
+Bite is a web framework for [Blood](https://blood-lang.org). You write your user interface, browser compute, HTTP server, and background workers in one language.
 
 For interactive apps, Bite compiles your Blood UI to a freestanding WebAssembly module with zero imports. State lives in fine-grained reactive primitives such as `Signal<T>`, `Store<T>`, and `Memo<T>`. When data changes, Bite updates only the exact DOM bindings that read that data. There is no virtual DOM and no full-tree diffing.
+
+Every Bite project is wired explicitly in `bite.toml` with no implicit folder rules. Declare your optional HTTP `server`, independent `workers`, app `[settings]`, and one or more browser apps (`[app]` or `[apps.<name>]`). Bite traces imports from each entry to watch files and bundle colocated component CSS, and gates multi-app routes in server code with `AppRoutes.access`.
 
 For content pages, documentation, and landing pages, Bite renders your exact same `bite.html` templates natively to HTML on the server with `bite.render_html` and `bite.render_app`. Bite never runs hydration. Every page is either server-rendered HTML or a fresh WebAssembly app mounted in the browser.
 
@@ -14,8 +16,8 @@ For content pages, documentation, and landing pages, Bite renders your exact sam
 
 If you are new to Bite, read these guides in order:
 
-1. [Quick start](/docs/quick-start) installs the `bite` CLI and walks through your first counter app with live hot reload.
-2. [Project shapes](/docs/project-shapes) explains when to pick a client-only WASM app, a full-stack Blood server app, or a pure SSR site.
+1. [Quick start](/docs/quick-start) installs the `bite` CLI and walks through your first counter app with `bite.toml` and live hot reload.
+2. [Project shapes](/docs/project-shapes) shows how to configure full-stack apps with `server`, `workers`, `[settings]`, and multiple `[apps.<name>]`, browser-only demos, or pure SSR sites.
 3. [Reactivity & State](/docs/concepts/reactivity) covers `Ids`, `Signal<T>`, `Memo<T>`, `Projection`, and `Local<T>`.
 4. [Components & bite.html](/docs/concepts/components) covers `Ui<N>`, `bite.html`, directives, `bite.for_each`, and `bite.portal`.
 5. [Stores](/docs/concepts/stores) covers keyed rows and grouped lists in `Store<T>`.

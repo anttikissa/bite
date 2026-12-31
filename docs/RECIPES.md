@@ -19,7 +19,7 @@ client/
 
 Use PascalCase **only** for components (`.Avatar`, `.Message`, `.Composer`) and lowercase for inner parts and modifiers (`.head`, `.body`, `.active`, `.grouped`). Never add app prefixes (`sl-msg`), BEM prefixes (`Message-head`), or Tailwind-style utility prefixes. Scope every rule with native CSS nesting inside `.Component { ... }`.
 
-When `bite.server` builds or serves `/styles.css`, it traces the reachable module graph starting from `client/main.blood` (across `client/`, `routes/`, and `common/`) and concatenates only the `.css` files colocated next to reachable `.blood` modules. Unused components add zero bytes to `/styles.css`. In dev mode, editing any component `.css` hot-reloads styles immediately without reloading WASM state.
+When `bite.server` builds or serves `<url>/styles.css`, it starts with the app's optional `css` base stylesheet from `bite.toml`, traces the reachable module graph from the app's `entry` across all imported Blood namespaces, and concatenates only the `.css` files colocated next to reachable `.blood` modules. Unused components add zero bytes to `styles.css`. In dev mode, editing any component `.css` hot-reloads styles immediately without reloading WASM state.
 
 ## 2. Real-Time Multiplayer Text OT (`bite.ot_*`)
 
@@ -75,7 +75,7 @@ a.errored.show(mut cx, guarded, { err, mut cx =>
 
 Bite keeps `host/bite.js` lean with a single binary `OP_JS` opcode and zero WASM imports:
 
-- **Bring a piece of JS:** drop `client/bridge.js` into your project (`bite.server` auto-serves `/bridge.js`, wires `{ bridge }` into `mountModule`, and serves safe `/client/*.js` siblings for `AudioWorklet`s or helper modules).
+- **Bring a piece of JS:** declare `js = "client/bridge.js"` in `bite.toml` (`bite.server` serves it at `<url>/app.js` and passes `{ bridge }` into `mountModule`). List helper scripts such as Web Workers or `AudioWorklet` processors in `files = [...]` so Bite serves them at `<url>/<filename>`.
 - **Declarative DOM ref lifecycle:** `<canvas ${a.canvas.attach("my.canvas", cfg, cx.on(Msg.CanvasEv))}>` binds the `DomRef`, calls `bridge["my.canvas"]({ el, data, signal, emit, fail, wasm })` after mount, and automatically runs its returned cleanup function on config change, unmount, bulk clear, or HMR.
 - **Zero-JS optional Web APIs (`pkg/bite/web.blood` + lazy `host/bite-web.js`):** `bite.storage_get`/`storage_set`, `bite.idb_get`/`idb_set`, `bite.geo_current`/`geo_watch`, `r.observe_resize`, `r.observe_intersect`, `cx.dom_call`, and binary `bite.CanvasCmds` (`cx.canvas_draw`). Minimal apps never download `bite-web.js`.
 
@@ -89,12 +89,21 @@ namespace compute
 pub fn root(x: u32) -> u32 { twice(x) }
 ```
 
-Build the worker code separately. In [AppRoutes](reference/server-routes.md), register `GET /wasm/compute.wasm`. Check any required permissions before you call `bite.server.serve_file_response(req, "dist/compute.wasm", "application/wasm", "no-store", true)`.
+Declare the extra WASM module and worker scripts in `bite.toml`:
 
-```sh
-blood build compute.root --emit cdylib --target wasm32-unknown-unknown -o dist/compute.wasm
-bite --check-wasm dist/compute.wasm
+```toml
+[app]
+entry = "myapp.root"
+js = "client/bridge.js"
+files = ["client/compute.js", "client/sum.js"]
+
+[app.wasm.compute]
+entry = "compute.root"
+dir = "compute"
+optimize = "speed"
 ```
+
+`bite dev` and `bite build` compile `compute.root`, check that it has zero WASM imports, and serve it at `/compute.wasm` alongside `/compute.js` and `/sum.js`. If the app lives behind a non-root `url`, gate it with `AppRoutes.access`.
 
 In a Blood handler, call `cx.js("compute", [3u8, 5u8, 7u8], cx.on(Msg.Response))`. Keep the request ID so you can cancel with `cx.abort(id)`.
 
@@ -111,8 +120,8 @@ export function compute({ data, signal }) {
       worker.onerror = event => reject(event.message || `Cannot run ${url}`);
       return worker;
     };
-    const first = start("/client/compute.js");
-    const last = start("/client/sum.js");
+    const first = start(new URL("./compute.js", import.meta.url));
+    const last = start(new URL("./sum.js", import.meta.url));
     const { port1, port2 } = new MessageChannel();
     const bytes = data.slice();
     first.onmessage = event => reject(event.data);
@@ -128,7 +137,7 @@ export function compute({ data, signal }) {
 ```js
 onmessage = async ({ data: { bytes, port } }) => {
   try {
-    const { instance } = await WebAssembly.instantiateStreaming(fetch("/wasm/compute.wasm"));
+    const { instance } = await WebAssembly.instantiateStreaming(fetch(new URL("./compute.wasm", import.meta.url)));
     const result = bytes.map(instance.exports.twice);
     port.postMessage(result, [result.buffer]);
   } catch (error) {

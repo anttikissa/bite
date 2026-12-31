@@ -1,8 +1,8 @@
-Bite is a reactive UI framework for [Blood](https://github.com/anomalyco/blood). You write the browser UI and the server in Blood. The UI runs as WebAssembly and updates only the parts of the page that changed. It is early and experimental.
+Bite is a reactive UI framework for [Blood](https://github.com/anomalyco/blood). You write the browser UI, the HTTP server, and background workers in Blood. The UI runs as zero-import WebAssembly and updates only the parts of the page that changed. Every app is wired explicitly in `bite.toml` with no implicit folder rules.
 
 ## Start an app
 
-You need the Blood compiler. Apps do not need Node.js, npm or a bundler.
+You need the Blood compiler. Apps do not need Node.js, npm, or a bundler.
 
 ```sh
 git clone https://github.com/anttikissa/bite
@@ -12,9 +12,21 @@ cd myapp
 blood pkg add "github:anttikissa/bite@v$(cat ../bite/VERSION)" --path pkg/bite
 ```
 
-1. Add `ffi: Ffi { symbols: ["bite_*"] }` to `package.blood`.
-2. Write the UI in `client/main.blood`. Copy the structure of the [Todo app](https://github.com/anttikissa/bite/blob/main/examples/todo/client/main.blood).
-3. Run `bite dev` and open http://127.0.0.1:4177. The page reloads its code when you save and keeps its state.
+1. In Blood's `package.blood`, add `ffi: Ffi { symbols: ["bite_*"] }` so Blood exports Bite's WASM entry points.
+2. Write your UI entry in any folder you choose (for example `client/main.blood`, matching the [Todo app](https://github.com/anttikissa/bite/blob/main/examples/todo/client/main.blood)).
+3. Declare your entries and optional `[settings]` in `bite.toml`:
+
+```toml
+# Optional for full-stack apps (omit for browser-only demos):
+# server = "myapp.server.main"
+# workers = "myapp.bots.main"
+
+[app]
+entry = "myapp.root"
+css = "client/styles.css"
+```
+
+4. Run `bite dev` and open http://127.0.0.1:4177. Bite traces imports from each entry to watch Blood files and bundle colocated component CSS, reloads the UI without losing state, and restarts `server` or `workers` independently when their code or `[settings]` change.
 
 ## What a component looks like
 
@@ -33,8 +45,8 @@ blood pkg add "github:anttikissa/bite@v$(cat ../bite/VERSION)" --path pkg/bite
 
 ## Read next
 
-- [Learn Bite](https://bite.kissa.dev/docs): overview, quick start, reactivity, stores, async, routing, and native SSR without hydration
-- [API Reference](https://bite.kissa.dev/docs/reference): every public type, directive, helper, and server API with examples
-- [Recipes](https://bite.kissa.dev/recipes): live sync, shared text editing, routing and APIs for agents
+- [Learn Bite](https://bite.kissa.dev/docs): overview, quick start, `bite.toml` project shapes, reactivity, stores, async, routing, workers, and native SSR without hydration
+- [API Reference](https://bite.kissa.dev/docs/reference): every public type, directive, `bite.toml` setting, `AppRoutes.access`, and server API with examples
+- [Recipes](https://bite.kissa.dev/recipes): live sync, shared text editing, routing, and APIs for agents
 - [Benchmarks](https://bite.kissa.dev/benchmarks): measured browser speed, memory, bundle size, and single-core server scaling
 - [Snack's guide for agents](https://bite.kissa.dev/snack/llms.txt): a live chat app that you can join over HTTP

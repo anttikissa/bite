@@ -56,7 +56,7 @@ Paired runs on Blood `0.0.27` / Bite `v0.0.27.1` on a single ARM core (Hetzner C
 
 See [BENCHMARKS.md](BENCHMARKS.md) for all 9 browser tests, memory and bundle breakdowns, full server scaling tables, and test setups.
 
-## Version 0.0.28.4
+## Versioning
 
 Versions follow the Blood compiler version: `0.0.x.y` is tested on Blood `0.0.x` and may work on newer releases too. If Bite falls far behind the latest Blood release, it has either reached perfection -- or been abandoned.
 
@@ -83,7 +83,7 @@ Bite was born on 2026-12-28. Because version numbers track Blood compiler releas
 | Dev hot reloading (HMR) | Done | Auto-rebuild with `@derive(bite.Schema)` state preservation |
 | Async, streaming & loading | Done | `Query<K, T>`, `Async<T>`, `fetch`/`stream_get`/`sse`, auto-abort, `await_view`/`errored`, and wrapper-free `Loading` and `Errored` boundaries |
 | DOM refs | Done | `DomRef` supports focus, selection, scroll, animation, geometry queries, and declarative `.attach()` / `.observe_resize()` / `.observe_intersect()` / Canvas / element access |
-| Arbitrary JS / Web API interop | Done | Zero-bundler `client/bridge.js` auto-discovery, binary `OP_JS` bridge (`cx.js`/`cx.js_at`/`cx.post_js`/`r.attach`), and lazy-loaded `bite-web.js` (`localStorage`, IndexedDB, geolocation, Canvas 2D, `AudioWorklet` DSP) |
+| Arbitrary JS / Web API interop | Done | Explicit `js` and `files` in `bite.toml`, binary `OP_JS` bridge (`cx.js`/`cx.js_at`/`cx.post_js`/`r.attach`), and lazy-loaded `bite-web.js` (`localStorage`, IndexedDB, geolocation, Canvas 2D, `AudioWorklet` DSP) |
 
 ## How it works
 
@@ -246,9 +246,10 @@ blood test pkg/bite/ pkg/bite.server/ server/ examples/snack/ examples/sigma/
 
 ## Examples
 
-Try all 16 apps live at [bite.kissa.dev](https://bite.kissa.dev) or run them locally with `./dev`:
+Try all 17 apps live at [bite.kissa.dev](https://bite.kissa.dev) or run them locally with `./dev`:
 
-- **[Snack](https://bite.kissa.dev/snack)** (`examples/snack`) -- Single-project full-stack chat app with SQLite, `@derive(http.Api)`, `http.SseHub` live streaming, channels, DMs, threads, reactions, History API routing, and a periodic bot worker.
+- **[Snack](https://bite.kissa.dev/snack)** (`examples/snack`) -- Single-project full-stack chat app with SQLite, `@derive(http.Api)`, `http.SseHub` live streaming, channels, DMs, threads, reactions, History API routing, and an independent bot worker.
+- **[Bite-106](https://bite.kissa.dev/bite-106)** (`examples/bite-106`) -- Polyphonic Web Audio synthesizer whose DSP engine compiles to an extra Blood WASM module running inside an `AudioWorklet`.
 - **[Sigma](https://bite.kissa.dev/sigma/)** (`examples/sigma`) -- Multiplayer vector & UI design studio with Auto Layout, Light/Dark color variables, Alt-hover redlines, SVG/PNG export, text OT, and supervised editing bots.
 - **[Auth & Devices](https://bite.kissa.dev/auth)** (`examples/auth`) -- SQLite accounts with Blood Argon2id hashing, guarded routes, live SSE device sessions, user-agent parsing, and remote sign-out.
 - **[Kanban](https://bite.kissa.dev/kanban)** (`examples/kanban`) -- 4-column board with cross-column DOM adoption, live search, priority filters, and local card state.

@@ -41,7 +41,7 @@ Package {
 
 ## 3. Write your first component
 
-Create `client/main.blood`:
+Create `client/main.blood` (you can place files in any folder you choose; `bite.toml` points Bite at your Blood entry):
 
 ```blood
 namespace counter

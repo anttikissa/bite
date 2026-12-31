@@ -55,7 +55,7 @@ pub enum Event {
 - `cx.sse(url, on_res)` — opens a Server-Sent Events (`EventSource`) stream.
 - `cx.timer(ms, on_fire)` — schedules a one-shot timer; returns `req_id`.
 - `cx.abort(req_id)` — cancels an active fetch, stream, SSE, timer, or JS request.
-- `cx.js(name, data, reply)` / `cx.js_at(r, name, data, reply)` / `cx.post_js(r, name, data)` — invokes a custom JS bridge adapter in `host/bite-web.js` or `bridge.js`.
+- `cx.js(name, data, reply)` / `cx.js_at(r, name, data, reply)` / `cx.post_js(r, name, data)` — invokes a custom JS bridge adapter in `host/bite-web.js` or the module configured via `js` in `bite.toml`.
 
 ## Example
 
