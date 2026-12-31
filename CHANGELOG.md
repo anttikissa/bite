@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.28.11 — 2026-12-31
+
+- Dynamic HTML bindings block `on*` event attributes, `srcdoc`, and unsafe URL schemes in both the browser and native SSR.
+- Same-origin request checking via `bite.server.check_same_origin`, used in the Auth and Snack examples.
+
 ## 0.0.28.10 — 2026-12-31
 
 - Breaking: `Store` is now `Collection`, and `ids.store()` is `ids.collection()`. It works as before. Solid 2 uses the name `Store` for something else.
