@@ -14,6 +14,8 @@ pub struct DomRef { pub id: u32 }
 
 pub fn DomRef.attach(r: DomRef, name: str, data: [u8], reply: Handler) -> Hole
 pub fn DomRef.attach_post(r: DomRef, name: str, data: [u8]) -> Hole
+pub fn attach(name: str, data: [u8], reply: Handler) -> Hole
+pub fn attach_post(name: str, data: [u8]) -> Hole
 
 @derive(Copy, Eq)
 pub struct Rect {
@@ -33,9 +35,11 @@ pub fn compute_popover_pos(
 ) -> PopoverPos
 ```
 
-## Declarative bridge attachments (`DomRef.attach`)
+## Declarative bridge attachments (`DomRef.attach` and `bite.attach`)
 
 `r.attach("my.adapter", bytes, reply_handler)` binds `r` to the element and runs the named adapter when the element mounts or its `data` changes. When the element unmounts or its hole clears, `host/bite.js` aborts the request ID and runs the adapter's cleanup automatically. Use `r.attach_post` when no reply callback is needed.
+
+Use `bite.attach("my.adapter", bytes, reply_handler)` or `bite.attach_post` for page-wide listeners (such as MIDI, online status, or workers) that do not need a `DomRef`. They receive `el: null` and work inside an opening tag or in view content. Multiple attachments can share the same element.
 
 ## Example
 
@@ -51,7 +55,7 @@ let pos = bite.compute_popover_pos(ar.x, ar.y, ar.w, ar.h, 240.0f32, 180.0f32, v
 
 ## SSR behavior
 
-`DomRef` and `DomRef.attach` holes are automatically omitted during `bite.render_html` and `bite.render_app`.
+`DomRef`, `DomRef.attach`, and `bite.attach` holes are automatically omitted during `bite.render_html` and `bite.render_app`.
 
 ## Related
 

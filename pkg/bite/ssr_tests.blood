@@ -196,3 +196,14 @@ test "render_app renders kids, select across child components, and boundaries" {
     let port_failed = try { let _ = render_app<SsrApp, SsrNode>(app_port, SsrNode.Root, "/")?; false } catch { RenderError { .. } => true }
     assert(port_failed)
 }
+
+test "render_html omits ref-less bite.attach in tags and content, rejects DomRef.attach in content" {
+    let v = bite.html"<main ${attach_post("midi", [1u8])}>${attach_post("online", [])}<p>ok</p></main>"
+    let html = render_html(v)?
+    assert(html == "<main><p>ok</p></main>")
+
+    let r = DomRef { id: 1u32 }
+    let bad = bite.html"<div>${r.attach_post("x", [])}</div>"
+    let failed = try { let _ = render_html(bad)?; false } catch { RenderError { .. } => true }
+    assert(failed)
+}

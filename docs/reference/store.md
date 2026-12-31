@@ -17,6 +17,8 @@ pub fn Store.peek<T>(s: Store<T>, id: u64) -> Option<view T>
 pub fn Store.ids<T>(s: Store<T>, mut cx: Cx) -> Vec<u64>
 pub fn Store.peek_ids<T>(s: Store<T>) -> Vec<u64>
 pub fn Store.len<T>(s: Store<T>, mut cx: Cx) -> u64
+pub fn Store.seed<T>(mut s: Store<T>, id: u64, move row: T)
+pub fn Store.seed_grouped<T>(mut s: Store<T>, id: u64, group: u64, move row: T)
 pub fn Store.put<T>(mut s: Store<T>, mut cx: Cx, id: u64, move row: T)
 pub fn Store.put_grouped<T>(mut s: Store<T>, mut cx: Cx, id: u64, group: u64, move row: T)
 pub fn Store.put_grouped_sorted<T>(mut s: Store<T>, mut cx: Cx, id: u64, group: u64, move row: T)
@@ -39,6 +41,7 @@ pub fn Store.clear<T>(mut s: Store<T>, mut cx: Cx)
 
 ## Writing methods
 
+- `s.seed(id, move row)` / `s.seed_grouped(id, group, move row)` — inserts or replaces rows without `Cx`, for initial setup in `App.new()`.
 - `s.put(mut cx, id, move row)` — inserts or replaces row `id`.
 - `s.put_grouped(mut cx, id, group, move row)` — inserts/updates row `id` and appends it to `group` if new.
 - `s.put_grouped_sorted(mut cx, id, group, move row)` — same, maintaining ascending `id` order inside `group`.
