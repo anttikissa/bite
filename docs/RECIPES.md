@@ -19,7 +19,7 @@ client/
 
 When `bite.server` builds or serves `<url>/styles.css`, it starts with the app's optional `css` base stylesheet from `bite.toml`, traces the reachable module graph from the app's `entry` across all imported Blood namespaces, and appends only the `.css` files sitting next to reachable `.blood` modules. Unused components add zero bytes to `styles.css`. In dev mode, editing any component `.css` hot-reloads styles immediately without reloading WASM state.
 
-Bite bundles plain CSS, so you can organize styles however you prefer. Scoping each component under its own root class with native CSS nesting (for example `.Message { .head { ... } .body { ... } }`) keeps rules isolated without a preprocessor.
+Bite bundles plain CSS, so you can organize styles however you prefer. Scoping each component under its own root class with native CSS nesting and `>` (for example `.Message { > .head { ... } > .body { ... } }`) keeps rules from leaking into child components without a preprocessor.
 
 ## 2. Real-Time Multiplayer Text OT (`bite.ot_*`)
 

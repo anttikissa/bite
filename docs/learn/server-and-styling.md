@@ -8,7 +8,7 @@ Put a `.css` file next to any `.blood` module, such as `TodoRow.blood` and `Todo
 
 When serving `<url>/styles.css`, `bite.server` starts with your optional base `css` stylesheet from `bite.toml`. It then traces every reachable `.blood` module from the app's `entry` and appends only the matching `.css` files. Unused components add zero bytes, with no bundler or manual list. In `bite dev`, saving a `.css` file updates the page immediately without resetting app state.
 
-Bite bundles plain CSS without imposing a naming scheme or preprocessor. For example, you can scope a component's rules under its root class with native CSS nesting:
+Bite bundles plain CSS without imposing a naming scheme or preprocessor. For example, you can scope a component's rules under its root class with native CSS nesting and `>` so rules do not leak into child components:
 
 ```css
 .TodoRow {
@@ -16,11 +16,11 @@ Bite bundles plain CSS without imposing a naming scheme or preprocessor. For exa
   align-items: center;
   gap: 10px;
 
-  .label {
+  > .label {
     flex: 1;
   }
 
-  &.done .label {
+  &.done > .label {
     text-decoration: line-through;
     color: var(--muted);
   }
