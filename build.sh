@@ -28,11 +28,10 @@ for arg in "$@"; do
   esac
 done
 
-step "Building Bite CLI"
 if [ "$FULL" -eq 1 ]; then
-  blood build bite_cli.main --opt 3 --lto full -o dist/bite
+  ./build-one.sh bite_cli.main dist/bite 3 full cli pkg
 else
-  blood build bite_cli.main --opt 1 --lto off -o dist/bite
+  ./build-one.sh bite_cli.main dist/bite 1 off cli pkg
 fi
 
 # Prod ships pre-minified host/bite.min.js (zero JS runtime required for users; bun refreshes it when host/bite.js changes).
