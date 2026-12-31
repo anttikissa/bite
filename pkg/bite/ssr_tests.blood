@@ -17,7 +17,7 @@ priv struct SsrApp {
     pub boundary: Boundary
     pub suspend_child: Cell<bool>
     pub fail_child: Cell<bool>
-    pub theme: Context<str>
+    pub theme: Cell<str>
     pub show_portal: Cell<bool>
 }
 
@@ -29,7 +29,7 @@ priv fn SsrApp.new() -> SsrApp {
     let boundary = cs.boundary()
     let suspend_child = cs.cell(false)
     let fail_child = cs.cell(false)
-    let theme: Context<str> = cs.context()
+    let theme = cs.cell("dark")
     let show_portal = cs.cell(false)
     let cx = Cx.new(0u32, 0u32, LocalStore.new())
     items.put(mut cx, 1u64, "First & Best")
@@ -45,7 +45,7 @@ impl Ui<SsrNode> for SsrApp {
                 let picked = a.picked.get(mut cx).clone()
                 let path = cx.url().path.clone()
                 let ids = a.items.ids(mut cx)
-                let body = a.theme.provide(mut cx, "dark", { _ => bite.html"<div>${bite.child(SsrNode.Child)}</div>" })
+                let body = bite.html"<div>${bite.child(SsrNode.Child)}</div>"
                 let wrapped = a.boundary.show(
                     mut cx,
                     body,
@@ -92,7 +92,7 @@ impl Ui<SsrNode> for SsrApp {
                 if a.suspend_child.get(mut cx) {
                     return bite.html"${bite.suspend()}"
                 }
-                let t = a.theme.get(mut cx) ?? "light"
+                let t = a.theme.get(mut cx)
                 bite.html"<span data-theme=${t}>Ready</span>"
             }
         }
@@ -163,7 +163,7 @@ test "render_html selects text-only option via select prop:value" {
     assert(html.contains("<option selected>Beta</option>"))
 }
 
-test "render_app renders kids, context, select across child components, and boundaries" {
+test "render_app renders kids, select across child components, and boundaries" {
     let app = SsrApp.new()
     let html = render_app<SsrApp, SsrNode>(app, SsrNode.Root, "/docs/intro")?
     assert(html.contains("data-path=\"/docs/intro\""))

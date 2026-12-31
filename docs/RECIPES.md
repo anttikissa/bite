@@ -161,27 +161,12 @@ let sum = a.summary.get(mut cx, { mut cx =>
 })
 ```
 
-- Automatically tracks every `Cell`, `Store`, `Selector`, `Url`, `Context`, and nested `Memo` read inside the closure.
+- Automatically tracks every `Cell`, `Store`, `Selector`, `Url`, and nested `Memo` read inside the closure.
 - Compares packed output bytes on recomputation; unchanged outputs skip downstream memos and soft-dirty owners.
 - Immediately invalidates on writes during `Ui.on`, so reading a memo right after `Cell.set` or `Store.put` always returns the updated value.
 - Use `get_key(mut cx, key, ...)` for per-entity caches (such as filtered Kanban columns) and `evict_key(mut cx, key)` when dropping keys.
 
-## 10. Scoped Dependency Injection (`bite.Context<T>`)
-
-Allocate `theme_ctx: cs.context<Theme>()` on `App` and wrap any subtree without adding extra DOM elements:
-
-```blood
-a.theme_ctx.provide(mut cx, current_theme, { mut cx =>
-    bite.html"${bite.child(Node.Workspace)}"
-})
-```
-
-- Descendants read the nearest provider with `a.theme_ctx.get(mut cx)` (`Option<T>`), `get_or(mut cx, fallback)`, or `peek(cx)`.
-- Values inherit across inline subviews, deep child `Node` owners, and `bite.portal` overlays.
-- Updating a provided value wakes only descendants that read that context key, skipping intermediate owners.
-- Cross-container DOM adoption automatically re-resolves context from the destination parent.
-
-## 11. Route Transitions (`data-transition`, `cx.navigate_transition`)
+## 10. Route Transitions (`data-transition`, `cx.navigate_transition`)
 
 Bite integrates directly with the browser View Transitions API while respecting `prefers-reduced-motion` and native swipe-back (`ev.hasUAVisualTransition`):
 

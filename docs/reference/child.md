@@ -38,4 +38,4 @@ In this example, typing in `Node.Composer` updates only `Composer` — `Root`, `
 
 ## Related
 
-- `Ui<N>`, `bite.each`, `bite.portal`, `Local<T>`, `Context<T>`
+- `Ui<N>`, `bite.each`, `bite.portal`, `Local<T>`

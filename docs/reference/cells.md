@@ -18,7 +18,6 @@ pub fn Cells.dom_ref(mut c: Cells) -> DomRef
 pub fn Cells.query<K, T>(mut c: Cells) -> Query<K, T>
 pub fn Cells.boundary(mut c: Cells) -> Boundary
 pub fn Cells.memo<T>(mut c: Cells) -> Memo<T>
-pub fn Cells.context<T>(mut c: Cells) -> Context<T>
 ```
 
 ## Methods
@@ -32,7 +31,6 @@ pub fn Cells.context<T>(mut c: Cells) -> Context<T>
 - `cs.query()` — allocates an idle `Query<K, T>`.
 - `cs.boundary()` — allocates a `Boundary`.
 - `cs.memo()` — allocates a `Memo<T>`.
-- `cs.context()` — allocates a `Context<T>`.
 
 ## Example
 
@@ -45,7 +43,6 @@ priv fn App.new() -> App {
         selected: cs.selector(),
         summary: cs.memo(),
         menu_open: cs.local(),
-        theme: cs.context(),
         feed: cs.query(),
         boundary: cs.boundary(),
         input_ref: cs.dom_ref(),
@@ -59,4 +56,4 @@ priv fn App.new() -> App {
 
 ## Related
 
-- `Cell<T>`, `Store<T>`, `Selector`, `Memo<T>`, `Local<T>`, `Context<T>`, `Query<K, T>`, `Boundary`, `DomRef`
+- `Cell<T>`, `Store<T>`, `Selector`, `Memo<T>`, `Local<T>`, `Query<K, T>`, `Boundary`, `DomRef`

@@ -340,8 +340,6 @@ pub struct ChunkInst {
     pub attach_reqs: Vec<(u32, u32)>
     pub boundary_cell: u32
     pub parked: bool
-    pub ctx_cell: u32
-    pub ctx_bytes: Vec<u8>
 }
 
 /// A slot can hold a list of inline instances or a list of child owners. Take
@@ -378,7 +376,6 @@ pub struct Owner {
     pub memo_epochs: Vec<(u32, u64)>
     pub in_dirty: bool
     pub hard_dirty: bool
-    pub reads_ctx: bool
     pub orphan: bool
     pub orphan_src_inst: u32
     pub orphan_src_slot: u32
@@ -421,7 +418,6 @@ pub struct Runtime {
     pub orphans: Vec<u32>
     cleared_slots: Vec<ClearedSlot>
     pub boundary_insts: Vec<u32>
-    pub ctx_count: u32
     pub last_event_owner: u32
     pub stat_renders: u64
     pub stat_mounts: u64
@@ -442,8 +438,6 @@ priv fn new_inst(owner: u32, dense_tid: u32, parent_inst: u32) -> ChunkInst {
         attach_reqs: []
         boundary_cell: 0u32
         parked: false
-        ctx_cell: 0u32
-        ctx_bytes: []
     }
 }
 
@@ -470,7 +464,6 @@ pub fn Runtime.new() -> Runtime {
         orphans: []
         cleared_slots: []
         boundary_insts: []
-        ctx_count: 0u32
         last_event_owner: 0u32
         stat_renders: 0u64
         stat_mounts: 0u64
@@ -612,7 +605,6 @@ priv fn Runtime.alloc_owner(
         memo_epochs: []
         in_dirty: false
         hard_dirty: false
-        reads_ctx: false
         orphan: false
         orphan_src_inst: 0u32
         orphan_src_slot: 0u32
@@ -688,7 +680,6 @@ priv fn Runtime.adopt_owner(mut rt: Runtime, id: u32, new_parent: u32, new_paren
     if r_inst != 0u32 && rt.insts[r_inst.to_u64()].live {
         rt.insts[r_inst.to_u64()].parent_inst = new_parent_inst
     }
-    if rt.owners[i].reads_ctx { rt.mark_dirty(id) }
     for k in rt.owner_kids(id) {
         let ki = k.to_u64()
         rt.adopt_owner(k, id, rt.owners[ki].parent_inst, rt.owners[ki].parent_slot)
@@ -751,13 +742,6 @@ priv fn Runtime.destroy_inst_opts(mut rt: Runtime, inst_id: u32, orphan_kids: bo
     if emit_remove {
         rt.ops.remove_inst(inst_id)
     }
-    let old_ctx = rt.insts[iu].ctx_cell
-    if old_ctx != 0u32 {
-        rt.insts[iu].ctx_cell = 0u32
-        rt.insts[iu].ctx_bytes.clear()
-        if rt.ctx_count > 0u32 { rt.ctx_count -= 1u32 }
-        rt.wake([Dep { cell: old_ctx, key: inst_id.to_u64() }])
-    }
     rt.insts[iu].live = false
     rt.insts[iu].parent_inst = 0u32
     rt.insts[iu].boundary_cell = 0u32
@@ -795,7 +779,6 @@ priv fn Runtime.dispose_owner_opts(mut rt: Runtime, id: u32, emit_remove: bool) 
     rt.owners[i].orphan = false
     rt.owners[i].in_dirty = false
     rt.owners[i].hard_dirty = false
-    rt.owners[i].reads_ctx = false
     rt.owners[i].memo_epochs.clear()
     rt.owners[i].gen += 1u32
     rt.free_owners.push(id)
@@ -892,12 +875,6 @@ priv fn Runtime.patch_chunk(
                 _ => false
             }
             if clear { rt.clear_slot_structural(inst_id, slot, old is .On { .. }) }
-            if old is .ContextScope { cell: oc, .. } && !(next is .ContextScope { .. }) && rt.insts[iu].ctx_cell == oc {
-                rt.insts[iu].ctx_cell = 0u32
-                rt.insts[iu].ctx_bytes.clear()
-                if rt.ctx_count > 0u32 { rt.ctx_count -= 1u32 }
-                rt.wake([Dep { cell: oc, key: inst_id.to_u64() }])
-            }
             if old is .Attach { .. } && rt.patch_attachment(iu, slot, old, next) { continue }
         }
         let old_ref = if has_old { ref_id(old_holes[k]) } else { 0u32 }
@@ -946,21 +923,6 @@ priv fn Runtime.patch_chunk(
                 rt.insts[iu].boundary_cell = cell
                 if !rt.boundary_insts.contains(inst_id) {
                     rt.boundary_insts.push(inst_id)
-                }
-            }
-            .ContextScope { cell, bytes } => {
-                let prev_cell = rt.insts[iu].ctx_cell
-                if prev_cell == 0u32 {
-                    rt.ctx_count += 1u32
-                    rt.insts[iu].ctx_cell = cell
-                    rt.insts[iu].ctx_bytes = bytes.clone()
-                } else if prev_cell != cell || !bytes_eq(rt.insts[iu].ctx_bytes, bytes) {
-                    rt.insts[iu].ctx_cell = cell
-                    rt.insts[iu].ctx_bytes = bytes.clone()
-                    if prev_cell != cell {
-                        rt.wake([Dep { cell: prev_cell, key: inst_id.to_u64() }])
-                    }
-                    rt.wake([Dep { cell, key: inst_id.to_u64() }])
                 }
             }
             _ => {}
@@ -1220,45 +1182,21 @@ priv fn Runtime.next_sibling_inst(rt: Runtime, id: u32) -> u32 {
     0u32
 }
 
-/// Collects nearest ancestor context providers for `owner_id`. Returns an empty
-/// vector in O(1) when no `Context.provide` scopes are active in the runtime.
-priv fn Runtime.collect_inherited_ctx(rt: Runtime, owner_id: u32) -> Vec<CtxEntry> {
-    if rt.ctx_count == 0u32 { return [] }
-    let out: Vec<CtxEntry> = []
-    let cur = rt.owners[owner_id.to_u64()].parent_inst
-    while cur != 0u32 && cur.to_u64() < rt.insts.len() {
-        let cu = cur.to_u64()
-        if !rt.insts[cu].live { break }
-        let cell = rt.insts[cu].ctx_cell
-        if cell != 0u32 {
-            let seen = for e in out { if e.cell == cell { break true } } else { false }
-            if !seen {
-                out.push(CtxEntry { cell, inst_id: cur, bytes: rt.insts[cu].ctx_bytes.clone() })
-            }
-        }
-        cur = rt.insts[cu].parent_inst
-    }
-    out
-}
-
 /// A render collects exactly the dependencies that this branch reads. Skip all
 /// subscription updates when they are unchanged. A different root template needs
 /// a new DOM instance, but it keeps the owner and its place among siblings.
 priv fn Runtime.run_owner<S: Ui<N>, N: bind.Pack>(mut rt: Runtime, a: S, id: u32, mut wants: Vec<ListPatch>) {
     let i = id.to_u64()
     let .Some(node) = unpack<N>(rt.owners[i].props) else { return }
-    let inherited_ctx = rt.collect_inherited_ctx(id)
     let locals = move rt.locals
     let memos = move rt.memos
     let url = move rt.url
     let cx = Cx.new_with_req(id, rt.owners[i].gen, rt.next_req_id, move url, false, move locals, move memos)
-    cx.ctx_inherited = move inherited_ctx
     let v = a.view(node, mut cx)
     rt.next_req_id = cx.next_req_id
     rt.url = move cx.cur_url
     rt.locals = move cx.locals
     rt.memos = move cx.memos
-    rt.owners[i].reads_ctx = cx.read_ctx
     rt.stat_renders += 1u64
 
     rt.owners[i].memo_epochs.clear()
@@ -1657,12 +1595,10 @@ priv fn Runtime.run_handler<S: Ui<N>, N: bind.Pack>(
     if !o.live || o.gen != h.gen { return .None }
     let .Some(node) = unpack<N>(o.props) else { return .None }
     if !measure { rt.last_event_owner = h.owner }
-    let inherited_ctx = rt.collect_inherited_ctx(h.owner)
     let locals = move rt.locals
     let memos = move rt.memos
     let url = move rt.url
     let cx = Cx.new_with_req(h.owner, o.gen, rt.next_req_id, move url, true, move locals, move memos)
-    cx.ctx_inherited = move inherited_ctx
     a.on(node, h.msg, ev, mut cx)
     rt.next_req_id = cx.next_req_id
     rt.url = move cx.cur_url

@@ -68,7 +68,7 @@ Bite was born on 2026-12-28. Because version numbers track Blood compiler releas
 
 | Phase | Goal | Progress | Status |
 |---|---|---|---|
-| **Phase 1: Feature parity** | Match modern React / Solid 2 app capabilities | Done | Core reactive UI, `Memo<T>`, `Context<T>`, routing with View Transitions, portals, HMR, Suspense/ErrorBoundary, DOM ref lifecycle, and zero-bundler JS interop all ship |
+| **Phase 1: Feature parity** | Match modern React / Solid 2 app capabilities | Done | Core reactive UI, `Memo<T>`, routing with View Transitions, portals, HMR, Suspense/ErrorBoundary, DOM ref lifecycle, and zero-bundler JS interop all ship |
 | **Phase 2: Performance & footprint** | Within 10% of Solid 2 on DOM speed; less RAM than JS frameworks on real apps; < 50 KB Brotli hello-world transfer | Targets hit | Benchmarks on Blood `0.0.27` are clear across server load, DOM speed vs Solid 2, browser memory, and transfer size (43.4 KB Brotli hello world) |
 | **Phase 3: Ideal Blood DX** | Find the best way to express DOM UI in Blood | ~15% | Next up -- `bite.html"""..."""` is our current best bet, but expect breaking changes or a full rewrite if a cleaner design emerges |
 
@@ -76,7 +76,7 @@ Bite was born on 2026-12-28. Because version numbers track Blood compiler releas
 
 | Area | Status | Notes |
 |---|---|---|
-| Signals / reactive stores | Done | `Cell<T>`, `Store<T>`, `Selector`, `Local<T>`, computed `Memo<T>`, and scoped `Context<T>` |
+| Signals / reactive stores | Done | `Cell<T>`, `Store<T>`, `Selector`, `Local<T>`, and computed `Memo<T>` |
 | Keyed lists & DOM adoption | Done | `each` with minimal-move reordering and cross-container state preservation |
 | Portals | Done | Render overlays (menus, dialogs) into `document.body` or any selector |
 | Routing & smart `<a href>` | Done | `cx.url()`, `match_path`, History API link interception, and View Transitions (`data-transition`, `cx.navigate_transition`, `cx.view_transition`) |
@@ -88,7 +88,7 @@ Bite was born on 2026-12-28. Because version numbers track Blood compiler releas
 ## How it works
 
 - **Native HTML templates:** `bite.html"""..."""` runs on Blood's `@interpolator` and patches only changed bindings in the real DOM.
-- **Fine-grained reactive state:** `Cell<T>`, `Store<T>`, `Selector`, `Local<T>`, `Memo<T>`, `Context<T>`, and `Query<K, T>` track which components read what, rerunning only affected owners.
+- **Fine-grained reactive state:** `Cell<T>`, `Store<T>`, `Selector`, `Local<T>`, `Memo<T>`, and `Query<K, T>` track which components read what, rerunning only affected owners.
 - **Code-first routing:** `cx.url()` subscribes to the browser URL, `url.match_path("/channels/:id")` parses typed params/queries, normal `<a href="/channels/2">` links navigate via History API, and `data-transition` or `cx.navigate_transition` runs View Transitions.
 - **Keyed lists and portals:** Components can move across containers while keeping their DOM nodes and local state intact; portals render overlays (menus, dialogs) into `document.body`.
 - **Standalone WASM and thin JS host:** Apps compile to freestanding WebAssembly modules driven by `host/bite.js` in dev and pre-minified `host/bite.min.js` (`11.2 KB` Brotli) in prod, with zero JS runtime needed for users.

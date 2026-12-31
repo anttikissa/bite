@@ -49,7 +49,6 @@ pub struct KanbanApp {
     pub edit_draft: bite.Local<str>
     pub menu_open: bite.Local<bool>
     pub card_notes: bite.Local<u64>
-    pub col_ctx: bite.Context<u32>
     pub col_visible: bite.Memo<Vec<u64>>
 }
 
@@ -123,7 +122,6 @@ priv fn KanbanApp.new() -> KanbanApp {
     let edit_draft: bite.Local<str> = cs.local()
     let menu_open: bite.Local<bool> = cs.local()
     let card_notes: bite.Local<u64> = cs.local()
-    let col_ctx: bite.Context<u32> = cs.context()
     let col_visible: bite.Memo<Vec<u64>> = cs.memo()
 
     let cx = bite.Cx.new(0u32, 0u32, bite.LocalStore.new())
@@ -149,7 +147,6 @@ priv fn KanbanApp.new() -> KanbanApp {
         edit_draft
         menu_open
         card_notes
-        col_ctx
         col_visible
     }
 }
@@ -202,19 +199,18 @@ impl bite.Ui<Node> for KanbanApp {
                     }
                     out
                 })
-                kanban_column(col, mcol == col, visible, a.col_ctx, mut cx)
+                kanban_column(col, mcol == col, visible)
             }
 
             .Card { id } => {
                 let .Some(c) = a.cards.get(mut cx, id) else { return bite.none() }
-                let col = a.col_ctx.get_or(mut cx, c.col)
                 let editing = a.editing.of(mut cx)
                 let draft = a.edit_draft.of(mut cx)
-                kanban_card(id, c.title.clone(), c.owner.clone(), c.prio, col, editing, draft, mut cx)
+                kanban_card(id, c.title.clone(), c.owner.clone(), c.prio, c.col, editing, draft, mut cx)
             }
 
             .CardMenu { id } => {
-                let col = a.col_ctx.get_or(mut cx, 0u32)
+                let col = match a.cards.get(mut cx, id) { .Some(c) => c.col, .None => 0u32 }
                 let open = a.menu_open.of(mut cx)
                 card_menu(id, col, open, mut cx)
             }

@@ -14,7 +14,8 @@ Every inline code symbol on `bite.kissa.dev` links directly to its reference pag
 | `Selector` | O(1) active-ID selection signal | [Solid `createSelector`](https://docs.solidjs.com/reference/solid-js/reactivity/create-selector) |
 | `Memo<T>` | Cached derived computation | [Solid `createMemo`](https://docs.solidjs.com/reference/solid-js/reactivity/create-memo), [React `useMemo`](https://react.dev/reference/react/useMemo), Vue `computed` |
 | `Local<T>` | Per-owner component-local state | React per-instance `useState` |
-| `Context<T>` | Scoped dependency injection | [Solid `createContext`](https://docs.solidjs.com/reference/solid-js/context/create-context), React `createContext` |
+
+Looking for `createContext` / `useContext`? Read [Context considered harmful](/docs/context-considered-harmful).
 
 ## Components & Templates
 

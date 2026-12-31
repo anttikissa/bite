@@ -1,6 +1,6 @@
 # bite.portal
 
-Mounts a child component owner (`Node`) into another DOM container identified by a CSS selector (such as `"body"` or `"#modal-root"`), while keeping its logical parent for disposal, `Context<T>` inheritance, and `Boundary` coordination.
+Mounts a child component owner (`Node`) into another DOM container identified by a CSS selector (such as `"body"` or `"#modal-root"`), while keeping its logical parent for disposal and `Boundary` coordination.
 
 > **Compared to Solid 2, React, and Vue:**
 > - [Solid `<Portal>`](https://docs.solidjs.com/reference/solid-js/components-jsx/portal), [React `createPortal`](https://react.dev/reference/react-dom/createPortal), and [Vue `<Teleport>`](https://vuejs.org/guide/built-ins/teleport.html): exact equivalent for modals, popovers, dropdown menus, and toasts that must escape `overflow: hidden` or stacking contexts.
@@ -39,4 +39,4 @@ bite.html"""
 
 ## Related
 
-- `bite.child`, `Context<T>`, `DomRef`, `compute_popover_pos`, `bite.render_app`
+- `bite.child`, `DomRef`, `compute_popover_pos`, `bite.render_app`

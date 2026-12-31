@@ -61,5 +61,5 @@ Bite gives you four list primitives so you can pick the exact ownership model yo
 ## Mounting single children and portals
 
 - Use `bite.child` to mount a single child `Node` owner with its own reactive tracking and `Local<T>` state.
-- Use `bite.portal` to render a child `Node` into another DOM container (such as `"body"` for modals, popovers, and tooltips) while still inheriting `Context<T>` from its logical parent.
+- Use `bite.portal` to render a child `Node` into another DOM container (such as `"body"` for modals, popovers, and tooltips) while keeping logical parent disposal and `Boundary` coordination.
 - Return `bite.none()` for an empty `View`, and `bite.empty()` for an empty `Hole` inside an interpolation.

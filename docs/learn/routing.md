@@ -1,26 +1,10 @@
-# Context & Routing
+# Routing & View Transitions
 
-Bite includes both scoped dependency injection (`Context<T>`) and code-first History API routing (`Url`, `Params`, `cx.url()`, `cx.navigate()`) in `pkg/bite` with zero external packages.
+Bite includes code-first History API routing (`Url`, `Params`, `cx.url()`, `cx.navigate()`) and native browser View Transitions in `pkg/bite` with zero external packages.
 
 > **Compared to Solid 2 and React:**
-> - `Context<T>` works like [Solid `createContext` / `useContext`](https://docs.solidjs.com/reference/solid-js/context/create-context) and [React `createContext`](https://react.dev/reference/react/createContext), without inserting extra wrapper elements into the DOM.
-> - Routing is code-first (`cx.url()` is a normal reactive read!), similar in spirit to reading `useLocation()` in [Solid Router](https://docs.solidjs.com/solid-router) or [React Router](https://reactrouter.com), with native View Transitions built in.
-
-## Sharing values with `Context<T>`
-
-Allocate a `Context<T>` handle from `Cells`, provide a value around any subtree, and read it in any descendant (including inline views, child owners, and `bite.portal` overlays):
-
-```blood
-// Provider (adds zero wrapper DOM elements)
-a.theme.provide(mut cx, current_theme, { mut _cx =>
-    bite.html"<section>${bite.child(Node.Sidebar)}${bite.child(Node.Stage)}</section>"
-})
-
-// Any descendant component
-let theme = a.theme.get_or(mut cx, "dark")
-```
-
-Only descendants that actually call `Context.get` or `Context.get_or` rerun when the provided value changes. Intermediate components stay untouched.
+> - Routing is code-first (`cx.url()` is a normal reactive read), similar in spirit to reading `useLocation()` in [Solid Router](https://docs.solidjs.com/solid-router) or [React Router](https://reactrouter.com), with native View Transitions built in.
+> - Looking for `createContext` / `useContext`? Bite does not ship a `Context` API because every view already receives your instance-scoped `App` struct -- see [Context considered harmful](/docs/context-considered-harmful).
 
 ## Code-first routing with `Url` and `Params`
 

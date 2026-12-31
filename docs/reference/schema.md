@@ -39,7 +39,7 @@ Pass `TodoApp.schema_hash()` when constructing `Host.new`, `Host.new_boot`, or `
 
 ## Built-in implementations
 
-`bite.Schema` and `bind.Pack` are implemented for all Bite state primitives (`Cell<T>`, `Store<T>`, `Selector`, `Memo<T>`, `Local<T>`, `Context<T>`, `Query<K, T>`, `Async<T>`, `Boundary`, `DomRef`, `SseSyncState`, `PopoverPos`, `Handler`) as well as Blood primitives, `str`, `Vec<T>`, `Option<T>`, and tuples.
+`bite.Schema` and `bind.Pack` are implemented for all Bite state primitives (`Cell<T>`, `Store<T>`, `Selector`, `Memo<T>`, `Local<T>`, `Query<K, T>`, `Async<T>`, `Boundary`, `DomRef`, `SseSyncState`, `PopoverPos`, `Handler`) as well as Blood primitives, `str`, `Vec<T>`, `Option<T>`, and tuples.
 
 ## Related
 

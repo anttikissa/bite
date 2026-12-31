@@ -34,7 +34,7 @@ let html = bite.render_html(view)?
 
 ## Rendering stateful apps with `bite.render_app`
 
-When you want to server-render a full `Ui<N>` application (with `Cell<T>`, `Store<T>`, `Memo<T>`, `bite.each`, `Context<T>`, and settled `Boundary` fallbacks), call `bite.render_app`:
+When you want to server-render a full `Ui<N>` application (with `Cell<T>`, `Store<T>`, `Memo<T>`, `bite.each`, and settled `Boundary` fallbacks), call `bite.render_app`:
 
 ```blood
 let app = MyApp.with_server_data(rows)
