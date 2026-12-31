@@ -1,0 +1,32 @@
+// The audio worklet calls these functions to create a synth, change controls and fill stereo buffers.
+namespace ex_kr106_engine
+
+priv fn set_param(h: u64, id: u32, value: f32) {
+    let _ = std.hot.try_with_box_mut<Synth, ()>(h, |mut s| { s.set(id, value) })
+}
+
+priv fn process(h: u64, mut out: [f32]) {
+    let .Some(s) = std.hot.try_box_take<Synth>(h) else { return }
+    s.render(mut out)
+    let _ = std.hot.try_box_put<Synth>(h, move s)
+}
+
+@export("dsp_open") pub fn dsp_open(sample_rate: f32) -> u64 { std.hot.box_new(Synth.new(sample_rate)) }
+
+@export("dsp_param") pub fn dsp_param(h: u64, id: u32, value: f32) { set_param(h, id, value) }
+
+// out holds the left channel, then the right one. The synth has no audio input.
+@export("dsp_process") pub fn dsp_process(h: u64, input: [f32], mut out: [f32]) {
+    let _ = input
+    process(h, mut out)
+}
+
+pub fn root(x: u32) -> u32 {
+    if x == 0x4b52_3130u32 {
+        let h = std.hot.box_new(Synth.new(48000.0))
+        let out: [f32; 2] = [0.0, 0.0]
+        set_param(h, 0u32, 0.0)
+        process(h, mut out)
+    }
+    x
+}

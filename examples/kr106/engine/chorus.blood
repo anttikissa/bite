@@ -1,0 +1,237 @@
+// Turns a mono signal into stereo by varying the delay in each channel.
+namespace ex_kr106_engine
+
+priv const RING: u64 = 2048
+priv const CENTER_MS: f32 = 3.3
+
+@inline(always)
+@overflow(wrap)
+pub fn white(mut seed: u32) -> f32 {
+    seed = seed * 196314165u32 + 907633515u32
+    seed.to_f32() * 0.0000000004656612873077393 - 1.0
+}
+
+// Smoothing factor of a one-pole low-pass.
+pub fn pole(hz: f32, sr: f32) -> f32 { 1.0 - std.f32.exp(-std.f32.TAU * hz / sr) }
+
+// Mains hum at 120, 240 and 360 Hz.
+@derive(Copy)
+pub struct Hum {
+    phase: f32 = 0.0
+    a: f32
+    b: f32
+    c: f32
+}
+
+pub fn Hum.step(mut h: Hum, sr: f32) -> f32 {
+    h.phase += 120.0 / sr
+    if h.phase >= 1.0 { h.phase -= 1.0 }
+    let t = std.f32.TAU * h.phase
+    h.a * std.f32.sin(t) + h.b * std.f32.sin(2.0 * t) + h.c * std.f32.sin(3.0 * t)
+}
+
+// The filter pair around each delay chip: 9.7 kHz two-pole plus 20 kHz one-pole.
+@derive(Copy)
+struct LineFilter {
+    a: f32 = 0.0
+    b: f32 = 0.0
+    c: f32 = 0.0
+}
+
+// The clock glitch at each end of the sweep.
+@derive(Copy)
+struct Click {
+    count: f32 = -1.0
+    inside: bool = true
+}
+
+@inline(always)
+priv fn Click.step(mut c: Click, lfo: f32, length: f32) -> f32 {
+    let inside = lfo > 0.95
+    if inside && !c.inside { c.count = 0.0 }
+    c.inside = inside
+    if c.count < 0.0 { return 0.0 }
+    if c.count >= length {
+        c.count = -1.0
+        return 0.0
+    }
+    let t = c.count / length
+    c.count += 1.0
+    if t < 0.2 {
+        let u = t / 0.2
+        return 0.0 - std.f32.exp(-4.0 * u) * std.f32.sin(std.f32.PI * u)
+    }
+    let u = (t - 0.2) / 0.8
+    0.85 * std.f32.exp(-8.0 * u) * std.f32.sin(std.f32.PI * u)
+}
+
+@derive(Copy)
+struct Line {
+    ring: [f32; 2048] = [0.0; 2048]
+    pre: LineFilter = LineFilter {}
+    post: LineFilter = LineFilter {}
+    fast: Click = Click {}
+    slow: Click = Click {}
+    leak_seed: u32 = 0xdeadbeefu32
+    leak_low: f32 = 0.0
+    leak_band: f32 = 0.0
+    hiss_seed: u32 = 0x12345678u32
+    hiss_low: f32 = 0.0
+    hiss_shelf: f32 = 0.0
+    tail: f32 = 0.0
+    tail_band: f32 = 0.0
+}
+
+@derive(Copy)
+struct ChorusRates {
+    g: f32
+    a: f32
+    p: f32
+    fade: f32
+    leak_low: f32
+    leak_band: f32
+    hiss_low: f32
+    hiss_shelf: f32
+    ring: f32
+    click: f32
+}
+
+// Stereo chorus: two delay lines swept in opposite directions by one LFO.
+@derive(Copy)
+pub struct Chorus {
+    left: Line = Line {}
+    right: Line = Line {}
+    rates: ChorusRates
+    sr: f32
+    at: u64 = 0
+    phase: f32 = 0.0
+    speed: f32 = 0.0
+    mode: u32 = 0u32
+    next: u32 = 0u32
+    fade: f32 = 0.0
+    target: f32 = 0.0
+    depth: f32 = 0.0
+    depth_target: f32 = 0.0
+}
+
+pub fn Chorus.new(sr: f32) -> Chorus {
+    let g = std.f32.tan(std.f32.PI * std.f32.min(9661.0, sr * 0.45) / sr)
+    let p = std.f32.tan(std.f32.PI * std.f32.min(20000.0, sr * 0.45) / sr)
+    Chorus {
+        sr
+        rates: ChorusRates {
+            g
+            a: 1.0 / (1.0 + g / 0.7071 + g * g)
+            p: p / (1.0 + p)
+            fade: 1.0 / (0.005 * sr)
+            leak_low: pole(800.0, sr)
+            leak_band: pole(4000.0, sr)
+            hiss_low: pole(std.f32.min(20000.0, sr * 0.45), sr)
+            hiss_shelf: pole(3000.0, sr)
+            ring: 2.0 * std.f32.sin(std.f32.PI * 30.0 / sr)
+            click: std.f32.floor(0.18 * sr)
+        }
+    }
+}
+
+@inline(always)
+priv fn LineFilter.step(mut f: LineFilter, x: f32, r: ChorusRates) -> f32 {
+    let v1 = r.a * f.a + r.a * r.g * (x - f.b)
+    let v2 = f.b + r.g * v1
+    f.a = 2.0 * v1 - f.a
+    f.b = 2.0 * v2 - f.b
+    let v = (v2 - f.c) * r.p
+    let low = f.c + v
+    f.c = low + v
+    low
+}
+
+priv fn Chorus.configure(mut c: Chorus) {
+    c.speed = (if c.mode == 1u32 { 0.514 } else if c.mode == 2u32 { 0.842 } else { 7.85 }) / c.sr
+    c.depth_target = if c.mode == 1u32 { 2.13 } else if c.mode == 2u32 { 1.71 } else { 0.236 }
+    c.target = 1.0
+    c.left.fast = Click {}
+    c.left.slow = Click {}
+    c.right.fast = Click {}
+    c.right.slow = Click {}
+    c.left.tail = 0.0
+    c.left.tail_band = 0.0
+    c.right.tail = 0.0
+    c.right.tail_band = 0.0
+}
+
+// Mode 0 is off, 1 is I, 2 is II and 3 is both. A change fades through dry sound.
+pub fn Chorus.set_mode(mut c: Chorus, mode: u32) {
+    if mode == c.mode && mode == c.next { return }
+    c.next = mode
+    if c.mode > 0u32 {
+        c.target = 0.0
+        if mode == 0u32 { c.mode = 0u32 }
+        return
+    }
+    c.mode = mode
+    c.configure()
+    c.fade = std.f32.max(c.fade, c.rates.fade)
+}
+
+@inline(always)
+priv fn Line.step(mut l: Line, x: f32, lfo: f32, trim: f32, gain: f32, depth: f32, scale: f32, at: u64, sr: f32, r: ChorusRates) -> f32 {
+    let ms = std.f32.max((CENTER_MS + depth * lfo) * trim, 0.1)
+    let leak = white(mut l.leak_seed)
+    l.leak_low += r.leak_low * (leak - l.leak_low)
+    l.leak_band += r.leak_band * (leak - l.leak_low - l.leak_band)
+    let swing = if depth > 0.000000001 { (ms - CENTER_MS) / depth } else { 0.0 }
+    let amount = depth * (0.0126 + 0.9874 * (swing + 1.0) * 0.5)
+    let hiss = white(mut l.hiss_seed)
+    l.hiss_low += r.hiss_low * (hiss - l.hiss_low)
+    l.hiss_shelf += r.hiss_shelf * (l.hiss_low - l.hiss_shelf)
+    let hissing = l.hiss_low + 0.9952623 * (l.hiss_low - l.hiss_shelf)
+    let click = l.fast.step(-lfo, r.click) * 0.11 * scale
+    let slow = l.slow.step(lfo, r.click) * 0.022 * scale
+    let input = x + hissing * 0.0018 + l.leak_band * 0.0088 * amount + click - slow
+    l.ring[at] = std.f32.tanh(l.pre.step(input, r) * 0.12) / 0.12
+
+    let back = at.to_f32() - ms * 0.001 * sr
+    if back < 0.0 { back += 2048.0 }
+    let i = back.to_u64()
+    let t = back - i.to_f32()
+    let y0 = l.ring[(i + RING - 1) % RING]
+    let y1 = l.ring[i % RING]
+    let y2 = l.ring[(i + 1) % RING]
+    let y3 = l.ring[(i + 2) % RING]
+    let c1 = 0.5 * (y2 - y0)
+    let c2 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3
+    let c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2)
+    let wet = l.post.step(((c3 * t + c2) * t + c1) * t + y1, r)
+
+    let clock = std.f32.max(128000.0 / ms, 5000.0)
+    l.tail += r.ring * l.tail_band
+    l.tail_band += r.ring * (click - l.tail - l.tail_band / 18.0)
+    wet * gain * (1.0 - 4468.0 * (1.0 / clock - 0.000025)) + l.tail * 0.06
+}
+
+pub fn Chorus.step(mut c: Chorus, x: f32, hum: f32) -> (f32, f32) {
+    let r = c.rates
+    if c.fade < c.target {
+        c.fade = std.f32.min(c.fade + r.fade, c.target)
+    } else if c.fade > c.target {
+        c.fade = std.f32.max(c.fade - r.fade, c.target)
+    }
+    if c.fade <= 0.0 && c.next != c.mode {
+        c.mode = c.next
+        c.configure()
+        c.depth = c.depth_target
+    }
+    c.depth += (c.depth_target - c.depth) * r.fade
+    c.phase += c.speed
+    if c.phase >= 1.0 { c.phase -= 1.0 }
+    let lfo = if c.mode == 3u32 { std.f32.sin(std.f32.TAU * c.phase) } else { 1.0 - 4.0 * std.f32.abs(c.phase - 0.5) }
+    let scale = c.depth_target / 2.13
+    let at = c.at
+    let wl = c.left.step(x, lfo, 0.985, 1.04, c.depth, scale, at, c.sr, r) + hum
+    let wr = c.right.step(x, -lfo, 1.015, 0.96, c.depth, scale, at, c.sr, r) + hum
+    c.at = (at + 1) % RING
+    let dry = x * (1.0 - c.fade * 0.137)
+    let wet = c.fade * 1.257
+    (dry + wet * wl, dry + wet * wr)
+}

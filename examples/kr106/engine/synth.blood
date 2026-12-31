@@ -1,0 +1,371 @@
+// Assigns notes to six voices, mixes their output and applies the stereo effects.
+namespace ex_kr106_engine
+
+pub const VOICES: u64 = 6
+// Loudness of the volume knob at full. Six-note chords stay near the limit.
+priv const FULL_VOLUME: f32 = 0.08
+pub const BLOCK: u64 = 128
+priv const NONE: u32 = 255u32
+
+// Everything the panel can change. Sliders send 0 to 127 like the original.
+pub const LFO_RATE: u32 = 0u32
+pub const LFO_DELAY: u32 = 1u32
+pub const DCO_LFO: u32 = 2u32
+pub const DCO_PWM: u32 = 3u32
+pub const DCO_SUB: u32 = 4u32
+pub const DCO_NOISE: u32 = 5u32
+pub const HPF: u32 = 6u32
+pub const VCF_FREQ: u32 = 7u32
+pub const VCF_RES: u32 = 8u32
+pub const VCF_ENV: u32 = 9u32
+pub const VCF_LFO: u32 = 10u32
+pub const VCF_KEY: u32 = 11u32
+pub const VCA_LEVEL: u32 = 12u32
+pub const ENV_A: u32 = 13u32
+pub const ENV_D: u32 = 14u32
+pub const ENV_S: u32 = 15u32
+pub const ENV_R: u32 = 16u32
+pub const RANGE: u32 = 17u32
+pub const PULSE: u32 = 18u32
+pub const SAW: u32 = 19u32
+pub const CHORUS: u32 = 20u32
+pub const PWM_MANUAL: u32 = 21u32
+pub const ENV_DOWN: u32 = 22u32
+pub const VCA_GATE: u32 = 23u32
+pub const VOLUME: u32 = 24u32
+pub const BEND: u32 = 25u32
+pub const MOD: u32 = 26u32
+pub const BEND_DCO: u32 = 27u32
+pub const BEND_VCF: u32 = 28u32
+pub const BEND_LFO: u32 = 29u32
+pub const GLIDE: u32 = 30u32
+pub const GLIDE_TIME: u32 = 31u32
+pub const ASSIGN: u32 = 32u32
+pub const HOLD: u32 = 33u32
+pub const TUNE: u32 = 34u32
+pub const NOTE_ON: u32 = 40u32
+pub const NOTE_OFF: u32 = 41u32
+pub const NOTES_OFF: u32 = 42u32
+// Test only: 0 returns the plain engine signal without the limiter.
+pub const LIMIT: u32 = 43u32
+
+pub struct Synth {
+    voices: [Voice; 6]
+    patch: Patch = Patch {}
+    rates: Rates
+    lfo: Lfo = Lfo {}
+    lfo_clock: f32 = 0.0
+    noise: Noise
+    floor: Floor
+    hum: Hum = Hum { a: 0.000018, b: 0.0000089, c: 0.0000063 }
+    wet_hum: Hum = Hum { a: 0.000079, b: 0.000022, c: 0.0000098 }
+    halver: Halver = Halver {}
+    high_pass: HighPass
+    chorus: Chorus
+    limiter: Limiter
+    limit: bool = true
+    bus: f32 = 0.0
+    bus_step: f32
+    level: f32 = 1.0
+    level_now: f32 = 1.0
+    level_step: f32
+    level_low: f32 = 0.0
+    level_low_step: f32
+    volume: f32 = 0.0
+    volume_now: f32 = 0.0
+    range: f32 = 0.0
+    tune: f32 = 0.0
+    // 0 is unison, 1 is Poly 1, 2 is Poly 2.
+    assign: u32 = 1u32
+    hold: bool = false
+    keys: [bool; 128] = [false; 128]
+    held: [bool; 128] = [false; 128]
+    notes: [u32; 6] = [255u32; 6]
+    last: [u32; 6] = [255u32; 6]
+    order: [u64; 6] = [0, 1, 2, 3, 4, 5]
+    stack: [u32; 128] = [0u32; 128]
+    stacked: u64 = 0
+    lfo_wave: [f32; 128] = [0.0; 128]
+    lfo_raw: [f32; 128] = [0.0; 128]
+    hiss: [f32; 128] = [0.0; 128]
+    mix: [f32; 256] = [0.0; 256]
+}
+
+pub fn Synth.new(sr: f32) -> Synth {
+    let s = Synth {
+        voices: [Voice.new(0u32, sr), Voice.new(1u32, sr), Voice.new(2u32, sr), Voice.new(3u32, sr), Voice.new(4u32, sr), Voice.new(5u32, sr)]
+        rates: Rates.new(sr)
+        noise: Noise.new(sr)
+        floor: Floor.new(sr)
+        high_pass: HighPass.new(sr)
+        chorus: Chorus.new(sr)
+        limiter: Limiter.new(sr)
+        bus_step: pole(30000.0, sr * 2.0)
+        level_step: 1.0 - std.f32.exp(-1.0 / (0.001 * sr))
+        level_low_step: pole(100000.0, sr)
+    }
+    s.set(VOLUME, 100.0)
+    s.set(BEND_DCO, 21.0)
+    s
+}
+
+priv fn pitch_depth(v: f32) -> f32 {
+    let i = v / (1.0 + 5.0 * v - 5.0 * v * v) * 127.0
+    if i < 3.0 { return 0.0 }
+    let c = if i < 64.0 { i - 2.0 } else if i < 96.0 { 62.0 + 2.0 * (i - 64.0) } else { std.f32.min(255.0, 128.0 + 4.0 * (i - 96.0)) }
+    c / 255.0 * 4.0
+}
+
+priv fn sub_level(v: f32) -> f32 {
+    let t: [f32; 11] = [0.00154, 0.01251, 0.10875, 0.22125, 0.33576, 0.45206, 0.5575, 0.67178, 0.78447, 0.91132, 1.0]
+    let at = v * 10.0
+    let i = std.f32.min(at, 9.0).to_u64()
+    t[i] + (at - i.to_f32()) * (t[i + 1] - t[i])
+}
+
+priv fn noise_level(v: f32) -> f32 {
+    if v <= 0.0 { return 0.0 }
+    let d = v - 0.0594
+    1.0632 * (std.f32.sqrt(d * d + 0.0146 * 0.0146) + d) * 0.5
+}
+
+// Semitones per second. Zero means that the pitch jumps at once.
+priv fn glide_rate(v: f32) -> f32 {
+    if v <= 0.0 { return 0.0 }
+    let i = v * 127.0
+    let c = if i <= 25.0 { 255.0 - 8.0 * (i - 1.0) } else if i <= 47.0 { 63.0 - 2.0 * (i - 25.0) } else { std.f32.floor(18.0 * std.f32.pow(0.9625, i - 48.0) + 0.5) }
+    c * TICK_RATE / 256.0
+}
+
+pub fn Synth.set(mut s: Synth, id: u32, value: f32) {
+    if !std.f32.is_finite(value) { return }
+    let x = std.f32.clamp(value, -127.0, 127.0)
+    let on = x > 0.5
+    let v = std.f32.max(x, 0.0) / 127.0
+    let step = std.f32.max(x + 0.5, 0.0).to_u32()
+    match id {
+        LFO_RATE => s.lfo.set_rate(step)
+        LFO_DELAY => {
+            s.lfo.delay = v
+            s.lfo.restart()
+        }
+        DCO_LFO => { s.patch.pitch_lfo = pitch_depth(v) }
+        DCO_PWM => { s.patch.pwm = v }
+        DCO_SUB => {
+            s.patch.sub_level = sub_level(v)
+            s.patch.sub = on
+        }
+        DCO_NOISE => { s.patch.noise = noise_level(v) }
+        HPF => s.high_pass.set_mode(step, s.rates.sr)
+        VCF_FREQ => { s.patch.cutoff = (v * 16256.0).to_u32() }
+        VCF_RES => { s.patch.res = v }
+        VCF_ENV => { s.patch.filter_env = (v * 254.0).to_u32() }
+        VCF_LFO => { s.patch.filter_lfo = (v * 254.0).to_u32() }
+        VCF_KEY => { s.patch.filter_key = (v * 254.0).to_u32() }
+        VCA_LEVEL => { s.level = std.f32.pow(10.0, (20.0 * v - 10.0) / 20.0) }
+        ENV_A => { s.patch.attack = attack_step(v) }
+        ENV_D => { s.patch.decay = decay_factor(step) }
+        ENV_S => { s.patch.sustain = (std.f32.max(v, 0.001) * 16256.0).to_u32() }
+        ENV_R => { s.patch.release = decay_factor(step) }
+        RANGE => {
+            s.range = std.f32.min(step.to_f32(), 2.0) * 12.0 - 12.0
+            s.patch.transpose = s.range + s.tune
+        }
+        PULSE => { s.patch.pulse = on }
+        SAW => { s.patch.saw = on }
+        CHORUS => { if step < 4u32 { s.chorus.set_mode(step) } }
+        PWM_MANUAL => { s.patch.pwm_mode = if on { 1u32 } else { 0u32 } }
+        ENV_DOWN => { s.patch.env_down = on }
+        VCA_GATE => { s.patch.gate_mode = on }
+        VOLUME => { s.volume = v * v * FULL_VOLUME }
+        BEND => { s.patch.bend = std.f32.clamp(x, -1.0, 1.0) }
+        MOD => { s.patch.mod_wheel = v }
+        BEND_DCO => { s.patch.bend_pitch = v }
+        BEND_VCF => { s.patch.filter_bend = (v * 255.0).to_u32() }
+        BEND_LFO => { s.patch.bend_lfo = v }
+        GLIDE => { s.patch.glide = on }
+        GLIDE_TIME => { s.patch.glide_step = glide_rate(v) / (12.0 * s.rates.sr) }
+        ASSIGN => {
+            if step < 3u32 && step != s.assign {
+                s.silence()
+                s.assign = step
+                s.patch.drift = if step == 0u32 { 0.25 } else { 0.0 }
+            }
+        }
+        HOLD => {
+            s.hold = on
+            if !on { s.let_go() }
+        }
+        TUNE => {
+            s.tune = std.f32.clamp(x, -1.0, 1.0)
+            s.patch.transpose = s.range + s.tune
+        }
+        NOTE_ON => s.press(step)
+        NOTE_OFF => s.lift(step)
+        NOTES_OFF => s.silence()
+        LIMIT => { s.limit = on }
+        _ => {}
+    }
+}
+
+priv fn pitch_of(note: u32) -> f32 { (note.to_f32() - 69.0) / 12.0 }
+
+pub fn Synth.press(mut s: Synth, note: u32) {
+    if note > 127u32 || s.keys[note.to_u64()] { return }
+    s.keys[note.to_u64()] = true
+    // A key that the hold pedal keeps sounding plays again.
+    if s.held[note.to_u64()] {
+        s.held[note.to_u64()] = false
+        s.end(note)
+    }
+    if s.assign == 0u32 {
+        s.unstack(note)
+        s.stack[s.stacked] = note
+        s.stacked += 1
+        for i in 0..6 { s.voices[i].start(s.patch, pitch_of(note)) }
+        return
+    }
+    let .Some(i) = s.pick(note) else { return }
+    s.voices[i].start(s.patch, pitch_of(note))
+    s.notes[i] = note
+    s.last[i] = note
+}
+
+pub fn Synth.lift(mut s: Synth, note: u32) {
+    if note > 127u32 || !s.keys[note.to_u64()] { return }
+    s.keys[note.to_u64()] = false
+    if s.hold {
+        s.held[note.to_u64()] = true
+    } else {
+        s.end(note)
+    }
+}
+
+priv fn Synth.let_go(mut s: Synth) {
+    for n in 0u32..128u32 {
+        if s.held[n.to_u64()] {
+            s.held[n.to_u64()] = false
+            s.end(n)
+        }
+    }
+}
+
+priv fn Synth.silence(mut s: Synth) {
+    for i in 0..6 {
+        s.voices[i].stop()
+        s.notes[i] = NONE
+    }
+    for n in 0..128 {
+        s.keys[n] = false
+        s.held[n] = false
+    }
+    s.stacked = 0
+}
+
+priv fn Synth.unstack(mut s: Synth, note: u32) {
+    let kept: u64 = 0
+    for i in 0..s.stacked {
+        let n = s.stack[i]
+        if n != note {
+            s.stack[kept] = n
+            kept += 1
+        }
+    }
+    s.stacked = kept
+}
+
+priv fn Synth.end(mut s: Synth, note: u32) {
+    if s.assign == 0u32 {
+        let playing = s.stacked > 0 && s.stack[s.stacked - 1] == note
+        s.unstack(note)
+        if !playing { return }
+        if s.stacked == 0 {
+            for i in 0..6 { s.voices[i].stop() }
+        } else {
+            for i in 0..6 { s.voices[i].pitch = pitch_of(s.stack[s.stacked - 1]) }
+        }
+        return
+    }
+    for at in 0..6 {
+        let i = if s.assign == 1u32 { s.order[at] } else { at }
+        if s.notes[i] != note { continue }
+        s.voices[i].stop()
+        s.notes[i] = NONE
+        // Poly 1 moves a released voice to the back of the queue.
+        if s.assign == 1u32 {
+            for k in at..5 { s.order[k] = s.order[k + 1] }
+            s.order[5] = i
+        }
+        return
+    }
+}
+
+// The voice choice of the original. A seventh note stays silent, as on the hardware.
+priv fn Synth.pick(mut s: Synth, note: u32) -> Option<u64> {
+    if s.assign == 2u32 {
+        for i in 0..6 { if s.notes[i] == NONE { return .Some(i) } }
+        return .None
+    }
+    if s.notes[s.order[5]] != NONE { return .None }
+    let free: u64 = 0
+    for k in 0..6 {
+        let at = 5 - k
+        let i = s.order[at]
+        if s.notes[i] != NONE {
+            free = at + 1
+            break
+        }
+        if s.last[i] == note {
+            for j in 0..at { s.order[at - j] = s.order[at - j - 1] }
+            s.order[0] = i
+            return .Some(i)
+        }
+    }
+    .Some(s.order[free])
+}
+
+// Renders up to 128 frames. out holds the left channel, then the right one.
+pub fn Synth.render(mut s: Synth, mut out: [f32]) {
+    let n = out.len() / 2
+    if n == 0 || n > BLOCK { return }
+    let gated = s.assign == 0u32 && s.stacked > 0
+    for i in 0..6 { if s.notes[i] != NONE { gated = true } }
+    s.lfo.gate(gated || s.patch.mod_wheel > 0.0)
+    for i in 0..n {
+        s.lfo_clock += s.rates.tick
+        if s.lfo_clock >= 1.0 {
+            s.lfo_clock -= 1.0
+            s.lfo.tick()
+        }
+        s.lfo_wave[i] = s.lfo.wave * s.lfo.amp
+        s.lfo_raw[i] = s.lfo.wave
+        s.hiss[i] = s.noise.step()
+    }
+    s.patch.lfo_amp = s.lfo.amp
+    for i in 0..n * 2 { s.mix[i] = 0.0 }
+    let dt = n.to_f32() / s.rates.sr
+    for i in 0..6 {
+        s.voices[i].wander(s.patch.drift, dt)
+        s.voices[i].render(s.patch, s.rates, s.lfo_wave[0..n], s.lfo_raw[0..n], s.hiss[0..n], mut s.mix[0..n * 2])
+    }
+    for i in 0..n {
+        s.bus += s.bus_step * (s.mix[i * 2] - s.bus)
+        let first = s.bus
+        s.bus += s.bus_step * (s.mix[i * 2 + 1] - s.bus)
+        let x = s.high_pass.step(s.halver.step(first, s.bus))
+        let floor = s.floor.step() * 0.0015 + s.hum.step(s.rates.sr)
+        s.level_now += (s.level - s.level_now) * s.level_step
+        s.level_low += s.level_low_step * ((x + floor) * s.level_now - s.level_low)
+        let hum = s.wet_hum.step(s.rates.sr)
+        let (left, right) = s.chorus.step(s.level_low, hum)
+        if s.limit {
+            s.volume_now += (s.volume - s.volume_now) * 0.001
+            let (l, r) = s.limiter.step(left * s.volume_now, right * s.volume_now)
+            out[i] = l
+            out[n + i] = r
+        } else {
+            out[i] = left
+            out[n + i] = right
+        }
+    }
+}
