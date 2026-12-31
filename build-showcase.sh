@@ -8,7 +8,7 @@ step() { printf '==> %s\n' "$*" >&2; }
 
 WFLAGS="--enable-bulk-memory --enable-simd --enable-sign-ext --enable-nontrapping-float-to-int --enable-mutable-globals --enable-multivalue"
 
-# Fast single-target dev build: `./build-showcase.sh --dev ex_todo.root:dist/examples/todo`
+# Fast single-target dev build: `./build-showcase.sh --dev todo.root:dist/examples/todo`
 if [ "${1:-}" = "--dev" ]; then
   pair="${2:?expected entry:output after --dev}"
   entry="${pair%%:*}"
@@ -30,29 +30,29 @@ blood build bite_server.main --lto full -o dist/bite-server
 step "Building Snack server"
 blood build ex_snack.server.main --lto full -o dist/examples/snack-server
 step "Building Auth server"
-blood build ex_auth.server.main --lto full -o dist/examples/auth-server
+blood build auth.server.main --lto full -o dist/examples/auth-server
 step "Building Sigma server"
-blood build ex_sigma.server.main --lto full -o dist/examples/sigma-server
+blood build sigma.server.main --lto full -o dist/examples/sigma-server
 
 TARGETS="
-ex_todo.root:dist/examples/todo
-ex_kanban.root:dist/examples/kanban
-ex_editor.root:dist/examples/editor
+todo.root:dist/examples/todo
+kanban.root:dist/examples/kanban
+editor.root:dist/examples/editor
 ex_snack.client.main:dist/examples/snack
-ex_auth.client.main:dist/examples/auth
-ex_bench.root:dist/examples/bench
-ex_kanban_stats.root:dist/examples/kanban_stats
-ex_orderbook.root:dist/examples/orderbook
-ex_outline.root:dist/examples/outline
-ex_sheet.root:dist/examples/sheet
-ex_datagrid.root:dist/examples/datagrid
-ex_collab.root:dist/examples/collab
-ex_apilab.root:dist/examples/apilab
-ex_logs.root:dist/examples/logs
-ex_monitor.root:dist/examples/monitor
-ex_sigma.root:dist/examples/sigma
-ex_bite106.root:dist/examples/bite-106
-ex_bite106_engine.root:dist/examples/bite-106-engine
+auth.client.main:dist/examples/auth
+bench.root:dist/examples/bench
+kanban_stats.root:dist/examples/kanban_stats
+orderbook.root:dist/examples/orderbook
+outline.root:dist/examples/outline
+sheet.root:dist/examples/sheet
+datagrid.root:dist/examples/datagrid
+collab.root:dist/examples/collab
+apilab.root:dist/examples/apilab
+logs.root:dist/examples/logs
+monitor.root:dist/examples/monitor
+sigma.root:dist/examples/sigma
+bite106.root:dist/examples/bite-106
+bite106_engine.root:dist/examples/bite-106-engine
 "
 
 ALL_FILES="dist/bite.js"
@@ -64,7 +64,7 @@ for pair in $TARGETS; do
   out="${base}.wasm"
   step "Building $entry for WebAssembly"
   opt=z
-  if [ "$entry" = ex_bite106_engine.root ]; then opt=3; fi
+  if [ "$entry" = bite106_engine.root ]; then opt=3; fi
   blood build "$entry" -o "$raw" --emit cdylib --target wasm32-unknown-unknown --opt "$opt" --lto full
   if command -v wasm-opt >/dev/null 2>&1; then
     step "Optimizing $out"

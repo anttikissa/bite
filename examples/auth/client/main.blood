@@ -1,4 +1,4 @@
-namespace ex_auth.client
+namespace auth.client
 
 @derive(Copy, Eq, bind.Pack, bite.Schema)
 pub enum Node { Workspace }
@@ -37,7 +37,7 @@ pub enum Msg {
 @derive(bind.Pack, bite.Schema)
 pub struct App {
     pub ready: bite.Cell<bool>
-    pub me: bite.Cell<ex_auth.common.Me>
+    pub me: bite.Cell<auth.common.Me>
     pub notice: bite.Cell<str>
     pub signup: bite.Cell<bool>
     pub identity: bite.Cell<str>
@@ -45,10 +45,10 @@ pub struct App {
     pub current: bite.Cell<str>
     pub password: bite.Cell<str>
     pub revoke: bite.Cell<bool>
-    pub items: bite.Cell<Vec<ex_auth.common.Item>>
-    pub devices: bite.Cell<Vec<ex_auth.common.Device>>
+    pub items: bite.Cell<Vec<auth.common.Item>>
+    pub devices: bite.Cell<Vec<auth.common.Device>>
     pub editing: bite.Cell<i64>
-    pub draft: bite.Cell<ex_auth.common.Draft>
+    pub draft: bite.Cell<auth.common.Draft>
     pub stream: u32 = 0u32
     pub loading: u32 = 0u32
     pub pending: u32 = 0u32
@@ -58,7 +58,7 @@ pub fn App.new() -> App {
     let c = bite.Cells.new()
     App {
         ready: c.cell<bool>(false)
-        me: c.cell<ex_auth.common.Me>(ex_auth.common.Me {})
+        me: c.cell<auth.common.Me>(auth.common.Me {})
         notice: c.cell<str>("")
         signup: c.cell<bool>(false)
         identity: c.cell<str>("")
@@ -66,17 +66,17 @@ pub fn App.new() -> App {
         current: c.cell<str>("")
         password: c.cell<str>("")
         revoke: c.cell<bool>(false)
-        items: c.cell<Vec<ex_auth.common.Item>>([])
-        devices: c.cell<Vec<ex_auth.common.Device>>([])
+        items: c.cell<Vec<auth.common.Item>>([])
+        devices: c.cell<Vec<auth.common.Device>>([])
         editing: c.cell<i64>(-1i64)
-        draft: c.cell<ex_auth.common.Draft>(ex_auth.common.Draft {})
+        draft: c.cell<auth.common.Draft>(auth.common.Draft {})
     }
 }
 
 priv fn App.refresh(mut a: App, mut cx: bite.Cx) {
     if a.loading != 0u32 { cx.abort(a.loading); a.loading = 0u32 }
     if a.me.peek().id == 0i64 { return }
-    let path = ex_auth.routes.route(cx.url().path)
+    let path = auth.routes.route(cx.url().path)
     if path == "/devices" { a.loading = cx.fetch_get("/api/auth/devices", cx.on(Msg.Devices)) }
     if path == "/items" { a.loading = cx.fetch_get("/api/auth/items", cx.on(Msg.Items)) }
 }
@@ -87,10 +87,10 @@ priv fn App.clear_form(mut a: App, mut cx: bite.Cx) {
     a.password.set(mut cx, "")
     a.revoke.set(mut cx, false)
     a.editing.set(mut cx, -1i64)
-    a.draft.set(mut cx, ex_auth.common.Draft {})
+    a.draft.set(mut cx, auth.common.Draft {})
 }
 
-priv fn App.account(mut a: App, mut cx: bite.Cx, me: ex_auth.common.Me) {
+priv fn App.account(mut a: App, mut cx: bite.Cx, me: auth.common.Me) {
     if a.stream != 0u32 { cx.abort(a.stream); a.stream = 0u32 }
     if a.pending != 0u32 { cx.abort(a.pending); a.pending = 0u32 }
     a.clear_form(mut cx)
@@ -101,38 +101,38 @@ priv fn App.account(mut a: App, mut cx: bite.Cx, me: ex_auth.common.Me) {
     a.signup.set(mut cx, false)
     a.me.set(mut cx, me.clone())
     a.ready.set(mut cx, true)
-    ex_auth.routes.require_auth(mut cx, me.id != 0i64)
+    auth.routes.require_auth(mut cx, me.id != 0i64)
     if me.id != 0i64 { a.stream = cx.sse("/api/auth/events", cx.on(Msg.Events)) }
     a.refresh(mut cx)
 }
 
 priv fn App.response(mut a: App, mut cx: bite.Cx, msg: Msg, req_id: u32, status: u16, text: str) {
     if req_id == a.stream {
-        if text.trim() == "session_revoked" { a.account(mut cx, ex_auth.common.Me {}); return }
+        if text.trim() == "session_revoked" { a.account(mut cx, auth.common.Me {}); return }
         if status == 0u16 {
             a.stream = 0u32
             a.pending = cx.fetch_get("/api/auth/me", cx.on(Msg.Account))
             return
         }
-        let path = ex_auth.routes.route(cx.url().path)
+        let path = auth.routes.route(cx.url().path)
         if status == 204u16 || (path == "/items" && text.starts_with("item_")) || (path == "/devices" && text.starts_with("device")) { a.refresh(mut cx) }
         return
     }
     if req_id == a.loading { a.loading = 0u32 }
     else if req_id == a.pending { a.pending = 0u32 }
     else { return }
-    if status == 401u16 && a.me.peek().id != 0i64 { a.account(mut cx, ex_auth.common.Me {}); return }
+    if status == 401u16 && a.me.peek().id != 0i64 { a.account(mut cx, auth.common.Me {}); return }
     if status != 200u16 {
-        if !a.ready.peek() { a.account(mut cx, ex_auth.common.Me {}) }
+        if !a.ready.peek() { a.account(mut cx, auth.common.Me {}) }
         a.notice.set(mut cx, if status == 0u16 { "Connection lost. Try again." } else { text.clone() })
         return
     }
     try {
         match msg {
-            .Account => a.account(mut cx, std.json.decode<ex_auth.common.Me>(text)?),
-            .SignedOut => a.account(mut cx, ex_auth.common.Me {}),
-            .Devices => a.devices.set(mut cx, std.json.decode<Vec<ex_auth.common.Device>>(text)?),
-            .Items => a.items.set(mut cx, std.json.decode<Vec<ex_auth.common.Item>>(text)?),
+            .Account => a.account(mut cx, std.json.decode<auth.common.Me>(text)?),
+            .SignedOut => a.account(mut cx, auth.common.Me {}),
+            .Devices => a.devices.set(mut cx, std.json.decode<Vec<auth.common.Device>>(text)?),
+            .Items => a.items.set(mut cx, std.json.decode<Vec<auth.common.Item>>(text)?),
             .Saved => { a.clear_form(mut cx); a.refresh(mut cx) }
             .Removed => a.refresh(mut cx),
             .Changed => { a.clear_form(mut cx); a.notice.set(mut cx, text.clone()) }
@@ -174,7 +174,7 @@ impl bite.Ui<Node> for App {
         if msg == .Navigate {
             if a.ready.peek() {
                 a.clear_form(mut cx)
-                ex_auth.routes.require_auth(mut cx, a.me.peek().id != 0i64)
+                auth.routes.require_auth(mut cx, a.me.peek().id != 0i64)
                 a.refresh(mut cx)
             }
             return
@@ -187,10 +187,10 @@ impl bite.Ui<Node> for App {
             .Submit => {
                 let password = a.password.peek()
                 if a.signup.peek() {
-                    let data = ex_auth.common.Signup { username: a.identity.peek(), email: a.email.peek(), password }
+                    let data = auth.common.Signup { username: a.identity.peek(), email: a.email.peek(), password }
                     a.pending = cx.fetch_post("/api/auth/signup", std.json.encode(data), cx.on(Msg.Account))
                 } else {
-                    let data = ex_auth.common.Login { identity: a.identity.peek(), password }
+                    let data = auth.common.Login { identity: a.identity.peek(), password }
                     a.pending = cx.fetch_post("/api/auth/login", std.json.encode(data), cx.on(Msg.Account))
                 }
             }
@@ -198,14 +198,14 @@ impl bite.Ui<Node> for App {
             .Revoke { target } => { a.pending = cx.fetch(bite.METHOD_DELETE, "/api/auth/devices/${target}", "", cx.on(Msg.Removed)) }
             .RevokeOthers => { if ev is .Change { checked, .. } { a.revoke.set(mut cx, checked) } }
             .SavePassword => {
-                let data = ex_auth.common.Password { current: a.current.peek(), password: a.password.peek(), revoke: a.revoke.peek() }
+                let data = auth.common.Password { current: a.current.peek(), password: a.password.peek(), revoke: a.revoke.peek() }
                 a.pending = cx.fetch_post("/api/auth/password", std.json.encode(data), cx.on(Msg.Changed))
             }
             .Edit { id } => {
                 a.clear_form(mut cx)
                 a.editing.set(mut cx, id)
                 for item in a.items.peek() {
-                    if item.id == id { a.draft.set(mut cx, ex_auth.common.Draft { title: item.title.clone(), category: item.category.clone(), body: item.body.clone() }) }
+                    if item.id == id { a.draft.set(mut cx, auth.common.Draft { title: item.title.clone(), category: item.category.clone(), body: item.body.clone() }) }
                 }
             }
             .Cancel => a.clear_form(mut cx),

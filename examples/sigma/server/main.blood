@@ -1,4 +1,4 @@
-namespace ex_sigma.server
+namespace sigma.server
 
 const SUBMIT: u32 = 3100u32
 const AFTER: u32 = 3101u32
@@ -19,13 +19,13 @@ const KEEP_TAIL_EDITS: i64 = 1500i64
 struct BotCount { count: u64 }
 
 @derive(std.Json)
-struct Submission { base: i64, client: str, serial: i64, changes: Vec<ex_sigma.Change> }
+struct Submission { base: i64, client: str, serial: i64, changes: Vec<sigma.Change> }
 
 @derive(std.Json)
-struct Record { rev: i64, client: str, serial: i64, changes: Vec<ex_sigma.Change> }
+struct Record { rev: i64, client: str, serial: i64, changes: Vec<sigma.Change> }
 
 @derive(std.Json)
-struct StateSnapshot { epoch: u64, rev: i64, layers: Vec<ex_sigma.Layer> }
+struct StateSnapshot { epoch: u64, rev: i64, layers: Vec<sigma.Layer> }
 
 @derive(Copy, std.Json)
 struct ResetEvent { reset: bool, epoch: u64, rev: i64 }
@@ -48,7 +48,7 @@ struct ServerState {
     oldest_rev: i64
     last_snapshot_rev: i64
     last_reset_ms: u64
-    layers: Vec<ex_sigma.Layer>
+    layers: Vec<sigma.Layer>
 }
 
 priv fn load_server_state(now_ms: u64) -> ServerState needs { sql.Db } fails { sql.Error, std.json.Bad } {
@@ -58,18 +58,18 @@ priv fn load_server_state(now_ms: u64) -> ServerState needs { sql.Db } fails { s
     } else {
         let _ = sql.exec("INSERT OR REPLACE INTO meta(key,val) VALUES('epoch','1')", [])?
     }
-    let layers = ex_sigma.poster()
+    let layers = sigma.poster()
     let rev = 0i64
     let last_snapshot_rev = 0i64
     if sql.query_opt<StoredSnapshot>("SELECT rev,layers FROM snapshots ORDER BY rev DESC LIMIT 1", [])? is .Some(snap) {
-        layers = std.json.decode<Vec<ex_sigma.Layer>>(snap.layers)?
+        layers = std.json.decode<Vec<sigma.Layer>>(snap.layers)?
         rev = snap.rev
         last_snapshot_rev = snap.rev
     }
     let tail = after(rev)?
     for rec in tail {
         for op in rec.changes {
-            let _ = ex_sigma.apply_change_to_rows(mut layers, op)
+            let _ = sigma.apply_change_to_rows(mut layers, op)
         }
         rev = rec.rev
     }
@@ -89,7 +89,7 @@ priv fn after(base: i64) -> Vec<Record> needs { sql.Db } fails { sql.Error, std.
     let rows = sql.query_as<Stored>("SELECT rev,client,serial,changes FROM edits WHERE rev>? ORDER BY rev", [sql.int(base)])?
     let records: Vec<Record> = []
     for row in rows {
-        records.push(Record { rev: row.rev, client: row.client.clone(), serial: row.serial, changes: std.json.decode<Vec<ex_sigma.Change>>(row.changes)? })
+        records.push(Record { rev: row.rev, client: row.client.clone(), serial: row.serial, changes: std.json.decode<Vec<sigma.Change>>(row.changes)? })
     }
     records
 }
@@ -134,7 +134,7 @@ priv fn reset_sigma_state(
                 st.oldest_rev = 0i64
                 st.last_snapshot_rev = 0i64
                 st.last_reset_ms = now_ms
-                st.layers = ex_sigma.poster()
+                st.layers = sigma.poster()
             })
             let payload = std.json.encode(ResetEvent { reset: true, epoch: next_epoch, rev: 0i64 })
             metrics_record_sse(metrics, payload.len() + 8u64, false)
@@ -166,7 +166,7 @@ priv fn submit(
             if change.field != "text" { continue }
             let prior = change.clone()
             for i in 0u64..form.changes.len() {
-                ex_sigma.transform(mut prior, mut form.changes[i])
+                sigma.transform(mut prior, mut form.changes[i])
             }
         }
     }
@@ -174,7 +174,7 @@ priv fn submit(
     let accepted = Record { rev: row.rev, client: form.client.clone(), serial: form.serial, changes: form.changes.clone() }
     std.sync.Shared.with_mutex(state, { mut st =>
         for op in form.changes {
-            let _ = ex_sigma.apply_change_to_rows(mut st.layers, op)
+            let _ = sigma.apply_change_to_rows(mut st.layers, op)
         }
         st.rev = row.rev
     })
@@ -388,7 +388,7 @@ pub fn main() -> u8 {
     provide { std.sys.Host } {
         let args = std.os.args()
         if args.len() == 2u64 && args[0u64] == "--worker" { return worker(bite.server.parse_u64_default(args[1u64], 4177u64).to_u16()) }
-        let cfg = bite.server.Config { app_name: "Sigma", client_entry: "ex_sigma.root", watch_wasm: false, enable_tick: true }
+        let cfg = bite.server.Config { app_name: "Sigma", client_entry: "sigma.root", watch_wasm: false, enable_tick: true }
         cfg.prod = args.contains("--prod")
         let db = ""
         let asset_base = "./"

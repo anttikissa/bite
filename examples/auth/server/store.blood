@@ -1,4 +1,4 @@
-namespace ex_auth.server
+namespace auth.server
 
 @derive(sql.Row)
 struct Account { id: i64, username: str, password_hash: str }
@@ -43,7 +43,7 @@ priv fn sign_in(user: Account, ua: str) -> http.Response needs { sql.Db, std.sys
     let phone = if d.phone { 1i64 } else { 0i64 }
     let session = sql.returning_one<Id>("INSERT INTO sessions(user_id,token_hash,user_agent,device_name,device_os,device_browser,is_phone) VALUES(?,?,?,?,?,?,?) RETURNING id", [sql.int(user.id), sql.text(sha256_str_hex(token)), sql.text(ua), sql.text(d.name), sql.text(d.os), sql.text(d.browser), sql.int(phone)])?
     let _ = http.SseHub.publish("auth:user:${user.id}", http.SseFrame.data("device_login"))
-    let me = ex_auth.common.Me { id: session.id, username: user.username.clone() }
+    let me = auth.common.Me { id: session.id, username: user.username.clone() }
     http.Response.json(200u16, me).with_header("Set-Cookie", "bite_auth=${token}; Path=/api/auth; HttpOnly; SameSite=Lax")
 }
 
