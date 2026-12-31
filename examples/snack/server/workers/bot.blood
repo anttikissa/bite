@@ -142,7 +142,29 @@ priv fn pick_recent_message_id(ch_id: u64, offset: u64) -> u64 needs { sql.Db } 
         let out = sql.Db.run(
             .Auto,
             .Query,
-            "SELECT id FROM messages WHERE channel_id = ? ORDER BY id DESC LIMIT 1 OFFSET ?",
+            "SELECT m.id FROM messages m LEFT JOIN message_meta mm ON mm.message_id = m.id WHERE m.channel_id = ? AND COALESCE(mm.deleted, 0) = 0 ORDER BY m.id DESC LIMIT 1 OFFSET ?",
+            [sql.int(ch_id.to_i64()), sql.int(offset.to_i64())],
+            0u64,
+        )?
+        match move out {
+            .Rows { rows } => {
+                if rows.items.is_empty() { 0u64 } else { (rows.items[0u64].vals[0u64].as_i64() ?? 0i64).to_u64() }
+            }
+            .Exec { .. } => 0u64,
+        }
+    }
+    match move res {
+        .Ok { value } => value,
+        .Err { .. } => 0u64,
+    }
+}
+
+priv fn pick_recent_bot_message_id(ch_id: u64, offset: u64) -> u64 needs { sql.Db } {
+    let res = try {
+        let out = sql.Db.run(
+            .Auto,
+            .Query,
+            "SELECT m.id FROM messages m LEFT JOIN message_meta mm ON mm.message_id = m.id WHERE m.channel_id = ? AND m.is_bot = 1 AND COALESCE(mm.deleted, 0) = 0 ORDER BY m.id DESC LIMIT 1 OFFSET ?",
             [sql.int(ch_id.to_i64()), sql.int(offset.to_i64())],
             0u64,
         )?
@@ -180,7 +202,7 @@ priv fn run_one_swarm_action(
                 att_wire = "${v.0}|${fname}|Live chart #${seq / 100u64}"
             }
         }
-        if (try ex_snack.server.post_message_rich(ch_id, "", author, text, att_wire)).ok() is .Some((_, line)) {
+        if (try ex_snack.server.post_bot_message_rich(ch_id, author, text, att_wire)).ok() is .Some((_, line)) {
             ex_snack.server.metrics_record_sse(metrics, line.len() + 12u64, true)
         }
         return
@@ -201,12 +223,12 @@ priv fn run_one_swarm_action(
     }
 
     if kind < 78u64 {
-        // Edit one of the latest 12 messages in place (28% of traffic)
+        // Edit one of the latest 12 bot-authored messages in place (never human/guest messages)
         let off = (h >> 24u64) % 12u64
-        let mid = pick_recent_message_id(ch_id, off)
+        let mid = pick_recent_bot_message_id(ch_id, off)
         if mid > 0u64 {
             let next_txt = "${swarm_short_msg(seq)}${swarm_edit_suffix(seq)}"
-            if (try ex_snack.server.edit_message_rich(ch_id, mid, next_txt, "", false)).ok() is .Some(eline) {
+            if (try ex_snack.server.edit_bot_message_rich(ch_id, mid, next_txt)).ok() is .Some(eline) {
                 ex_snack.server.metrics_record_sse(metrics, eline.len() + 12u64, true)
             }
         }
@@ -219,7 +241,7 @@ priv fn run_one_swarm_action(
         let mid = pick_recent_message_id(ch_id, off)
         if mid > 0u64 {
             let reply_txt = swarm_reply_line(seq)
-            if (try ex_snack.server.add_reply_rich(1u64, ch_id, mid, author, reply_txt, false)).ok() is .Some((rline, _)) {
+            if (try ex_snack.server.add_reply_rich(2u64, ch_id, mid, author, reply_txt, false)).ok() is .Some((rline, _)) {
                 ex_snack.server.metrics_record_sse(metrics, rline.len() + 12u64, true)
             }
         }
@@ -348,7 +370,7 @@ pub fn reply_to_user_message(
         "Heard you, *${clean_author}*: _\"${snippet}\"_ — logged to SQLite and broadcast live over SSE."
     }
 
-    match try ex_snack.server.post_message_rich(ch_id, "", "BiteBot", reply_text, att_wire) {
+    match try ex_snack.server.post_bot_message_rich(ch_id, "BiteBot", reply_text, att_wire) {
         .Ok { .. } => {}
         .Err { error } => {
             std.sys.Stdio.eprintln("[worker:bot] immediate reply failed: ${std.text.show(error)}")
@@ -395,7 +417,7 @@ pub fn tick_bot_with_blobs(
                 .Err { .. } => {}
             }
         }
-        match try ex_snack.server.post_message_rich(ch_id, "", "BiteBot", text, att_wire) {
+        match try ex_snack.server.post_bot_message_rich(ch_id, "BiteBot", text, att_wire) {
             .Ok { .. } => {}
             .Err { error } => {
                 std.sys.Stdio.eprintln("[worker:bot] failed to post: ${std.text.show(error)}")

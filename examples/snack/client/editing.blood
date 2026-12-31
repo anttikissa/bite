@@ -28,6 +28,8 @@ pub fn SnackApp.do_edit_redo(mut a: SnackApp, mut cx: bite.Cx) {
 
 pub fn SnackApp.on_start_edit_msg(mut a: SnackApp, mut cx: bite.Cx, id: u64) {
     if a.messages.peek(id) is .Some(m) {
+        let can_edit = !m.pending && !m.deleted && (is_demo_msg(id) || (a.me_logged_in.peek() && m.author_id != 0u64 && m.author_id == a.me_id.peek()))
+        if !can_edit { return }
         a.editing_msg.set(mut cx, .Some(id))
         a.edit_text.set(mut cx, m.text.clone())
         a.edit_atts.set(mut cx, m.attachments.clone())
@@ -167,7 +169,7 @@ pub fn SnackApp.on_save_edit_msg(mut a: SnackApp, mut cx: bite.Cx) {
     if is_demo_msg(mid) {
         if a.messages.peek(mid) is .Some(m) {
             let m2 = ChatMsg {
-                id: m.id, channel: m.channel, author: m.author.clone(), time: m.time.clone(),
+                id: m.id, channel: m.channel, author_id: m.author_id, author: m.author.clone(), time: m.time.clone(),
                 reactions: m.reactions.clone(), replies: m.replies, saved: m.saved, nonce: m.nonce.clone(),
                 pending: m.pending, text: txt, edited: true, pinned: m.pinned,
                 deleted: m.deleted, broadcast_root_id: m.broadcast_root_id,

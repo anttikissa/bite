@@ -133,7 +133,7 @@ pub fn SnackApp.on_send_reply(mut a: SnackApp, mut cx: bite.Cx) {
         })
         if a.messages.peek(pid) is .Some(m) {
             let m2 = ChatMsg {
-                id: m.id, channel: m.channel, author: m.author.clone(), time: m.time.clone(),
+                id: m.id, channel: m.channel, author_id: m.author_id, author: m.author.clone(), time: m.time.clone(),
                 reactions: m.reactions.clone(), replies: m.replies + 1u32, saved: m.saved, nonce: m.nonce.clone(),
                 pending: m.pending, text: m.text.clone(), edited: m.edited, pinned: m.pinned,
                 deleted: m.deleted, broadcast_root_id: m.broadcast_root_id,
@@ -150,8 +150,16 @@ pub fn SnackApp.on_send_reply(mut a: SnackApp, mut cx: bite.Cx) {
 
 pub fn SnackApp.on_reply_res(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) {
     if ev is .Net { kind: .Done, data, .. } {
+        if !a.me_logged_in.peek() {
+            let _ = cx.fetch_get("/api/snack/me", cx.on(Msg.MeRes))
+        }
         let txt = bite.bytes_to_str(data)
         for line in txt.split("\n") { let _ = a.apply_record(mut cx, line, false) }
+    } else if ev is .Net { kind: .Error, data, .. } {
+        let err = bite.bytes_to_str(data).trim().clone()
+        if !err.is_empty() {
+            a.show_toast(mut cx, err)
+        }
     }
 }
 

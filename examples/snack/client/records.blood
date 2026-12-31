@@ -138,8 +138,13 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
         let bcast_root = if p.len() >= 14u64 { ex_snack.common.parse_u64_default(p[13u64], 0u64) } else { 0u64 }
         let bcast_prev = if p.len() >= 15u64 { p[14u64].clone() } else { "" }
         let atts = if p.len() >= 16u64 { parse_attachments(p[15u64]) } else { [] }
+        let author_id = if p.len() >= 17u64 { ex_snack.common.parse_u64_default(p[16u64], 0u64) } else { 0u64 }
         let me_name = a.me_display_name.peek()
-        let is_mine = bite.str_eq(author, me_name) || bite.str_eq(author, "You")
+        let is_mine = if a.me_logged_in.peek() && author_id != 0u64 {
+            author_id == a.me_id.peek()
+        } else {
+            bite.str_eq(author, me_name) || bite.str_eq(author, "You")
+        }
         let is_new = a.messages.peek(id) is .None
         let is_active = cid == a.active_ch.peek()
         // For live messages in non-active sidebar channels, only bump the channel unread badge
@@ -173,7 +178,7 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
             return true
         }
         let msg = ChatMsg {
-            id, channel: cid, author: author.clone(), time: p[4u64].clone(),
+            id, channel: cid, author_id, author: author.clone(), time: p[4u64].clone(),
             reactions: parse_reactions(p[5u64]),
             replies: ex_snack.common.parse_u64_default(p[6u64], 0u64).to_u32(),
             saved: p[7u64] == "1", nonce, pending: false,
@@ -241,7 +246,7 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
         if a.messages.peek(mid) is .Some(m0) {
             let next_atts = if p.len() >= 5u64 { parse_attachments(p[4u64]) } else { m0.attachments.clone() }
             let m1 = ChatMsg {
-                id: m0.id, channel: m0.channel, author: m0.author.clone(), time: m0.time.clone(),
+                id: m0.id, channel: m0.channel, author_id: m0.author_id, author: m0.author.clone(), time: m0.time.clone(),
                 reactions: m0.reactions.clone(), replies: m0.replies, saved: m0.saved,
                 nonce: m0.nonce.clone(), pending: false, text: unescape_wire_text(p[3u64]),
                 edited: true, pinned: m0.pinned, deleted: false,
@@ -257,7 +262,7 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
         let mid = ex_snack.common.parse_u64_default(p[2u64], 0u64)
         if a.messages.peek(mid) is .Some(m0) {
             let m1 = ChatMsg {
-                id: m0.id, channel: m0.channel, author: m0.author.clone(), time: m0.time.clone(),
+                id: m0.id, channel: m0.channel, author_id: m0.author_id, author: m0.author.clone(), time: m0.time.clone(),
                 reactions: [], replies: m0.replies, saved: false, nonce: m0.nonce.clone(),
                 pending: false, text: "", edited: false, pinned: false, deleted: true,
                 broadcast_root_id: 0u64, broadcast_preview: "", attachments: [],
@@ -274,7 +279,7 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
         if a.messages.peek(mid) is .Some(m0) {
             let changed = m0.pinned != is_pin
             let m1 = ChatMsg {
-                id: m0.id, channel: m0.channel, author: m0.author.clone(), time: m0.time.clone(),
+                id: m0.id, channel: m0.channel, author_id: m0.author_id, author: m0.author.clone(), time: m0.time.clone(),
                 reactions: m0.reactions.clone(), replies: m0.replies, saved: m0.saved,
                 nonce: m0.nonce.clone(), pending: m0.pending, text: m0.text.clone(),
                 edited: m0.edited, pinned: is_pin, deleted: m0.deleted,
@@ -301,7 +306,7 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
         let mid = ex_snack.common.parse_u64_default(p[2u64], 0u64)
         if a.messages.peek(mid) is .Some(m0) {
             let m1 = ChatMsg {
-                id: m0.id, channel: m0.channel, author: m0.author.clone(), time: m0.time.clone(),
+                id: m0.id, channel: m0.channel, author_id: m0.author_id, author: m0.author.clone(), time: m0.time.clone(),
                 reactions: parse_reactions(p[3u64]), replies: m0.replies, saved: m0.saved,
                 nonce: m0.nonce.clone(), pending: m0.pending, text: m0.text.clone(),
                 edited: m0.edited, pinned: m0.pinned, deleted: m0.deleted,
@@ -317,7 +322,7 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
         let mid = ex_snack.common.parse_u64_default(p[2u64], 0u64)
         if a.messages.peek(mid) is .Some(m0) {
             let m1 = ChatMsg {
-                id: m0.id, channel: m0.channel, author: m0.author.clone(), time: m0.time.clone(),
+                id: m0.id, channel: m0.channel, author_id: m0.author_id, author: m0.author.clone(), time: m0.time.clone(),
                 reactions: m0.reactions.clone(), replies: m0.replies, saved: p[3u64] == "1",
                 nonce: m0.nonce.clone(), pending: m0.pending, text: m0.text.clone(),
                 edited: m0.edited, pinned: m0.pinned, deleted: m0.deleted,
@@ -344,7 +349,7 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
         a.replies.put_grouped_sorted(mut cx, rid, pid, move rep)
         if a.messages.peek(pid) is .Some(m0) {
             let m1 = ChatMsg {
-                id: m0.id, channel: m0.channel, author: m0.author.clone(), time: m0.time.clone(),
+                id: m0.id, channel: m0.channel, author_id: m0.author_id, author: m0.author.clone(), time: m0.time.clone(),
                 reactions: m0.reactions.clone(), replies: total, saved: m0.saved,
                 nonce: m0.nonce.clone(), pending: m0.pending, text: m0.text.clone(),
                 edited: m0.edited, pinned: m0.pinned, deleted: m0.deleted,

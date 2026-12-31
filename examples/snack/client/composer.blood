@@ -255,15 +255,15 @@ pub fn SnackApp.on_composer_key_down(mut a: SnackApp, mut cx: bite.Cx, ev: bite.
             }
         }
         // Up arrow in empty composer edits your last sent message!
-        if bite.str_eq(key, "ArrowUp") && a.draft.peek().is_empty() {
+        if bite.str_eq(key, "ArrowUp") && a.draft.peek().is_empty() && a.me_logged_in.peek() {
             let ch = a.active_ch.peek()
             let ids = a.messages.peek_group_ids(ch)
-            let me = a.me_display_name.peek()
+            let my_id = a.me_id.peek()
             let i = ids.len()
             while i > 0u64 {
                 i -= 1u64
                 if a.messages.peek(ids[i]) is .Some(m) {
-                    if !m.deleted && !m.pending && (bite.str_eq(m.author, me) || bite.str_eq(m.author, "You")) {
+                    if !m.deleted && !m.pending && m.author_id != 0u64 && m.author_id == my_id {
                         cx.prevent_default()
                         a.on(Node.Workspace, bite.pack(Msg.StartEditMsg { id: m.id }), bite.Event.None, mut cx)
                         return
@@ -348,7 +348,7 @@ pub fn SnackApp.on_send_message(mut a: SnackApp, mut cx: bite.Cx) {
     let temp_id = TEMP_ID_BASE + seq
     let att_wire = format_attachments_wire(atts.clone())
     let opt_msg = ChatMsg {
-        id: temp_id, channel: ch, author: author.clone(), time: "now",
+        id: temp_id, channel: ch, author_id: if a.me_logged_in.peek() { a.me_id.peek() } else { 0u64 }, author: author.clone(), time: "now",
         reactions: [], replies: 0u32, saved: false, nonce: nonce.clone(),
         pending: true, text: trimmed.clone(), edited: false, pinned: false,
         deleted: false, broadcast_root_id: 0u64, broadcast_preview: "",
@@ -385,6 +385,9 @@ pub fn SnackApp.on_send_res(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event, te
     if ev is .Net { kind: .Done, data, .. } {
         let was_windowed = a.has_newer.peek()
         a.messages.remove(mut cx, temp_id)
+        if !a.me_logged_in.peek() {
+            let _ = cx.fetch_get("/api/snack/me", cx.on(Msg.MeRes))
+        }
         if was_windowed {
             let ch = a.active_ch.peek()
             a.clear_on_feed_res = true

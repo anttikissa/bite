@@ -44,13 +44,19 @@ test "SnackApi persists channels, messages, edits, replies, reactions, and SSE f
 
         let r_send = srv.call(http.TestReq.post("/api/snack/messages").body_text("1\tn-99\tYou\tHello SQLite Blood"))
         assert r_send.status == 200u16
-        assert r_send.body_text()?.contains("Hello SQLite Blood")
+        let send_txt = r_send.body_text()?
+        assert send_txt.contains("Hello SQLite Blood")
+        let posted_id = ex_snack.common.parse_u64_default(send_txt.split("\t")[1u64], 0u64)
+        assert posted_id > 60u64
         assert http.SseHub.drain_pending().len() == 1u64
 
-        // Edit an existing message (id 60 in channel 1) and verify SSE + persistence
-        let r_edit = srv.call(http.TestReq.post("/api/snack/edit").body_text("1\t60\tUpdated text in SQLite"))
+        // Editing someone else's seeded message (id 60) is forbidden; editing your own message succeeds
+        let r_forbid = srv.call(http.TestReq.post("/api/snack/edit").body_text("1\t60\tHijack attempt"))
+        assert r_forbid.status == 403u16
+
+        let r_edit = srv.call(http.TestReq.post("/api/snack/edit").body_text("1\t${posted_id}\tUpdated text in SQLite"))
         assert r_edit.status == 200u16
-        assert r_edit.body_text()?.contains("edit\t1\t60\tUpdated text in SQLite")
+        assert r_edit.body_text()?.contains("edit\t1\t${posted_id}\tUpdated text in SQLite")
         assert http.SseHub.drain_pending().len() == 1u64
 
         let r_after_edit = srv.get("/api/snack/messages?channel=1&limit=5")
@@ -148,12 +154,17 @@ test "Snack v2 backend: Argon2id auth, pairing codes, SHA-256 blobs, rich edit, 
         assert hash2 != hash1
 
         // 4. Full message edit: text-only -> text+2 images -> reorder & insert-between -> image-only -> delete tombstone
-        let (mid, mline) = post_message_rich(1u64, "n-rich", "Alice Test", "Initial **markdown**", "")?
+        let (mid, mline) = post_message_rich(1u64, uid, "n-rich", "Alice Test", "Initial **markdown**", "")?
         assert mline.contains("Initial **markdown**")
-        let e1 = edit_message_rich(1u64, mid, "With two pics", "${hash1}|a.png|first,${hash2}|b.jpg|second", true)?
+        // Another user cannot edit or delete Alice's message
+        assert (try edit_message_rich(auid, 1u64, mid, "Hijacked", "", false)) is .Err { error: .Forbidden { .. } }
+        assert (try delete_message_tombstone(auid, 1u64, mid)) is .Err { error: .Forbidden { .. } }
+        // Bots can never edit a user's message
+        assert (try edit_bot_message_rich(1u64, mid, "Bot overwrite")) is .Err { error: .Forbidden { .. } }
+        let e1 = edit_message_rich(uid, 1u64, mid, "With two pics", "${hash1}|a.png|first,${hash2}|b.jpg|second", true)?
         assert e1.contains("${hash1}|a.png|first") && e1.contains("${hash2}|b.jpg|second")
         // Reorder to [hash2, hash1] and convert to image-only (empty text)
-        let e2 = edit_message_rich(1u64, mid, "", "${hash2}|b.jpg|second,${hash1}|a.png|first", true)?
+        let e2 = edit_message_rich(uid, 1u64, mid, "", "${hash2}|b.jpg|second,${hash1}|a.png|first", true)?
         assert e2.contains("${hash2}|b.jpg|second")
         let pin_line = set_pin(1u64, mid, uid, true)?
         assert pin_line == "pin\t1\t${mid}\t1"
@@ -196,8 +207,10 @@ test "Snack v2 backend: Argon2id auth, pairing codes, SHA-256 blobs, rich edit, 
         assert chg.contains("BiteBot") && chg.contains("chart-0.png")
 
         // 9. Tombstone delete, retention GC, and rolling blob storage cap eviction
-        let del_line = delete_message_tombstone(1u64, mid)?
+        let del_line = delete_message_tombstone(uid, 1u64, mid)?
         assert del_line == "delete\t1\t${mid}"
+        // Deleted messages cannot be edited back to life
+        assert (try edit_message_rich(uid, 1u64, mid, "Resurrected", "", false)) is .Err { error: .BadInput { .. } }
         let _ = run_retention_gc(blobs, 30u64)
         // Store two distinct images and verify budget enforcement evicts oldest blobs cleanly
         let (b1, m1, f1, _, _) = generate_bot_art(2u64)
@@ -229,7 +242,7 @@ test "Snack 90+ unreads: windowed around-last-read open, after paging, progressi
         let mid_read_id: u64 = 0u64
         let last_new_id: u64 = 0u64
         for i in 0u64..45u64 {
-            let (mid, _) = post_message_rich(1u64, "", "BiteBot", "Unread burst message #${i + 1u64}", "")?
+            let (mid, _) = post_bot_message_rich(1u64, "BiteBot", "Unread burst message #${i + 1u64}", "")?
             if i == 0u64 { first_new_id = mid }
             if i == 20u64 { mid_read_id = mid }
             last_new_id = mid
@@ -338,5 +351,97 @@ test "Snack starts with all its routes, stats endpoint, 100-bot swarm, and hourl
         let _ = swarm.into_inner()
         let frames = http.SseHub.drain_pending()
         assert !frames.is_empty()
+    }
+}
+
+test "Snack enforces message ownership across HTTP routes and protects user messages from swarm bots" {
+    let cfg = bite.server.Config { app_name: "Snack" }
+    let metrics = metrics_new(1000u64)
+    defer std.sync.Shared.release_mutex_with<MetricsState>(move metrics, { move _m => () })
+    provide {
+        std.sys.Host,
+        sql.sqlite.Memory,
+        http.SseHub.Memory(http.SseHubConfig { max_pending_per_conn: 1024u64, max_topics: 1024u64, max_topics_per_conn: 64u64 }),
+        SnackStore.Sqlite(2u64),
+        ex_snack.routes.api.channels.Channels.Live,
+        ex_snack.routes.api.messages.Messages.Live,
+        ex_snack.routes.api.threads.Thread.Live,
+        ex_snack.routes.api.SnackApi.Live,
+        SnackAppRoutes(0u64, 100u64, 3600u64, 2u64, "/tmp/bite-snack-ownership-test", "https://example.test", metrics),
+        bite.server.DevWatch.Live(cfg.clone()),
+        bite.server.BiteExchange(cfg),
+    } {
+        let srv = http.TestServer.new()?
+        let (uid_a, _, dname_a, tok_a) = create_anon_account("Alice Guest")?
+        let (_, _, _, tok_b) = create_anon_account("Bob Guest")?
+
+        // Alice posts with a spoofed author name -> server stamps Alice's real identity and author_id
+        let r_post = srv.call(
+            http.TestReq.post("/api/snack/messages")
+                .header("Authorization", "Bearer ${tok_a}")
+                .body_text("2\tn-own\tSpoofedName\tMy protected comment"),
+        )
+        assert r_post.status == 200u16
+        let post_line = r_post.body_text()?
+        assert post_line.contains("\t${dname_a}\t")
+        assert !post_line.contains("SpoofedName")
+        let p = post_line.trim().split("\t")
+        let mid = ex_snack.common.parse_u64_default(p[1u64], 0u64)
+        assert mid > 0u64
+        assert p.len() >= 17u64 && ex_snack.common.parse_u64_default(p[16u64], 0u64) == uid_a
+
+        // Bob cannot edit or delete Alice's comment via any route
+        let r_bob_put = srv.call(
+            http.TestReq.put("/api/snack/messages/${mid}")
+                .header("Authorization", "Bearer ${tok_b}")
+                .body_text("2\tBob overwrite"),
+        )
+        assert r_bob_put.status == 403u16
+
+        let r_bob_edit = srv.call(
+            http.TestReq.post("/api/snack/edit")
+                .header("Authorization", "Bearer ${tok_b}")
+                .body_text("2\t${mid}\tBob overwrite"),
+        )
+        assert r_bob_edit.status == 403u16
+
+        let r_bob_del = srv.call(
+            http.TestReq.delete("/api/snack/messages/${mid}?channel=2")
+                .header("Authorization", "Bearer ${tok_b}"),
+        )
+        assert r_bob_del.status == 403u16
+
+        // Unauthenticated caller cannot edit or delete Alice's comment
+        let r_unauth = srv.call(http.TestReq.post("/api/snack/edit").body_text("2\t${mid}\tAnon overwrite"))
+        assert r_unauth.status == 403u16
+
+        // Run 400 swarm bot actions across the workspace -> Alice's comment must remain untouched
+        let swarm = ex_snack.server.workers.swarm_state_new()
+        let t: u64 = 1000u64
+        ex_snack.server.workers.tick_swarm(swarm, metrics, "/tmp/bite-snack-ownership-test", t, 100u64, 3600u64, 2u64)
+        for _ in 0u64..40u64 {
+            t += 100u64
+            ex_snack.server.workers.tick_swarm(swarm, metrics, "/tmp/bite-snack-ownership-test", t, 100u64, 3600u64, 2u64)
+        }
+        let _ = swarm.into_inner()
+
+        let feed_after = srv.get("/api/snack/messages?channel=2&around=${mid}&limit=5").body_text()?
+        assert feed_after.contains("\tMy protected comment\t0\t")
+
+        // Alice CAN edit and delete her own comment
+        let r_alice_edit = srv.call(
+            http.TestReq.post("/api/snack/edit")
+                .header("Authorization", "Bearer ${tok_a}")
+                .body_text("2\t${mid}\tMy edited comment"),
+        )
+        assert r_alice_edit.status == 200u16
+        assert r_alice_edit.body_text()?.contains("edit\t2\t${mid}\tMy edited comment")
+
+        let r_alice_del = srv.call(
+            http.TestReq.delete("/api/snack/messages/${mid}?channel=2")
+                .header("Authorization", "Bearer ${tok_a}"),
+        )
+        assert r_alice_del.status == 200u16
+        assert r_alice_del.body_text()?.contains("delete\t2\t${mid}")
     }
 }

@@ -578,9 +578,11 @@ pub fn format_attachments_wire(msg_id: i64) -> str needs { sql.Db } {
     std.text.from_utf8_lossy(out.view_of())
 }
 
-/// Posts a rich message (text-only, image-only, or text+images), logs change, and broadcasts SSE.
-pub fn post_message_rich(
+/// Posts a rich message with explicit ownership (`author_id`, `is_bot`), logs change, and broadcasts SSE.
+priv fn post_message_owned(
     ch_id: u64,
+    author_id: u64,
+    is_bot: bool,
     nonce: str,
     author: str,
     text: str,
@@ -595,12 +597,13 @@ pub fn post_message_rich(
     let clean_author_raw = clean_wire_field(author)
     let final_author = if clean_author_raw.is_empty() { "You" } else { clean_author_raw }
     let now_s: i64 = std.sys.Clock.wall().ns / 1_000_000_000i64
+    let bot_flag: i64 = if is_bot { 1i64 } else { 0i64 }
 
     let rows = try {
         run_returning_rows(
             .Auto,
-            "INSERT INTO messages(channel_id, author, time_label, created_at, edited, replies, saved, nonce, text) VALUES(?, ?, 'now', ?, 0, 0, 0, ?, ?) RETURNING id",
-            [sql.int(ch_id.to_i64()), sql.text(final_author.clone()), sql.int(now_s), sql.text(clean_nonce.clone()), sql.text(stored_text.clone())],
+            "INSERT INTO messages(channel_id, author_id, is_bot, author, time_label, created_at, edited, replies, saved, nonce, text) VALUES(?, ?, ?, ?, 'now', ?, 0, 0, 0, ?, ?) RETURNING id",
+            [sql.int(ch_id.to_i64()), sql.int(author_id.to_i64()), sql.int(bot_flag), sql.text(final_author.clone()), sql.int(now_s), sql.text(clean_nonce.clone()), sql.text(stored_text.clone())],
             0u64,
         )?
     } catch { e => fail map_sql_err(e) }
@@ -611,14 +614,37 @@ pub fn post_message_rich(
     }
     let wire_att = format_attachments_wire(mid)
     let wire_text = clean_wire_field(stored_text)
-    // Rich msg wire: msg\tid\tch\tauthor\ttime\trx\treplies\tsaved\tnonce\ttext\tedited\tpinned\tdeleted\tbcast_root\tbcast_prev\tattachments
-    let line = "msg\t${mid}\t${ch_id}\t${final_author}\tnow\t\t0\t0\t${clean_nonce}\t${wire_text}\t0\t0\t0\t0\t\t${wire_att}"
+    // Rich msg wire: msg\tid\tch\tauthor\ttime\trx\treplies\tsaved\tnonce\ttext\tedited\tpinned\tdeleted\tbcast_root\tbcast_prev\tattachments\tauthor_id
+    let line = "msg\t${mid}\t${ch_id}\t${final_author}\tnow\t\t0\t0\t${clean_nonce}\t${wire_text}\t0\t0\t0\t0\t\t${wire_att}\t${author_id}"
     let _ = publish_change_sse(sse_topic(ch_id), "msg", ch_id, 0u64, line.clone())
     (mid.to_u64(), line)
 }
 
-/// Full message edit: updates text AND/OR full ordered attachment list (add, remove, reorder, insert-between, convert text<->image).
+/// Posts a user-authored rich message (`is_bot = 0`).
+pub fn post_message_rich(
+    ch_id: u64,
+    author_id: u64,
+    nonce: str,
+    author: str,
+    text: str,
+    att_wire: str,
+) -> (u64, str) needs { sql.Db, std.sys.Clock, http.SseHub } fails { SnackErr } {
+    post_message_owned(ch_id, author_id, false, nonce, author, text, att_wire)?
+}
+
+/// Posts a bot-authored rich message (`is_bot = 1`), isolated from human-owned messages.
+pub fn post_bot_message_rich(
+    ch_id: u64,
+    author: str,
+    text: str,
+    att_wire: str,
+) -> (u64, str) needs { sql.Db, std.sys.Clock, http.SseHub } fails { SnackErr } {
+    post_message_owned(ch_id, 2u64, true, "", author, text, att_wire)?
+}
+
+/// Full message edit: only the original non-bot author (`actor_user_id == author_id`) may edit their own non-deleted message.
 pub fn edit_message_rich(
+    actor_user_id: u64,
     ch_id: u64,
     msg_id: u64,
     text: str,
@@ -630,15 +656,34 @@ pub fn edit_message_rich(
     if stored_text.trim().is_empty() && final_att.is_empty() {
         fail SnackErr.BadInput { reason: "Edited message needs text or at least one image" }
     }
-    let rows = try {
-        run_returning_rows(
+    let chk = try {
+        run_query_rows(
             .Auto,
-            "UPDATE messages SET text = ?, edited = 1 WHERE id = ? AND channel_id = ? RETURNING id",
-            [sql.text(stored_text.clone()), sql.int(msg_id.to_i64()), sql.int(ch_id.to_i64())],
+            "SELECT m.author_id, m.is_bot, COALESCE(mm.deleted, 0) FROM messages m LEFT JOIN message_meta mm ON mm.message_id = m.id WHERE m.id = ? AND m.channel_id = ? LIMIT 1",
+            [sql.int(msg_id.to_i64()), sql.int(ch_id.to_i64())],
             0u64,
         )?
     } catch { e => fail map_sql_err(e) }
-    if rows.items.len() == 0u64 { fail SnackErr.NotFound { reason: "Message not found" } }
+    if chk.items.len() == 0u64 { fail SnackErr.NotFound { reason: "Message not found" } }
+    let r0 = chk.items[0u64]
+    let owner_id = val_i64(r0, 0u64)
+    let msg_is_bot = val_i64(r0, 1u64) != 0i64
+    let is_deleted = val_i64(r0, 2u64) != 0i64
+    if is_deleted {
+        fail SnackErr.BadInput { reason: "Cannot edit a deleted message" }
+    }
+    if actor_user_id == 0u64 || msg_is_bot || owner_id <= 0i64 || owner_id != actor_user_id.to_i64() {
+        fail SnackErr.Forbidden { reason: "You can only edit your own messages" }
+    }
+    let rows = try {
+        run_returning_rows(
+            .Auto,
+            "UPDATE messages SET text = ?, edited = 1 WHERE id = ? AND channel_id = ? AND author_id = ? AND is_bot = 0 RETURNING id",
+            [sql.text(stored_text.clone()), sql.int(msg_id.to_i64()), sql.int(ch_id.to_i64()), sql.int(actor_user_id.to_i64())],
+            0u64,
+        )?
+    } catch { e => fail map_sql_err(e) }
+    if rows.items.len() == 0u64 { fail SnackErr.Forbidden { reason: "You can only edit your own messages" } }
     if has_att {
         let _ = try { save_message_attachments(msg_id.to_i64(), att_wire)? } catch { e => fail map_sql_err(e) }
     }
@@ -649,17 +694,58 @@ pub fn edit_message_rich(
     line
 }
 
-/// Deletes a message in-place as a tombstone (`Message deleted`), clearing text, attachments, pins, and reactions.
-pub fn delete_message_tombstone(ch_id: u64, msg_id: u64) -> str needs { sql.Db, std.sys.Clock, http.SseHub } fails { SnackErr } {
+/// Bot-only edit: strictly restricted in SQL to `is_bot = 1` non-deleted messages so bots can never touch user messages.
+pub fn edit_bot_message_rich(
+    ch_id: u64,
+    msg_id: u64,
+    text: str,
+) -> str needs { sql.Db, std.sys.Clock, http.SseHub } fails { SnackErr } {
+    let stored_text = clean_stored_text(text)
+    if stored_text.trim().is_empty() {
+        fail SnackErr.BadInput { reason: "Edited message needs text" }
+    }
     let rows = try {
         run_returning_rows(
             .Auto,
-            "UPDATE messages SET text = '', edited = 0 WHERE id = ? AND channel_id = ? RETURNING id",
+            "UPDATE messages SET text = ?, edited = 1 WHERE id = ? AND channel_id = ? AND is_bot = 1 AND NOT EXISTS (SELECT 1 FROM message_meta mm WHERE mm.message_id = messages.id AND mm.deleted = 1) RETURNING id",
+            [sql.text(stored_text.clone()), sql.int(msg_id.to_i64()), sql.int(ch_id.to_i64())],
+            0u64,
+        )?
+    } catch { e => fail map_sql_err(e) }
+    if rows.items.len() == 0u64 { fail SnackErr.Forbidden { reason: "Bots can only edit bot messages" } }
+    let wire_att = format_attachments_wire(msg_id.to_i64())
+    let wire_text = clean_wire_field(stored_text)
+    let line = "edit\t${ch_id}\t${msg_id}\t${wire_text}\t${wire_att}"
+    let _ = publish_change_sse(sse_topic(ch_id), "edit", ch_id, 0u64, line.clone())
+    line
+}
+
+/// Deletes a message in-place as a tombstone (`Message deleted`), strictly restricted to the message's original author.
+pub fn delete_message_tombstone(actor_user_id: u64, ch_id: u64, msg_id: u64) -> str needs { sql.Db, std.sys.Clock, http.SseHub } fails { SnackErr } {
+    let chk = try {
+        run_query_rows(
+            .Auto,
+            "SELECT author_id, is_bot FROM messages WHERE id = ? AND channel_id = ? LIMIT 1",
             [sql.int(msg_id.to_i64()), sql.int(ch_id.to_i64())],
             0u64,
         )?
     } catch { e => fail map_sql_err(e) }
-    if rows.items.len() == 0u64 { fail SnackErr.NotFound { reason: "Message not found" } }
+    if chk.items.len() == 0u64 { fail SnackErr.NotFound { reason: "Message not found" } }
+    let r0 = chk.items[0u64]
+    let owner_id = val_i64(r0, 0u64)
+    let msg_is_bot = val_i64(r0, 1u64) != 0i64
+    if actor_user_id == 0u64 || msg_is_bot || owner_id <= 0i64 || owner_id != actor_user_id.to_i64() {
+        fail SnackErr.Forbidden { reason: "You can only delete your own messages" }
+    }
+    let rows = try {
+        run_returning_rows(
+            .Auto,
+            "UPDATE messages SET text = '', edited = 0 WHERE id = ? AND channel_id = ? AND author_id = ? AND is_bot = 0 RETURNING id",
+            [sql.int(msg_id.to_i64()), sql.int(ch_id.to_i64()), sql.int(actor_user_id.to_i64())],
+            0u64,
+        )?
+    } catch { e => fail map_sql_err(e) }
+    if rows.items.len() == 0u64 { fail SnackErr.Forbidden { reason: "You can only delete your own messages" } }
     let _ = try sql.Db.run(.Auto, .Exec, "DELETE FROM message_attachments WHERE message_id = ?", [sql.int(msg_id.to_i64())], 0u64)
     let _ = try sql.Db.run(.Auto, .Exec, "DELETE FROM reactions WHERE message_id = ?", [sql.int(msg_id.to_i64())], 0u64)
     let _ = try sql.Db.run(.Auto, .Exec, "DELETE FROM pins WHERE channel_id = ? AND message_id = ?", [sql.int(ch_id.to_i64()), sql.int(msg_id.to_i64())], 0u64)
@@ -725,8 +811,8 @@ pub fn add_reply_rich(
     if also_to_channel {
         let b_ins = returning_rows_or_empty(
                 .Auto,
-                "INSERT INTO messages(channel_id, author, time_label, created_at, edited, replies, saved, nonce, text) VALUES(?, ?, 'now', ?, 0, 0, 0, '', ?) RETURNING id",
-                [sql.int(ch_id.to_i64()), sql.text(final_author.clone()), sql.int(now_s), sql.text(stored_text.clone())],
+                "INSERT INTO messages(channel_id, author_id, is_bot, author, time_label, created_at, edited, replies, saved, nonce, text) VALUES(?, ?, 0, ?, 'now', ?, 0, 0, 0, '', ?) RETURNING id",
+                [sql.int(ch_id.to_i64()), sql.int(user_id.to_i64()), sql.text(final_author.clone()), sql.int(now_s), sql.text(stored_text.clone())],
                 0u64,
             )
         if b_ins.items.len() > 0u64 {
@@ -738,7 +824,7 @@ pub fn add_reply_rich(
                 [sql.int(bmid), sql.int(parent_id.to_i64()), sql.text(short_preview.clone())],
                 0u64,
             )
-            let bline = "msg\t${bmid}\t${ch_id}\t${final_author}\tnow\t\t0\t0\t\t${wire_text}\t0\t0\t0\t${parent_id}\t${short_preview}\t"
+            let bline = "msg\t${bmid}\t${ch_id}\t${final_author}\tnow\t\t0\t0\t\t${wire_text}\t0\t0\t0\t${parent_id}\t${short_preview}\t\t${user_id}"
             let _ = publish_change_sse(sse_topic(ch_id), "msg", ch_id, 0u64, bline.clone())
             bcast_opt = .Some(move bline)
         }

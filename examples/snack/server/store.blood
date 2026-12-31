@@ -6,6 +6,7 @@ namespace ex_snack.server
 @derive(Eq, Show)
 pub enum SnackErr {
     BadInput { reason: str },
+    Forbidden { reason: str },
     NotFound { reason: str },
     Storage { reason: str },
 }
@@ -14,6 +15,7 @@ impl http.Status for SnackErr {
     fn status(e: Self) -> u16 {
         match e {
             .BadInput { .. } => 400u16,
+            .Forbidden { .. } => 403u16,
             .NotFound { .. } => 404u16,
             .Storage { .. } => 500u16,
         }
@@ -272,6 +274,7 @@ priv fn resolve_channel_read_state(uid: u64, ch_id: u64) -> (i64, bool, i64) nee
 priv struct RawMsgRow {
     id: i64
     ch_id: i64
+    author_id: i64
     author: str
     time_label: str
     replies: i64
@@ -298,7 +301,7 @@ priv fn do_list_messages_window(
     let uid = if raw_user_id == 0u64 { 1u64 } else { raw_user_id }
     let limit = if raw_limit == 0u64 { 25u64 } else if raw_limit > 100u64 { 100u64 } else { raw_limit }
     let slug = clean_wire_field(raw_slug).trim().clone()
-    let base_select = "SELECT m.id, m.channel_id, m.author, m.time_label, m.replies, m.saved, m.nonce, m.text, m.edited, CASE WHEN p.message_id IS NOT NULL THEN 1 ELSE 0 END, COALESCE(mm.deleted, 0), COALESCE(mm.broadcast_root_id, 0), COALESCE(mm.broadcast_preview, '') FROM messages m LEFT JOIN pins p ON p.channel_id = m.channel_id AND p.message_id = m.id LEFT JOIN message_meta mm ON mm.message_id = m.id"
+    let base_select = "SELECT m.id, m.channel_id, m.author, m.time_label, m.replies, m.saved, m.nonce, m.text, m.edited, CASE WHEN p.message_id IS NOT NULL THEN 1 ELSE 0 END, COALESCE(mm.deleted, 0), COALESCE(mm.broadcast_root_id, 0), COALESCE(mm.broadcast_preview, ''), m.author_id FROM messages m LEFT JOIN pins p ON p.channel_id = m.channel_id AND p.message_id = m.id LEFT JOIN message_meta mm ON mm.message_id = m.id"
 
     let res = try {
         let ch_id = raw_ch_id
@@ -354,7 +357,7 @@ priv fn do_list_messages_window(
                 bi -= 1u64
                 let r = b_rows.items[bi]
                 ordered.push(RawMsgRow {
-                    id: val_i64(r, 0u64), ch_id: val_i64(r, 1u64), author: val_str(r, 2u64), time_label: val_str(r, 3u64),
+                    id: val_i64(r, 0u64), ch_id: val_i64(r, 1u64), author_id: val_i64(r, 13u64), author: val_str(r, 2u64), time_label: val_str(r, 3u64),
                     replies: val_i64(r, 4u64), saved: val_i64(r, 5u64), nonce: val_str(r, 6u64), text: val_str(r, 7u64),
                     edited: val_i64(r, 8u64), pinned: val_i64(r, 9u64), deleted: val_i64(r, 10u64),
                     bcast_root: val_i64(r, 11u64), bcast_prev: val_str(r, 12u64),
@@ -373,7 +376,7 @@ priv fn do_list_messages_window(
             for ai in 0u64..take_a {
                 let r = a_rows.items[ai]
                 ordered.push(RawMsgRow {
-                    id: val_i64(r, 0u64), ch_id: val_i64(r, 1u64), author: val_str(r, 2u64), time_label: val_str(r, 3u64),
+                    id: val_i64(r, 0u64), ch_id: val_i64(r, 1u64), author_id: val_i64(r, 13u64), author: val_str(r, 2u64), time_label: val_str(r, 3u64),
                     replies: val_i64(r, 4u64), saved: val_i64(r, 5u64), nonce: val_str(r, 6u64), text: val_str(r, 7u64),
                     edited: val_i64(r, 8u64), pinned: val_i64(r, 9u64), deleted: val_i64(r, 10u64),
                     bcast_root: val_i64(r, 11u64), bcast_prev: val_str(r, 12u64),
@@ -391,7 +394,7 @@ priv fn do_list_messages_window(
             for ai in 0u64..take_a {
                 let r = a_rows.items[ai]
                 ordered.push(RawMsgRow {
-                    id: val_i64(r, 0u64), ch_id: val_i64(r, 1u64), author: val_str(r, 2u64), time_label: val_str(r, 3u64),
+                    id: val_i64(r, 0u64), ch_id: val_i64(r, 1u64), author_id: val_i64(r, 13u64), author: val_str(r, 2u64), time_label: val_str(r, 3u64),
                     replies: val_i64(r, 4u64), saved: val_i64(r, 5u64), nonce: val_str(r, 6u64), text: val_str(r, 7u64),
                     edited: val_i64(r, 8u64), pinned: val_i64(r, 9u64), deleted: val_i64(r, 10u64),
                     bcast_root: val_i64(r, 11u64), bcast_prev: val_str(r, 12u64),
@@ -411,7 +414,7 @@ priv fn do_list_messages_window(
                 idx -= 1u64
                 let r = msg_rows.items[idx]
                 ordered.push(RawMsgRow {
-                    id: val_i64(r, 0u64), ch_id: val_i64(r, 1u64), author: val_str(r, 2u64), time_label: val_str(r, 3u64),
+                    id: val_i64(r, 0u64), ch_id: val_i64(r, 1u64), author_id: val_i64(r, 13u64), author: val_str(r, 2u64), time_label: val_str(r, 3u64),
                     replies: val_i64(r, 4u64), saved: val_i64(r, 5u64), nonce: val_str(r, 6u64), text: val_str(r, 7u64),
                     edited: val_i64(r, 8u64), pinned: val_i64(r, 9u64), deleted: val_i64(r, 10u64),
                     bcast_root: val_i64(r, 11u64), bcast_prev: val_str(r, 12u64),
@@ -431,7 +434,7 @@ priv fn do_list_messages_window(
                 idx -= 1u64
                 let r = msg_rows.items[idx]
                 ordered.push(RawMsgRow {
-                    id: val_i64(r, 0u64), ch_id: val_i64(r, 1u64), author: val_str(r, 2u64), time_label: val_str(r, 3u64),
+                    id: val_i64(r, 0u64), ch_id: val_i64(r, 1u64), author_id: val_i64(r, 13u64), author: val_str(r, 2u64), time_label: val_str(r, 3u64),
                     replies: val_i64(r, 4u64), saved: val_i64(r, 5u64), nonce: val_str(r, 6u64), text: val_str(r, 7u64),
                     edited: val_i64(r, 8u64), pinned: val_i64(r, 9u64), deleted: val_i64(r, 10u64),
                     bcast_root: val_i64(r, 11u64), bcast_prev: val_str(r, 12u64),
@@ -527,7 +530,7 @@ priv fn do_list_messages_window(
                 r.text.clone(),
             )
             let bp = clean_wire_field(r.bcast_prev.clone())
-            body.push_str("${base_line}\t${r.edited}\t${r.pinned}\t${r.deleted}\t${r.bcast_root}\t${bp}\t${att_wire}\n")
+            body.push_str("${base_line}\t${r.edited}\t${r.pinned}\t${r.deleted}\t${r.bcast_root}\t${bp}\t${att_wire}\t${r.author_id}\n")
         }
         std.text.from_utf8_lossy(body.view_of())
     }
@@ -653,7 +656,7 @@ pub layer SnackStore.Sqlite(seed_users: u64): SnackStore needs { sql.Db, std.sys
             // 1. Rich messages (threads, saved, reacted, mentions) with reactions + attachments
             let rows = run_query_rows(
                 .Auto,
-                "SELECT m.id, m.channel_id, m.author, m.time_label, m.replies, m.saved, m.nonce, m.text, m.edited, CASE WHEN p.message_id IS NOT NULL THEN 1 ELSE 0 END, COALESCE(mm.deleted, 0), COALESCE(mm.broadcast_root_id, 0), COALESCE(mm.broadcast_preview, ''), COALESCE((SELECT GROUP_CONCAT(r.emoji || ':' || r.count || ':' || r.mine, ',') FROM reactions r WHERE r.message_id = m.id), ''), c.slug, c.name, c.kind FROM messages m JOIN channels c ON c.id = m.channel_id LEFT JOIN pins p ON p.channel_id = m.channel_id AND p.message_id = m.id LEFT JOIN message_meta mm ON mm.message_id = m.id WHERE COALESCE(mm.deleted, 0) = 0 AND (m.saved = 1 OR m.replies > 0 OR EXISTS (SELECT 1 FROM reactions r WHERE r.message_id = m.id) OR m.text LIKE '%@%' OR c.kind = 'dm') ORDER BY m.id DESC LIMIT 45",
+                "SELECT m.id, m.channel_id, m.author, m.time_label, m.replies, m.saved, m.nonce, m.text, m.edited, CASE WHEN p.message_id IS NOT NULL THEN 1 ELSE 0 END, COALESCE(mm.deleted, 0), COALESCE(mm.broadcast_root_id, 0), COALESCE(mm.broadcast_preview, ''), COALESCE((SELECT GROUP_CONCAT(r.emoji || ':' || r.count || ':' || r.mine, ',') FROM reactions r WHERE r.message_id = m.id), ''), c.slug, c.name, c.kind, m.author_id FROM messages m JOIN channels c ON c.id = m.channel_id LEFT JOIN pins p ON p.channel_id = m.channel_id AND p.message_id = m.id LEFT JOIN message_meta mm ON mm.message_id = m.id WHERE COALESCE(mm.deleted, 0) = 0 AND (m.saved = 1 OR m.replies > 0 OR EXISTS (SELECT 1 FROM reactions r WHERE r.message_id = m.id) OR m.text LIKE '%@%' OR c.kind = 'dm') ORDER BY m.id DESC LIMIT 45",
                 [],
                 0u64,
             )?
@@ -680,7 +683,8 @@ pub layer SnackStore.Sqlite(seed_users: u64): SnackStore needs { sql.Db, std.sys
                 let dl = val_i64(r, 10u64)
                 let br = val_i64(r, 11u64)
                 let bp = clean_wire_field(val_str(r, 12u64))
-                body.push_str("${base_line}\t${ed}\t${pn}\t${dl}\t${br}\t${bp}\t${att_wire}\n")
+                let aid = val_i64(r, 17u64)
+                body.push_str("${base_line}\t${ed}\t${pn}\t${dl}\t${br}\t${bp}\t${att_wire}\t${aid}\n")
             }
 
             // 2. Replies for all recent threaded parent messages (powers Snack inline Threads view)

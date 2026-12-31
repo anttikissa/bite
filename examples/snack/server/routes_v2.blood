@@ -137,15 +137,16 @@ priv fn url_decode_simple(s: str) -> str {
     std.text.from_utf8_lossy(out.view_of())
 }
 
-priv fn err_response(err: SnackErr) -> http.Response {
+pub fn err_response(err: SnackErr) -> http.Response {
     match err {
         .BadInput { reason } => http.Response.text(400u16, reason.clone()),
+        .Forbidden { reason } => http.Response.text(403u16, reason.clone()),
         .NotFound { reason } => http.Response.text(404u16, reason.clone()),
         .Storage { reason } => http.Response.text(500u16, reason.clone()),
     }
 }
 
-priv fn set_session_cookie(move resp: http.Response, token: str) -> http.Response {
+pub fn set_session_cookie(move resp: http.Response, token: str) -> http.Response {
     resp.with_header("Set-Cookie", "s=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000")
 }
 
@@ -488,6 +489,7 @@ pub fn handle_v2_route(
 
     // Message PUT / DELETE / Pin / Thread read
     if rid == R_MSG_PUT {
+        if !auth.logged_in { return http.Outcome.Reply(http.Response.text(403u16, "Sign in or join as a guest to edit messages")) }
         if auth.read_only { return http.Outcome.Reply(http.Response.text(403u16, "Read-only agent token")) }
         let mid = ex_snack.common.parse_u64_default(req.param(0u64) ?? "", 0u64)
         let body = std.text.from_utf8_lossy(req.body_bytes())
@@ -496,16 +498,17 @@ pub fn handle_v2_route(
         let text = if p.len() >= 2u64 { p[1u64].clone() } else { body.clone() }
         let has_att = p.len() >= 3u64
         let att_wire = if has_att { p[2u64].clone() } else { "" }
-        match try edit_message_rich(ch_id, mid, text, att_wire, has_att) {
+        match try edit_message_rich(auth.user_id, ch_id, mid, text, att_wire, has_att) {
             .Ok { value } => return http.Outcome.Reply(http.Response.text(200u16, "${value}\n")),
             .Err { error } => return http.Outcome.Reply(err_response(error)),
         }
     }
     if rid == R_MSG_DELETE {
+        if !auth.logged_in { return http.Outcome.Reply(http.Response.text(403u16, "Sign in or join as a guest to delete messages")) }
         if auth.read_only { return http.Outcome.Reply(http.Response.text(403u16, "Read-only agent token")) }
         let mid = ex_snack.common.parse_u64_default(req.param(0u64) ?? "", 0u64)
         let ch_id = ex_snack.common.parse_u64_default(query_str_param(req, "channel"), 1u64)
-        match try delete_message_tombstone(ch_id, mid) {
+        match try delete_message_tombstone(auth.user_id, ch_id, mid) {
             .Ok { value } => return http.Outcome.Reply(http.Response.text(200u16, "${value}\n")),
             .Err { error } => return http.Outcome.Reply(err_response(error)),
         }

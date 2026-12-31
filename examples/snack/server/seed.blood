@@ -289,6 +289,8 @@ CREATE TABLE IF NOT EXISTS user_channels (
 CREATE TABLE IF NOT EXISTS messages (
     id INTEGER PRIMARY KEY,
     channel_id INTEGER NOT NULL,
+    author_id INTEGER NOT NULL DEFAULT 0,
+    is_bot INTEGER NOT NULL DEFAULT 0,
     author TEXT NOT NULL,
     time_label TEXT NOT NULL,
     created_at INTEGER NOT NULL,
@@ -437,6 +439,8 @@ CREATE TABLE IF NOT EXISTS preferences (
 );
 """)?
 
+    ensure_message_ownership_columns()?
+
     let .Rows { rows: cnt_rows } = sql.Db.run(
         .Auto,
         .Query,
@@ -459,6 +463,26 @@ CREATE TABLE IF NOT EXISTS preferences (
 
     if seed_users > 0u64 {
         seed_user_memberships(seed_users)?
+    }
+}
+
+priv fn ensure_message_ownership_columns() needs { sql.Db } fails { sql.Error } {
+    let .Rows { rows } = sql.Db.run(.Auto, .Query, "PRAGMA table_info(messages)", [], 0u64)? else { return }
+    let has_author_id = false
+    let has_is_bot = false
+    for i in 0u64..rows.items.len() {
+        let col = match rows.items[i].vals[1u64] {
+            sql.Val.Text(s) => s.clone(),
+            _ => "",
+        }
+        if col == "author_id" { has_author_id = true }
+        if col == "is_bot" { has_is_bot = true }
+    }
+    if !has_author_id {
+        let _ = sql.Db.run(.Auto, .Exec, "ALTER TABLE messages ADD COLUMN author_id INTEGER NOT NULL DEFAULT 0", [], 0u64)?
+    }
+    if !has_is_bot {
+        let _ = sql.Db.run(.Auto, .Exec, "ALTER TABLE messages ADD COLUMN is_bot INTEGER NOT NULL DEFAULT 0", [], 0u64)?
     }
 }
 
@@ -533,7 +557,7 @@ priv fn seed_initial_data(now_s: i64) needs { sql.Db } fails { sql.Error } {
     let templates = message_templates()
     let authors = author_roster()
     let ins_ch_sql = "INSERT INTO channels(id, slug, kind, name, topic, unread, presence, popularity) VALUES(?, ?, ?, ?, ?, ?, ?, ?)"
-    let ins_msg_sql = "INSERT INTO messages(id, channel_id, author, time_label, created_at, edited, replies, saved, nonce, text) VALUES(?, ?, ?, ?, ?, 0, ?, ?, '', ?)"
+    let ins_msg_sql = "INSERT INTO messages(id, channel_id, author_id, is_bot, author, time_label, created_at, edited, replies, saved, nonce, text) VALUES(?, ?, ?, 0, ?, ?, ?, 0, ?, ?, '', ?)"
     let ins_rx_sql = "INSERT INTO reactions(message_id, emoji, count, mine) VALUES(?, ?, ?, ?)"
     let ins_rep_sql = "INSERT INTO replies(id, channel_id, parent_id, author, time_label, created_at, text) VALUES(?, ?, ?, ?, ?, ?, ?)"
 
@@ -596,14 +620,15 @@ priv fn seed_initial_data(now_s: i64) needs { sql.Db } fails { sql.Error } {
                 let mid = next_mid
                 next_mid += 1i64
                 let h = splitmix64(ch.wrapping_mul(1315423911u64).wrapping_add(n.wrapping_mul(2654435761u64)))
-                let author: str = if ch == 5u64 {
-                    if n % 2u64 == 0u64 { "Aino" } else { "You" }
+                let (author_id, author): (i64, str) = if ch == 5u64 {
+                    if n % 2u64 == 0u64 { (3i64, "Aino") } else { (1i64, "You") }
                 } else if ch == 6u64 {
-                    if n % 2u64 == 0u64 { "Mika" } else { "You" }
+                    if n % 2u64 == 0u64 { (4i64, "Mika") } else { (1i64, "You") }
                 } else if ch == 7u64 {
-                    if n % 2u64 == 0u64 { "Linnea" } else { "You" }
+                    if n % 2u64 == 0u64 { (5i64, "Linnea") } else { (1i64, "You") }
                 } else {
-                    authors[h % authors.len()].clone()
+                    let aidx = h % authors.len()
+                    ((aidx + 3u64).to_i64(), authors[aidx].clone())
                 }
                 let tmpl = templates[(h >> 8u64) % templates.len()]
                 let text: str = if ch <= 4u64 && n < 54u64 {
@@ -623,7 +648,7 @@ priv fn seed_initial_data(now_s: i64) needs { sql.Db } fails { sql.Error } {
                 let saved: i64 = if (ch == 1u64 && n == 58u64) || (ch == 2u64 && n == 59u64) { 1i64 } else { 0i64 }
 
                 let _ = sql.Db.run(scope, .Exec, ins_msg_sql, [
-                    sql.int(mid), sql.int(ch.to_i64()), sql.text(author),
+                    sql.int(mid), sql.int(ch.to_i64()), sql.int(author_id), sql.text(author),
                     sql.text(format_time_hm(n)), sql.int(created_at),
                     sql.int(rep_count), sql.int(saved), sql.text(text),
                 ], STMT_INSERT_MSG)?

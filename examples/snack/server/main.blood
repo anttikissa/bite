@@ -105,10 +105,11 @@ pub layer SnackAppRoutes(
             }
             let req_path = std.text.from_utf8_lossy(req.path())
             let is_post_msg = req.method() == .Post && req_path == "/api/snack/messages"
+            let is_post_edit = req.method() == .Post && req_path == "/api/snack/edit"
+            let is_post_reply = req.method() == .Post && req_path == "/api/snack/reply"
             let is_get_msgs_open = req.method() == .Get && req_path == "/api/snack/messages" && query_u64_param(req, "open") != 0u64 && query_u64_param(req, "user") == 0u64
             let is_get_channels = req.method() == .Get && req_path == "/api/snack/channels" && query_u64_param(req, "user") == 0u64
-            let raw_post_body = if is_post_msg { std.text.from_utf8_lossy(req.body_bytes()) } else { "" }
-            let req_auth = if is_post_msg || is_get_msgs_open || is_get_channels { resolve_request_auth(req) } else { AuthCtx.guest() }
+            let req_auth = if is_post_msg || is_post_edit || is_post_reply || is_get_msgs_open || is_get_channels { resolve_request_auth(req) } else { AuthCtx.guest() }
             if is_get_channels {
                 return http.Outcome.Reply(http.Response.text(200u16, SnackStore.list_channels(req_auth.user_id)))
             }
@@ -128,33 +129,127 @@ pub layer SnackAppRoutes(
                 if !rate_limit_allow(limiter, "write:u:${req_auth.user_id}", 60u32, 60i64, now_s) {
                     return http.Outcome.Reply(http.Response.text(429u16, "Write rate limit exceeded"))
                 }
+                let raw_post_body = std.text.from_utf8_lossy(req.body_bytes())
+                let parts = raw_post_body.split("\t")
+                if parts.len() < 4u64 {
+                    return http.Outcome.Reply(http.Response.text(400u16, "Expected channel\\tnonce\\tauthor\\ttext[\\tattachments]"))
+                }
+                let ch_id = ex_snack.common.parse_u64_default(parts[0u64], 1u64)
+                let nonce = parts[1u64]
+                let text = parts[3u64]
+                let att_wire = if parts.len() >= 5u64 { parts[4u64] } else { "" }
+                let eff_uid = req_auth.user_id
+                let eff_author = req_auth.display_name.clone()
+                let minted_tok = ""
+                if !req_auth.logged_in {
+                    match try create_anon_account("") {
+                        .Ok { value } => {
+                            eff_uid = value.0
+                            eff_author = value.2
+                            minted_tok = value.3
+                        }
+                        .Err { error } => return http.Outcome.Reply(err_response(error)),
+                    }
+                }
+                match try post_message_rich(ch_id, eff_uid, nonce, eff_author.clone(), text, att_wire) {
+                    .Ok { value } => {
+                        let posted_id = value.0
+                        let line = value.1
+                        clear_draft(eff_uid, "ch:${ch_id}")
+                        if posted_id > 0u64 {
+                            let _ = set_channel_read(eff_uid, ch_id, posted_id, false)
+                        }
+                        ex_snack.server.workers.reply_to_user_message(bot_state, blobs_dir, ch_id, eff_author, text)
+                        let body_s = "${line}\n"
+                        let resp = http.Response.text(200u16, move body_s)
+                        if !minted_tok.is_empty() {
+                            resp = set_session_cookie(move resp, minted_tok)
+                        }
+                        metrics_record_io(metrics, req_bytes, resp.body.as_bytes().len() + 64u64)
+                        return http.Outcome.Reply(move resp)
+                    }
+                    .Err { error } => return http.Outcome.Reply(err_response(error)),
+                }
+            }
+            if is_post_edit {
+                if !req_auth.logged_in {
+                    return http.Outcome.Reply(http.Response.text(403u16, "Sign in or join as a guest to edit messages"))
+                }
+                if req_auth.read_only {
+                    return http.Outcome.Reply(http.Response.text(403u16, "Read-only agent token"))
+                }
+                let now_s: i64 = std.sys.Clock.wall().ns / 1_000_000_000i64
+                if !rate_limit_allow(limiter, "write:u:${req_auth.user_id}", 60u32, 60i64, now_s) {
+                    return http.Outcome.Reply(http.Response.text(429u16, "Write rate limit exceeded"))
+                }
+                let body = std.text.from_utf8_lossy(req.body_bytes())
+                let parts = body.split("\t")
+                if parts.len() < 3u64 {
+                    return http.Outcome.Reply(http.Response.text(400u16, "Expected channel\\tmsg_id\\ttext[\\tattachments]"))
+                }
+                let ch_id = ex_snack.common.parse_u64_default(parts[0u64], 1u64)
+                let msg_id = ex_snack.common.parse_u64_default(parts[1u64], 0u64)
+                let has_att = parts.len() >= 4u64
+                let att_wire = if has_att { parts[3u64] } else { "" }
+                match try edit_message_rich(req_auth.user_id, ch_id, msg_id, parts[2u64], att_wire, has_att) {
+                    .Ok { value } => {
+                        let resp = http.Response.text(200u16, "${value}\n")
+                        metrics_record_io(metrics, req_bytes, resp.body.as_bytes().len() + 64u64)
+                        return http.Outcome.Reply(move resp)
+                    }
+                    .Err { error } => return http.Outcome.Reply(err_response(error)),
+                }
+            }
+            if is_post_reply {
+                if req_auth.read_only {
+                    return http.Outcome.Reply(http.Response.text(403u16, "Read-only agent token"))
+                }
+                let now_s: i64 = std.sys.Clock.wall().ns / 1_000_000_000i64
+                if !rate_limit_allow(limiter, "write:u:${req_auth.user_id}", 60u32, 60i64, now_s) {
+                    return http.Outcome.Reply(http.Response.text(429u16, "Write rate limit exceeded"))
+                }
+                let body = std.text.from_utf8_lossy(req.body_bytes())
+                let parts = body.split("\t")
+                if parts.len() < 4u64 {
+                    return http.Outcome.Reply(http.Response.text(400u16, "Expected channel\\tparent_id\\tauthor\\ttext[\\talso_to_channel]"))
+                }
+                let ch_id = ex_snack.common.parse_u64_default(parts[0u64], 1u64)
+                let parent_id = ex_snack.common.parse_u64_default(parts[1u64], 0u64)
+                let also = parts.len() >= 5u64 && parts[4u64].trim() == "1"
+                let eff_uid = req_auth.user_id
+                let eff_author = req_auth.display_name.clone()
+                let minted_tok = ""
+                if !req_auth.logged_in {
+                    match try create_anon_account("") {
+                        .Ok { value } => {
+                            eff_uid = value.0
+                            eff_author = value.2
+                            minted_tok = value.3
+                        }
+                        .Err { error } => return http.Outcome.Reply(err_response(error)),
+                    }
+                }
+                match try add_reply_rich(eff_uid, ch_id, parent_id, eff_author, parts[3u64], also) {
+                    .Ok { value } => {
+                        let out_s = match value.1 {
+                            .Some(bl) => "${value.0}\n${bl}\n",
+                            .None => "${value.0}\n",
+                        }
+                        let resp = http.Response.text(200u16, move out_s)
+                        if !minted_tok.is_empty() {
+                            resp = set_session_cookie(move resp, minted_tok)
+                        }
+                        metrics_record_io(metrics, req_bytes, resp.body.as_bytes().len() + 64u64)
+                        return http.Outcome.Reply(move resp)
+                    }
+                    .Err { error } => return http.Outcome.Reply(err_response(error)),
+                }
             }
             let delay_ms = if req.method() == .Get { query_u64_param(req, "delay") } else { 0u64 }
             let clamped_delay = if delay_ms > 2000u64 { 2000u64 } else { delay_ms }
             let at = http.At.new(move req, move tbl)
             let res = ex_snack.routes.api.SnackApi.Http.handle(mut at)
             req = http.At.into_request(move at)
-
-            // Clear sender's OT draft, advance sender's read position past their own message,
-            // and trigger immediate BiteBot response so the workspace feels alive!
-            if is_post_msg && res.status == 200u16 {
-                let parts = raw_post_body.split("\t")
-                if parts.len() >= 4u64 {
-                    let ch_id = ex_snack.common.parse_u64_default(parts[0u64], 1u64)
-                    clear_draft(req_auth.user_id, "ch:${ch_id}")
-                    let sender = if !parts[2u64].trim().is_empty() { parts[2u64].clone() } else { req_auth.display_name.clone() }
-                    let posted_line = std.text.from_utf8_lossy(res.body.as_bytes())
-                    let pl_parts = posted_line.split("\t")
-                    let is_self_post = sender == req_auth.display_name || sender == req_auth.username || sender == "You"
-                    if is_self_post && pl_parts.len() >= 2u64 && pl_parts[0u64] == "msg" {
-                        let posted_id = ex_snack.common.parse_u64_default(pl_parts[1u64], 0u64)
-                        if posted_id > 0u64 {
-                            let _ = set_channel_read(req_auth.user_id, ch_id, posted_id, false)
-                        }
-                    }
-                    ex_snack.server.workers.reply_to_user_message(bot_state, blobs_dir, ch_id, sender, parts[3u64])
-                }
-            }
 
             if clamped_delay > 0u64 && res.status == 200u16 {
                 let raw = res.body.as_bytes()

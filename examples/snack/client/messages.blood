@@ -92,7 +92,7 @@ pub fn SnackApp.on_toggle_reaction_idx(mut a: SnackApp, mut cx: bite.Cx, id: u64
                     }
                 }
                 let m2 = ChatMsg {
-                    id: m.id, channel: m.channel, author: m.author.clone(), time: m.time.clone(),
+                    id: m.id, channel: m.channel, author_id: m.author_id, author: m.author.clone(), time: m.time.clone(),
                     reactions: move next_r, replies: m.replies, saved: m.saved, nonce: m.nonce.clone(),
                     pending: m.pending, text: m.text.clone(), edited: m.edited, pinned: m.pinned,
                     deleted: m.deleted, broadcast_root_id: m.broadcast_root_id,
@@ -135,7 +135,7 @@ pub fn SnackApp.on_add_palette_emoji(mut a: SnackApp, mut cx: bite.Cx, id: u64, 
                     next_r.push(Reaction { emoji: em.clone(), count: 1u32, mine: true })
                 }
                 let m2 = ChatMsg {
-                    id: m.id, channel: m.channel, author: m.author.clone(), time: m.time.clone(),
+                    id: m.id, channel: m.channel, author_id: m.author_id, author: m.author.clone(), time: m.time.clone(),
                     reactions: move next_r, replies: m.replies, saved: m.saved, nonce: m.nonce.clone(),
                     pending: m.pending, text: m.text.clone(), edited: m.edited, pinned: m.pinned,
                     deleted: m.deleted, broadcast_root_id: m.broadcast_root_id,
@@ -175,7 +175,7 @@ pub fn SnackApp.on_toggle_save(mut a: SnackApp, mut cx: bite.Cx, id: u64) {
         if a.messages.peek(id) is .Some(m) {
             let next_saved = !m.saved
             let m2 = ChatMsg {
-                id: m.id, channel: m.channel, author: m.author.clone(), time: m.time.clone(),
+                id: m.id, channel: m.channel, author_id: m.author_id, author: m.author.clone(), time: m.time.clone(),
                 reactions: m.reactions.clone(), replies: m.replies, saved: next_saved, nonce: m.nonce.clone(),
                 pending: m.pending, text: m.text.clone(), edited: m.edited, pinned: m.pinned,
                 deleted: m.deleted, broadcast_root_id: m.broadcast_root_id,
@@ -195,7 +195,7 @@ pub fn SnackApp.on_toggle_pin(mut a: SnackApp, mut cx: bite.Cx, id: u64) {
         if is_demo_msg(id) {
             let next_pinned = !m.pinned
             let m2 = ChatMsg {
-                id: m.id, channel: m.channel, author: m.author.clone(), time: m.time.clone(),
+                id: m.id, channel: m.channel, author_id: m.author_id, author: m.author.clone(), time: m.time.clone(),
                 reactions: m.reactions.clone(), replies: m.replies, saved: m.saved, nonce: m.nonce.clone(),
                 pending: m.pending, text: m.text.clone(), edited: m.edited, pinned: next_pinned,
                 deleted: m.deleted, broadcast_root_id: m.broadcast_root_id,
@@ -273,7 +273,7 @@ pub fn SnackApp.on_delete_msg(mut a: SnackApp, mut cx: bite.Cx, id: u64) {
     if is_demo_msg(id) {
         if a.messages.peek(id) is .Some(m) {
             let m2 = ChatMsg {
-                id: m.id, channel: m.channel, author: m.author.clone(), time: m.time.clone(),
+                id: m.id, channel: m.channel, author_id: m.author_id, author: m.author.clone(), time: m.time.clone(),
                 reactions: [], replies: m.replies, saved: false, nonce: m.nonce.clone(),
                 pending: false, text: "", edited: m.edited, pinned: false,
                 deleted: true, broadcast_root_id: m.broadcast_root_id,
@@ -292,5 +292,10 @@ pub fn SnackApp.on_mut_res(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) {
     if ev is .Net { kind: .Done, data, .. } {
         let txt = bite.bytes_to_str(data)
         for line in txt.split("\n") { let _ = a.apply_record(mut cx, line, false) }
+    } else if ev is .Net { kind: .Error, data, .. } {
+        let err = bite.bytes_to_str(data).trim().clone()
+        if !err.is_empty() {
+            a.show_toast(mut cx, err)
+        }
     }
 }
