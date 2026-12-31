@@ -17,7 +17,7 @@ function feedWatch({ el, emit }) {
     touchY: null,
     draggingBar: false,
     prevTop: el.scrollTop || 0,
-    progUntil: 0,
+    gliding: false,
     raf: 0,
     fwdTimer: 0,
     anchor: null,
@@ -40,10 +40,11 @@ function feedWatch({ el, emit }) {
     pill.classList.toggle("stuck", away);
     line.classList.toggle("away", away);
   };
-  const captureAnchor = () => {
+  // Scrolling up releases the bottom pin at once; only reaching the bottom restores it.
+  const captureAnchor = (up) => {
     if (!el.clientHeight) return;
     const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
-    if (dist < 40 && !el.querySelector(".newer-status")) {
+    if ((dist <= 1 || (!up && dist < 40)) && !el.querySelector(".newer-status")) {
       st.pinnedBottom = true;
       st.anchor = null;
       return;
@@ -59,24 +60,22 @@ function feedWatch({ el, emit }) {
       }
     }
   };
+  st.place = (top) => {
+    st.gliding = false;
+    el.scrollTo({ top, behavior: "instant" });
+    st.prevTop = el.scrollTop;
+  };
   const keepAnchor = () => {
     if (!el.clientHeight) return;
     if (st.pinnedBottom && !el.querySelector(".newer-status")) {
-      st.progUntil = performance.now() + 120;
-      el.scrollTop = el.scrollHeight;
-      st.prevTop = el.scrollTop;
+      st.place(el.scrollHeight);
     } else if (st.anchor && st.anchor.el && st.anchor.el.isConnected) {
       const dy = st.anchor.el.getBoundingClientRect().top - el.getBoundingClientRect().top - st.anchor.off;
-      if (Math.abs(dy) > 0.5) {
-        st.progUntil = performance.now() + 120;
-        el.scrollTop = Math.max(0, el.scrollTop + dy);
-        st.prevTop = el.scrollTop;
-      }
+      if (Math.abs(dy) > 0.5) st.place(Math.max(0, el.scrollTop + dy));
     }
     syncUnreadLine();
   };
   st.syncUnreadLine = syncUnreadLine;
-  st.keepAnchor = keepAnchor;
   el.__snackFeed = st;
 
   const lastSeenId = () => {
@@ -145,17 +144,31 @@ function feedWatch({ el, emit }) {
     else if (st.forward) armForwardReset();
     send(4, lastSeenId(), false);
   };
+  const endGlide = () => {
+    if (!st.gliding) return;
+    st.gliding = false;
+    st.prevTop = el.scrollTop;
+    captureAnchor(false);
+  };
+  const stopGlide = () => {
+    if (!st.gliding) return;
+    st.place(el.scrollTop);
+    captureAnchor(true);
+  };
   const onScroll = () => {
     syncUnreadLine();
     const top = el.scrollTop || 0;
-    const prog = performance.now() < st.progUntil;
-    if (!prog) {
-      if (top < st.prevTop - 4) st.forward = false;
-      else if (st.draggingBar && top > st.prevTop + 2) st.forward = true;
-      captureAnchor();
+    // Snack records every position it sets, so any other position came from the user.
+    const moved = top - st.prevTop;
+    if (st.gliding) {
+      st.prevTop = top;
+    } else if (Math.abs(moved) >= 1) {
+      if (moved < -4) st.forward = false;
+      else if (st.draggingBar && moved > 2) st.forward = true;
+      st.prevTop = top;
+      captureAnchor(moved < 0);
     }
     if (st.forward) armForwardReset();
-    st.prevTop = top;
     if (st.raf) return;
     st.raf = requestAnimationFrame(() => {
       st.raf = 0;
@@ -178,6 +191,11 @@ function feedWatch({ el, emit }) {
   };
   const onWinUp = () => { st.draggingBar = false; };
 
+  el.addEventListener("wheel", stopGlide, { passive: true });
+  el.addEventListener("touchstart", stopGlide, { passive: true });
+  el.addEventListener("pointerdown", stopGlide, { passive: true });
+  el.addEventListener("keydown", stopGlide);
+  el.addEventListener("scrollend", endGlide);
   el.addEventListener("wheel", onWheel, { passive: true });
   el.addEventListener("touchstart", onTouchStart, { passive: true });
   el.addEventListener("touchmove", onTouchMove, { passive: true });
@@ -201,6 +219,11 @@ function feedWatch({ el, emit }) {
   return () => {
     if (st.raf) cancelAnimationFrame(st.raf);
     if (st.fwdTimer) clearTimeout(st.fwdTimer);
+    el.removeEventListener("wheel", stopGlide);
+    el.removeEventListener("touchstart", stopGlide);
+    el.removeEventListener("pointerdown", stopGlide);
+    el.removeEventListener("keydown", stopGlide);
+    el.removeEventListener("scrollend", endGlide);
     el.removeEventListener("wheel", onWheel);
     el.removeEventListener("touchstart", onTouchStart);
     el.removeEventListener("touchmove", onTouchMove);
@@ -216,6 +239,18 @@ function feedWatch({ el, emit }) {
   };
 }
 
+function scrollFeed(el, st, top, smooth) {
+  if (!smooth) {
+    if (st) st.place(top);
+    else el.scrollTop = top;
+  } else {
+    // The feed emits no scroll events when it is already at the target.
+    if (st) st.gliding = Math.abs(top - el.scrollTop) >= 1;
+    el.scrollTo({ top, behavior: "smooth" });
+  }
+  if (st) requestAnimationFrame(st.syncUnreadLine);
+}
+
 function feedCall({ el, data }) {
   if (!el || data.length < 4) return;
   const [method, next] = readU32Str(data, 0);
@@ -228,16 +263,10 @@ function feedCall({ el, data }) {
     const off = Number(offStr || 0) || 0;
     const top = Math.max(0, child.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop - off);
     if (st) {
-      st.progUntil = performance.now() + (beh === "smooth" ? 900 : 200);
       st.pinnedBottom = false;
       st.anchor = { el: child, off };
     }
-    if (beh === "smooth") el.scrollTo({ top, behavior: "smooth" });
-    else el.scrollTop = top;
-    if (st) {
-      st.prevTop = el.scrollTop;
-      requestAnimationFrame(st.syncUnreadLine);
-    }
+    scrollFeed(el, st, top, beh === "smooth");
     return;
   }
   if (method === "scrollToTop") {
@@ -247,17 +276,15 @@ function feedCall({ el, data }) {
       if (ae && (ae.tagName === "TEXTAREA" || ae.tagName === "INPUT") && ae.scrollHeight > ae.clientHeight + 2) return;
     }
     if (st) {
-      st.progUntil = performance.now() + (beh === "smooth" ? 900 : 200);
       st.pinnedBottom = false;
       st.forward = false;
       st.anchor = null;
     }
-    if (beh === "smooth") el.scrollTo({ top: 0, behavior: "smooth" });
-    else el.scrollTop = 0;
-    if (st) {
-      st.prevTop = el.scrollTop;
-      requestAnimationFrame(st.syncUnreadLine);
-    }
+    scrollFeed(el, st, 0, beh === "smooth");
+    return;
+  }
+  if (method === "followBottom") {
+    if (st && st.pinnedBottom) scrollFeed(el, st, el.scrollHeight - el.clientHeight, arg === "smooth");
     return;
   }
   if (method === "scrollToBottom") {
@@ -267,16 +294,10 @@ function feedCall({ el, data }) {
       if (ae && (ae.tagName === "TEXTAREA" || ae.tagName === "INPUT") && ae.scrollHeight > ae.clientHeight + 2) return;
     }
     if (st) {
-      st.progUntil = performance.now() + (beh === "smooth" ? 900 : 200);
       st.pinnedBottom = true;
       st.anchor = null;
     }
-    if (beh === "smooth") el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
-    else el.scrollTop = el.scrollHeight;
-    if (st) {
-      st.prevTop = el.scrollTop;
-      requestAnimationFrame(st.syncUnreadLine);
-    }
+    scrollFeed(el, st, el.scrollHeight - el.clientHeight, beh === "smooth");
     return;
   }
   if (method === "scrollByPage") {
@@ -285,16 +306,11 @@ function feedCall({ el, data }) {
     const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
     const nextTop = Math.max(0, Math.min(maxTop, el.scrollTop + step));
     if (st) {
-      st.progUntil = performance.now() + 500;
       st.anchor = null;
       st.forward = dir > 0;
       st.pinnedBottom = dir > 0 && (maxTop - nextTop) < 40 && !el.querySelector(".newer-status");
     }
-    el.scrollTo({ top: nextTop, behavior: "smooth" });
-    if (st) {
-      st.prevTop = el.scrollTop;
-      requestAnimationFrame(st.syncUnreadLine);
-    }
+    scrollFeed(el, st, nextTop, true);
     return;
   }
   if (method === "setFeedForward") {
