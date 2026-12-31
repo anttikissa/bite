@@ -1,20 +1,9 @@
-/// WASM zero-import verifier, Blood build runners, package manifest detection, and HMR JSON helpers.
+/// WASM zero-import verifier, Blood build runners, and HMR JSON helpers.
 namespace bite.server
 
 pub struct ProxyRule {
     pub prefix: str
     pub upstream: str
-}
-
-pub struct AppLayout {
-    pub name: str
-    pub client_entry: str
-    pub server_entry: str
-    pub has_server: bool
-    pub client_dir: str
-    pub server_dir: str
-    pub routes_dir: str
-    pub common_dir: str
 }
 
 // ---------------------------------------------------------------------------
@@ -188,60 +177,6 @@ priv fn extract_quoted(s: str) -> str {
     ""
 }
 
-/// Extracts quoted `name` and `entry` fields from a Blood `package.blood` file.
-pub fn parse_package_manifest(text: str) -> (str, str) {
-    let name: str = ""
-    let entry: str = ""
-    if (try text.split_once("name:")).ok() is .Some(kv) {
-        name = extract_quoted(kv.after)
-    }
-    if (try text.split_once("entry:")).ok() is .Some(kv) {
-        entry = extract_quoted(kv.after)
-    }
-    if entry.is_empty() && !name.is_empty() {
-        entry = "${name}.root"
-    }
-    (name, entry)
-}
-
-/// Detects whether a Bite project at `root` is a full-stack app (`client/` + `server/`)
-/// or a client-only app, resolving both Blood build entry points by convention.
-pub fn detect_app_layout(root: str) -> AppLayout needs { std.sys.Fs } {
-    let pkg_path = join_path(root, "package.blood")
-    let pkg_bytes: Vec<u8> = try { std.sys.Fs.read(pkg_path)? } catch { std.sys.IoError { .. } => [] }
-    let name: str = ""
-    let raw_entry: str = ""
-    if !pkg_bytes.is_empty() {
-        let parsed = parse_package_manifest(std.text.from_utf8_lossy(pkg_bytes.view_of()))
-        name = parsed.0
-        raw_entry = parsed.1
-    }
-    let has_client_main = file_exists(join_path(root, "client/main.blood"))
-    let has_server_main = file_exists(join_path(root, "server/main.blood"))
-    let client_entry = if has_client_main && !name.is_empty() {
-        "${name}.client.main"
-    } else if has_server_main && !name.is_empty() {
-        "${name}.client.main"
-    } else {
-        raw_entry.clone()
-    }
-    let server_entry = if has_server_main && !name.is_empty() {
-        if raw_entry.ends_with(".server.main") { raw_entry.clone() } else { "${name}.server.main" }
-    } else {
-        ""
-    }
-    AppLayout {
-        name,
-        client_entry,
-        server_entry,
-        has_server: has_server_main,
-        client_dir: join_path(root, "client"),
-        server_dir: join_path(root, "server"),
-        routes_dir: join_path(root, "routes"),
-        common_dir: join_path(root, "common"),
-    }
-}
-
 pub fn json_escape(s: str) -> str {
     let out = std.bytes.Bytes.with_capacity(s.len() + 16u64)
     for i in 0..s.len() {
@@ -302,7 +237,7 @@ pub fn scan_dir_mtimes(dir: str, suffix: str) -> Vec<(str, i64)> needs { std.sys
     let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return out }
     for i in 0..entries.len() {
         let name = entries[i].name
-        if name.starts_with(".") || name == "dist" || name == "target" { continue }
+        if name.starts_with(".") { continue }
         let full = join_path(dir, name)
         if entries[i].kind == std.sys.FileKind.Dir {
             let sub = scan_dir_mtimes(full, suffix)
@@ -315,19 +250,21 @@ pub fn scan_dir_mtimes(dir: str, suffix: str) -> Vec<(str, i64)> needs { std.sys
     out
 }
 
-priv fn wasm_command(root: str, entry: str, out_wasm: str, prod: bool) -> std.sys.Command {
-    let args: Vec<str> = if prod {
-        ["build", entry.clone(), "-o", out_wasm.clone(), "--emit", "cdylib", "--target", "wasm32-unknown-unknown", "--opt", "z", "--lto", "full"]
-    } else {
-        ["build", entry.clone(), "-o", out_wasm.clone(), "--emit", "cdylib", "--target", "wasm32-unknown-unknown", "--dev"]
+/// `release` holds the optimization goal of a production build. `.None` makes a fast development build.
+priv fn wasm_command(root: str, entry: str, out_wasm: str, release: Option<bite.Optimize>) -> std.sys.Command {
+    let args: Vec<str> = ["build", entry.clone(), "-o", out_wasm.clone(), "--emit", "cdylib", "--target", "wasm32-unknown-unknown"]
+    let mode: Vec<str> = match release {
+        .Some(goal) => ["--opt", if goal == .Speed { "3" } else { "z" }, "--lto", "full"]
+        .None => ["--dev"]
     }
+    for m in mode { args.push(m.clone()) }
     std.sys.Command { program: "blood", args, cwd: root.clone(), stdout: .Capture, stderr: .Capture, timeout_ns: 0u64 }
 }
 
-pub fn run_wasm_build(root: str, entry: str, out_wasm: str, prod: bool) -> Result<(), str> needs { std.sys.Fs, std.sys.Process } {
+pub fn run_wasm_build(root: str, entry: str, out_wasm: str, release: Option<bite.Optimize>) -> Result<(), str> needs { std.sys.Fs, std.sys.Process } {
     ensure_parent_dir(out_wasm)
     let _out = try {
-        std.sys.Process.run(wasm_command(root, entry, out_wasm, prod))?
+        std.sys.Process.run(wasm_command(root, entry, out_wasm, release))?
     } catch {
         std.sys.Nonzero { output } => {
             let detail = if !output.stderr.trim().is_empty() {
@@ -340,7 +277,7 @@ pub fn run_wasm_build(root: str, entry: str, out_wasm: str, prod: bool) -> Resul
         std.sys.IoError { kind, .. } => return .Err { error: "failed to launch blood: ${std.text.show(kind)}" },
     }
     if validate_wasm(out_wasm) is .Err { error } { return .Err { error } }
-    if !prod { let _out: Option<std.sys.Output> = try std.sys.Process.run(brotli_command(out_wasm)) }
+    if release is .None { let _out: Option<std.sys.Output> = try std.sys.Process.run(brotli_command(out_wasm)) }
     .Ok { value: () }
 }
 

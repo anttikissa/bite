@@ -14,13 +14,7 @@ test "check_wasm_bytes accepts zero-import module and rejects imports" {
     assert check_wasm_bytes(garbage.view_of()) is .Some(_)
 }
 
-test "manifest, proxy, and HMR JSON helpers" {
-    let m = parse_package_manifest("Package {\n  name: \"demo\"\n  entry: \"demo.app\"\n}\n")
-    assert m.0 == "demo" && m.1 == "demo.app"
-
-    let m2 = parse_package_manifest("Package { name: \"plain\" }")
-    assert m2.0 == "plain" && m2.1 == "plain.root"
-
+test "proxy and HMR JSON helpers" {
     let .Some(r) = parse_proxy_rule("/api/=http://127.0.0.1:8080/") else { assert false; return }
     assert r.prefix == "/api" && r.upstream == "http://127.0.0.1:8080"
     assert parse_proxy_rule("bad") is .None
@@ -73,8 +67,6 @@ test "BiteExchange registers proxy rules alongside SPA fallback without route co
         port: 4177u16,
         max_conns: DEFAULT_MAX_CONNS,
         root: ".",
-        app_name: "Bite",
-        bite_js_fallback: "host/bite.js",
         proxies: [ProxyRule { prefix: "/api/chat", upstream: "http://127.0.0.1:4178" }],
     }
     provide {
@@ -90,29 +82,19 @@ test "BiteExchange registers proxy rules alongside SPA fallback without route co
     }
 }
 
-test "resolve_bite_js_path serves unminified in dev and minified in prod" {
-    provide { std.sys.Host } {
-        let dev_cfg = Config { prod: false, root: "." }
-        assert resolve_bite_js_path(dev_cfg) == "host/bite.js"
-
-        let prod_cfg = Config { prod: true, root: "." }
-        let p = resolve_bite_js_path(prod_cfg)
-        assert p == "dist/bite.js" || p == "host/bite.min.js"
-    }
-}
-
 test "bundle_component_css includes used component CSS and excludes unused component CSS" {
     provide { std.sys.Host } {
         let root = "/tmp/hal-89-eur-css-tree-shake"
         let _ = try std.sys.Fs.make_dir_all("${root}/client/components")
         std.sys.Fs.write("${root}/client/styles.css", std.bytes.of_str(".Base { color: white; }"))?
-        std.sys.Fs.write("${root}/client/main.blood", std.bytes.of_str("namespace demo.client\npub fn main() { let _ = render_used() }\n"))?
+        std.sys.Fs.write("${root}/client/main.blood", std.bytes.of_str("namespace demo.client\npub fn bite_init() { let _ = render_used() }\n"))?
         std.sys.Fs.write("${root}/client/components/UsedCard.blood", std.bytes.of_str("namespace demo.client\npub fn render_used() -> str { \"ok\" }\n"))?
         std.sys.Fs.write("${root}/client/components/UsedCard.css", std.bytes.of_str(".UsedCard { border: 1px solid blue; }\n"))?
         std.sys.Fs.write("${root}/client/components/UnusedGhost.blood", std.bytes.of_str("namespace demo.client\npub fn render_ghost() -> str { \"boo\" }\n"))?
         std.sys.Fs.write("${root}/client/components/UnusedGhost.css", std.bytes.of_str(".UnusedGhost { color: red; }\n"))?
 
-        let (css, files) = bundle_component_css(root, "client/main.blood")
+        let app = bite.App { url: "/", title: "Demo", entry: "demo.client.main", access: .Public, sources: ["client"], styles: "client/styles.css" }
+        let (css, files) = bundle_component_css(root, app)
         assert css.contains(".Base")
         assert css.contains(".UsedCard")
         assert !css.contains(".UnusedGhost")
@@ -120,51 +102,129 @@ test "bundle_component_css includes used component CSS and excludes unused compo
     }
 }
 
-test "auto-detects client/bridge.js in index and SPA fallback and serves safe /client/*.js only" {
+priv layer AdminOnly: AppRoutes {
+    fn routes(mut _b: http.RouterBuilder) fails { http.RouteConflict } {}
+    fn handle(_meta: http.RequestMeta, mut _req: http.Request, _body: http.CompletedBody) -> http.Outcome { .Reply(http.Response.text(404u16, "Not found")) }
+    fn pull(_meta: http.RequestMeta, _flight: http.FlightId, mut _out: std.bytes.Bytes) -> http.PullStep { .Done }
+    fn on_tick(_now_ms: u64) {}
+    fn on_close(_meta: http.RequestMeta, _reason: http.StreamCloseReason) {}
+    fn deny(app_url: str, req: http.Request) -> Option<http.Response> {
+        if app_url == "/admin" && (req.header("cookie") ?? "") == "role=admin" { return .None }
+        .Some(http.Response.text(403u16, "Admins only"))
+    }
+}
+
+priv fn write_two_apps(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for dir in ["site", "panel", "out/apps/admin"] { std.sys.Fs.make_dir_all("${root}/${dir}")? }
+    std.sys.Fs.write("${root}/site/bridge.js", std.bytes.of_str("export function ping() { return 'pong'; }\n"))?
+    std.sys.Fs.write("${root}/site/worklet.js", std.bytes.of_str("// worklet\n"))?
+    std.sys.Fs.write("${root}/site/private.js", std.bytes.of_str("// not in the config\n"))?
+    std.sys.Fs.write("${root}/panel/panel.css", std.bytes.of_str(".Panel { color: red; }\n"))?
+    std.sys.Fs.write("${root}/panel/report.js", std.bytes.of_str("// report\n"))?
+    std.sys.Fs.write("${root}/out/apps/app.wasm", std.bytes.of_str("public module"))?
+    std.sys.Fs.write("${root}/out/apps/engine.wasm", std.bytes.of_str("engine module"))?
+    std.sys.Fs.write("${root}/out/apps/admin/app.wasm", std.bytes.of_str("admin module"))?
+}
+
+priv fn two_apps(root: str) -> Config {
+    Config {
+        prod: true,
+        root: root.clone(),
+        host_dir: "host",
+        project: bite.Config {
+            out_dir: "out",
+            apps: [
+                bite.App {
+                    url: "/", title: "Site", entry: "demo.site.main", access: .Public, sources: ["site"], bridge: "site/bridge.js",
+                    wasms: [bite.Wasm { url: "engine.wasm", entry: "demo.engine.main", optimize: .Speed }],
+                    files: [bite.File { url: "worklet.js", path: "site/worklet.js" }],
+                },
+                bite.App {
+                    url: "/admin", title: "Panel", entry: "demo.panel.main", access: .Checked, sources: ["panel"], styles: "panel/panel.css",
+                    files: [bite.File { url: "report.js", path: "panel/report.js" }],
+                },
+            ],
+        },
+    }
+}
+
+test "each app serves its own page and exactly the files that the config names" {
     provide { std.sys.Host } {
-        let root = "/tmp/hal-90-mon-bridge-test"
-        let _ = try std.sys.Fs.make_dir_all("${root}/client")
-        std.sys.Fs.write("${root}/client/bridge.js", std.bytes.of_str("export function ping() { return 'pong'; }\n"))?
-        std.sys.Fs.write("${root}/client/worklet.js", std.bytes.of_str("// worklet\n"))?
-        std.sys.Fs.write("${root}/client/secret.txt", std.bytes.of_str("nope\n"))?
-        let cfg = Config {
-            prod: false,
-            port: 4177u16,
-            root: root.clone(),
-            app_name: "BridgeDemo",
-            bite_js_fallback: "host/bite.js",
-        }
-        provide {
-            http.SseHub.Memory(http.SseHubConfig { max_pending_per_conn: 1024u64, max_topics: 1024u64, max_topics_per_conn: 64u64 }),
-            AppRoutes.Empty,
-            DevWatch.Live(cfg.clone()),
-            BiteExchange(cfg),
-        } {
+        let root = "/tmp/bite-two-apps-test"
+        write_two_apps(root)?
+        let cfg = two_apps(root)
+        provide { http.SseHub.Memory(http.SseHubConfig { max_pending_per_conn: 1024u64, max_topics: 1024u64, max_topics_per_conn: 64u64 }), AdminOnly, DevWatch.Live(cfg.clone()), BiteExchange(cfg) } {
             let srv = http.TestServer.new()?
-            let idx = srv.get("/")
-            assert idx.status == 200u16
-            let idx_body = std.text.from_utf8_lossy(idx.body)
-            assert idx_body.contains("import * as bridge from \"/bridge.js\"")
-            assert idx_body.contains("{ bridge }")
+            for path in ["/", "/channels/123", "/administrator"] {
+                let page = srv.get(path)
+                assert page.status == 200u16
+                let html = page.body_text()?
+                assert html.contains("<title>Site</title>")
+                assert html.contains("import * as bridge from \"/bridge.js\"")
+                assert html.contains("mountModule(\"/app.wasm?")
+                assert html.contains("base: \"/\", nested: [\"/admin\"]")
+            }
+            assert srv.get("/app.wasm").body_text()? == "public module"
+            assert srv.get("/engine.wasm").body_text()? == "engine module"
+            assert srv.get("/bridge.js").body_text()?.contains("export function ping")
+            assert srv.get("/worklet.js").body_text()?.contains("// worklet")
+            assert srv.get("/bite.js").status == 200u16
+            assert srv.get("/bite-web.js").body_text()?.contains("web.storage.get")
 
-            let spa = srv.get("/channels/123")
-            assert spa.status == 200u16
-            assert std.text.from_utf8_lossy(spa.body).contains("import * as bridge from \"/bridge.js\"")
+            // A file that exists but is not in the config is never sent.
+            for path in ["/private.js", "/site/private.js", "/client/private.js"] {
+                assert !srv.get(path).body_text()?.contains("not in the config")
+                assert srv.call(http.TestReq.get(path).header("Sec-Fetch-Mode", "no-cors")).status == 404u16
+            }
 
-            let br = srv.get("/bridge.js")
-            assert br.status == 200u16
-            assert std.text.from_utf8_lossy(br.body).contains("export function ping")
-
-            let wk = srv.get("/client/worklet.js")
-            assert wk.status == 200u16
-
-            let bad = srv.get("/client/secret.txt")
-            assert bad.status == 404u16
-
-            let web = srv.get("/bite-web.js")
-            assert web.status == 200u16
-            assert std.text.from_utf8_lossy(web.body).contains("web.storage.get")
+            let admin = srv.call(http.TestReq.get("/admin/users/1").header("Cookie", "role=admin"))
+            assert admin.status == 200u16
+            let admin_html = admin.body_text()?
+            assert admin_html.contains("<title>Panel</title>") && admin_html.contains("mountModule(\"/admin/app.wasm?")
+            assert admin_html.contains("href=\"/admin/styles.css\"")
         }
+    }
+}
+
+test "a checked app and all its files stay closed and out of caches" {
+    provide { std.sys.Host } {
+        let root = "/tmp/bite-checked-app-test"
+        write_two_apps(root)?
+        let cfg = two_apps(root)
+        let paths = ["/admin", "/admin/", "/admin/users/1", "/admin/app.wasm", "/admin/styles.css", "/admin/report.js", "/admin/missing.js"]
+        provide { http.SseHub.Memory(http.SseHubConfig { max_pending_per_conn: 1024u64, max_topics: 1024u64, max_topics_per_conn: 64u64 }), AdminOnly, DevWatch.Live(cfg.clone()), BiteExchange(cfg.clone()) } {
+            let srv = http.TestServer.new()?
+            for path in paths {
+                // An admin's visit must not leave anything behind that the next visitor could get.
+                let ok = srv.call(http.TestReq.get(path).header("Cookie", "role=admin"))
+                assert ok.status == 200u16
+                assert (ok.header("cache-control") ?? "") == "private, no-store"
+                let etag = "${ok.header("etag") ?? ""}"
+
+                let no = srv.call(http.TestReq.get(path).header("If-None-Match", etag))
+                assert no.status == 403u16
+                assert no.body_text()? == "Admins only"
+                assert (no.header("cache-control") ?? "") == "private, no-store"
+            }
+        }
+        // Without its own check, a checked app is closed to everyone.
+        provide { http.SseHub.Memory(http.SseHubConfig { max_pending_per_conn: 1024u64, max_topics: 1024u64, max_topics_per_conn: 64u64 }), AppRoutes.Empty, DevWatch.Live(cfg.clone()), BiteExchange(cfg) } {
+            let srv = http.TestServer.new()?
+            for path in paths { assert srv.call(http.TestReq.get(path).header("Cookie", "role=admin")).status == 403u16 }
+            assert srv.get("/").status == 200u16
+        }
+    }
+}
+
+test "a mistake in the config is reported before the server starts" {
+    provide { std.sys.Host } {
+        let root = "/tmp/bite-config-problem-test"
+        write_two_apps(root)?
+        let project = two_apps(root).project
+        assert project_problem(root, project) is .None
+        project.apps[0u64].bridge = "site/gone.js"
+        let .Some(problem) = project_problem(root, project) else { assert false; return }
+        assert problem.contains("site/gone.js")
     }
 }
 
@@ -193,14 +253,14 @@ test "dev saves queue only affected client and server builds once" {
         let cfg = Config {
             shared_watch_dirs: ["pkg/bite"],
             wasm_targets: [
-                WasmTarget { entry: "chat.client", dir: "examples/chat", route: "/chat", file: "chat.wasm", build_out: "chat.wasm" },
-                WasmTarget { entry: "chat2.client", dir: "examples/chat2", route: "/chat2", file: "chat2.wasm", build_out: "chat2.wasm" },
+                WasmTarget { entry: "chat.client", sources: ["examples/chat/client", "examples/chat/common"], route: "/chat", build_out: "chat.wasm" },
+                WasmTarget { entry: "chat2.client", sources: ["examples/chat2"], route: "/chat2", build_out: "chat2.wasm" },
             ],
-            processes: [ProcessSpec { name: "chat", dev_entry: "chat.server", dev_dir: "examples/chat", program: "chat-server", args: [] }],
+            processes: [ProcessSpec { name: "chat", dev_entry: "chat.server", dev_sources: ["examples/chat/server", "examples/chat/common"], program: "chat-server", args: [] }],
         }
         let q = BuildQueue { pending: [], current: .None, started: 0u64 }
         queue_changes(mut q, cfg, ["examples/chat/server/main.blood"])
-        queue_changes(mut q, cfg, ["examples/chat/routes/api/messages.blood"])
+        queue_changes(mut q, cfg, ["examples/chat/server/api/messages.blood"])
         assert q.pending.len() == 1u64 && q.pending[0u64].worker == "chat"
         q.pending.clear()
         queue_changes(mut q, cfg, ["examples/chat2/client/main.blood"])
@@ -222,31 +282,25 @@ test "accepts_encoding respects exact token match and q=0 rejection" {
     assert !accepts_encoding("", "br")
 }
 
-test "prod mode caches static assets and CSS in memory, returns ETag and 304, and blocks symlink escape" {
+test "prod mode caches static assets and CSS in memory, and returns ETag and 304" {
     provide { std.sys.Host } {
         let root = "/tmp/hal-91-gif-prod-cache-test"
-        let outside = "/tmp/hal-91-gif-outside-secret.js"
         let _ = try std.sys.Fs.make_dir_all("${root}/client")
-        std.sys.Fs.write(outside, std.bytes.of_str("secret"))?
         std.sys.Fs.write("${root}/client/styles.css", std.bytes.of_str(".App { color: blue; }\n"))?
         std.sys.Fs.write("${root}/client/main.blood", std.bytes.of_str("namespace demo.client\npub fn main() {}\n"))?
         std.sys.Fs.write("${root}/client/helper.js", std.bytes.of_str("export const v = 1;\n"))?
-        let _ = try std.sys.Fs.remove("${root}/client/escape.js")
-        let _ln: Option<std.sys.Output> = try std.sys.Process.run(std.sys.Command {
-            program: "ln",
-            args: ["-s", outside, "${root}/client/escape.js"],
-            cwd: ".",
-            stdout: .Capture,
-            stderr: .Capture,
-            timeout_ns: 0u64,
-        })
-
         let cfg = Config {
             prod: true,
             port: 4177u16,
             root: root.clone(),
-            app_name: "CacheDemo",
-            bite_js_fallback: "host/bite.js",
+            host_dir: "host",
+            project: bite.Config {
+                out_dir: "out",
+                apps: [bite.App {
+                    url: "/", title: "Cache", entry: "demo.client.main", access: .Public, sources: ["client"], styles: "client/styles.css",
+                    files: [bite.File { url: "helper.js", path: "client/helper.js" }],
+                }],
+            },
         }
         provide {
             http.SseHub.Memory(http.SseHubConfig { max_pending_per_conn: 1024u64, max_topics: 1024u64, max_topics_per_conn: 64u64 }),
@@ -256,12 +310,8 @@ test "prod mode caches static assets and CSS in memory, returns ETag and 304, an
         } {
             let srv = http.TestServer.new()?
 
-            // Symlink escaping client/ must be rejected with 404.
-            let esc = srv.get("/client/escape.js")
-            assert esc.status == 404u16
-
             // First fetch warms prod cache and emits ETag.
-            let r1 = srv.get("/client/helper.js")
+            let r1 = srv.get("/helper.js")
             assert r1.status == 200u16
             assert std.text.from_utf8_lossy(r1.body) == "export const v = 1;\n"
             let etag = "${r1.header("etag") ?? ""}"
@@ -269,12 +319,12 @@ test "prod mode caches static assets and CSS in memory, returns ETag and 304, an
 
             // Mutating disk does not change prod cached response.
             std.sys.Fs.write("${root}/client/helper.js", std.bytes.of_str("export const v = 2;\n"))?
-            let r2 = srv.get("/client/helper.js")
+            let r2 = srv.get("/helper.js")
             assert r2.status == 200u16
             assert std.text.from_utf8_lossy(r2.body) == "export const v = 1;\n"
 
             // Matching If-None-Match returns 304 Not Modified with empty body.
-            let r3 = srv.call(http.TestReq.get("/client/helper.js").header("If-None-Match", etag))
+            let r3 = srv.call(http.TestReq.get("/helper.js").header("If-None-Match", etag))
             assert r3.status == 304u16
             assert r3.body.is_empty()
 
@@ -318,8 +368,8 @@ test "default page fills in page details and preloads the same address that it m
     provide { std.sys.Host } {
         let cfg = Config {
             root: "/tmp/hal-89-eur-default-page",
-            app_name: "Demo",
             build_id: "42",
+            project: bite.Config { out_dir: "out", apps: [bite.App { url: "/", title: "Demo", entry: "demo.root", access: .Public, sources: [] }] },
             pages: [PublicPage { path: "/", title: "Demo & more", description: "Try it" }],
         }
         provide {
@@ -408,45 +458,6 @@ test "serve_page serves full SSR html and missing_html without index template" {
             assert r_404.status == 404u16
             assert (r_404.header("cache-control") ?? "") == "no-store"
             assert r_404.body_text()? == "<!doctype html><html><body><h1>404 SSR</h1></body></html>"
-        }
-    }
-}
-
-test "favicon.ico serves root favicon.ico and redirects to /logo.png when only logo exists" {
-    provide { std.sys.Host } {
-        let dir_ico = "/tmp/hal-91-nul-favicon-direct"
-        let _ = try { std.sys.Fs.make_dir_all(dir_ico)?; true } catch { std.sys.IoError { .. } => false }
-        let _ = try { std.sys.Fs.write("${dir_ico}/favicon.ico", std.bytes.of_str("ico"))?; true } catch { std.sys.IoError { .. } => false }
-        let cfg_ico = Config { root: dir_ico, prod: true }
-        provide {
-            http.SseHub.Memory(http.SseHubConfig { max_pending_per_conn: 1024u64, max_topics: 1024u64, max_topics_per_conn: 64u64 }),
-            AppRoutes.Empty,
-            DevWatch.Live(cfg_ico.clone()),
-            BiteExchange(cfg_ico),
-        } {
-            let srv = http.TestServer.new()?
-            let r = srv.get("/favicon.ico")
-            assert r.status == 200u16
-            assert (r.header("content-type") ?? "") == "image/x-icon"
-            assert (r.header("cache-control") ?? "") == "public, max-age=3600"
-            assert r.body.len() > 0u64
-        }
-
-        let dir = "/tmp/hal-91-nul-favicon-fallback"
-        let _ = try { std.sys.Fs.make_dir_all(dir)?; true } catch { std.sys.IoError { .. } => false }
-        let _ = try std.sys.Fs.remove("${dir}/favicon.ico")
-        let _ = try { std.sys.Fs.write("${dir}/logo.png", std.bytes.of_str("png"))?; true } catch { std.sys.IoError { .. } => false }
-        let cfg_fb = Config { root: dir, prod: true }
-        provide {
-            http.SseHub.Memory(http.SseHubConfig { max_pending_per_conn: 1024u64, max_topics: 1024u64, max_topics_per_conn: 64u64 }),
-            AppRoutes.Empty,
-            DevWatch.Live(cfg_fb.clone()),
-            BiteExchange(cfg_fb),
-        } {
-            let srv = http.TestServer.new()?
-            let r = srv.get("/favicon.ico")
-            assert r.status == 302u16
-            assert (r.header("location") ?? "") == "/logo.png"
         }
     }
 }

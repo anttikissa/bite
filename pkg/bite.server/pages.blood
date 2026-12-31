@@ -1,5 +1,5 @@
 /// Public pages: titles, link previews, robots.txt, sitemap.xml and real 404s.
-/// People and crawlers get the same response: the author's `index.html` with its
+/// People and crawlers get the same response: the app's page with its
 /// placeholders filled in. The app replaces the page's loading shell when it mounts,
 /// so nothing is rendered twice and nothing hydrates.
 ///
@@ -63,7 +63,7 @@ priv fn page_markdown(page: PublicPage, cfg: Config) -> str {
     if page.path == "/" && page.kind != "missing" {
         out.push_str("\n## Pages\n\n")
         for p in cfg.pages {
-            if p.index && p.path != "/" { out.push_str("- [${p.title}](${cfg.public_origin}${p.path}): ${p.description}\n") }
+            if is_listed(cfg, p) && p.path != "/" { out.push_str("- [${p.title}](${cfg.public_origin}${p.path}): ${p.description}\n") }
         }
     }
     std.text.from_utf8_lossy(out.view_of())
@@ -169,7 +169,7 @@ priv fn sitemap_xml(cfg: Config) -> str {
     let out = std.bytes.Bytes.with_capacity(2048u64)
     out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n")
     for p in cfg.pages {
-        if p.index { out.push_str("  <url><loc>${escape_html("${cfg.public_origin}${p.path}")}</loc></url>\n") }
+        if is_listed(cfg, p) { out.push_str("  <url><loc>${escape_html("${cfg.public_origin}${p.path}")}</loc></url>\n") }
     }
     out.push_str("</urlset>\n")
     std.text.from_utf8_lossy(out.view_of())
@@ -211,13 +211,19 @@ pub fn html_page_response(status: u16, page: PublicPage, cfg: Config, req: http.
     page_reply(false, status, "text/html; charset=utf-8", "Vary: Accept\r\n", page.html)
 }
 
+priv fn page_template(cfg: Config, app: Option<bite.App>, cache: std.sync.Shared<std.sync.Mutex<Vec<CachedAsset>>>) -> str needs { std.sys.Fs } {
+    if app is .Some(a) { return app_page(cfg, a, cache) }
+    "<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n  <title>{{page.title}}</title>\n</head>\n<body><h1>{{page.title}}</h1><p>{{page.description}}</p></body>\n</html>\n"
+}
+
 /// Answers a page request from `cfg.pages`. Uses `page.html` directly when set,
-/// and falls back to `index.html` template substitution only for legacy pages.
+/// and fills in the page of the app at that address otherwise.
 priv fn serve_page(
     cfg: Config,
     req: http.Request,
     prod_cache: std.sync.Shared<std.sync.Mutex<Vec<CachedAsset>>>,
-    path: str
+    path: str,
+    app: Option<bite.App>,
 ) -> http.Response needs { std.sys.Fs } {
     if !cfg.public_origin.is_empty() {
         if path == "/robots.txt" { return page_reply(cfg.prod, 200u16, "text/plain; charset=utf-8", "", robots_txt(cfg)) }
@@ -233,7 +239,7 @@ priv fn serve_page(
             if !page.html.is_empty() {
                 return page_reply(cfg.prod, 200u16, "text/html; charset=utf-8", "Vary: Accept\r\n", page.html)
             }
-            let tpl = page_template(prod_cache, cfg)
+            let tpl = page_template(cfg, app, prod_cache)
             page_reply(cfg.prod, 200u16, "text/html; charset=utf-8", "Vary: Accept\r\n", render_page(tpl, page, cfg))
         }
         .None => {
@@ -242,7 +248,7 @@ priv fn serve_page(
             if !cfg.missing_html.is_empty() {
                 return page_reply(cfg.prod, 404u16, "text/html; charset=utf-8", "Vary: Accept\r\n", cfg.missing_html)
             }
-            let tpl = page_template(prod_cache, cfg)
+            let tpl = page_template(cfg, app, prod_cache)
             page_reply(cfg.prod, 404u16, "text/html; charset=utf-8", "Vary: Accept\r\n", render_page(tpl, mp, cfg))
         }
     }

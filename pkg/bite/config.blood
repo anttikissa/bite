@@ -3,28 +3,29 @@
 namespace bite
 
 /// Who may load an app's page, code, styles and files.
-@derive(Copy, Eq)
+@derive(Copy, Eq, std.Json)
 pub enum Access {
     Public
     /// The server's access check decides on every request. Without a check, the app stays closed.
     Checked
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, std.Json)
 pub enum Optimize { Size, Speed }
 
 /// An extra WASM module that the app's own JavaScript loads, such as an audio engine.
-@derive(Eq)
+@derive(Eq, std.Json)
 pub struct Wasm {
     /// Address below the app's `url`, for example `"engine.wasm"`.
     pub url: str
     pub entry: str
+    /// Folders to watch in development. Empty means the app's own `sources`.
     pub sources: Vec<str> = []
     pub optimize: Optimize = .Size
 }
 
 /// A file served as it is.
-@derive(Eq)
+@derive(Eq, std.Json)
 pub struct File {
     /// Address below the app's `url`, for example `"worklet.js"`.
     pub url: str
@@ -32,7 +33,7 @@ pub struct File {
 }
 
 /// One independent Bite app. Paths are relative to the project root.
-@derive(Eq)
+@derive(Eq, std.Json)
 pub struct App {
     pub url: str
     pub title: str
@@ -51,11 +52,22 @@ pub struct App {
     pub files: Vec<File> = []
 }
 
-@derive(Eq)
+/// The project's own server program, for projects with an API or a database.
+@derive(Eq, std.Json)
+pub struct Server {
+    /// Blood entry point of the server, for example `"snack.server.main"`.
+    pub entry: str
+    /// Folders that restart the server in development.
+    pub sources: Vec<str>
+}
+
+@derive(Eq, std.Json)
 pub struct Config {
     /// Folder for build results.
     pub out_dir: str
     pub apps: Vec<App>
+    /// Without a server, Bite serves the apps itself.
+    pub server: Option<Server> = .None
 }
 
 /// Address of one of the app's own files: `"/admin"` and `"app.wasm"` give `"/admin/app.wasm"`.
@@ -82,6 +94,15 @@ pub fn Config.app_at(cfg: Config, path: str) -> Option<u64> {
     best
 }
 
+/// Addresses of other apps below `app`. Links to them load a new page.
+pub fn Config.nested_urls(cfg: Config, app: App) -> Vec<str> {
+    let out: Vec<str> = []
+    for other in cfg.apps {
+        if other.url != app.url && app.owns(other.url) { out.push(other.url.clone()) }
+    }
+    out
+}
+
 priv fn bad_app_url(url: str) -> bool {
     if url == "/" { return false }
     !url.starts_with("/") || url.ends_with("/") || url.contains("//") || url.contains("..") || url.contains("?") || url.contains("#")
@@ -95,6 +116,7 @@ priv fn bad_file_url(url: str) -> bool {
 pub fn Config.problem(cfg: Config) -> Option<str> {
     if cfg.out_dir.is_empty() { return .Some("out_dir is empty") }
     if cfg.apps.is_empty() { return .Some("apps is empty") }
+    if cfg.server is .Some(server) && server.entry.is_empty() { return .Some("the server has no entry") }
     for i in 0..cfg.apps.len() {
         let app = cfg.apps[i]
         if bad_app_url(app.url) { return .Some("app url \"${app.url}\" must start with / and must not end with /") }

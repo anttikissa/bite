@@ -1,0 +1,346 @@
+/// `bite dev`, `bite build` and `bite serve` for the project that `app.blood` describes.
+namespace bite.server
+
+priv fn has_mtime_changes(prev: Vec<(str, i64)>, next: Vec<(str, i64)>) -> bool {
+    if prev.len() != next.len() { return true }
+    for i in 0..next.len() {
+        match find_mtime(prev, next[i].0) {
+            .Some(mt) => if mt != next[i].1 { return true }
+            .None => return true,
+        }
+    }
+    false
+}
+
+priv fn build_server_args(
+    prod: bool,
+    port: u16,
+    max_conns: u64,
+    root: str,
+    no_watch_wasm: bool,
+    extra_args: [str],
+) -> Vec<str> {
+    let args: Vec<str> = [
+        if prod { "--prod" } else { "--dev" },
+        "--port", "${port}",
+        "--max-conns", "${max_conns}",
+        "--root", root.clone(),
+    ]
+    if no_watch_wasm {
+        args.push("--no-watch-wasm")
+    }
+    for extra in extra_args {
+        args.push(extra.clone())
+    }
+    args
+}
+
+priv fn stop_child(move child: std.sys.IoChild) needs { std.sys.Process } {
+    let pid = child.pid()
+    if pid > 0u32 {
+        let _ = try std.sys.Process.kill(pid.to_u64(), SIGTERM_NUM)
+        let exited = try { child.wait_within(2000000000u64)? } catch { std.sys.IoError { .. } => .None }
+        if exited is .Some(_) {
+            let _ = try child.wait()
+            return
+        }
+    }
+    child.abort()
+}
+
+priv fn spawn_app_server(bin_path: str, args: Vec<str>, root: str) -> Result<std.sys.IoChild, str> needs { std.sys.Process } {
+    let cmd = std.sys.Command {
+        program: bin_path.clone(),
+        args: args.clone(),
+        cwd: root.clone(),
+        stdout: .Inherit,
+        stderr: .Inherit,
+        timeout_ns: 0u64,
+    }
+    let opts = std.sys.SpawnOptions {
+        stdin: .Null,
+        stdout: .Inherit,
+        stderr: .Inherit,
+        own_group: true,
+        reset_sigpipe: true,
+        detached: false,
+    }
+    try {
+        .Ok { value: std.sys.spawn_io(cmd, opts)? }
+    } catch {
+        err => .Err { error: std.text.show(err) },
+    }
+}
+
+priv fn build_modules(root: str, project: bite.Config, prod: bool) -> bool needs { std.sys.Host } {
+    for t in project_targets(root, project, prod) {
+        std.sys.Stdio.eprintln("bite: building ${t.entry} -> ${t.build_out}")
+        ensure_parent_dir(t.build_out.clone())
+        match run_wasm_build(root, t.entry, t.build_out, if prod { .Some(t.optimize) } else { .None }) {
+            .Ok { .. } => {}
+            .Err { error } => {
+                std.sys.Stdio.eprintln("bite: ${t.entry} failed to build:\n${error}")
+                return false
+            }
+        }
+    }
+    true
+}
+
+priv fn build_server(root: str, entry: str, out_bin: str, prod: bool) -> bool needs { std.sys.Host } {
+    std.sys.Stdio.eprintln("bite: building ${entry} -> ${out_bin}")
+    ensure_parent_dir(out_bin.clone())
+    match run_native_build(root, entry, out_bin, prod) {
+        .Ok { .. } => true
+        .Err { error } => {
+            std.sys.Stdio.eprintln("bite: ${entry} failed to build:\n${error}")
+            false
+        }
+    }
+}
+
+priv fn run_server_dev(
+    root: str,
+    project: bite.Config,
+    server: bite.Server,
+    port: u16,
+    max_conns: u64,
+    extra_args: [str],
+) -> u8 needs { std.sys.Host } {
+    let out_bin = server_build_path(root, project, false)
+    let sources = source_paths(root, server.sources)
+    if !build_server(root, server.entry, out_bin, false) { return 1u8 }
+
+    let srv_args = build_server_args(false, port, max_conns, root, false, extra_args)
+    let child_opt: Option<std.sys.IoChild> = match spawn_app_server(out_bin, srv_args, root) {
+        .Ok { value } => .Some(move value),
+        .Err { error } => {
+            std.sys.Stdio.eprintln("bite dev: failed to start server: ${error}")
+            return 1u8
+        }
+    }
+    let signals = try {
+        std.sys.Signals.open([.Int, .Term])?
+    } catch {
+        err => {
+            match move child_opt {
+                .Some(c) => stop_child(move c)
+                .None => {}
+            }
+            std.sys.Stdio.eprintln("bite dev: failed to open signal handler: ${std.text.show(err)}")
+            return 1u8
+        }
+    }
+    defer signals.close() ?? ()
+
+    let prev_mtimes = scan_dirs(sources, ".blood")
+    loop {
+        let sig = try { std.sys.Signals.try_recv(signals)? } catch { std.sys.IoError { .. } => .None }
+        if sig is .Some(_) {
+            match move child_opt {
+                .Some(c) => stop_child(move c)
+                .None => {}
+            }
+            return 0u8
+        }
+
+        let next_mtimes = scan_dirs(sources, ".blood")
+        if has_mtime_changes(prev_mtimes, next_mtimes) {
+            prev_mtimes = next_mtimes.clone()
+            std.sys.Stdio.eprintln("[bite dev] server source changed; rebuilding ${server.entry}...")
+            let stage_bin = "${out_bin}.next"
+            match run_native_build(root, server.entry, stage_bin.clone(), false) {
+                .Ok { .. } => {
+                    let old_child = std.mem.replace(mut child_opt, .None)
+                    match move old_child {
+                        .Some(c) => stop_child(move c)
+                        .None => {}
+                    }
+                    let _ = try std.sys.Fs.rename(stage_bin, out_bin)
+                    match spawn_app_server(out_bin, srv_args, root) {
+                        .Ok { value } => {
+                            let prev_none = std.mem.replace(mut child_opt, .Some(move value))
+                            match move prev_none { .Some(c) => stop_child(move c), .None => {} }
+                        }
+                        .Err { error } => {
+                            std.sys.Stdio.eprintln("[bite dev] failed to restart server: ${error}")
+                        }
+                    }
+                }
+                .Err { error } => {
+                    std.sys.Stdio.eprintln("[bite dev] server rebuild failed (keeping current server running):\n${error}")
+                }
+            }
+        }
+        std.sys.Clock.sleep(std.time.millis(200))
+    }
+}
+
+priv fn run_server_prod(
+    root: str,
+    project: bite.Config,
+    port: u16,
+    max_conns: u64,
+    extra_args: [str],
+) -> u8 needs { std.sys.Host } {
+    let bin = server_build_path(root, project, true)
+    if !file_exists(bin) {
+        std.sys.Stdio.eprintln("bite serve: ${bin} not found. Run `build` first.")
+        return 1u8
+    }
+    let srv_args = build_server_args(true, port, max_conns, root, true, extra_args)
+    let child = match spawn_app_server(bin, srv_args, root) {
+        .Ok { value } => move value,
+        .Err { error } => {
+            std.sys.Stdio.eprintln("bite serve: failed to launch server: ${error}")
+            return 1u8
+        }
+    }
+    let signals = try {
+        std.sys.Signals.open([.Int, .Term])?
+    } catch {
+        err => {
+            stop_child(move child)
+            std.sys.Stdio.eprintln("bite serve: signal handler failed: ${std.text.show(err)}")
+            return 1u8
+        }
+    }
+    defer signals.close() ?? ()
+    loop {
+        let sig = try { std.sys.Signals.try_recv(signals)? } catch { std.sys.IoError { .. } => .None }
+        if sig is .Some(_) {
+            stop_child(move child)
+            return 0u8
+        }
+        let exited = try { child.try_wait()? } catch { std.sys.IoError { .. } => .None }
+        if exited is .Some(_) {
+            let _ = try child.wait()
+            return 0u8
+        }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+}
+
+priv fn print_run_usage() needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("bite dev    Build, serve, and rebuild after each change")
+    std.sys.Stdio.eprintln("bite build  Build for production")
+    std.sys.Stdio.eprintln("bite serve  Serve the production build")
+    std.sys.Stdio.eprintln("Options: [--port 4177] [--max-conns 32768] [--root DIR] [--proxy /api=http://127.0.0.1:8080] [-- <server-args...>]")
+}
+
+/// Runs `dev`, `build` or `serve` from the command line. Returns the exit code.
+pub fn run() -> u8 needs { std.sys.Host } {
+    let args = std.os.args()
+    let command = ""
+    let port: u16 = 4177u16
+    let max_conns: u64 = DEFAULT_MAX_CONNS
+    let root: str = "."
+    let proxies: Vec<ProxyRule> = []
+    let extra_args: Vec<str> = []
+
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a = args[i]
+        if a == "--" {
+            i += 1u64
+            while i < args.len() {
+                extra_args.push(args[i].clone())
+                i += 1u64
+            }
+            break
+        } else if command.is_empty() && (a == "dev" || a == "build" || a == "serve") {
+            command = a.clone()
+        } else if a == "--port" && i + 1u64 < args.len() {
+            i += 1u64
+            port = parse_u64_default(args[i], 4177u64).to_u16()
+        } else if a == "--max-conns" && i + 1u64 < args.len() {
+            i += 1u64
+            let n = parse_u64_default(args[i], DEFAULT_MAX_CONNS)
+            max_conns = if n == 0u64 { DEFAULT_MAX_CONNS } else { n }
+        } else if a == "--root" && i + 1u64 < args.len() {
+            i += 1u64
+            root = args[i].clone()
+        } else if a == "--proxy" && i + 1u64 < args.len() {
+            i += 1u64
+            match parse_proxy_rule(args[i]) {
+                .Some(r) => proxies.push(move r),
+                .None => {
+                    std.sys.Stdio.eprintln("bite: invalid --proxy '${args[i]}' (expected /prefix=http://host:port)")
+                    return 2u8
+                },
+            }
+        } else {
+            std.sys.Stdio.eprintln("bite: unknown argument '${a}'")
+            print_run_usage()
+            return 2u8
+        }
+        i += 1u64
+    }
+    if command.is_empty() {
+        print_run_usage()
+        return 2u8
+    }
+    std.sys.Stdio.eprintln("bite: reading app.blood")
+    let project = match load_app_file(root) {
+        .Ok { value } => value,
+        .Err { error } => {
+            std.sys.Stdio.eprintln(error)
+            return 1u8
+        }
+    }
+    if project_problem(root, project) is .Some(problem) {
+        std.sys.Stdio.eprintln("bite: ${problem}")
+        return 1u8
+    }
+
+    if command == "build" {
+        if !build_modules(root, project, true) { return 1u8 }
+        if project.server is .Some(server) {
+            if !build_server(root, server.entry, server_build_path(root, project, true), true) { return 1u8 }
+        }
+        return 0u8
+    }
+
+    let prod = command == "serve"
+    if !prod {
+        let built = build_modules(root, project, false)
+        if !built { std.sys.Stdio.eprintln("bite: waiting for a fix") }
+    }
+    if project.server is .Some(server) {
+        if prod { return run_server_prod(root, project, port, max_conns, extra_args) }
+        return run_server_dev(root, project, server, port, max_conns, extra_args)
+    }
+    let cfg = Config { prod, port, max_conns, root, project: project.clone(), host_dir: installed_host_dir(), proxies }
+    try {
+        serve_static(move cfg)?
+        0u8
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Stdio.eprintln("bite: io error (${std.text.show(kind)})")
+            1u8
+        },
+        http.RouteConflict.Duplicate { path, .. } => {
+            std.sys.Stdio.eprintln("bite: two routes use ${path}")
+            1u8
+        },
+        http.RouteConflict.InvalidPattern { path, reason, .. } => {
+            std.sys.Stdio.eprintln("bite: invalid route ${path}: ${reason}")
+            1u8
+        },
+        http.RouteConflict.AmbiguousParam { .. } | http.RouteConflict.AmbiguousAffix { .. } | http.RouteConflict.DuplicateRouteId { .. } | http.RouteConflict.BacktrackLimitExceeded { .. } => {
+            std.sys.Stdio.eprintln("bite: two routes conflict")
+            1u8
+        },
+        BadConfig { .. } => 1u8,
+    }
+}
+
+test "build_server_args forwards arbitrary flags after -- unchanged" {
+    let args = build_server_args(false, 4177u16, 1024u64, ".", false, ["--db", "/tmp/a.db", "--bots", "50"])
+    assert args.len() == 11u64
+    assert args[0u64] == "--dev"
+    assert args[7u64] == "--db"
+    assert args[8u64] == "/tmp/a.db"
+    assert args[9u64] == "--bots"
+    assert args[10u64] == "50"
+}

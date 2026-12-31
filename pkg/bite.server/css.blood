@@ -1,6 +1,6 @@
 /// Colocated, tree-shaken component CSS bundler.
-/// Traces reachable `.blood` modules from the client entry point and concatenates only
-/// `.css` files colocated next to reachable `.blood` modules (after base `client/styles.css`).
+/// Traces reachable `.blood` modules from the app's entry point and concatenates only
+/// `.css` files colocated next to reachable `.blood` modules (after the app's base `styles`).
 namespace bite.server
 
 struct BloodMod {
@@ -117,7 +117,7 @@ priv fn collect_blood_files_rec(dir: str, root: str, mut out: Vec<BloodMod>) nee
     let files: Vec<str> = []
     for e in entries {
         let name = e.name
-        if name.starts_with(".") || name == "dist" || name == "server" || name == "api" { continue }
+        if name.starts_with(".") { continue }
         if e.kind == std.sys.FileKind.Dir {
             dirs.push(name.clone())
         } else if name.ends_with(".blood") && !name.ends_with("_tests.blood") {
@@ -190,19 +190,15 @@ priv fn mod_references(caller: BloodMod, target: BloodMod) -> bool {
     false
 }
 
-/// Builds the tree-shaken CSS bundle for a Bite app rooted at `app_root`.
-/// Starts with base `client/styles.css` (or `styles.css`), then appends colocated `<Component>.css`
-/// only for `.blood` modules reachable from `entry_rel` (e.g. `"client/main.blood"`).
+/// Builds the tree-shaken CSS bundle for one app: its base `styles`, then the `<Component>.css`
+/// next to each `.blood` file in `sources` that is reachable from `entry`.
 /// Returns `(bundled_css, included_css_paths)`.
-pub fn bundle_component_css(app_root: str, entry_rel: str) -> (str, Vec<str>) needs { std.sys.Fs } {
+pub fn bundle_component_css(root: str, app: bite.App) -> (str, Vec<str>) needs { std.sys.Fs } {
     let out = std.bytes.Bytes.with_capacity(8192u64)
     let included: Vec<str> = []
 
-    // 1. Base stylesheet (if present)
-    let base_client = join_path(app_root, "client/styles.css")
-    let base_root = join_path(app_root, "styles.css")
-    let base_path = if file_exists(base_client) { base_client } else if file_exists(base_root) { base_root } else { "" }
-    if !base_path.is_empty() {
+    if !app.styles.is_empty() {
+        let base_path = join_path(root, app.styles)
         let raw: Vec<u8> = try { std.sys.Fs.read(base_path)? } catch { std.sys.IoError { .. } => [] }
         if !raw.is_empty() {
             out.push_str(std.text.from_utf8_lossy(raw))
@@ -211,37 +207,19 @@ pub fn bundle_component_css(app_root: str, entry_rel: str) -> (str, Vec<str>) ne
         }
     }
 
-    // 2. Collect client-side `.blood` modules (skip `server/` and `routes/api/`)
     let mods: Vec<BloodMod> = []
-    let client_dir = join_path(app_root, "client")
-    let routes_dir = join_path(app_root, "routes")
-    let common_dir = join_path(app_root, "common")
-    if file_exists(client_dir) { collect_blood_files_rec(client_dir, app_root, mut mods) }
-    if file_exists(routes_dir) { collect_blood_files_rec(routes_dir, app_root, mut mods) }
-    if file_exists(common_dir) { collect_blood_files_rec(common_dir, app_root, mut mods) }
-    if mods.is_empty() {
-        collect_blood_files_rec(app_root, app_root, mut mods)
-    }
+    for s in app.sources { collect_blood_files_rec(source_path(root, s), root, mut mods) }
 
-    // 3. Find entry module and BFS reachable modules
+    // The entry `snack.client.main` starts from the file in `snack.client` that exports the app.
     let n = mods.len()
     let visited: Vec<bool> = []
     for _ in 0..n { visited.push(false) }
     let queue: Vec<u64> = []
     for i in 0..n {
-        if mods[i].rel == entry_rel || mods[i].path.ends_with("/${entry_rel}") || mods[i].path == entry_rel {
+        if app.entry.starts_with("${mods[i].ns}.") && !app.entry[(mods[i].ns.len() + 1u64)..app.entry.len()].contains(".") && mods[i].src.contains("fn bite_init") {
             visited[i] = true
             queue.push(i)
             break
-        }
-    }
-    if queue.is_empty() {
-        for i in 0..n {
-            if mods[i].src.contains("fn bite_init") || mods[i].src.contains("bite.export_app") {
-                visited[i] = true
-                queue.push(i)
-                break
-            }
         }
     }
     let qi: u64 = 0u64

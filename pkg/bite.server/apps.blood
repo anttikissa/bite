@@ -1,0 +1,283 @@
+/// Builds, serves and watches the apps from the project's `bite.Config`.
+namespace bite.server
+
+/// One WASM module that development rebuilds when a file in `sources` changes.
+pub struct WasmTarget {
+    pub route: str
+    pub entry: str
+    pub sources: Vec<str>
+    pub build_out: str
+    pub optimize: bite.Optimize = .Size
+}
+
+/// Fails `serve` when the project's config has a mistake.
+@derive(Show)
+pub struct BadConfig { pub message: str }
+
+priv fn source_path(root: str, path: str) -> str {
+    if path == "." { root.clone() } else { join_path(root, path) }
+}
+
+priv fn is_under(path: str, dir: str) -> bool {
+    if dir == "." { return !path.starts_with("/") }
+    path == dir || path.starts_with("${dir}/")
+}
+
+priv fn is_under_any(path: str, dirs: [str]) -> bool {
+    for d in dirs {
+        if is_under(path, d) { return true }
+    }
+    false
+}
+
+priv fn source_paths(root: str, sources: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in sources { out.push(source_path(root, s)) }
+    out
+}
+
+/// Folder for build results. Development has its own, so it never replaces production files.
+priv fn build_dir(root: str, project: bite.Config, prod: bool) -> str {
+    let out = join_path(root, project.out_dir)
+    if prod { out } else { "${out}/dev" }
+}
+
+pub fn server_build_path(root: str, project: bite.Config, prod: bool) -> str {
+    "${build_dir(root, project, prod)}/server"
+}
+
+/// Path of a built module: `/admin/app.wasm` becomes `<out_dir>/apps/admin/app.wasm`.
+priv fn module_path(root: str, project: bite.Config, url: str, prod: bool) -> str {
+    "${build_dir(root, project, prod)}/apps${url}"
+}
+
+/// Every WASM module of the project, with the file it is built to.
+pub fn project_targets(root: str, project: bite.Config, prod: bool) -> Vec<WasmTarget> {
+    let out: Vec<WasmTarget> = []
+    for app in project.apps {
+        let route = app.file_url("app.wasm")
+        out.push(WasmTarget {
+            build_out: module_path(root, project, route, prod),
+            route,
+            entry: app.entry.clone(),
+            sources: source_paths(root, app.sources),
+        })
+        for w in app.wasms {
+            let url = app.file_url(w.url)
+            out.push(WasmTarget {
+                build_out: module_path(root, project, url, prod),
+                route: url,
+                entry: w.entry.clone(),
+                sources: source_paths(root, if w.sources.is_empty() { app.sources } else { w.sources }),
+                optimize: w.optimize,
+            })
+        }
+    }
+    out
+}
+
+priv fn effective_targets(cfg: Config) -> Vec<WasmTarget> {
+    let out = project_targets(cfg.root, cfg.project, cfg.prod)
+    for t in cfg.wasm_targets { out.push(t.clone()) }
+    out
+}
+
+/// The first mistake in the project's config, including files that do not exist.
+pub fn project_problem(root: str, project: bite.Config) -> Option<str> needs { std.sys.Fs } {
+    if project.problem() is .Some(problem) { return .Some(problem) }
+    for app in project.apps {
+        let paths: Vec<str> = [app.styles.clone(), app.bridge.clone(), app.html.clone()]
+        for f in app.files { paths.push(f.path.clone()) }
+        for p in paths {
+            if !p.is_empty() && !file_exists(join_path(root, p)) { return .Some("app ${app.url} uses ${p}, which does not exist") }
+        }
+        for s in app.sources {
+            if !dir_exists(source_path(root, s)) { return .Some("app ${app.url} has the source folder ${s}, which does not exist") }
+        }
+    }
+    .None
+}
+
+// ---------------------------------------------------------------------------
+// Serving
+// ---------------------------------------------------------------------------
+
+priv fn app_cache_control(cfg: Config, app: bite.App, prod_value: str) -> str {
+    if app.access == .Checked { "private, no-store" } else if cfg.prod { prod_value.clone() } else { "no-store" }
+}
+
+/// Name of the requested file inside the app: `/admin/app.wasm` in `/admin` is `app.wasm`.
+priv fn name_in_app(app: bite.App, path: str) -> str {
+    let base = app.file_url("")
+    if path.len() > base.len() && path.starts_with(base) { path[base.len()..path.len()].clone() } else { "" }
+}
+
+/// Serves one of the files that the config names. `.None` means that `path` is a page address.
+priv fn serve_app_file(
+    cfg: Config,
+    app: bite.App,
+    req: http.Request,
+    cache: std.sync.Shared<std.sync.Mutex<Vec<CachedAsset>>>,
+    path: str,
+) -> Option<http.Response> needs { std.sys.Fs } {
+    let name = name_in_app(app, path)
+    if name.is_empty() { return .None }
+    let cc = app_cache_control(cfg, app, "public, max-age=300")
+    if name == "styles.css" { return serve_cached_css_bundle(cache, cfg.prod, req, cfg.root, app, cc) }
+    if name == "bridge.js" && !app.bridge.is_empty() {
+        return .Some(serve_cached_file(cache, cfg.prod, req, join_path(cfg.root, app.bridge), "text/javascript; charset=utf-8", cc, cfg.prod))
+    }
+    let is_module = name == "app.wasm" || (for w in app.wasms { if w.url == name { break true } } else { false })
+    if is_module {
+        return .Some(serve_cached_file(cache, cfg.prod, req, module_path(cfg.root, cfg.project, app.file_url(name), cfg.prod), "application/wasm", cc, true))
+    }
+    for f in app.files {
+        if f.url == name {
+            let mime = std.mime.from_path(f.path) ?? "application/octet-stream"
+            return .Some(serve_cached_file(cache, cfg.prod, req, join_path(cfg.root, f.path), mime, cc, cfg.prod))
+        }
+    }
+    .None
+}
+
+priv fn js_list(items: [str]) -> str {
+    let out = std.bytes.Bytes.with_capacity(64u64)
+    out.push_str("[")
+    for i in 0..items.len() {
+        if i > 0u64 { out.push_str(", ") }
+        out.push_str("\"${json_escape(items[i])}\"")
+    }
+    out.push_str("]")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Bite's own page for an app without `html`.
+priv fn default_app_html(cfg: Config, app: bite.App, has_styles: bool) -> str {
+    let wasm_route = app.file_url("app.wasm")
+    let wasm_url = "${wasm_route}?v=${cfg.build_id}"
+    let paged = !cfg.pages.is_empty() && app.access == .Public
+    let title_text = if paged { "{{page.title}}" } else { escape_html(app.title) }
+    let has_image = for p in cfg.pages {
+        if !p.image.is_empty() { break true }
+    } else { false }
+    let og_image = if has_image { "\n  <meta property=\"og:image\" content=\"{{page.image}}\">" } else { "" }
+    let meta_tags = if paged {
+        "\n  <meta name=\"description\" content=\"{{page.description}}\">\n  <meta name=\"robots\" content=\"{{page.robots}}\">\n  <link rel=\"canonical\" href=\"{{page.url}}\">\n  <meta property=\"og:title\" content=\"{{page.title}}\">\n  <meta property=\"og:description\" content=\"{{page.description}}\">\n  <meta property=\"og:url\" content=\"{{page.url}}\">${og_image}"
+    } else { "" }
+    let shell = if paged { "<h1>{{page.title}}</h1><p>{{page.description}}</p>" } else { "" }
+    let css_tag = if has_styles { "\n  <link rel=\"stylesheet\" href=\"${app.file_url("styles.css")}\">" } else { "" }
+    let bridge_imp = if app.bridge.is_empty() { "" } else { "\n    import * as bridge from \"${app.file_url("bridge.js")}\";" }
+    let bridge_opt = if app.bridge.is_empty() { "" } else { "bridge, " }
+    let extra: Vec<str> = []
+    for w in app.wasms { extra.push(app.file_url(w.url)) }
+    let options = "{ ${bridge_opt}base: \"${json_escape(app.url)}\", nested: ${js_list(cfg.project.nested_urls(app))} }"
+    "<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\">\n  <title>${title_text}</title>${meta_tags}${css_tag}\n  <link rel=\"preload\" href=\"${wasm_url}\" as=\"fetch\" type=\"application/wasm\" crossorigin>\n</head>\n<body>\n  <main id=\"root\">${shell}</main>\n  <div id=\"err-overlay\" hidden style=\"position:fixed;inset:16px;z-index:9999;padding:16px;border-radius:10px;background:#261217;color:#fda4af;border:1px solid #692e3f;font:13px/1.5 ui-monospace,monospace;white-space:pre-wrap;overflow:auto;\"></div>\n  <script type=\"module\">\n    import { mountModule, connectHmr } from \"/bite.js\";${bridge_imp}\n    const root = document.getElementById(\"root\");\n    const err = document.getElementById(\"err-overlay\");\n    const showErr = (m) => { err.hidden = !m; err.textContent = m || \"\"; };\n    const extraModules = ${js_list(extra)};\n    let handle = await mountModule(\"${wasm_url}\", root, ${options});\n    window.__bite = handle;\n    connectHmr(async (msg) => {\n      if (msg.type === \"error\") { showErr(msg.message); return; }\n      if (msg.type === \"css\") {\n        showErr(\"\");\n        for (const href of msg.files) {\n          const link = document.querySelector('link[rel=\"stylesheet\"][href^=\"' + href + '\"]');\n          if (link) link.href = href + \"?t=\" + msg.ts;\n        }\n        return;\n      }\n      if (msg.type === \"wasm\" && handle) {\n        showErr(\"\");\n        if (msg.targets.some((url) => extraModules.includes(url))) location.reload();\n        else if (msg.targets.includes(\"${wasm_route}\")) await handle.hotReload(\"${wasm_route}?v=\" + msg.version);\n      }\n    });\n  </script>\n</body>\n</html>\n"
+}
+
+/// The app's page before any placeholders are filled in: the author's `html`, or Bite's own page.
+priv fn app_page(cfg: Config, app: bite.App, cache: std.sync.Shared<std.sync.Mutex<Vec<CachedAsset>>>) -> str needs { std.sys.Fs } {
+    let key = "page:${app.url}"
+    if cfg.prod {
+        let hit: Option<str> = std.sync.Shared.with_mutex(cache, { list =>
+            for i in 0..list.len() {
+                if list[i].key == key { return .Some(std.text.from_utf8_lossy(list[i].raw.view_of())) }
+            }
+            .None
+        })
+        if hit is .Some(text) { return text }
+    }
+    let text = if app.html.is_empty() {
+        let (css, _) = bundle_component_css(cfg.root, app)
+        default_app_html(cfg, app, !css.is_empty())
+    } else {
+        try { std.text.from_utf8_lossy(std.sys.Fs.read(join_path(cfg.root, app.html))?.view_of()) } catch { std.sys.IoError { .. } => "" }
+    }
+    if cfg.prod { cache_insert(cache, key, std.bytes.of_str(text), [], "") }
+    text
+}
+
+priv fn serve_app_page(
+    cfg: Config,
+    app: bite.App,
+    req: http.Request,
+    cache: std.sync.Shared<std.sync.Mutex<Vec<CachedAsset>>>,
+) -> http.Response needs { std.sys.Fs } {
+    let raw = std.bytes.of_str(app_page(cfg, app, cache))
+    let etag = etag_for_bytes(raw.view_of())
+    build_asset_response(req, move raw, [], AssetMeta {
+        etag,
+        content_type: "text/html; charset=utf-8",
+        cache_control: app_cache_control(cfg, app, "public"),
+        extra_headers: if app.url == "/" { "Vary: Accept\r\n" } else { "" },
+    }, false)
+}
+
+/// Pages below a checked app stay out of the sitemap and `llms.txt`.
+priv fn is_listed(cfg: Config, page: PublicPage) -> bool {
+    if !page.index { return false }
+    match cfg.project.app_at(page.path) {
+        .Some(i) => cfg.project.apps[i].access == .Public
+        .None => true
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Watching
+// ---------------------------------------------------------------------------
+
+/// Stylesheet addresses that change when the CSS file at `path` changes.
+priv fn css_hrefs_for_path(cfg: Config, path: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for app in cfg.project.apps {
+        let is_base = !app.styles.is_empty() && path == join_path(cfg.root, app.styles)
+        if is_base || is_under_any(path, source_paths(cfg.root, app.sources)) { out.push(app.file_url("styles.css")) }
+    }
+    let best_len: u64 = 0u64
+    let best_href = ""
+    for w in cfg.css_watches {
+        if is_under(path, w.dir) && w.dir.len() >= best_len {
+            best_len = w.dir.len()
+            best_href = if w.href.ends_with("/") { "${w.href}${path_leaf(path)}" } else { w.href.clone() }
+        }
+    }
+    if !best_href.is_empty() { out.push(best_href) }
+    out
+}
+
+priv fn scan_dirs(dirs: [str], suffix: str) -> Vec<(str, i64)> needs { std.sys.Fs } {
+    let out: Vec<(str, i64)> = []
+    for d in dirs {
+        let sub = scan_dir_mtimes(d, suffix)
+        for i in 0..sub.len() { out.push((sub[i].0.clone(), sub[i].1)) }
+    }
+    out
+}
+
+priv fn watch_blood_files(cfg: Config) -> Vec<(str, i64)> needs { std.sys.Fs } {
+    let dirs: Vec<str> = []
+    for d in cfg.shared_watch_dirs { add_watch_dir(mut dirs, d) }
+    for t in effective_targets(cfg) {
+        for s in t.sources { add_watch_dir(mut dirs, s) }
+    }
+    for p in cfg.processes {
+        for s in p.dev_sources { add_watch_dir(mut dirs, s) }
+    }
+    scan_dirs(dirs, ".blood")
+}
+
+priv fn watch_css_files(cfg: Config) -> Vec<(str, i64)> needs { std.sys.Fs } {
+    if cfg.prod { return [] }
+    let dirs: Vec<str> = []
+    for w in cfg.css_watches { add_watch_dir(mut dirs, w.dir) }
+    for app in cfg.project.apps {
+        for s in source_paths(cfg.root, app.sources) { add_watch_dir(mut dirs, s) }
+    }
+    let out = scan_dirs(dirs, ".css")
+    for app in cfg.project.apps {
+        let path = join_path(cfg.root, app.styles)
+        if app.styles.is_empty() || is_under_any(path, dirs) { continue }
+        let st = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => continue }
+        out.push((path, st.modified.ns))
+    }
+    out
+}

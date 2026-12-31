@@ -1400,6 +1400,8 @@ export async function mountModule(url, rootEl, opts = {}) {
         case 24: { // OP_NAVIGATE
           const replace = !!bytes[p++], nextUrl = str();
           if (nextUrl) {
+            const dest = new URL(nextUrl, location.href);
+            if (!ownsUrl(dest)) { location[replace ? "replace" : "assign"](dest); break; }
             lastUrl = nextUrl;
             if (pathOf(location) !== nextUrl) {
               if (replace) history.replaceState(null, "", nextUrl);
@@ -1675,6 +1677,13 @@ export async function mountModule(url, rootEl, opts = {}) {
     }
   }
 
+  // A site can hold several apps. `base` is this app's address, and `nested`
+  // lists other apps below it. The browser loads those as new pages.
+  function ownsUrl({ pathname }) {
+    const under = (base) => base === "/" || pathname === base || pathname.startsWith(base + "/");
+    return under(opts.base || "/") && !opts.nested?.some(under);
+  }
+
   // Leave native actions (downloads, new tabs and external navigation) to
   // the browser. History changes must precede delivery because the module's
   // transition callback can inspect the address or defer the actual render.
@@ -1684,7 +1693,7 @@ export async function mountModule(url, rootEl, opts = {}) {
     if (!a || !rootEl.contains(a) || a.target || a.hasAttribute("download") || a.hasAttribute("data-native")) return;
     let dest;
     try { dest = new URL(a.getAttribute("href"), location.href); } catch { return; }
-    if (dest.origin !== location.origin) return;
+    if (dest.origin !== location.origin || !ownsUrl(dest)) return;
     if (opts.shouldHandleLink && !opts.shouldHandleLink(dest, a)) return;
     ev.preventDefault();
     const transition = a.getAttribute("data-transition");
