@@ -29,7 +29,7 @@ function showCompileError(msg) {
   errOverlay.textContent = msg;
 }
 
-function ensureAppStyle(cssFile) {
+function ensureAppStyle(cssFile, verQuery) {
   if (!cssFile) return Promise.resolve();
   const href = cssFile.startsWith("/") ? cssFile : `/styles/${cssFile}`;
   const existing = document.querySelector(`link[data-app-style][href^="${href}"]`);
@@ -40,7 +40,7 @@ function ensureAppStyle(cssFile) {
     link.dataset.appStyle = "";
     link.onload = resolve;
     link.onerror = () => reject(new Error(`Could not load ${href}`));
-    link.href = href;
+    link.href = href + verQuery;
     document.head.append(link);
   });
 }
@@ -81,7 +81,7 @@ async function launchInteractive() {
     const [{ mountModule, connectHmr }, bridge] = await Promise.all([
       import(`/bite.js${verQuery}`),
       bridgePromise,
-      ensureAppStyle(cssFile),
+      ensureAppStyle(cssFile, verQuery),
     ]);
 
     if (fullbleed) document.documentElement.classList.add("app-fullbleed");
