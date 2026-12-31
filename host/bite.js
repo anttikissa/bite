@@ -1829,19 +1829,16 @@ export async function mountModule(url, rootEl, opts = {}) {
   // but no network callbacks, timers or buffers may outlive their WASM heap.
   // Portals live outside rootEl, so clearing the root alone would leak them.
   function headId(el, u) {
-    const tag = el.tagName.toLowerCase(), attr = (k) => el.getAttribute(k);
+    const tag = el.localName, attr = (k) => el.getAttribute(k);
     if (tag === "title") return tag;
     const key = attr("data-key");
     if (key) return `${tag}:k:${key}`;
     if (tag === "meta") {
-      const m = attr("media");
       for (const a of ["name", "property", "http-equiv"]) {
         const v = attr(a);
-        if (v != null) return `m:${a}:${v.toLowerCase()}${m != null ? ":" + m : ""}`;
+        if (v != null) return `m:${a}:${v.toLowerCase()}:${attr("media") || ""}`;
       }
-      return u;
-    }
-    if (tag === "link") {
+    } else if (tag === "link") {
       const r = (attr("rel") || "").trim().toLowerCase();
       if (r === "canonical" || r === "manifest") return `l:${r}`;
       if (r === "icon" || r === "shortcut icon" || r === "apple-touch-icon") return `l:${r}:${attr("sizes") || ""}:${attr("type") || ""}`;
@@ -1855,11 +1852,11 @@ export async function mountModule(url, rootEl, opts = {}) {
     for (const el of state.headNodes) el.remove();
     state.headNodes = [];
     const winners = new Map(), parser = new DOMParser();
-    let u = 0;
+    let u = 0, title = null;
     for (const g of [...state.headGroups.values()].sort((a, b) => a.seq - b.seq)) {
       const local = new Map();
       for (const src of parser.parseFromString(`<head>${g.html}</head>`, "text/html").head.children) {
-        const tag = src.tagName.toLowerCase();
+        const tag = src.localName;
         if (!/^(title|meta|link|style|script)$/.test(tag) || (tag === "meta" && src.hasAttribute("charset"))) continue;
         const id = headId(src, ++u), list = local.get(id) || [];
         list.push(src);
@@ -1867,18 +1864,16 @@ export async function mountModule(url, rootEl, opts = {}) {
       }
       for (const [id, list] of local) winners.set(id, id === "title" ? [list.at(-1)] : list);
     }
-    let title = null;
     for (const list of winners.values()) {
       for (const src of list) {
-        const tag = src.tagName.toLowerCase();
+        const tag = src.localName;
         if (tag === "title") { title = src.textContent || ""; continue; }
         const el = document.createElement(tag);
         let bad = false;
-        for (const a of src.attributes) {
-          const k = a.name.toLowerCase();
-          if (k === "data-key" || k === "srcdoc" || k.startsWith("on")) continue;
-          if ((k === "href" || k === "src") && !safeUrl(a.value)) { bad = true; break; }
-          el.setAttribute(k, a.value);
+        for (const { name: k, value: v } of src.attributes) {
+          if (k === "data-key" || BAD_ATTR.test(k)) continue;
+          if (URL_ATTR.test(k) && !safeUrl(v)) { bad = true; break; }
+          el.setAttribute(k, v);
         }
         if (bad) continue;
         if (src.textContent) el.textContent = src.textContent;

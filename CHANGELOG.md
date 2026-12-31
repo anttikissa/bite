@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.28.15 — 2026-12-31
+
+- Page metadata and `<head>` tags for server-rendered pages, running browser apps, and `bite.toml` apps via `head = "head.html"`.
+- Home Screen support (web app manifest, icons, and full-screen layout) for Bite-106.
+- Link preview cards and dedicated titles across `bite.kissa.dev` pages, documentation, and examples.
+- Snack updates the browser tab title for the active channel and puts recently opened channels first in the quick switcher.
+
 ## 0.0.28.14 — 2026-12-31
 
 - Snack lives only under `/snack`. `/slack` and Snack's other old addresses are gone.
