@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.28.14 — 2026-12-31
+
+- Snack lives only under `/snack`. `/slack` and Snack's other old addresses are gone.
+- The website header shows all its links on phones.
+
 ## 0.0.28.13 — 2026-12-31
 
 - Breaking: `geo_current`, `geo_watch`, `decode_geo_pos`, and `GeoPos` are removed. To use location, copy `location` from the Device Features example into your own bridge.

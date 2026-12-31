@@ -111,7 +111,7 @@ All server runs execute on one **Hetzner Cloud CAX21** (4 vCPU ARM64 Ampere Neov
 
 ### 4.1 Idle HTTP server memory
 
-Measured from `/proc/<pid>/smaps_rollup` after warming one request to `/api/slack/channels`.
+Measured from `/proc/<pid>/smaps_rollup` after warming one request to `/api/snack/channels`.
 
 | Metric | Winner | Bite (Blood `0.0.28`) | Bun `1.4.4` (baseline) |
 |---|---|---|---|
@@ -135,7 +135,7 @@ At 2,000 users, Bite delivers 81.8% more live SSE messages (`113.9k` vs `62.6k` 
 
 ### 4.3 High-concurrency HTTP keep-alive scaling
 
-Persistent HTTP/1.1 keep-alive connections, each sending 1 `GET /api/slack/channels` request per second over a 6-second measurement window after ramp-up.
+Persistent HTTP/1.1 keep-alive connections, each sending 1 `GET /api/snack/channels` request per second over a 6-second measurement window after ramp-up.
 
 | Connections | Engine | Req/s | p50 | p95 | p99 | Max | Peak RSS | Avg CPU | Drops / errs |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|

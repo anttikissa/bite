@@ -228,7 +228,6 @@ priv fn build_showcase_pages(root: str, build_id: str, asset_base: str) -> (Vec<
             description: app.description.clone(),
             kind: "app",
             image: "/logo.png",
-            aliases: app.aliases.clone(),
             subpaths: app.subpaths,
             index: false,
             markdown: md,
@@ -915,10 +914,15 @@ test "Showcase BiteExchange serves full Bite SSR site, docs, tap-to-launch apps,
             assert snack_live.contains("data-wasm=\"/wasm/examples/snack.wasm?v=7\"")
             assert !snack_live.contains("Open interactive app")
 
-            // Live aliases and subpaths stay noindex too.
-            let r_spa = srv.get("/channel/c7k9m2x")
+            assert snack_live.contains("data-base=\"/snack\"")
+
+            // Live subpaths stay noindex too, and Snack owns no address outside /snack.
+            let r_spa = srv.get("/snack/channel/c7k9m2x")
             assert r_spa.status == 200u16
             assert r_spa.body_text()?.contains("content=\"noindex,follow\"")
+            assert srv.get("/slack").status == 404u16
+            assert srv.get("/channel/c7k9m2x").status == 404u16
+            assert srv.get("/search").status == 404u16
 
             // Legacy query redirects work server-side without JS on `/`.
             let redir = srv.get("/?ex=kanban")
