@@ -1,0 +1,296 @@
+namespace ex_snack.client
+
+pub fn palette_emojis() -> Vec<str> {
+    ["👍", "❤️", "🚀", "🔥", "🎉", "👀", "😂", "🙌", "✅", "💯", "🤔", "👏", "💡", "🎯", "⚡", "🐛", "✨", "🙏"]
+}
+
+pub fn render_snack_markdown(src: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(src.len() + 64u64)
+    let in_code = false
+    for raw_line in src.split("\n") {
+        let line = ex_snack.common.trim_cr(raw_line)
+        if line.starts_with("```") {
+            if !in_code {
+                out.push_str("<pre><code>")
+                in_code = true
+            } else {
+                out.push_str("</code></pre>")
+                in_code = false
+            }
+            continue
+        }
+        if in_code {
+            let esc = line.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            out.push_str("${esc}\n")
+            continue
+        }
+        if line.starts_with("> ") {
+            let inner = highlight_mentions_html(render_slack_inline_html(line[2u64..]))
+            out.push_str("<blockquote>${inner}</blockquote>")
+        } else if line.trim().is_empty() {
+            out.push_str("<br>")
+        } else {
+            let inner = highlight_mentions_html(render_slack_inline_html(line))
+            out.push_str("<p>${inner}</p>")
+        }
+    }
+    if in_code { out.push_str("</code></pre>") }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn highlight_mentions_html(base: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(base.len() + 32u64)
+    let n = base.len()
+    let i: u64 = 0u64
+    let in_tag = false
+    while i < n {
+        let b = base.byte(i)
+        if b == 60u8 { in_tag = true; out.push_byte(b); i += 1u64; continue }
+        if b == 62u8 { in_tag = false; out.push_byte(b); i += 1u64; continue }
+        if !in_tag && b == 64u8 && i + 1u64 < n {
+            let next_b = base.byte(i + 1u64)
+            let is_alpha = (next_b >= 65u8 && next_b <= 90u8) || (next_b >= 97u8 && next_b <= 122u8)
+            if is_alpha {
+                let j = i + 1u64
+                while j < n {
+                    let c = base.byte(j)
+                    let ok = (c >= 48u8 && c <= 57u8) || (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8) || c == 95u8 || c == 45u8
+                    if !ok { break }
+                    j += 1u64
+                }
+                out.push_str("<span class=\"mention\">")
+                for k in i..j { out.push_byte(base.byte(k)) }
+                out.push_str("</span>")
+                i = j
+                continue
+            }
+        }
+        out.push_byte(b)
+        i += 1u64
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn SnackApp.on_toggle_reaction_idx(mut a: SnackApp, mut cx: bite.Cx, id: u64, idx: u8) {
+    if a.messages.peek(id) is .Some(m) {
+        let i = idx.to_u64()
+        if i < m.reactions.len() {
+            if is_demo_msg(id) {
+                let next_r: Vec<Reaction> = []
+                for ri in 0u64..m.reactions.len() {
+                    let r = m.reactions[ri]
+                    if ri == i {
+                        if r.mine {
+                            if r.count > 1u32 {
+                                next_r.push(Reaction { emoji: r.emoji.clone(), count: r.count - 1u32, mine: false })
+                            }
+                        } else {
+                            next_r.push(Reaction { emoji: r.emoji.clone(), count: r.count + 1u32, mine: true })
+                        }
+                    } else {
+                        next_r.push(r.clone())
+                    }
+                }
+                let m2 = ChatMsg {
+                    id: m.id, channel: m.channel, author: m.author.clone(), time: m.time.clone(),
+                    reactions: move next_r, replies: m.replies, saved: m.saved, nonce: m.nonce.clone(),
+                    pending: m.pending, text: m.text.clone(), edited: m.edited, pinned: m.pinned,
+                    deleted: m.deleted, broadcast_root_id: m.broadcast_root_id,
+                    broadcast_preview: m.broadcast_preview.clone(), attachments: m.attachments.clone(),
+                }
+                a.messages.put(mut cx, id, move m2)
+                return
+            }
+            let em = m.reactions[i].emoji.clone()
+            let _ = cx.fetch_post("/api/snack/react", "${m.channel}\t${id}\t${em}", cx.on(Msg.MutRes))
+        }
+    }
+}
+
+pub fn SnackApp.on_add_palette_emoji(mut a: SnackApp, mut cx: bite.Cx, id: u64, emoji_idx: u8) {
+    let pal = palette_emojis()
+    let i = emoji_idx.to_u64()
+    if i < pal.len() {
+        let em = pal[i].clone()
+        a.picker_msg.set(mut cx, 0u64)
+        if is_demo_msg(id) {
+            if a.messages.peek(id) is .Some(m) {
+                let next_r: Vec<Reaction> = []
+                let found = false
+                for r in m.reactions {
+                    if bite.str_eq(r.emoji, em) {
+                        found = true
+                        if r.mine {
+                            if r.count > 1u32 {
+                                next_r.push(Reaction { emoji: r.emoji.clone(), count: r.count - 1u32, mine: false })
+                            }
+                        } else {
+                            next_r.push(Reaction { emoji: r.emoji.clone(), count: r.count + 1u32, mine: true })
+                        }
+                    } else {
+                        next_r.push(r.clone())
+                    }
+                }
+                if !found {
+                    next_r.push(Reaction { emoji: em.clone(), count: 1u32, mine: true })
+                }
+                let m2 = ChatMsg {
+                    id: m.id, channel: m.channel, author: m.author.clone(), time: m.time.clone(),
+                    reactions: move next_r, replies: m.replies, saved: m.saved, nonce: m.nonce.clone(),
+                    pending: m.pending, text: m.text.clone(), edited: m.edited, pinned: m.pinned,
+                    deleted: m.deleted, broadcast_root_id: m.broadcast_root_id,
+                    broadcast_preview: m.broadcast_preview.clone(), attachments: m.attachments.clone(),
+                }
+                a.messages.put(mut cx, id, move m2)
+            }
+            return
+        }
+        let ch = match a.messages.peek(id) { .Some(m) => m.channel, .None => a.active_ch.peek() }
+        let _ = cx.fetch_post("/api/snack/react", "${ch}\t${id}\t${em}", cx.on(Msg.MutRes))
+    }
+}
+
+pub fn SnackApp.on_open_emoji_picker(mut a: SnackApp, mut cx: bite.Cx, id: u64) {
+    a.user_card_name.set(mut cx, "")
+    a.picker_msg.set(mut cx, id)
+    cx.query_target_rect(Q_EMOJI_ANCHOR)
+    cx.query_viewport(Q_EMOJI_VP)
+}
+
+pub fn SnackApp.on_open_user_card(mut a: SnackApp, mut cx: bite.Cx, move name: str) {
+    a.picker_msg.set(mut cx, 0u64)
+    a.user_card_name.set(mut cx, move name)
+    cx.query_target_rect(Q_USER_ANCHOR)
+    cx.query_viewport(Q_USER_VP)
+}
+
+pub fn SnackApp.on_close_popovers(mut a: SnackApp, mut cx: bite.Cx) {
+    a.stats_open.set(mut cx, false)
+    a.picker_msg.set(mut cx, 0u64)
+    a.user_card_name.set(mut cx, "")
+}
+
+pub fn SnackApp.on_toggle_save(mut a: SnackApp, mut cx: bite.Cx, id: u64) {
+    if is_demo_msg(id) {
+        if a.messages.peek(id) is .Some(m) {
+            let next_saved = !m.saved
+            let m2 = ChatMsg {
+                id: m.id, channel: m.channel, author: m.author.clone(), time: m.time.clone(),
+                reactions: m.reactions.clone(), replies: m.replies, saved: next_saved, nonce: m.nonce.clone(),
+                pending: m.pending, text: m.text.clone(), edited: m.edited, pinned: m.pinned,
+                deleted: m.deleted, broadcast_root_id: m.broadcast_root_id,
+                broadcast_preview: m.broadcast_preview.clone(), attachments: m.attachments.clone(),
+            }
+            a.messages.put(mut cx, id, move m2)
+            a.show_toast(mut cx, if next_saved { "Saved demo message" } else { "Removed demo message from Later" })
+        }
+        return
+    }
+    let ch = match a.messages.peek(id) { .Some(m) => m.channel, .None => a.active_ch.peek() }
+    let _ = cx.fetch_post("/api/snack/save", "${ch}\t${id}", cx.on(Msg.MutRes))
+}
+
+pub fn SnackApp.on_toggle_pin(mut a: SnackApp, mut cx: bite.Cx, id: u64) {
+    if a.messages.peek(id) is .Some(m) {
+        if is_demo_msg(id) {
+            let next_pinned = !m.pinned
+            let m2 = ChatMsg {
+                id: m.id, channel: m.channel, author: m.author.clone(), time: m.time.clone(),
+                reactions: m.reactions.clone(), replies: m.replies, saved: m.saved, nonce: m.nonce.clone(),
+                pending: m.pending, text: m.text.clone(), edited: m.edited, pinned: next_pinned,
+                deleted: m.deleted, broadcast_root_id: m.broadcast_root_id,
+                broadcast_preview: m.broadcast_preview.clone(), attachments: m.attachments.clone(),
+            }
+            a.messages.put(mut cx, id, move m2)
+            a.show_toast(mut cx, if next_pinned { "Pinned demo message" } else { "Unpinned demo message" })
+            return
+        }
+        if m.pinned {
+            let _ = cx.fetch(bite.METHOD_DELETE, "/api/snack/messages/${id}/pin?channel=${m.channel}", "", cx.on(Msg.MutRes))
+        } else {
+            let _ = cx.fetch(bite.METHOD_PUT, "/api/snack/messages/${id}/pin?channel=${m.channel}", "", cx.on(Msg.MutRes))
+        }
+    }
+}
+
+pub fn SnackApp.on_mark_unread_from(mut a: SnackApp, mut cx: bite.Cx, id: u64) {
+    if is_demo_msg(id) {
+        a.show_toast(mut cx, "Marked unread from demo message")
+        return
+    }
+    let ch = a.active_ch.peek()
+    let lr = if id > 0u64 { id - 1u64 } else { 0u64 }
+    a.cancel_unread_timers(mut cx)
+    a.read_want_id = 0u64
+    a.read_want_ch = 0u64
+    feed_call(mut cx, a.feed_ref, "setFeedForward", "0")
+    a.channel_divider_id.set(mut cx, lr)
+    a.channel_has_divider.set(mut cx, true)
+    a.divider_fading.set(mut cx, false)
+    a.divider_drawn.set(mut cx, true)
+    a.read_pause_active = true
+    a.read_pause_from = id
+    a.read_pause_timer = cx.timer(3000u32, cx.on(Msg.ReadPauseTimer))
+    // Optimistically update local unread count until the server returns the exact SQLite count.
+    if a.channels.peek(ch) is .Some(c0) {
+        let est: u32 = 0u32
+        let ids = a.messages.peek_group_ids(ch)
+        for mid in ids {
+            if mid > lr && mid < TEMP_ID_BASE {
+                if a.messages.peek(mid) is .Some(m) {
+                    if !m.deleted { est += 1u32 }
+                }
+            }
+        }
+        let c1 = Channel {
+            id: c0.id, slug: c0.slug.clone(), kind: c0.kind.clone(), name: c0.name.clone(),
+            topic: c0.topic.clone(), unread: if est > 0u32 { est } else { 1u32 },
+            presence: c0.presence.clone(), last_read_id: lr, marked_unread: true, pin_count: c0.pin_count,
+        }
+        a.channels.put(mut cx, ch, move c1)
+    }
+    let _ = cx.fetch(bite.METHOD_PUT, "/api/snack/channels/${ch}/read", "${lr}\t1", cx.on(Msg.ReadRes))
+}
+
+pub fn SnackApp.on_mark_channel_read(mut a: SnackApp, mut cx: bite.Cx) {
+    if a.active_tab.peek() == TAB_COMPONENTS {
+        a.comp_unread_fading.set(mut cx, !a.comp_unread_fading.peek())
+        a.show_toast(mut cx, "UnreadLine: Mark read clicked")
+        return
+    }
+    a.mark_current_channel_read(mut cx)
+}
+
+pub fn SnackApp.on_copy_msg_link(mut a: SnackApp, mut cx: bite.Cx, id: u64) {
+    let ch = a.active_ch.peek()
+    let slug = match a.channels.peek(ch) { .Some(c) => c.slug.clone(), .None => "c7k9m2x" }
+    let link = "${a.ch_href(slug, 0u64)}#msg-${id}"
+    copy_to_clipboard(mut cx, link.clone())
+    a.show_toast(mut cx, "Copied link: ${link}")
+}
+
+pub fn SnackApp.on_delete_msg(mut a: SnackApp, mut cx: bite.Cx, id: u64) {
+    if is_demo_msg(id) {
+        if a.messages.peek(id) is .Some(m) {
+            let m2 = ChatMsg {
+                id: m.id, channel: m.channel, author: m.author.clone(), time: m.time.clone(),
+                reactions: [], replies: m.replies, saved: false, nonce: m.nonce.clone(),
+                pending: false, text: "", edited: m.edited, pinned: false,
+                deleted: true, broadcast_root_id: m.broadcast_root_id,
+                broadcast_preview: m.broadcast_preview.clone(), attachments: [],
+            }
+            a.messages.put(mut cx, id, move m2)
+            a.show_toast(mut cx, "Deleted demo message (click Reset demos to restore)")
+        }
+        return
+    }
+    let ch = match a.messages.peek(id) { .Some(m) => m.channel, .None => a.active_ch.peek() }
+    let _ = cx.fetch(bite.METHOD_DELETE, "/api/snack/messages/${id}?channel=${ch}", "", cx.on(Msg.MutRes))
+}
+
+pub fn SnackApp.on_mut_res(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) {
+    if ev is .Net { kind: .Done, data, .. } {
+        let txt = bite.bytes_to_str(data)
+        for line in txt.split("\n") { let _ = a.apply_record(mut cx, line, false) }
+    }
+}

@@ -1,0 +1,288 @@
+namespace ex_snack.client
+
+pub fn resolve_draft_target(a: SnackApp, mut cx: bite.Cx, scope: str) -> (str, str) {
+    if scope.starts_with("ch:") {
+        let cid = ex_snack.common.parse_u64_default(scope[3u64..], 1u64)
+        if a.channels.get(mut cx, cid) is .Some(c) {
+            let lbl = if bite.str_eq(c.kind, "dm") { "@${c.name}" } else { "#${c.name}" }
+            return (move lbl, a.ch_href(c.slug, 0u64))
+        }
+    }
+    (scope.clone(), a.ch_href("c7k9m2x", 0u64))
+}
+
+pub fn SnackApp.start_sse(mut a: SnackApp, mut cx: bite.Cx, ch_id: u64) {
+    if a.sse_req_id != 0u32 { cx.abort(a.sse_req_id) }
+    let since = a.sse_sync.last_event_id
+    let url = "/api/snack/events?channel=${ch_id}&sidebar=1&since=${since}"
+    a.sse_ch = ch_id
+    a.sse_req_id = cx.sse(url, cx.on(Msg.SseEvent))
+    a.sse_framer.reset(a.sse_req_id)
+}
+
+pub fn SnackApp.on_boot(mut a: SnackApp, mut cx: bite.Cx) {
+    let u = cx.url()
+    a.in_showcase = u.path.starts_with("/examples/")
+    if u.path == "/snack" || u.path.starts_with("/snack/") {
+        a.base_path = "/snack"
+    } else if u.path == "/slack" || u.path.starts_with("/slack/") {
+        a.base_path = "/slack"
+    }
+    let _ = cx.js("web.env.platform", [], cx.on(Msg.PlatformRes))
+    let _ = cx.fetch_get("/api/snack/me", cx.on(Msg.MeRes))
+    let _ = cx.fetch_get("/api/snack/users", cx.on(Msg.UsersRes))
+    let _ = cx.fetch_get("/api/snack/channels", cx.on(Msg.ChannelsRes))
+    let _ = cx.fetch_get("/api/snack/drafts", cx.on(Msg.DraftsRes))
+    let _ = cx.fetch_get("/api/snack/stats", cx.on(Msg.StatsRes))
+    let _ = cx.timer(2000u32, cx.on(Msg.StatsTimer))
+    a.apply_route(mut cx, u)
+}
+
+pub fn SnackApp.on_stats_timer(mut a: SnackApp, mut cx: bite.Cx) {
+    let _ = cx.fetch_get("/api/snack/stats", cx.on(Msg.StatsRes))
+    let _ = cx.timer(2000u32, cx.on(Msg.StatsTimer))
+}
+
+pub fn SnackApp.on_stats_res(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) {
+    if ev is .Net { kind: .Done, status: 200u16, data, .. } {
+        let body = bite.bytes_to_str(data)
+        if (try std.json.decode<ServerStats>(body)).ok() is .Some(st) {
+            a.server_stats.set(mut cx, st)
+        }
+    }
+}
+
+pub fn SnackApp.on_toggle_stats(mut a: SnackApp, mut cx: bite.Cx) {
+    cx.stop_propagation()
+    a.stats_open.set(mut cx, !a.stats_open.peek())
+}
+
+pub fn SnackApp.on_platform_res(mut a: SnackApp, ev: bite.Event) {
+    if ev is .Js { kind: .Done, data, .. } {
+        let p = bite.bytes_to_str(data)
+        a.is_mac = p.contains("Mac") || p.contains("iPhone") || p.contains("iPad")
+    }
+}
+
+pub fn SnackApp.on_navigate(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) {
+    if ev is .Navigate { url } {
+        a.stats_open.set(mut cx, false)
+        a.apply_route(mut cx, url)
+    }
+}
+
+pub fn SnackApp.on_me_res(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) {
+    if ev is .Net { kind: .Done, data, .. } {
+        let body = bite.bytes_to_str(data)
+        a.apply_me_json(mut cx, body)
+    }
+}
+
+pub fn SnackApp.on_users_res(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) {
+    if ev is .Net { kind: .Done, data, .. } {
+        let txt = bite.bytes_to_str(data)
+        let out: Vec<UserInfo> = []
+        for line in txt.split("\n") {
+            let p = ex_snack.common.trim_cr(line).split("\t")
+            if p.len() >= 11u64 && bite.str_eq(p[0u64], "user") {
+                out.push(UserInfo {
+                    id: ex_snack.common.parse_u64_default(p[1u64], 0u64),
+                    username: p[2u64].clone(), display_name: p[3u64].clone(),
+                    title: p[4u64].clone(), bio: p[5u64].clone(), timezone: p[6u64].clone(),
+                    status_emoji: p[7u64].clone(), status_text: p[8u64].clone(),
+                    presence: p[9u64].clone(), avatar_hash: p[10u64].clone(),
+                })
+            }
+        }
+        a.users_list.set(mut cx, move out)
+    }
+}
+
+pub fn SnackApp.on_channels_res(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) {
+    if ev is .Net { kind: .Done, data, .. } {
+        let txt = bite.bytes_to_str(data)
+        for line in txt.split("\n") { let _ = a.apply_record(mut cx, line, false) }
+        let req_slug = a.requested_slug.peek()
+        if !req_slug.is_empty() {
+            if a.find_channel_by_slug(req_slug) is .Some(cid) {
+                a.active_ch.set(mut cx, cid)
+            }
+        }
+    }
+}
+
+pub fn SnackApp.on_overview_res(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) {
+    if ev is .Net { kind: .Done, data, .. } {
+        let txt = bite.bytes_to_str(data)
+        let dm_prevs: Vec<DmPreview> = []
+        let act_items: Vec<ActivityItem> = []
+        for raw_line in txt.split("\n") {
+            let line = ex_snack.common.trim_cr(raw_line)
+            if line.starts_with("dm_last\t") {
+                let p = line.split("\t")
+                if p.len() >= 5u64 {
+                    dm_prevs.push(DmPreview {
+                        channel: ex_snack.common.parse_u64_default(p[1u64], 0u64),
+                        author: p[2u64].clone(),
+                        time: p[3u64].clone(),
+                        text: unescape_wire_text(p[4u64]),
+                    })
+                }
+            } else if line.starts_with("activity\t") {
+                let p = line.split("\t")
+                if p.len() >= 12u64 {
+                    act_items.push(ActivityItem {
+                        kind: p[1u64].clone(),
+                        msg_id: ex_snack.common.parse_u64_default(p[2u64], 0u64),
+                        channel: ex_snack.common.parse_u64_default(p[3u64], 1u64),
+                        slug: p[4u64].clone(),
+                        ch_name: p[5u64].clone(),
+                        author: p[6u64].clone(),
+                        time: p[7u64].clone(),
+                        summary: p[8u64].clone(),
+                        text: unescape_wire_text(p[9u64]),
+                        parent_id: ex_snack.common.parse_u64_default(p[10u64], 0u64),
+                        pill: p[11u64].clone(),
+                    })
+                }
+            } else {
+                let _ = a.apply_record(mut cx, line, false)
+            }
+        }
+        if !dm_prevs.is_empty() { a.dm_previews.set(mut cx, move dm_prevs) }
+        if !act_items.is_empty() { a.activity_items.set(mut cx, move act_items) }
+    }
+}
+
+pub fn SnackApp.on_feed_res(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) {
+    if ev is .Net { req_id, kind, data, .. } {
+        match kind {
+            .Data => {
+                let lines = a.feed_framer.feed(req_id, data, false)
+                for line in lines { let _ = a.apply_record(mut cx, line, false) }
+            }
+            .Done => {
+                let lines = a.feed_framer.feed(req_id, data, true)
+                for line in lines { let _ = a.apply_record(mut cx, line, false) }
+                let cid = a.active_ch.peek()
+                let _ = a.feed_query.resolve(mut cx, req_id, cid)
+                let mode = a.pending_open_scroll
+                a.pending_open_scroll = 0u8
+                if mode == 2u8 {
+                    a.feed_opening = false
+                    a.at_bottom = true
+                    a.show_jump.set(mut cx, false)
+                    feed_call(mut cx, a.feed_ref, "setFeedForward", "1")
+                    feed_call(mut cx, a.feed_ref, "scrollToBottom", "smooth")
+                    if a.newest_id > 0u64 {
+                        a.advance_read_to(mut cx, a.newest_id, true, true)
+                    }
+                } else if mode == 3u8 {
+                    a.feed_opening = false
+                    a.at_bottom = false
+                    feed_call(mut cx, a.feed_ref, "scrollToChild", ".UnreadLine > .line|64|smooth")
+                } else if a.channel_has_divider.peek() {
+                    a.feed_opening = false
+                    a.at_bottom = false
+                    feed_call(mut cx, a.feed_ref, "setFeedForward", "0")
+                    feed_call(mut cx, a.feed_ref, "scrollToChild", ".UnreadLine > .line|64|auto")
+                } else {
+                    cx.query_rect(Q_SCROLL_BOTTOM, a.feed_ref)
+                }
+                if a.pending_thread_id != 0u64 {
+                    let pid = a.pending_thread_id
+                    a.pending_thread_id = 0u64
+                    a.thread_parent.set(mut cx, pid)
+                    let trid = cx.stream_get("/api/snack/thread?channel=${cid}&parent=${pid}", cx.on(Msg.ThreadRes))
+                    a.thread_framer.reset(trid)
+                    a.thread_query.start(mut cx, pid, trid)
+                }
+            }
+            .Error => {
+                let _ = a.feed_query.fail(mut cx, req_id, "Network error")
+            }
+        }
+    }
+}
+
+pub fn SnackApp.on_sse_event(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) {
+    if ev is .Net { req_id, kind, status, data } {
+        match kind {
+            .Data => {
+                if status == 204u16 {
+                    // SSE opened / reconnected: run catch-up replay from monotonic cursor
+                    a.sse_sync.on_open()
+                    a.sse_live.set(mut cx, true)
+                    if a.sse_sync.last_event_id > 0u64 {
+                        let _ = cx.fetch_get("/api/snack/changes?since=${a.sse_sync.last_event_id}", cx.on(Msg.ChangesRes))
+                    }
+                    return
+                }
+                if status == 503u16 {
+                    let _ = a.sse_sync.on_disconnect()
+                    a.sse_live.set(mut cx, false)
+                    return
+                }
+                let lines = a.sse_framer.feed(req_id, data, false)
+                for line in lines { let _ = a.apply_record(mut cx, line, true) }
+            }
+            .Done | .Error => {
+                let _ = a.sse_sync.on_disconnect()
+                a.sse_live.set(mut cx, false)
+            }
+        }
+    }
+}
+
+pub fn SnackApp.on_changes_res(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) {
+    if ev is .Net { kind: .Done, data, .. } {
+        let txt = bite.bytes_to_str(data)
+        for line in txt.split("\n") { let _ = a.apply_record(mut cx, line, true) }
+    }
+}
+
+pub fn SnackApp.on_drafts_res(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) {
+    if ev is .Net { kind: .Done, data, .. } {
+        let txt = bite.bytes_to_str(data)
+        let out: Vec<DraftEntry> = []
+        let cur_scope = "ch:${a.active_ch.peek()}"
+        for line in txt.split("\n") {
+            let p = ex_snack.common.trim_cr(line).split("\t")
+            if p.len() >= 5u64 && bite.str_eq(p[0u64], "draft") {
+                let sc = p[1u64].clone()
+                let rev = ex_snack.common.parse_u64_default(p[2u64], 0u64)
+                let dtxt = unescape_wire_text(p[4u64])
+                if bite.str_eq(sc, cur_scope) && a.draft.peek().is_empty() {
+                    a.draft.set(mut cx, dtxt.clone())
+                    a.draft_rev.set(mut cx, rev)
+                }
+                out.push(DraftEntry { scope: sc, rev, text: dtxt })
+            }
+        }
+        a.drafts_list.set(mut cx, move out)
+    }
+}
+
+pub fn SnackApp.on_draft_op_res(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) {
+    a.ot_inflight = false
+    a.ot_inflight_op = StringHolder { value: "" }
+    let acked_txt = a.draft.peek()
+    if ev is .Net { kind: .Done, data, .. } {
+        let txt = bite.bytes_to_str(data).trim()
+        let p = txt.split("\t")
+        if p.len() >= 2u64 && bite.str_eq(p[0u64], "draft_ack") {
+            let next_rev = ex_snack.common.parse_u64_default(p[1u64], a.draft_rev.peek())
+            a.draft_rev.set(mut cx, next_rev)
+        }
+        if p.len() >= 4u64 {
+            acked_txt = unescape_wire_text(p[3u64])
+        }
+    }
+    if !a.ot_pending_op.value.is_empty() {
+        a.ot_pending_op = StringHolder { value: "" }
+        let cur_txt = a.draft.peek()
+        if !bite.str_eq(acked_txt, cur_txt) {
+            a.send_ot_draft_diff(mut cx, acked_txt, cur_txt)
+        }
+    }
+}

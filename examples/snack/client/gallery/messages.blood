@@ -1,0 +1,181 @@
+namespace ex_snack.client
+
+pub fn view_section_messages(a: SnackApp, mut cx: bite.Cx) -> bite.View {
+    let m1_opt = a.messages.get(mut cx, DEMO_MSG_BASE + 1u64)
+    let m4_opt = a.messages.get(mut cx, DEMO_MSG_BASE + 4u64)
+    let m10_opt = a.messages.get(mut cx, DEMO_MSG_BASE + 10u64)
+    let m11_opt = a.messages.get(mut cx, DEMO_MSG_BASE + 11u64)
+    let m12_opt = a.messages.get(mut cx, DEMO_MSG_BASE + 12u64)
+
+    bite.html"""
+    <section class="card">
+      <div class="head">
+        <div class="meta">
+          <div class="title-row">
+            <h3>MessageActions</h3>
+            <span class="file">MessageActions.blood · MessageActions.css</span>
+          </div>
+          <p>Floating hover action toolbar shown statically here so every icon, active state, and hover tooltip can be inspected without chasing hover.</p>
+        </div>
+      </div>
+      <div class="body">
+        <div class="grid-2">
+          <div>
+            <p class="label">Own Message (can_edit = true, saved active)</p>
+            <div class="actions-frame">
+              ${match m1_opt {
+                  .Some(m) => view_message_actions(m, true, mut cx),
+                  .None => bite.none(),
+              }}
+            </div>
+          </div>
+          <div>
+            <p class="label">Teammate Message (can_edit = false, pinned active)</p>
+            <div class="actions-frame">
+              ${match m4_opt {
+                  .Some(m) => view_message_actions(m, false, mut cx),
+                  .None => bite.none(),
+              }}
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="head">
+        <div class="meta">
+          <div class="title-row">
+            <h3>Reactions</h3>
+            <span class="file">Reactions.blood · Reactions.css</span>
+          </div>
+          <p>Interactive emoji reaction pills. Click any pill to toggle your vote and count, or click + to open the anchored EmojiPicker.</p>
+        </div>
+      </div>
+      <div class="body">
+        <div class="frame padded">
+          ${match m1_opt {
+              .Some(m) => view_reactions(m, mut cx),
+              .None => bite.none(),
+          }}
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="head">
+        <div class="meta">
+          <div class="title-row">
+            <h3>Gallery</h3>
+            <span class="file">Gallery.blood · Gallery.css</span>
+          </div>
+          <p>Responsive attachment layouts for 1 (.single), 2 (.pair), and 3+ (.multi) images. Click any image to open Lightbox.</p>
+        </div>
+      </div>
+      <div class="body">
+        <div class="grid-2">
+          <div>
+            <p class="label">Single (.single)</p>
+            <div class="frame padded">
+              ${match m10_opt { .Some(m) => view_gallery(m.id, m.attachments, mut cx), .None => bite.none() }}
+            </div>
+          </div>
+          <div>
+            <p class="label">Pair (.pair)</p>
+            <div class="frame padded">
+              ${match m11_opt { .Some(m) => view_gallery(m.id, m.attachments, mut cx), .None => bite.none() }}
+            </div>
+          </div>
+        </div>
+        <div>
+          <p class="label">Multi (.multi)</p>
+          <div class="frame padded">
+            ${match m12_opt { .Some(m) => view_gallery(m.id, m.attachments, mut cx), .None => bite.none() }}
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="head">
+        <div class="meta">
+          <div class="title-row">
+            <h3>Message</h3>
+            <span class="file">Message.blood · Message.css</span>
+          </div>
+          <p>All message variants live: standard with gallery/reactions/thread link, grouped follow-up, UnreadLine + unread BiteBot APP, pinned + edited, thread broadcast, pending, and deleted tombstone.</p>
+        </div>
+        <div class="acts">
+          <button type="button" class="btn" on:click=${cx.on(Msg.ResetCompDemos)}>Reset demo messages</button>
+        </div>
+      </div>
+      <div class="body">
+        <div class="frame feed-frame">
+          ${view_message(a, DEMO_MSG_BASE + 1u64, false, false, false, mut cx)}
+          ${view_message(a, DEMO_MSG_BASE + 2u64, true, false, false, mut cx)}
+          ${view_message(a, DEMO_MSG_BASE + 3u64, false, true, true, mut cx)}
+          ${view_message(a, DEMO_MSG_BASE + 4u64, false, false, false, mut cx)}
+          ${view_message(a, DEMO_MSG_BASE + 5u64, false, false, false, mut cx)}
+          ${view_message(a, DEMO_MSG_BASE + 6u64, false, false, false, mut cx)}
+          ${view_message(a, DEMO_MSG_BASE + 7u64, false, false, false, mut cx)}
+        </div>
+      </div>
+    </section>
+    """
+}
+
+pub fn view_section_editors(a: SnackApp, mut cx: bite.Cx) -> bite.View {
+    let is_inline_editing = a.editing_msg.peek() is .Some(_)
+    let typing_who = a.typing_user.get(mut cx)
+
+    bite.html"""
+    <section class="card">
+      <div class="head">
+        <div class="meta">
+          <div class="title-row">
+            <h3>Composer</h3>
+            <span class="file">Composer.blood · Composer.css</span>
+          </div>
+          <p>Rich markdown composer with formatting toolbar, Write/Preview toggle, @ / # / : autocomplete, image drag-reorder, and typing indicator. Demo sends stay local.</p>
+        </div>
+        <div class="acts">
+          <button type="button" class="btn" on:click=${cx.on(Msg.ToggleDemoTyping)}>
+            ${if typing_who.is_empty() { "Show typing indicator" } else { "Clear typing indicator" }}
+          </button>
+          <button type="button" class="btn" on:click=${cx.on(Msg.StageDemoComposerAtts)}>Stage demo images</button>
+        </div>
+      </div>
+      <div class="body">
+        <div class="frame composer-frame">
+          ${view_composer(a, mut cx)}
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="head">
+        <div class="meta">
+          <div class="title-row">
+            <h3>MessageEditor</h3>
+            <span class="file">MessageEditor.blood · MessageEditor.css</span>
+          </div>
+          <p>Inline message editor with formatting shortcuts (Cmd+B/I/Shift+X/E), Cmd+Z undo, Write/Preview toggle, and attachment caption/reorder controls.</p>
+        </div>
+      </div>
+      <div class="body">
+        <div class="frame padded">
+          ${if is_inline_editing {
+              bite.html"""
+              <div class="row">
+                <span>MessageEditor is currently active inline on a demo message above.</span>
+                <button type="button" class="btn" on:click=${cx.on(Msg.CancelEditMsg)}>Cancel inline edit</button>
+              </div>
+              """
+          } else {
+              view_message_editor(a, mut cx)
+          }}
+        </div>
+      </div>
+    </section>
+    """
+}

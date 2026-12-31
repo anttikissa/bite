@@ -1,0 +1,326 @@
+namespace ex_snack.client
+
+pub fn search_has_token(q: str, token: str) -> bool {
+    let tl = token.trim().lower()
+    if tl.is_empty() { return false }
+    for part in q.split(" ") {
+        if bite.str_eq(part.trim().lower(), tl) { return true }
+    }
+    false
+}
+
+pub fn toggle_search_token(q: str, token: str) -> str {
+    let tl = token.trim().lower()
+    let out: Vec<str> = []
+    let removed = false
+    for part in q.split(" ") {
+        let p = part.trim()
+        if p.is_empty() { continue }
+        if bite.str_eq(p.lower(), tl) {
+            removed = true
+        } else {
+            out.push(p.clone())
+        }
+    }
+    if !removed {
+        out.push(token.trim().clone())
+    }
+    let buf = std.bytes.Bytes.with_capacity(64u64)
+    for i in 0u64..out.len() {
+        if i > 0u64 { buf.push_byte(32u8) }
+        buf.push_str(out[i])
+    }
+    std.text.from_utf8_lossy(buf.view_of())
+}
+
+priv fn extract_search_terms(q: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for raw in q.split(" ") {
+        let t = raw.trim()
+        if t.is_empty() { continue }
+        let tl = t.lower()
+        if tl.starts_with("from:") || tl.starts_with("in:") || tl.starts_with("has:") || tl.starts_with("is:") {
+            continue
+        }
+        out.push(tl)
+    }
+    out
+}
+
+priv fn highlight_terms_in_html(html: str, terms: Vec<str>) -> str {
+    if terms.is_empty() { return html.clone() }
+    let lower = html.lower()
+    let n = html.len()
+    let out = std.bytes.Bytes.with_capacity(n + 32u64)
+    let i: u64 = 0u64
+    let in_tag = false
+    let in_ent = false
+    while i < n {
+        let b = html.byte(i)
+        if b == 60u8 { in_tag = true; out.push_byte(b); i += 1u64; continue }
+        if b == 62u8 { in_tag = false; out.push_byte(b); i += 1u64; continue }
+        if !in_tag {
+            if b == 38u8 { in_ent = true; out.push_byte(b); i += 1u64; continue }
+            if in_ent {
+                if b == 59u8 || b == 32u8 { in_ent = false }
+                out.push_byte(b)
+                i += 1u64
+                continue
+            }
+            let matched: u64 = 0u64
+            for term in terms {
+                let m = term.len()
+                if m > matched && i + m <= n {
+                    let ok = true
+                    for k in 0u64..m {
+                        if lower.byte(i + k) != term.byte(k) { ok = false; break }
+                    }
+                    if ok { matched = m }
+                }
+            }
+            if matched > 0u64 {
+                out.push_str("<mark>")
+                for k in 0u64..matched { out.push_byte(html.byte(i + k)) }
+                out.push_str("</mark>")
+                i += matched
+                continue
+            }
+        }
+        out.push_byte(b)
+        i += 1u64
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn render_search_excerpt(text: str, query: str) -> str {
+    let single = text.replace("\n", " ")
+    let clipped = if single.len() > 260u64 {
+        let cut = 256u64
+        while cut > 0u64 && (single.byte(cut) & 0xC0u8) == 0x80u8 { cut -= 1u64 }
+        "${single[0u64..cut]}..."
+    } else {
+        single
+    }
+    let rendered = highlight_mentions_html(render_slack_inline_html(clipped))
+    highlight_terms_in_html(rendered, extract_search_terms(query))
+}
+
+pub fn SnackApp.run_search_fetch(mut a: SnackApp, mut cx: bite.Cx) {
+    let q = a.search_query.peek().trim().clone()
+    if a.search_req_id != 0u32 { cx.abort(a.search_req_id); a.search_req_id = 0u32 }
+    if a.search_spinner_timer != 0u32 { cx.abort(a.search_spinner_timer); a.search_spinner_timer = 0u32 }
+    if q.is_empty() {
+        a.search_loading.set(mut cx, false)
+        a.search_spinner_vis.set(mut cx, false)
+        a.search_settled.set(mut cx, false)
+        a.search_hits.set(mut cx, [])
+        a.search_total.set(mut cx, 0u32)
+        return
+    }
+    a.search_loading.set(mut cx, true)
+    a.search_spinner_vis.set(mut cx, false)
+    a.search_spinner_timer = cx.timer(300u32, cx.on(Msg.SearchSpinnerTimer))
+    let ch_q = if a.search_only_ch.peek() { "&channel=${a.active_ch.peek()}" } else { "" }
+    a.search_req_id = cx.fetch_get("/api/snack/search?q=${url_encode_leaf(q)}${ch_q}", cx.on(Msg.SearchRes))
+}
+
+priv fn SnackApp.schedule_search(mut a: SnackApp, mut cx: bite.Cx) {
+    if a.search_debounce_timer != 0u32 {
+        cx.abort(a.search_debounce_timer)
+        a.search_debounce_timer = 0u32
+    }
+    let q = a.search_query.peek().trim().clone()
+    if q.is_empty() {
+        if a.search_req_id != 0u32 { cx.abort(a.search_req_id); a.search_req_id = 0u32 }
+        if a.search_spinner_timer != 0u32 { cx.abort(a.search_spinner_timer); a.search_spinner_timer = 0u32 }
+        a.search_loading.set(mut cx, false)
+        a.search_spinner_vis.set(mut cx, false)
+        a.search_settled.set(mut cx, false)
+        a.search_hits.set(mut cx, [])
+        a.search_total.set(mut cx, 0u32)
+        return
+    }
+    a.search_debounce_timer = cx.timer(80u32, cx.on(Msg.SearchDebounceTimer))
+}
+
+pub fn SnackApp.on_open_search(mut a: SnackApp, mut cx: bite.Cx) {
+    a.clear_tooltip(mut cx)
+    if a.active_tab.peek() == TAB_SEARCH {
+        cx.focus(a.search_page_ref)
+    } else {
+        a.search_open.set(mut cx, true)
+        a.search_idx.set(mut cx, 0u32)
+        cx.focus(a.search_ref)
+    }
+}
+
+pub fn SnackApp.on_search_input(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) {
+    let text = match ev {
+        .Input { text, composing, .. } => { if composing { return }; text.clone() }
+        .CompositionEnd { text, .. } => text.clone(),
+        _ => return,
+    }
+    a.search_query.set(mut cx, text.clone())
+    a.search_idx.set(mut cx, 0u32)
+    if a.active_tab.peek() == TAB_SEARCH {
+        let trimmed = text.trim()
+        let next_url = if trimmed.is_empty() { a.href("/search") } else { a.href("/search?q=${url_encode_leaf(trimmed)}") }
+        cx.replace_url(next_url)
+    }
+    a.schedule_search(mut cx)
+}
+
+pub fn SnackApp.on_search_debounce_timer(mut a: SnackApp, mut cx: bite.Cx) {
+    a.search_debounce_timer = 0u32
+    a.run_search_fetch(mut cx)
+}
+
+pub fn SnackApp.on_search_spinner_timer(mut a: SnackApp, mut cx: bite.Cx) {
+    a.search_spinner_timer = 0u32
+    if a.search_loading.peek() {
+        a.search_spinner_vis.set(mut cx, true)
+    }
+}
+
+pub fn SnackApp.on_clear_search(mut a: SnackApp, mut cx: bite.Cx) {
+    a.search_query.set(mut cx, "")
+    a.search_idx.set(mut cx, 0u32)
+    a.schedule_search(mut cx)
+    if a.active_tab.peek() == TAB_SEARCH {
+        cx.replace_url(a.href("/search"))
+        cx.focus(a.search_page_ref)
+    } else {
+        cx.focus(a.search_ref)
+    }
+}
+
+pub fn SnackApp.on_toggle_search_chip(mut a: SnackApp, mut cx: bite.Cx, token: str) {
+    let next_q = toggle_search_token(a.search_query.peek(), token)
+    a.search_query.set(mut cx, next_q.clone())
+    a.search_idx.set(mut cx, 0u32)
+    if a.active_tab.peek() == TAB_SEARCH {
+        let trimmed = next_q.trim()
+        let next_url = if trimmed.is_empty() { a.href("/search") } else { a.href("/search?q=${url_encode_leaf(trimmed)}") }
+        cx.replace_url(next_url)
+        cx.focus(a.search_page_ref)
+    } else {
+        cx.focus(a.search_ref)
+    }
+    a.run_search_fetch(mut cx)
+}
+
+pub fn SnackApp.on_apply_search_preset(mut a: SnackApp, mut cx: bite.Cx, query: str) {
+    a.search_query.set(mut cx, query.clone())
+    a.search_idx.set(mut cx, 0u32)
+    a.run_search_fetch(mut cx)
+    cx.focus(a.search_ref)
+}
+
+pub fn SnackApp.on_open_search_page(mut a: SnackApp, mut cx: bite.Cx) {
+    let q = a.search_query.peek().trim().clone()
+    a.search_open.set(mut cx, false)
+    a.active_tab.set(mut cx, TAB_SEARCH)
+    a.thread_parent.set(mut cx, 0u64)
+    let href = if q.is_empty() { a.href("/search") } else { a.href("/search?q=${url_encode_leaf(q)}") }
+    cx.navigate(href)
+    if !q.is_empty() { a.run_search_fetch(mut cx) }
+    cx.focus(a.search_page_ref)
+}
+
+pub fn SnackApp.on_search_key_down(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) {
+    if ev is .Key { key, composing, .. } {
+        if composing { return }
+        if bite.str_eq(key, "Escape") { cx.prevent_default(); a.search_open.set(mut cx, false); return }
+        let hits = a.search_hits.peek()
+        let max_preview = if hits.len() > 8u64 { 8u64 } else { hits.len() }
+        let count = 1u64 + max_preview
+        let idx = a.search_idx.peek().to_u64() % count
+        if bite.str_eq(key, "ArrowDown") {
+            cx.prevent_default()
+            a.search_idx.set(mut cx, ((idx + 1u64) % count).to_u32())
+        } else if bite.str_eq(key, "ArrowUp") {
+            cx.prevent_default()
+            a.search_idx.set(mut cx, ((idx + count - 1u64) % count).to_u32())
+        } else if bite.str_eq(key, "Enter") {
+            cx.prevent_default()
+            if idx == 0u64 {
+                a.on(Node.Workspace, bite.pack(Msg.OpenSearchPage), bite.Event.None, mut cx)
+            } else if idx - 1u64 < hits.len() {
+                let h = hits[idx - 1u64]
+                a.search_open.set(mut cx, false)
+                let href = a.ch_href(h.slug, h.parent_id)
+                cx.navigate(href)
+                a.apply_route(mut cx, bite.Url.parse(href))
+            }
+        }
+    }
+}
+
+pub fn SnackApp.on_search_page_key_down(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) {
+    if ev is .Key { key, composing, .. } {
+        if composing { return }
+        if bite.str_eq(key, "Enter") {
+            cx.prevent_default()
+            a.run_search_fetch(mut cx)
+        } else if bite.str_eq(key, "Escape") {
+            cx.prevent_default()
+            let active = a.active_ch.peek()
+            let slug = match a.channels.peek(active) { .Some(c) => c.slug.clone(), .None => "c7k9m2x" }
+            let href = a.ch_href(slug, 0u64)
+            cx.navigate(href)
+            a.apply_route(mut cx, bite.Url.parse(href))
+        }
+    }
+}
+
+pub fn SnackApp.on_toggle_search_scope(mut a: SnackApp, mut cx: bite.Cx) {
+    let next = !a.search_only_ch.peek()
+    a.search_only_ch.set(mut cx, next)
+    a.run_search_fetch(mut cx)
+}
+
+pub fn SnackApp.on_search_res(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) {
+    if ev is .Net { req_id, kind, data, .. } {
+        if req_id != a.search_req_id { return }
+        a.search_req_id = 0u32
+        a.search_loading.set(mut cx, false)
+        a.search_spinner_vis.set(mut cx, false)
+        if a.search_spinner_timer != 0u32 { cx.abort(a.search_spinner_timer); a.search_spinner_timer = 0u32 }
+        if kind is .Done {
+            let txt = bite.bytes_to_str(data)
+            let out: Vec<SearchHit> = []
+            let meta_total: u32 = 0u32
+            let has_meta = false
+            for line in txt.split("\n") {
+                let p = ex_snack.common.trim_cr(line).split("\t")
+                if p.len() >= 2u64 && bite.str_eq(p[0u64], "search_meta") {
+                    meta_total = ex_snack.common.parse_u64_default(p[1u64], 0u64).to_u32()
+                    has_meta = true
+                } else if p.len() >= 9u64 && bite.str_eq(p[0u64], "hit") {
+                    let rep_c = if p.len() >= 10u64 { ex_snack.common.parse_u64_default(p[9u64], 0u64).to_u32() } else { 0u32 }
+                    let rx_tot = if p.len() >= 11u64 { ex_snack.common.parse_u64_default(p[10u64], 0u64).to_u32() } else { 0u32 }
+                    let rx_sum = if p.len() >= 12u64 { p[11u64].clone() } else { "" }
+                    let att_c = if p.len() >= 13u64 { ex_snack.common.parse_u64_default(p[12u64], 0u64).to_u32() } else { 0u32 }
+                    let last_rep = if p.len() >= 14u64 { p[13u64].clone() } else { "" }
+                    out.push(SearchHit {
+                        id: ex_snack.common.parse_u64_default(p[1u64], 0u64),
+                        channel: ex_snack.common.parse_u64_default(p[2u64], 1u64),
+                        slug: p[3u64].clone(), ch_name: p[4u64].clone(),
+                        author: p[5u64].clone(), time: p[6u64].clone(),
+                        parent_id: ex_snack.common.parse_u64_default(p[7u64], 0u64),
+                        text: unescape_wire_text(p[8u64]),
+                        reply_count: rep_c,
+                        react_total: rx_tot,
+                        react_summary: rx_sum,
+                        att_count: att_c,
+                        last_reply_time: last_rep,
+                    })
+                }
+            }
+            let final_tot = if has_meta { meta_total } else { out.len().to_u32() }
+            a.search_total.set(mut cx, final_tot)
+            a.search_hits.set(mut cx, move out)
+            a.search_settled.set(mut cx, true)
+        }
+    }
+}

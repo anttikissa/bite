@@ -1,0 +1,122 @@
+namespace ex_snack.client
+
+pub fn SnackApp.show_toast(mut a: SnackApp, mut cx: bite.Cx, msg: str) {
+    a.toast.set(mut cx, msg.clone())
+    let _ = cx.timer(2600u32, cx.on(Msg.ToastTimer))
+}
+
+pub fn SnackApp.clear_tooltip(mut a: SnackApp, mut cx: bite.Cx) {
+    if a.tip_open_timer != 0u32 { cx.abort(a.tip_open_timer); a.tip_open_timer = 0u32 }
+    if a.tip_warm_timer != 0u32 { cx.abort(a.tip_warm_timer); a.tip_warm_timer = 0u32 }
+    a.tip_pending_text = ""
+    a.tip_pending_kbd = ""
+    a.tip_warm = false
+    if !a.tip_text.peek().is_empty() {
+        a.tip_text.set(mut cx, "")
+        a.tip_kbd.set(mut cx, "")
+    }
+}
+
+pub fn SnackApp.on_tip_enter(mut a: SnackApp, mut cx: bite.Cx, move text: str, move kbd: str) {
+    if text.is_empty() { return }
+    a.tip_pending_text = text.clone()
+    a.tip_pending_kbd = kbd.clone()
+    if a.tip_open_timer != 0u32 { cx.abort(a.tip_open_timer); a.tip_open_timer = 0u32 }
+    if a.tip_warm_timer != 0u32 { cx.abort(a.tip_warm_timer); a.tip_warm_timer = 0u32 }
+    cx.query_target_rect(Q_TIP_ANCHOR)
+    cx.query_viewport(Q_TIP_VP)
+    if a.tip_warm {
+        a.tip_text.set(mut cx, move text)
+        a.tip_kbd.set(mut cx, move kbd)
+    } else {
+        a.tip_open_timer = cx.timer(140u32, cx.on(Msg.TipOpenTimer))
+    }
+}
+
+pub fn SnackApp.on_tip_open_timer(mut a: SnackApp, mut cx: bite.Cx) {
+    a.tip_open_timer = 0u32
+    if !a.tip_pending_text.is_empty() {
+        a.tip_warm = true
+        a.tip_text.set(mut cx, a.tip_pending_text.clone())
+        a.tip_kbd.set(mut cx, a.tip_pending_kbd.clone())
+    }
+}
+
+pub fn SnackApp.on_tip_leave(mut a: SnackApp, mut cx: bite.Cx) {
+    if a.tip_open_timer != 0u32 { cx.abort(a.tip_open_timer); a.tip_open_timer = 0u32 }
+    a.tip_pending_text = ""
+    a.tip_pending_kbd = ""
+    if !a.tip_text.peek().is_empty() {
+        a.tip_text.set(mut cx, "")
+        a.tip_kbd.set(mut cx, "")
+    }
+    if a.tip_warm {
+        if a.tip_warm_timer != 0u32 { cx.abort(a.tip_warm_timer) }
+        a.tip_warm_timer = cx.timer(280u32, cx.on(Msg.TipWarmTimer))
+    }
+}
+
+pub fn SnackApp.on_tip_warm_timer(mut a: SnackApp) {
+    a.tip_warm_timer = 0u32
+    a.tip_warm = false
+}
+
+pub fn SnackApp.on_open_quick_switcher(mut a: SnackApp, mut cx: bite.Cx) {
+    a.clear_tooltip(mut cx)
+    a.switcher_open.set(mut cx, true)
+    a.switcher_query.set(mut cx, "")
+    a.switcher_idx.set(mut cx, 0u32)
+    cx.focus(a.switcher_ref)
+}
+
+pub fn SnackApp.on_switcher_input(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) {
+    if ev is .Input { text, .. } {
+        a.switcher_query.set(mut cx, text.clone())
+        a.switcher_idx.set(mut cx, 0u32)
+    }
+}
+
+pub fn SnackApp.on_switcher_key_down(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) {
+    if ev is .Key { key, .. } {
+        if bite.str_eq(key, "Escape") { a.switcher_open.set(mut cx, false); return }
+        let ql = a.switcher_query.peek().trim().lower()
+        let matched: Vec<u64> = []
+        for cid in a.channels.peek_ids() {
+            if matched.len() >= 18u64 { break }
+            if a.channels.peek(cid) is .Some(c) {
+                if ql.is_empty() || c.name.lower().contains(ql) || c.topic.lower().contains(ql) {
+                    matched.push(cid)
+                }
+            }
+        }
+        if matched.is_empty() { return }
+        let idx = a.switcher_idx.peek()
+        if bite.str_eq(key, "ArrowDown") {
+            cx.prevent_default()
+            a.switcher_idx.set(mut cx, ((idx.to_u64() + 1u64) % matched.len()).to_u32())
+        } else if bite.str_eq(key, "ArrowUp") {
+            cx.prevent_default()
+            a.switcher_idx.set(mut cx, ((idx.to_u64() + matched.len() - 1u64) % matched.len()).to_u32())
+        } else if bite.str_eq(key, "Enter") {
+            cx.prevent_default()
+            let target_cid = matched[idx.to_u64() % matched.len()]
+            a.switcher_open.set(mut cx, false)
+            if a.channels.peek(target_cid) is .Some(c) {
+                let href = a.ch_href(c.slug, 0u64)
+                cx.navigate(href)
+                a.apply_route(mut cx, bite.Url.parse(href))
+            }
+        }
+    }
+}
+
+pub fn SnackApp.on_close_modals(mut a: SnackApp, mut cx: bite.Cx) {
+    a.clear_tooltip(mut cx)
+    a.search_open.set(mut cx, false)
+    a.switcher_open.set(mut cx, false)
+    a.settings_open.set(mut cx, false)
+    a.ch_modal_open.set(mut cx, false)
+    a.shortcuts_open.set(mut cx, false)
+    a.picker_msg.set(mut cx, 0u64)
+    a.user_card_name.set(mut cx, "")
+}

@@ -1,0 +1,247 @@
+namespace ex_snack.client
+
+priv fn is_typeable_key(key: str, alt: bool) -> bool {
+    let n = key.len()
+    if n == 0u64 { return false }
+    let b0 = key.byte(0u64)
+    if n == 1u64 {
+        if b0 <= 32u8 || b0 >= 127u8 { return false }
+        if alt && ((b0 >= 65u8 && b0 <= 90u8) || (b0 >= 97u8 && b0 <= 122u8)) { return false }
+        return true
+    }
+    if n == 2u64 && b0 >= 0xC2u8 && b0 <= 0xDFu8 { return true }
+    if n == 3u64 && b0 >= 0xE0u8 && b0 <= 0xEFu8 { return true }
+    if n == 4u64 && b0 >= 0xF0u8 && b0 <= 0xF4u8 { return true }
+    false
+}
+
+priv fn SnackApp.can_scroll_feed(a: SnackApp) -> bool {
+    let tab = a.active_tab.peek()
+    let on_feed = (tab == TAB_CHANNEL || tab == TAB_HOME || tab == TAB_DMS) && a.missing_slug.peek().is_empty()
+    on_feed
+        && !a.search_open.peek()
+        && !a.switcher_open.peek()
+        && !a.settings_open.peek()
+        && !a.ch_modal_open.peek()
+        && !a.shortcuts_open.peek()
+        && a.lightbox_source.peek() == 0u8
+        && a.lightbox_msg.peek() == 0u64
+}
+
+pub fn SnackApp.handle_feed_scroll_key(mut a: SnackApp, key: str, prevent: bool, mut cx: bite.Cx) -> bool {
+    if !a.can_scroll_feed() { return false }
+    let arg = if prevent { "smooth" } else { "smooth|unless-input-overflows" }
+    if bite.str_eq(key, "Home") {
+        if prevent { cx.prevent_default() }
+        a.clear_tooltip(mut cx)
+        a.at_bottom = false
+        a.show_jump.set(mut cx, a.has_newer.peek() || a.last_scroll_height > a.last_client_height + 140.0f32)
+        feed_call(mut cx, a.feed_ref, "scrollToTop", arg)
+        if a.feed_top < 320.0f32 && a.has_more.peek() && !a.loading_older.peek() && a.oldest_id > 0u64 {
+            a.trigger_load_older(mut cx)
+        }
+        return true
+    }
+    if bite.str_eq(key, "End") {
+        if prevent { cx.prevent_default() }
+        a.clear_tooltip(mut cx)
+        if prevent || a.has_newer.peek() {
+            a.on(Node.Workspace, bite.pack(Msg.JumpBottom), bite.Event.None, mut cx)
+        } else {
+            a.at_bottom = true
+            a.show_jump.set(mut cx, false)
+            feed_call(mut cx, a.feed_ref, "setFeedForward", "1")
+            feed_call(mut cx, a.feed_ref, "scrollToBottom", arg)
+            if a.newest_id > 0u64 {
+                a.advance_read_to(mut cx, a.newest_id, true, true)
+            }
+            a.schedule_bottom_settle(mut cx)
+        }
+        return true
+    }
+    if bite.str_eq(key, "PageUp") {
+        if prevent { cx.prevent_default() }
+        a.clear_tooltip(mut cx)
+        a.at_bottom = false
+        feed_call(mut cx, a.feed_ref, "scrollByPage", "-1")
+        return true
+    }
+    if bite.str_eq(key, "PageDown") {
+        if prevent { cx.prevent_default() }
+        a.clear_tooltip(mut cx)
+        feed_call(mut cx, a.feed_ref, "scrollByPage", "1")
+        return true
+    }
+    false
+}
+
+pub fn SnackApp.on_global_key(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) {
+    if ev is .Key { key, mods, composing } {
+        if composing { return }
+        let cmd = (mods & (bite.MOD_CTRL | bite.MOD_META)) != 0u8
+        let shift = (mods & bite.MOD_SHIFT) != 0u8
+        let alt = (mods & bite.MOD_ALT) != 0u8
+        let editing = (mods & bite.MOD_EDITING) != 0u8
+
+        // Lightbox desktop keyboard controls (sent messages + draft/edit previews)
+        if a.lightbox_source.peek() != 0u8 || a.lightbox_msg.peek() != 0u64 {
+            if bite.str_eq(key, "Escape") {
+                cx.prevent_default()
+                a.lightbox_source.set(mut cx, 0u8)
+                a.lightbox_msg.set(mut cx, 0u64)
+                return
+            }
+            if !editing && bite.str_eq(key, "ArrowLeft") {
+                cx.prevent_default()
+                a.on(Node.Workspace, bite.pack(Msg.LightboxStep { delta: -1i8 }), bite.Event.None, mut cx)
+                return
+            }
+            if !editing && bite.str_eq(key, "ArrowRight") {
+                cx.prevent_default()
+                a.on(Node.Workspace, bite.pack(Msg.LightboxStep { delta: 1i8 }), bite.Event.None, mut cx)
+                return
+            }
+            if !editing && (bite.str_eq(key, "+") || bite.str_eq(key, "=")) {
+                cx.prevent_default()
+                a.on(Node.Workspace, bite.pack(Msg.LightboxZoom { delta: 25i16 }), bite.Event.None, mut cx)
+                return
+            }
+            if !editing && bite.str_eq(key, "-") {
+                cx.prevent_default()
+                a.on(Node.Workspace, bite.pack(Msg.LightboxZoom { delta: -25i16 }), bite.Event.None, mut cx)
+                return
+            }
+            if !editing && bite.str_eq(key, "0") {
+                cx.prevent_default()
+                a.on(Node.Workspace, bite.pack(Msg.LightboxZoom { delta: 0i16 }), bite.Event.None, mut cx)
+                return
+            }
+        }
+
+        // Cmd+K Quick Switcher / Cmd+Shift+K DMs
+        if cmd && (bite.str_eq(key, "k") || bite.str_eq(key, "K")) {
+            cx.prevent_default()
+            a.clear_tooltip(mut cx)
+            if shift {
+                let href = a.href("/dms")
+                cx.navigate(href)
+                a.apply_route(mut cx, bite.Url.parse(href))
+            } else {
+                a.switcher_open.set(mut cx, true)
+                a.switcher_query.set(mut cx, "")
+                a.switcher_idx.set(mut cx, 0u32)
+                cx.focus(a.switcher_ref)
+            }
+            return
+        }
+
+        // Cmd+F Search messages
+        if cmd && (bite.str_eq(key, "f") || bite.str_eq(key, "F")) {
+            cx.prevent_default()
+            a.clear_tooltip(mut cx)
+            if a.active_tab.peek() == TAB_SEARCH {
+                cx.focus(a.search_page_ref)
+            } else {
+                a.search_open.set(mut cx, true)
+                a.search_idx.set(mut cx, 0u32)
+                cx.focus(a.search_ref)
+            }
+            return
+        }
+
+        // Cmd+/ Shortcuts modal
+        if cmd && bite.str_eq(key, "/") {
+            cx.prevent_default()
+            a.shortcuts_open.set(mut cx, !a.shortcuts_open.peek())
+            return
+        }
+
+        // Alt+Up / Alt+Down channel navigation (+ Shift for unread only)
+        if alt && bite.str_eq(key, "ArrowUp") {
+            cx.prevent_default()
+            a.step_channel(mut cx, -1i8, shift)
+            return
+        }
+        if alt && bite.str_eq(key, "ArrowDown") {
+            cx.prevent_default()
+            a.step_channel(mut cx, 1i8, shift)
+            return
+        }
+
+        // Escape closes overlays or marks active channel read
+        if bite.str_eq(key, "Escape") {
+            a.clear_tooltip(mut cx)
+            if a.stats_open.peek() || a.picker_msg.peek() != 0u64 || !a.user_card_name.peek().is_empty() {
+                a.stats_open.set(mut cx, false)
+                a.picker_msg.set(mut cx, 0u64)
+                a.user_card_name.set(mut cx, "")
+                return
+            }
+            if a.search_open.peek() || a.switcher_open.peek() || a.settings_open.peek() || a.ch_modal_open.peek() || a.shortcuts_open.peek() {
+                a.search_open.set(mut cx, false)
+                a.switcher_open.set(mut cx, false)
+                a.settings_open.set(mut cx, false)
+                a.ch_modal_open.set(mut cx, false)
+                a.shortcuts_open.set(mut cx, false)
+                return
+            }
+            if a.editing_msg.peek() is .Some(_) {
+                a.editing_msg.clear(mut cx)
+                return
+            }
+            if !editing {
+                let ch = a.active_ch.peek()
+                let has_un = match a.channels.peek(ch) {
+                    .Some(c) => c.unread > 0u32 || c.marked_unread
+                    .None => false
+                }
+                if has_un || a.channel_has_divider.peek() {
+                    cx.prevent_default()
+                    a.mark_current_channel_read(mut cx)
+                }
+            }
+            return
+        }
+
+        // Home / End (Fn+Left / Fn+Right on Mac) and PageUp / PageDown scroll the message feed
+        if !editing && !cmd && !alt && !shift {
+            if a.handle_feed_scroll_key(key, true, mut cx) { return }
+        }
+
+        // Typing or Backspace outside an input focuses the active text field
+        if !editing && !cmd && (bite.str_eq(key, "Backspace") || is_typeable_key(key, alt)) {
+            if a.lightbox_source.peek() != 0u8 || a.lightbox_msg.peek() != 0u64 || a.settings_open.peek() || a.ch_modal_open.peek() || a.shortcuts_open.peek() {
+                return
+            }
+            if a.picker_msg.peek() != 0u64 { a.picker_msg.set(mut cx, 0u64) }
+            if !a.user_card_name.peek().is_empty() { a.user_card_name.set(mut cx, "") }
+            if a.search_open.peek() {
+                let end = bite.utf16_len(a.search_query.peek())
+                cx.focus_no_scroll(a.search_ref)
+                cx.set_selection(a.search_ref, end, end)
+            } else if a.active_tab.peek() == TAB_SEARCH {
+                let end = bite.utf16_len(a.search_query.peek())
+                cx.focus_no_scroll(a.search_page_ref)
+                cx.set_selection(a.search_page_ref, end, end)
+            } else if a.switcher_open.peek() {
+                let end = bite.utf16_len(a.switcher_query.peek())
+                cx.focus_no_scroll(a.switcher_ref)
+                cx.set_selection(a.switcher_ref, end, end)
+            } else if a.editing_msg.peek() is .Some(_) {
+                if a.edit_preview.peek() { a.edit_preview.set(mut cx, false) }
+                let end = bite.utf16_len(a.edit_text.peek())
+                cx.focus_no_scroll(a.edit_ref)
+                cx.set_selection(a.edit_ref, end, end)
+            } else if a.thread_parent.peek() != 0u64 {
+                let end = bite.utf16_len(a.reply_draft.peek())
+                cx.focus_no_scroll(a.reply_ref)
+                cx.set_selection(a.reply_ref, end, end)
+            } else if (a.active_tab.peek() == TAB_CHANNEL || a.active_tab.peek() == TAB_HOME || a.active_tab.peek() == TAB_DMS) && a.missing_slug.peek().is_empty() {
+                if a.composer_preview.peek() { a.composer_preview.set(mut cx, false) }
+                let end = bite.utf16_len(a.draft.peek())
+                cx.focus_no_scroll(a.composer_ref)
+                cx.set_selection(a.composer_ref, end, end)
+            }
+        }
+    }
+}

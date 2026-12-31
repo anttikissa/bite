@@ -1,0 +1,241 @@
+namespace ex_snack.client
+
+pub fn SnackApp.on_reset_comp_demos(mut a: SnackApp, mut cx: bite.Cx) {
+    a.editing_msg.clear(mut cx)
+    a.seed_component_demos(mut cx, true)
+    a.show_toast(mut cx, "Demo components reset")
+}
+
+pub fn SnackApp.on_toggle_demo_typing(mut a: SnackApp, mut cx: bite.Cx) {
+    if a.typing_user.peek().is_empty() {
+        a.typing_user.set(mut cx, "Mika Korhonen")
+    } else {
+        a.typing_user.set(mut cx, "")
+    }
+}
+
+pub fn SnackApp.on_stage_demo_composer_atts(mut a: SnackApp, mut cx: bite.Cx) {
+    a.draft_atts.set(mut cx, demo_attachments(2u64))
+    a.show_toast(mut cx, "Staged 2 demo images in Composer")
+}
+
+pub fn SnackApp.on_open_demo_lightbox_draft(mut a: SnackApp, mut cx: bite.Cx) {
+    if a.draft_atts.peek().is_empty() {
+        a.draft_atts.set(mut cx, demo_attachments(2u64))
+    }
+    a.lightbox_source.set(mut cx, 1u8)
+    a.lightbox_msg.set(mut cx, 0u64)
+    a.lightbox_idx.set(mut cx, 0u16)
+    a.lightbox_zoom.set(mut cx, 100u16)
+    a.lightbox_edit_details.set(mut cx, true)
+}
+
+pub fn demo_attachments(count: u64) -> Vec<Attachment> {
+    let all: Vec<Attachment> = [
+        Attachment { hash: "demo-1", filename: "latency-chart.png", alt: "Latency distribution chart", width: 320u32, height: 200u32 },
+        Attachment { hash: "demo-2", filename: "frame-timing.jpg", alt: "Frame paint timing snapshot", width: 240u32, height: 240u32 },
+        Attachment { hash: "demo-3", filename: "throughput.png", alt: "SSE fanout throughput", width: 340u32, height: 190u32 },
+    ]
+    let out: Vec<Attachment> = []
+    for i in 0u64..count {
+        if i < all.len() { out.push(all[i].clone()) }
+    }
+    out
+}
+
+pub fn SnackApp.seed_component_demos(mut a: SnackApp, mut cx: bite.Cx, force: bool) {
+    if !force && a.messages.peek(DEMO_MSG_BASE + 1u64) is .Some(_) { return }
+    let me_name = a.me_display_name.peek()
+    let author_me = if me_name.is_empty() { "You" } else { me_name }
+
+    // 1. Rich message with reactions, thread replies, and 3-image gallery (editable by user)
+    a.messages.put_grouped_sorted(mut cx, DEMO_MSG_BASE + 1u64, DEMO_CH_ID, ChatMsg {
+        id: DEMO_MSG_BASE + 1u64,
+        channel: DEMO_CH_ID,
+        author: author_me.clone(),
+        time: "14:22",
+        reactions: [
+            Reaction { emoji: "👍", count: 4u32, mine: true },
+            Reaction { emoji: "🚀", count: 2u32, mine: false },
+            Reaction { emoji: "👀", count: 1u32, mine: false },
+        ],
+        replies: 2u32,
+        saved: true,
+        nonce: "",
+        pending: false,
+        text: "Shipped the *interactive component gallery* for @channel.\n> Hover this row for `MessageActions`, click reactions to toggle, click *2 replies* to open `Thread`, or click ✎ to test `MessageEditor`.",
+        edited: false,
+        pinned: false,
+        deleted: false,
+        broadcast_root_id: 0u64,
+        broadcast_preview: "",
+        attachments: demo_attachments(3u64),
+    })
+
+    // 2. Grouped follow-up message
+    a.messages.put_grouped_sorted(mut cx, DEMO_MSG_BASE + 2u64, DEMO_CH_ID, ChatMsg {
+        id: DEMO_MSG_BASE + 2u64,
+        channel: DEMO_CH_ID,
+        author: author_me.clone(),
+        time: "14:22",
+        reactions: [],
+        replies: 0u32,
+        saved: false,
+        nonce: "",
+        pending: false,
+        text: "Consecutive messages from the same author group tightly; hover the left gutter to reveal the timestamp.",
+        edited: false,
+        pinned: false,
+        deleted: false,
+        broadcast_root_id: 0u64,
+        broadcast_preview: "",
+        attachments: [],
+    })
+
+    // 3. Unread BiteBot APP message (shown below UnreadLine)
+    a.messages.put_grouped_sorted(mut cx, DEMO_MSG_BASE + 3u64, DEMO_CH_ID, ChatMsg {
+        id: DEMO_MSG_BASE + 3u64,
+        channel: DEMO_CH_ID,
+        author: "BiteBot",
+        time: "14:25",
+        reactions: [Reaction { emoji: "⚡", count: 3u32, mine: false }],
+        replies: 0u32,
+        saved: false,
+        nonce: "",
+        pending: false,
+        text: "Automated build check passed in `38ms` with zero WASM imports. Unread messages show a soft accent tint.",
+        edited: false,
+        pinned: false,
+        deleted: false,
+        broadcast_root_id: 0u64,
+        broadcast_preview: "",
+        attachments: [],
+    })
+
+    // 4. Pinned & edited teammate message
+    a.messages.put_grouped_sorted(mut cx, DEMO_MSG_BASE + 4u64, DEMO_CH_ID, ChatMsg {
+        id: DEMO_MSG_BASE + 4u64,
+        channel: DEMO_CH_ID,
+        author: "Mika Korhonen",
+        time: "14:28",
+        reactions: [Reaction { emoji: "✅", count: 2u32, mine: true }],
+        replies: 0u32,
+        saved: false,
+        nonce: "",
+        pending: false,
+        text: "Design tokens in `client/styles.css` cover both *dark* and _light_ themes with a single 1px focus border.",
+        edited: true,
+        pinned: true,
+        deleted: false,
+        broadcast_root_id: 0u64,
+        broadcast_preview: "",
+        attachments: [],
+    })
+
+    // 5. Broadcast-from-thread message
+    a.messages.put_grouped_sorted(mut cx, DEMO_MSG_BASE + 5u64, DEMO_CH_ID, ChatMsg {
+        id: DEMO_MSG_BASE + 5u64,
+        channel: DEMO_CH_ID,
+        author: "Aino Salonen",
+        time: "14:30",
+        reactions: [],
+        replies: 0u32,
+        saved: false,
+        nonce: "",
+        pending: false,
+        text: "Sharing this thread reply back into the channel so everyone sees the updated timeline.",
+        edited: false,
+        pinned: false,
+        deleted: false,
+        broadcast_root_id: DEMO_MSG_BASE + 1u64,
+        broadcast_preview: "Shipped the interactive component gallery...",
+        attachments: [],
+    })
+
+    // 6. Optimistic pending message
+    a.messages.put_grouped_sorted(mut cx, DEMO_MSG_BASE + 6u64, DEMO_CH_ID, ChatMsg {
+        id: DEMO_MSG_BASE + 6u64,
+        channel: DEMO_CH_ID,
+        author: author_me.clone(),
+        time: "14:31",
+        reactions: [],
+        replies: 0u32,
+        saved: false,
+        nonce: "demo-pending",
+        pending: true,
+        text: "Optimistic message waiting for server acknowledgement...",
+        edited: false,
+        pinned: false,
+        deleted: false,
+        broadcast_root_id: 0u64,
+        broadcast_preview: "",
+        attachments: [],
+    })
+
+    // 7. Deleted tombstone message
+    a.messages.put_grouped_sorted(mut cx, DEMO_MSG_BASE + 7u64, DEMO_CH_ID, ChatMsg {
+        id: DEMO_MSG_BASE + 7u64,
+        channel: DEMO_CH_ID,
+        author: "Mika Korhonen",
+        time: "14:32",
+        reactions: [],
+        replies: 0u32,
+        saved: false,
+        nonce: "",
+        pending: false,
+        text: "",
+        edited: false,
+        pinned: false,
+        deleted: true,
+        broadcast_root_id: 0u64,
+        broadcast_preview: "",
+        attachments: [],
+    })
+
+    // 10..12: Dedicated gallery demo messages for 1, 2, and 3 image layouts -> clickable Lightbox!
+    a.messages.put_grouped_sorted(mut cx, DEMO_MSG_BASE + 10u64, DEMO_CH_ID, ChatMsg {
+        id: DEMO_MSG_BASE + 10u64, channel: DEMO_CH_ID, author: "Mika Korhonen", time: "14:10",
+        reactions: [], replies: 0u32, saved: false, nonce: "", pending: false,
+        text: "Single image attachment", edited: false, pinned: false, deleted: false,
+        broadcast_root_id: 0u64, broadcast_preview: "", attachments: demo_attachments(1u64),
+    })
+    a.messages.put_grouped_sorted(mut cx, DEMO_MSG_BASE + 11u64, DEMO_CH_ID, ChatMsg {
+        id: DEMO_MSG_BASE + 11u64, channel: DEMO_CH_ID, author: "Aino Salonen", time: "14:12",
+        reactions: [], replies: 0u32, saved: false, nonce: "", pending: false,
+        text: "Two image attachments", edited: false, pinned: false, deleted: false,
+        broadcast_root_id: 0u64, broadcast_preview: "", attachments: demo_attachments(2u64),
+    })
+    a.messages.put_grouped_sorted(mut cx, DEMO_MSG_BASE + 12u64, DEMO_CH_ID, ChatMsg {
+        id: DEMO_MSG_BASE + 12u64, channel: DEMO_CH_ID, author: "BiteBot", time: "14:15",
+        reactions: [], replies: 0u32, saved: false, nonce: "", pending: false,
+        text: "Three image attachments", edited: false, pinned: false, deleted: false,
+        broadcast_root_id: 0u64, broadcast_preview: "", attachments: demo_attachments(3u64),
+    })
+
+    // Demo thread replies for DEMO_MSG_BASE + 1
+    a.replies.put_grouped_sorted(mut cx, DEMO_REPLY_BASE + 1u64, DEMO_MSG_BASE + 1u64, Reply {
+        id: DEMO_REPLY_BASE + 1u64,
+        channel: DEMO_CH_ID,
+        parent_id: DEMO_MSG_BASE + 1u64,
+        author: "Mika Korhonen",
+        time: "14:23",
+        text: "This makes inspecting exact spacing, focus borders, and hover transitions in DevTools much easier.",
+    })
+    a.replies.put_grouped_sorted(mut cx, DEMO_REPLY_BASE + 2u64, DEMO_MSG_BASE + 1u64, Reply {
+        id: DEMO_REPLY_BASE + 2u64,
+        channel: DEMO_CH_ID,
+        parent_id: DEMO_MSG_BASE + 1u64,
+        author: "Aino Salonen",
+        time: "14:24",
+        text: "Try posting a reply below - demo threads append locally without touching the server database.",
+    })
+
+    // Pre-populate standalone MessageEditor demo state when not actively editing a message
+    if a.editing_msg.peek() is .None {
+        if force || a.edit_text.peek().is_empty() {
+            a.edit_text.set(mut cx, "Edit *bold*, _italic_, ~strike~, and `inline code`, or drag thumbnails below to reorder.")
+            a.edit_atts.set(mut cx, demo_attachments(2u64))
+            a.edit_preview.set(mut cx, false)
+        }
+    }
+}

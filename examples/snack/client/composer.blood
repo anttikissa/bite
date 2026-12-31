@@ -1,0 +1,403 @@
+namespace ex_snack.client
+
+pub fn autocomplete_candidates(a: SnackApp, mut cx: bite.Cx, mode: u8, query: str) -> Vec<str> {
+    let q = query.lower()
+    let out: Vec<str> = []
+    if mode == 1u8 {
+        let users = a.users_list.get(mut cx)
+        for u in users {
+            if out.len() >= 6u64 { break }
+            if q.is_empty() || u.display_name.lower().contains(q) || u.username.lower().contains(q) {
+                out.push("@${u.display_name}")
+            }
+        }
+    } else if mode == 2u8 {
+        let cids = a.channels.ids(mut cx)
+        for cid in cids {
+            if out.len() >= 6u64 { break }
+            if a.channels.get(mut cx, cid) is .Some(c) {
+                if !bite.str_eq(c.kind, "dm") && (q.is_empty() || c.name.lower().contains(q)) {
+                    out.push("#${c.name}")
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn autocomplete_candidates_peek(a: SnackApp, mode: u8, query: str) -> Vec<str> {
+    let q = query.lower()
+    let out: Vec<str> = []
+    if mode == 1u8 {
+        let users = a.users_list.peek()
+        for u in users {
+            if out.len() >= 6u64 { break }
+            if q.is_empty() || u.display_name.lower().contains(q) || u.username.lower().contains(q) {
+                out.push("@${u.display_name}")
+            }
+        }
+    } else if mode == 2u8 {
+        let cids = a.channels.peek_ids()
+        for cid in cids {
+            if out.len() >= 6u64 { break }
+            if a.channels.peek(cid) is .Some(c) {
+                if !bite.str_eq(c.kind, "dm") && (q.is_empty() || c.name.lower().contains(q)) {
+                    out.push("#${c.name}")
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn SnackApp.do_draft_undo(mut a: SnackApp, mut cx: bite.Cx) {
+    let .Some(op) = (try a.draft_undo.pop()).ok() else { return }
+    let cur = a.draft.peek()
+    let del_u16 = bite.utf16_len(op.ins)
+    let restored = bite.apply_utf16_splice(cur, op.at_u16, del_u16, op.prev_text)
+    a.draft.set(mut cx, restored.clone())
+    a.draft_sel_start = op.sel_before
+    a.draft_sel_end = op.sel_before
+    cx.set_selection(a.composer_ref, op.sel_before, op.sel_before)
+    cx.focus_no_scroll(a.composer_ref)
+    a.update_autocomplete(mut cx, restored.clone())
+    a.send_ot_draft_diff(mut cx, cur, restored)
+    a.draft_redo.push(move op)
+}
+
+pub fn SnackApp.do_draft_redo(mut a: SnackApp, mut cx: bite.Cx) {
+    let .Some(op) = (try a.draft_redo.pop()).ok() else { return }
+    let cur = a.draft.peek()
+    let del_u16 = bite.utf16_len(op.prev_text)
+    let reapplied = bite.apply_utf16_splice(cur, op.at_u16, del_u16, op.ins)
+    a.draft.set(mut cx, reapplied.clone())
+    a.draft_sel_start = op.sel_after
+    a.draft_sel_end = op.sel_after
+    cx.set_selection(a.composer_ref, op.sel_after, op.sel_after)
+    cx.focus_no_scroll(a.composer_ref)
+    a.update_autocomplete(mut cx, reapplied.clone())
+    a.send_ot_draft_diff(mut cx, cur, reapplied)
+    a.draft_undo.push(move op)
+}
+
+pub fn SnackApp.send_ot_draft_diff(mut a: SnackApp, mut cx: bite.Cx, old_txt: str, new_txt: str) {
+    if a.active_tab.peek() == TAB_COMPONENTS { return }
+    if bite.str_eq(old_txt, new_txt) { return }
+    let op = bite.ot_diff(old_txt, new_txt)
+    if op.is_noop() { return }
+    let wire = bite.ot_encode(op)
+    if a.ot_inflight {
+        // Track pending flag; after in-flight ack, we diff server-acked text against current draft
+        a.ot_pending_op = StringHolder { value: "1" }
+        return
+    }
+    a.ot_inflight = true
+    a.ot_inflight_op = StringHolder { value: wire.clone() }
+    let scope = "ch:${a.active_ch.peek()}"
+    let base_rev = a.draft_rev.peek()
+    let _ = cx.fetch_post("/api/snack/drafts/op", "${scope}\t${base_rev}\t${a.client_id}\t${wire}", cx.on(Msg.DraftOpRes))
+}
+
+priv fn SnackApp.update_autocomplete(mut a: SnackApp, mut cx: bite.Cx, text: str) {
+    let n = text.len()
+    if n == 0u64 {
+        a.ac_mode.set(mut cx, 0u8)
+        a.ac_query.set(mut cx, "")
+        a.ac_idx.set(mut cx, 0u32)
+        return
+    }
+    // Scan backwards to whitespace for @ or # trigger
+    let i = n
+    while i > 0u64 {
+        let b = text.byte(i - 1u64)
+        if b == 32u8 || b == 10u8 || b == 9u8 { break }
+        if b == 64u8 || b == 35u8 {
+            if i == 1u64 || text.byte(i - 2u64) == 32u8 || text.byte(i - 2u64) == 10u8 {
+                a.ac_mode.set(mut cx, if b == 64u8 { 1u8 } else { 2u8 })
+                a.ac_query.set(mut cx, text[i..n].clone())
+                a.ac_idx.set(mut cx, 0u32)
+                return
+            }
+            break
+        }
+        i -= 1u64
+    }
+    a.ac_mode.set(mut cx, 0u8)
+    a.ac_query.set(mut cx, "")
+    a.ac_idx.set(mut cx, 0u32)
+}
+
+pub fn style_bit_for(kind: u8) -> u8 {
+    if kind == 0u8 { STYLE_BOLD }
+    else if kind == 1u8 { STYLE_ITALIC }
+    else if kind == 2u8 { STYLE_STRIKE }
+    else { STYLE_CODE }
+}
+
+pub fn SnackApp.on_draft_before_input(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) {
+    if ev is .Input { input_type, .. } {
+        if input_type == "historyUndo" {
+            cx.prevent_default()
+            a.do_draft_undo(mut cx)
+        } else if input_type == "historyRedo" {
+            cx.prevent_default()
+            a.do_draft_redo(mut cx)
+        }
+    }
+}
+
+pub fn SnackApp.on_draft_select(mut a: SnackApp, ev: bite.Event) {
+    if ev is .Input { sel_start_u16, sel_end_u16, .. } {
+        a.draft_sel_start = sel_start_u16
+        a.draft_sel_end = sel_end_u16
+    }
+}
+
+pub fn SnackApp.on_draft_input(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) {
+    let (next_txt, ss, ee) = match ev {
+        .Input { text, sel_start_u16, sel_end_u16, composing, .. } => {
+            if composing { return }
+            (text.clone(), sel_start_u16, sel_end_u16)
+        }
+        .CompositionEnd { text, sel_start_u16, sel_end_u16 } => (text.clone(), sel_start_u16, sel_end_u16),
+        _ => return,
+    }
+    let prev = a.draft.peek()
+    if !bite.str_eq(prev, next_txt) {
+        let op = bite.diff_utf16_edit(prev, next_txt, a.draft_sel_start, ee)
+        a.draft_undo.push(move op)
+        a.draft_redo.clear()
+    }
+    a.draft_sel_start = ss
+    a.draft_sel_end = ee
+    a.draft.set(mut cx, next_txt.clone())
+    a.update_autocomplete(mut cx, next_txt)
+    a.send_ot_draft_diff(mut cx, prev, next_txt)
+    let _ = cx.fetch_post("/api/snack/typing", "${a.active_ch.peek()}\t${a.me_display_name.peek()}\t1", cx.on(Msg.MutRes))
+}
+
+pub fn SnackApp.on_composer_key_down(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) {
+    if ev is .Key { key, mods, composing } {
+        if composing { return }
+        let cmd = (mods & (bite.MOD_CTRL | bite.MOD_META)) != 0u8
+        let shift = (mods & bite.MOD_SHIFT) != 0u8
+        let alt = (mods & bite.MOD_ALT) != 0u8
+        let ac_m = a.ac_mode.peek()
+        if ac_m != 0u8 {
+            let items = autocomplete_candidates_peek(a, ac_m, a.ac_query.peek())
+            if !items.is_empty() {
+                let idx = a.ac_idx.peek().to_u64() % items.len()
+                if bite.str_eq(key, "Tab") && !cmd && !alt {
+                    cx.prevent_default()
+                    a.on(Node.Workspace, bite.pack(Msg.PickAutocomplete { insert: items[idx].clone() }), bite.Event.None, mut cx)
+                    return
+                }
+                if bite.str_eq(key, "Enter") && !shift && !cmd && !alt {
+                    cx.prevent_default()
+                    a.on(Node.Workspace, bite.pack(Msg.PickAutocomplete { insert: items[idx].clone() }), bite.Event.None, mut cx)
+                    return
+                }
+                if bite.str_eq(key, "ArrowDown") {
+                    cx.prevent_default()
+                    a.ac_idx.set(mut cx, ((idx + 1u64) % items.len()).to_u32())
+                    return
+                }
+                if bite.str_eq(key, "ArrowUp") {
+                    cx.prevent_default()
+                    a.ac_idx.set(mut cx, ((idx + items.len() - 1u64) % items.len()).to_u32())
+                    return
+                }
+                if bite.str_eq(key, "Escape") {
+                    cx.prevent_default()
+                    a.ac_mode.set(mut cx, 0u8)
+                    a.ac_query.set(mut cx, "")
+                    a.ac_idx.set(mut cx, 0u32)
+                    return
+                }
+            }
+        }
+        if cmd && (bite.str_eq(key, "z") || bite.str_eq(key, "Z")) {
+            cx.prevent_default()
+            if shift { a.do_draft_redo(mut cx) } else { a.do_draft_undo(mut cx) }
+            return
+        }
+        if cmd && (bite.str_eq(key, "b") || bite.str_eq(key, "B")) {
+            cx.prevent_default()
+            a.on(Node.Workspace, bite.pack(Msg.ComposerFormat { kind: 0u8 }), bite.Event.None, mut cx)
+            return
+        }
+        if cmd && (bite.str_eq(key, "i") || bite.str_eq(key, "I")) {
+            cx.prevent_default()
+            a.on(Node.Workspace, bite.pack(Msg.ComposerFormat { kind: 1u8 }), bite.Event.None, mut cx)
+            return
+        }
+        if cmd && shift && (bite.str_eq(key, "x") || bite.str_eq(key, "X")) {
+            cx.prevent_default()
+            a.on(Node.Workspace, bite.pack(Msg.ComposerFormat { kind: 2u8 }), bite.Event.None, mut cx)
+            return
+        }
+        if cmd && (bite.str_eq(key, "e") || bite.str_eq(key, "E")) {
+            cx.prevent_default()
+            a.on(Node.Workspace, bite.pack(Msg.ComposerFormat { kind: 3u8 }), bite.Event.None, mut cx)
+            return
+        }
+        // Feed scrolling from composer: PageUp/PageDown always scroll the feed;
+        // Home/End (Fn+Left/Fn+Right on Mac) scroll the feed when empty or on macOS when the composer does not overflow.
+        if !cmd && !alt && !shift {
+            if bite.str_eq(key, "PageUp") || bite.str_eq(key, "PageDown") {
+                if a.handle_feed_scroll_key(key, true, mut cx) { return }
+            } else if bite.str_eq(key, "Home") || bite.str_eq(key, "End") {
+                if a.draft.peek().is_empty() {
+                    if a.handle_feed_scroll_key(key, true, mut cx) { return }
+                } else if a.is_mac {
+                    if a.handle_feed_scroll_key(key, false, mut cx) { return }
+                }
+            }
+        }
+        // Up arrow in empty composer edits your last sent message!
+        if bite.str_eq(key, "ArrowUp") && a.draft.peek().is_empty() {
+            let ch = a.active_ch.peek()
+            let ids = a.messages.peek_group_ids(ch)
+            let me = a.me_display_name.peek()
+            let i = ids.len()
+            while i > 0u64 {
+                i -= 1u64
+                if a.messages.peek(ids[i]) is .Some(m) {
+                    if !m.deleted && !m.pending && (bite.str_eq(m.author, me) || bite.str_eq(m.author, "You")) {
+                        cx.prevent_default()
+                        a.on(Node.Workspace, bite.pack(Msg.StartEditMsg { id: m.id }), bite.Event.None, mut cx)
+                        return
+                    }
+                }
+            }
+        }
+        if bite.str_eq(key, "Enter") && !shift && a.pref_enter_sends.peek() {
+            cx.prevent_default()
+            a.on(Node.Workspace, bite.pack(Msg.SendMessage), bite.Event.None, mut cx)
+        }
+    }
+}
+
+pub fn SnackApp.on_composer_format(mut a: SnackApp, mut cx: bite.Cx, kind: u8) {
+    let prev = a.draft.peek()
+    let res = toggle_slack_inline_style(prev, a.draft_sel_start, a.draft_sel_end, style_bit_for(kind))
+    if !bite.str_eq(prev, res.text) {
+        let op = bite.diff_utf16_edit(prev, res.text, a.draft_sel_start, res.sel_end_u16)
+        a.draft_undo.push(move op)
+        a.draft_redo.clear()
+    }
+    a.draft.set(mut cx, res.text.clone())
+    a.draft_sel_start = res.sel_start_u16
+    a.draft_sel_end = res.sel_end_u16
+    cx.set_selection(a.composer_ref, res.sel_start_u16, res.sel_end_u16)
+    cx.focus_no_scroll(a.composer_ref)
+    a.send_ot_draft_diff(mut cx, prev, res.text)
+}
+
+pub fn SnackApp.on_pick_autocomplete(mut a: SnackApp, mut cx: bite.Cx, insert: str) {
+    let cur = a.draft.peek()
+    let n = cur.len()
+    let cut = n
+    while cut > 0u64 {
+        let b = cur.byte(cut - 1u64)
+        if b == 64u8 || b == 35u8 { cut -= 1u64; break }
+        if b == 32u8 || b == 10u8 { break }
+        cut -= 1u64
+    }
+    let next = "${cur[0u64..cut]}${insert} "
+    let end = bite.utf16_len(next)
+    let op = bite.diff_utf16_edit(cur, next, a.draft_sel_start, end)
+    a.draft_undo.push(move op)
+    a.draft_redo.clear()
+    a.draft.set(mut cx, next.clone())
+    a.draft_sel_start = end
+    a.draft_sel_end = end
+    a.ac_mode.set(mut cx, 0u8)
+    a.ac_query.set(mut cx, "")
+    a.ac_idx.set(mut cx, 0u32)
+    a.send_ot_draft_diff(mut cx, cur, next)
+    cx.focus_no_scroll(a.composer_ref)
+    cx.set_selection(a.composer_ref, end, end)
+}
+
+pub fn SnackApp.on_send_message(mut a: SnackApp, mut cx: bite.Cx) {
+    let raw_txt = a.draft.peek()
+    let trimmed = raw_txt.trim().clone()
+    let atts = a.draft_atts.peek()
+    if trimmed.is_empty() && atts.is_empty() { return }
+    if a.active_tab.peek() == TAB_COMPONENTS {
+        let preview = if trimmed.is_empty() { "${atts.len()} image(s)" } else { trimmed.clone() }
+        a.draft.set(mut cx, "")
+        a.draft_sel_start = 0u32
+        a.draft_sel_end = 0u32
+        a.draft_undo.clear()
+        a.draft_redo.clear()
+        a.draft_atts.set(mut cx, [])
+        a.composer_preview.set(mut cx, false)
+        a.ac_mode.set(mut cx, 0u8)
+        a.ac_query.set(mut cx, "")
+        a.ac_idx.set(mut cx, 0u32)
+        a.show_toast(mut cx, "Demo composer sent: ${preview}")
+        return
+    }
+    let ch = a.active_ch.peek()
+    let author = a.me_display_name.peek()
+    let seq = a.nonce_seq
+    a.nonce_seq += 1u64
+    let nonce = "n-${seq}"
+    let temp_id = TEMP_ID_BASE + seq
+    let att_wire = format_attachments_wire(atts.clone())
+    let opt_msg = ChatMsg {
+        id: temp_id, channel: ch, author: author.clone(), time: "now",
+        reactions: [], replies: 0u32, saved: false, nonce: nonce.clone(),
+        pending: true, text: trimmed.clone(), edited: false, pinned: false,
+        deleted: false, broadcast_root_id: 0u64, broadcast_preview: "",
+        attachments: move atts,
+    }
+    a.messages.put_grouped_sorted(mut cx, temp_id, ch, move opt_msg)
+    a.draft.set(mut cx, "")
+    a.draft_sel_start = 0u32
+    a.draft_sel_end = 0u32
+    a.draft_undo.clear()
+    a.draft_redo.clear()
+    a.draft_atts.set(mut cx, [])
+    a.composer_preview.set(mut cx, false)
+    a.ac_mode.set(mut cx, 0u8)
+    a.ac_query.set(mut cx, "")
+    a.ac_idx.set(mut cx, 0u32)
+    a.cancel_unread_timers(mut cx)
+    if a.channel_has_divider.peek() { a.start_divider_fade(mut cx) }
+    if a.channels.peek(ch) is .Some(c0) {
+        let c1 = Channel {
+            id: c0.id, slug: c0.slug.clone(), kind: c0.kind.clone(), name: c0.name.clone(),
+            topic: c0.topic.clone(), unread: 0u32, presence: c0.presence.clone(),
+            last_read_id: if a.newest_id > c0.last_read_id { a.newest_id } else { c0.last_read_id },
+            marked_unread: false, pin_count: c0.pin_count,
+        }
+        a.channels.put(mut cx, ch, move c1)
+    }
+    cx.query_rect(Q_SCROLL_BOTTOM, a.feed_ref)
+    let body = "${ch}\t${nonce}\t${author}\t${escape_wire_text(trimmed)}\t${att_wire}"
+    let _ = cx.fetch_post("/api/snack/messages", body, cx.on(Msg.SendRes { temp_id }))
+}
+
+pub fn SnackApp.on_send_res(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event, temp_id: u64) {
+    if ev is .Net { kind: .Done, data, .. } {
+        let was_windowed = a.has_newer.peek()
+        a.messages.remove(mut cx, temp_id)
+        if was_windowed {
+            let ch = a.active_ch.peek()
+            a.clear_on_feed_res = true
+            a.pending_open_scroll = 2u8
+            let req_id = cx.stream_get("/api/snack/messages?channel=${ch}&limit=35", cx.on(Msg.FeedRes))
+            a.feed_framer.reset(req_id)
+            a.feed_query.start(mut cx, ch, req_id)
+        } else {
+            let txt = bite.bytes_to_str(data)
+            for line in txt.split("\n") { let _ = a.apply_record(mut cx, line, false) }
+        }
+    } else if ev is .Net { kind: .Error, data, .. } {
+        a.messages.remove(mut cx, temp_id)
+        a.show_toast(mut cx, "Send failed: ${bite.bytes_to_str(data)}")
+    }
+}

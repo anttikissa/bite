@@ -1,0 +1,98 @@
+namespace ex_snack.client
+
+pub fn SnackApp.on_open_channel_modal(mut a: SnackApp, mut cx: bite.Cx, mode: u8) {
+    a.ch_modal_open.set(mut cx, true)
+    a.ch_modal_mode.set(mut cx, mode)
+    let cid = a.active_ch.peek()
+    if mode == 0u8 {
+        a.ch_form_name.set(mut cx, "")
+        a.ch_form_topic.set(mut cx, "")
+    } else if mode == 1u8 {
+        if a.channels.peek(cid) is .Some(c) {
+            a.ch_form_name.set(mut cx, c.name.clone())
+            a.ch_form_topic.set(mut cx, c.topic.clone())
+        }
+    } else if mode == 3u8 {
+        let _ = cx.fetch_get("/api/snack/channels/${cid}/members", cx.on(Msg.MembersRes))
+    } else if mode == 4u8 {
+        let _ = cx.fetch_get("/api/snack/channels/${cid}/pins", cx.on(Msg.PinsRes))
+    }
+}
+
+pub fn SnackApp.on_set_ch_form_field(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event, field: u8) {
+    if ev is .Input { text, .. } {
+        if field == 0u8 { a.ch_form_name.set(mut cx, text.clone()) }
+        else { a.ch_form_topic.set(mut cx, text.clone()) }
+    }
+}
+
+pub fn SnackApp.on_submit_channel_modal(mut a: SnackApp, mut cx: bite.Cx) {
+    let mode = a.ch_modal_mode.peek()
+    let name = a.ch_form_name.peek().trim().clone()
+    let topic = a.ch_form_topic.peek().trim().clone()
+    if name.is_empty() { return }
+    a.ch_modal_open.set(mut cx, false)
+    if mode == 0u8 {
+        let _ = cx.fetch_post("/api/snack/channels", "${name}\t${topic}", cx.on(Msg.ChannelMutRes))
+    } else {
+        let _ = cx.fetch(bite.METHOD_PUT, "/api/snack/channels/${a.active_ch.peek()}", "${name}\t${topic}", cx.on(Msg.ChannelMutRes))
+    }
+}
+
+pub fn SnackApp.on_channel_mut_res(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) {
+    if ev is .Net { kind: .Done, data, .. } {
+        let line = bite.bytes_to_str(data).trim()
+        let _ = a.apply_record(mut cx, line, false)
+        let p = line.split("\t")
+        if p.len() >= 3u64 && bite.str_eq(p[0u64], "ch") {
+            let href = a.ch_href(p[2u64], 0u64)
+            cx.navigate(href)
+            a.apply_route(mut cx, bite.Url.parse(href))
+        }
+    }
+}
+
+pub fn SnackApp.on_members_res(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) {
+    if ev is .Net { kind: .Done, data, .. } {
+        let txt = bite.bytes_to_str(data)
+        let out: Vec<UserInfo> = []
+        for line in txt.split("\n") {
+            let p = ex_snack.common.trim_cr(line).split("\t")
+            if p.len() >= 9u64 && bite.str_eq(p[0u64], "member") {
+                out.push(UserInfo {
+                    id: ex_snack.common.parse_u64_default(p[2u64], 0u64),
+                    username: p[3u64].clone(), display_name: p[4u64].clone(),
+                    title: p[5u64].clone(), bio: "", timezone: "",
+                    presence: p[6u64].clone(), status_emoji: p[7u64].clone(),
+                    status_text: p[8u64].clone(), avatar_hash: "",
+                })
+            }
+        }
+        a.ch_members.set(mut cx, move out)
+    }
+}
+
+pub fn SnackApp.on_pins_res(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) {
+    if ev is .Net { kind: .Done, data, .. } {
+        let txt = bite.bytes_to_str(data)
+        let out: Vec<PinItem> = []
+        for line in txt.split("\n") {
+            let p = ex_snack.common.trim_cr(line).split("\t")
+            if p.len() >= 6u64 && bite.str_eq(p[0u64], "pin_item") {
+                out.push(PinItem {
+                    id: ex_snack.common.parse_u64_default(p[1u64], 0u64),
+                    channel: ex_snack.common.parse_u64_default(p[2u64], 1u64),
+                    author: p[3u64].clone(), time: p[4u64].clone(),
+                    text: unescape_wire_text(p[5u64]),
+                })
+            }
+        }
+        a.ch_pins.set(mut cx, move out)
+    }
+}
+
+pub fn SnackApp.on_start_dm_with(mut a: SnackApp, mut cx: bite.Cx, name: str) {
+    a.user_card_name.set(mut cx, "")
+    a.ch_modal_open.set(mut cx, false)
+    let _ = cx.fetch_post("/api/snack/dm", name, cx.on(Msg.ChannelMutRes))
+}
