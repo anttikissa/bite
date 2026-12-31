@@ -68,7 +68,7 @@ Bite was born on 2026-12-28. Because version numbers track Blood compiler releas
 
 | Phase | Goal | Progress | Status |
 |---|---|---|---|
-| **Phase 1: Feature parity** | Match modern React / Solid 2 app capabilities | Done | Core reactive UI, `Memo<T>`, routing with View Transitions, portals, HMR, Suspense/ErrorBoundary, DOM ref lifecycle, and zero-bundler JS interop all ship |
+| **Phase 1: Feature parity** | Match modern React / Solid 2 app capabilities | Done | Core reactive UI, `Memo<T>`, routing with View Transitions, portals, HMR, `Loading`/`Errored`, DOM ref lifecycle, and zero-bundler JS interop all ship |
 | **Phase 2: Performance & footprint** | Within 10% of Solid 2 on DOM speed; less RAM than JS frameworks on real apps; < 50 KB Brotli hello-world transfer | Targets hit | Benchmarks on Blood `0.0.27` are clear across server load, DOM speed vs Solid 2, browser memory, and transfer size (43.4 KB Brotli hello world) |
 | **Phase 3: Ideal Blood DX** | Find the best way to express DOM UI in Blood | ~15% | Next up -- `bite.html"""..."""` is our current best bet, but expect breaking changes or a full rewrite if a cleaner design emerges |
 
@@ -77,11 +77,11 @@ Bite was born on 2026-12-28. Because version numbers track Blood compiler releas
 | Area | Status | Notes |
 |---|---|---|
 | Signals / reactive stores | Done | `Signal<T>`, `Store<T>`, `Projection`, `Local<T>`, and computed `Memo<T>` |
-| Keyed lists & DOM adoption | Done | `each` with minimal-move reordering and cross-container state preservation |
+| Keyed lists & DOM adoption | Done | `for_each` with minimal-move reordering and cross-container state preservation |
 | Portals | Done | Render overlays (menus, dialogs) into `document.body` or any selector |
 | Routing & smart `<a href>` | Done | `cx.url()`, `match_path`, History API link interception, and View Transitions (`data-transition`, `cx.navigate_transition`, `cx.view_transition`) |
 | Dev hot reloading (HMR) | Done | Auto-rebuild with `@derive(bite.Schema)` state preservation |
-| Async, streaming & loading | Done | `Query<K, T>`, `Async<T>`, `fetch`/`stream_get`/`sse`, auto-abort, `await_view`/`failed`, and wrapper-free coordinated `Boundary` (Suspense + ErrorBoundary) |
+| Async, streaming & loading | Done | `Query<K, T>`, `Async<T>`, `fetch`/`stream_get`/`sse`, auto-abort, `await_view`/`errored`, and wrapper-free `Loading` and `Errored` boundaries |
 | DOM refs | Done | `DomRef` supports focus, selection, scroll, animation, geometry queries, and declarative `.attach()` / `.observe_resize()` / `.observe_intersect()` / Canvas / element access |
 | Arbitrary JS / Web API interop | Done | Zero-bundler `client/bridge.js` auto-discovery, binary `OP_JS` bridge (`cx.js`/`cx.js_at`/`cx.post_js`/`r.attach`), and lazy-loaded `bite-web.js` (`localStorage`, IndexedDB, geolocation, Canvas 2D, `AudioWorklet` DSP) |
 
@@ -201,7 +201,7 @@ Try typing a task in [Todo](examples/todo/client/main.blood) without submitting 
 <input type="text" prop:value=${draft} on:input=${cx.on(Msg.Draft)}>
 ```
 
-`prop:value` displays the value read from `a.draft.get(mut cx)`. On each edit, `on:input` sends `Msg.Draft` to the handler, which copies the new text into the cell:
+`prop:value` displays the value read from `a.draft.get(mut cx)`. On each edit, `on:input` sends `Msg.Draft` to the handler, which copies the new text into the signal:
 
 ```blood
 .Draft => {
@@ -249,8 +249,8 @@ Try all 16 apps live at [bite.kissa.dev](https://bite.kissa.dev) or run them loc
 - **[Order Book](https://bite.kissa.dev/orderbook)** (`examples/orderbook`) -- Live bid/ask depth ladder with cumulative volume bars, spread telemetry, and high-frequency tick simulation.
 - **[Collaborative Editor](https://bite.kissa.dev/collab)** (`examples/collab`) -- Operational transformation via `bite.ot_transform` with up to 100 concurrent bots and caret-preserving splices.
 - **[Markdown Outline](https://bite.kissa.dev/outline)** (`examples/outline`) -- Structured block outliner with section folding, indentation, 500-block stress mode, and streamed imports.
-- **[Service Fleet Monitor](https://bite.kissa.dev/monitor)** (`examples/monitor`) -- 120 live service nodes with fine-grained `Store` patches, non-blocking restarts, and Suspense log streaming.
+- **[Service Fleet Monitor](https://bite.kissa.dev/monitor)** (`examples/monitor`) -- 120 live service nodes with fine-grained `Store` patches, non-blocking restarts, and log streaming with `Loading`.
 - **[Log Explorer](https://bite.kissa.dev/logs)** (`examples/logs`) -- 10,000+ log archive in a 200-row DOM window with live burst streaming and detail inspection.
-- **[Stream Workbench](https://bite.kissa.dev/apilab)** (`examples/apilab`) -- HTTP streaming, SSE inspection, replay history, and coordinated Suspense / Error Boundaries.
+- **[Stream Workbench](https://bite.kissa.dev/apilab)** (`examples/apilab`) -- HTTP streaming, SSE inspection, replay history, and `Loading` and `Errored` boundaries.
 - **[Table Benchmark](https://bite.kissa.dev/bench)** (`examples/bench`) -- Keyed 1k/10k row create, replace, update-every-10th, swap, select, and clear benchmark.
 - **[Kanban Stats](https://bite.kissa.dev/kanban-stats)** (`examples/kanban_stats`) -- Live board analytics widget showing column breakdown, priority mix, and throughput.

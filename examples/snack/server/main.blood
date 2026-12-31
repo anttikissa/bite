@@ -4,6 +4,7 @@
 namespace snack.server
 
 pub const ROUTE_SNACK_SSE: u32 = 1050u32
+pub const ROUTE_BOT_ACTION: u32 = 1051u32
 pub const ROUTE_SNACK_API_BASE: u32 = 1100u32
 
 pub struct DelayedReply {
@@ -40,11 +41,11 @@ priv fn query_u64_param(req: http.Request, key: str) -> u64 {
 /// OT drafts, search, agent discovery), SSE replay stream, optional `?delay=N`, and alive `BiteBot`.
 pub layer SnackAppRoutes(
     bot_interval_ms: u64,
-    swarm_bots: u64,
     reset_secs: u64,
     seed_users: u64,
     blobs_dir: str,
     public_origin: str,
+    worker_token: str,
     metrics: std.sync.Shared<std.sync.Mutex<MetricsState>>,
 ): bite.server.AppRoutes needs {
     std.sys.Clock,
@@ -65,6 +66,7 @@ pub layer SnackAppRoutes(
 
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/api/snack/events", ROUTE_SNACK_SSE, http.RoutePolicy { route_kind: .Sse })?
+        b.add(.Post, "/internal/bot-action", ROUTE_BOT_ACTION)?
         register_v2_routes(mut b)?
         let (tbl, _) = snack.routes.api.SnackApi.Http.Routes.register(mut b, ROUTE_SNACK_API_V2_BASE)?
         snack_table.with({ mut slot => slot = .Some(move tbl) })
@@ -74,14 +76,31 @@ pub layer SnackAppRoutes(
         let rid = meta.route_id
         let req_bytes = req.body_bytes().len() + req.path().len() + 64u64
         if rid == ROUTE_SNACK_SSE {
-            metrics_conn_open(metrics, meta.conn_id)
-            metrics_record_io(metrics, req_bytes, 64u64)
-            return handle_sse_events_v2(meta, req)
+            let is_bot = !worker_token.is_empty() && (req.header("X-Snack-Worker") ?? "") == worker_token
+            let out = handle_sse_events_v2(meta, req)
+            if out is .Sse { .. } {
+                metrics_conn_open(metrics, meta.conn_id, is_bot)
+                metrics_record_io(metrics, req_bytes, 64u64)
+            }
+            return move out
+        }
+        if rid == ROUTE_BOT_ACTION {
+            if worker_token.is_empty() || (req.header("X-Snack-Worker") ?? "") != worker_token {
+                return http.Outcome.Reply(http.Response.text(403u16, "Forbidden"))
+            }
+            let body = std.text.from_utf8_lossy(req.body_bytes())
+            let parts = body.split("\t")
+            let bot_idx = if parts.len() >= 1u64 { snack.common.parse_u64_default(parts[0u64].trim(), 0u64) } else { 0u64 }
+            let seq = if parts.len() >= 2u64 { snack.common.parse_u64_default(parts[1u64].trim(), 0u64) } else { 0u64 }
+            snack.server.workers.run_one_swarm_action(bot_idx, seq, metrics, blobs_dir)
+            let resp = http.Response.text(200u16, "ok")
+            metrics_record_io(metrics, req_bytes, resp.body.as_bytes().len() + 64u64)
+            return http.Outcome.Reply(move resp)
         }
         if rid == R_STATS {
             let now_ms = std.sys.Clock.now() / 1_000_000u64
             let rem = snack.server.workers.swarm_reset_remaining_secs(swarm_state, now_ms, reset_secs)
-            let snap = metrics_snapshot(metrics, now_ms, swarm_bots, rem)
+            let snap = metrics_snapshot(metrics, now_ms, rem)
             let resp = http.Response.json(200u16, snap).with_header("Cache-Control", "no-store")
             metrics_record_io(metrics, req_bytes, resp.body.as_bytes().len() + 64u64)
             return http.Outcome.Reply(move resp)
@@ -90,6 +109,9 @@ pub layer SnackAppRoutes(
             let out = handle_v2_route(rid, req, blobs_dir, public_origin, limiter)
             if out is .Reply(resp) {
                 metrics_record_io(metrics, req_bytes, resp.body.as_bytes().len() + 64u64)
+                if resp.status == 200u16 && (rid == R_MSG_PUT || rid == R_MSG_DELETE || rid == R_MSG_PIN || rid == R_MSG_UNPIN || rid == R_REPLY_PUT || rid == R_REPLY_DELETE) {
+                    metrics_record_change(metrics)
+                }
             }
             return move out
         }
@@ -212,6 +234,7 @@ pub layer SnackAppRoutes(
                             resp = set_session_cookie(move resp, minted_tok, is_sec)
                         }
                         metrics_record_io(metrics, req_bytes, resp.body.as_bytes().len() + 64u64)
+                        metrics_record_change(metrics)
                         return http.Outcome.Reply(move resp)
                     }
                     .Err { error } => return http.Outcome.Reply(err_response(error)),
@@ -240,6 +263,7 @@ pub layer SnackAppRoutes(
                     .Ok { value } => {
                         let resp = http.Response.text(200u16, "${value}\n")
                         metrics_record_io(metrics, req_bytes, resp.body.as_bytes().len() + 64u64)
+                        metrics_record_change(metrics)
                         return http.Outcome.Reply(move resp)
                     }
                     .Err { error } => return http.Outcome.Reply(err_response(error)),
@@ -287,6 +311,7 @@ pub layer SnackAppRoutes(
                             resp = set_session_cookie(move resp, minted_tok, is_sec)
                         }
                         metrics_record_io(metrics, req_bytes, resp.body.as_bytes().len() + 64u64)
+                        metrics_record_change(metrics)
                         return http.Outcome.Reply(move resp)
                     }
                     .Err { error } => return http.Outcome.Reply(err_response(error)),
@@ -332,6 +357,7 @@ pub layer SnackAppRoutes(
                             resp = set_session_cookie(move resp, minted_tok, is_sec)
                         }
                         metrics_record_io(metrics, req_bytes, resp.body.as_bytes().len() + 64u64)
+                        metrics_record_change(metrics)
                         return http.Outcome.Reply(move resp)
                     }
                     .Err { error } => return http.Outcome.Reply(err_response(error)),
@@ -450,8 +476,8 @@ pub layer SnackAppRoutes(
     }
 
     fn on_tick(now_ms: u64) {
-        if swarm_bots > 0u64 || reset_secs > 0u64 {
-            snack.server.workers.tick_swarm(swarm_state, metrics, blobs_dir, now_ms, swarm_bots, reset_secs, seed_users)
+        if reset_secs > 0u64 {
+            snack.server.workers.tick_maintenance(swarm_state, blobs_dir, now_ms, reset_secs, seed_users)
         }
         snack.server.workers.tick_bot_with_blobs(bot_state, blobs_dir, now_ms, bot_interval_ms)
     }
@@ -465,9 +491,9 @@ priv fn serve_snack_with_db(
     move cfg: bite.server.Config,
     seed_users: u64,
     bot_interval_ms: u64,
-    swarm_bots: u64,
     reset_secs: u64,
     blobs_dir: str,
+    worker_token: str,
 ) needs {
     std.sys.Host,
     sql.Db,
@@ -487,7 +513,7 @@ priv fn serve_snack_with_db(
         snack.routes.api.messages.Messages.Live,
         snack.routes.api.threads.Thread.Live,
         snack.routes.api.SnackApi.Live,
-        SnackAppRoutes(bot_interval_ms, swarm_bots, reset_secs, seed_users, blobs_dir, cfg.public_origin.clone(), metrics),
+        SnackAppRoutes(bot_interval_ms, reset_secs, seed_users, blobs_dir, cfg.public_origin.clone(), worker_token, metrics),
     } {
         bite.server.serve(move cfg)?
     }
@@ -496,6 +522,11 @@ priv fn serve_snack_with_db(
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let args = std.os.args()
+        if args.len() >= 4u64 && args[0u64] == "--bot-worker" {
+            let w_port = snack.common.parse_u64_default(args[1u64], 4177u64).to_u16()
+            let w_bots = snack.common.parse_u64_default(args[2u64], 50u64)
+            return snack.server.workers.run_bot_worker(w_port, w_bots, args[3u64])
+        }
         let prod = false
         let port: u16 = 4177u16
         let max_conns: u64 = bite.server.DEFAULT_MAX_CONNS
@@ -503,7 +534,7 @@ pub fn main() -> u8 {
         let blobs_dir: str = ""
         let seed_users: u64 = 1u64
         let bot_ms: u64 = 45000u64
-        let swarm_bots: u64 = 100u64
+        let swarm_bots: u64 = 50u64
         let reset_secs: u64 = 3600u64
         let root: str = "."
         let public_origin = ""
@@ -542,7 +573,7 @@ pub fn main() -> u8 {
                 bot_ms = snack.common.parse_u64_default(args[i], 0u64)
             } else if a == "--bots" && i + 1u64 < args.len() {
                 i += 1u64
-                swarm_bots = snack.common.parse_u64_default(args[i], 100u64)
+                swarm_bots = snack.common.parse_u64_default(args[i], 50u64)
             } else if a == "--reset-secs" && i + 1u64 < args.len() {
                 i += 1u64
                 reset_secs = snack.common.parse_u64_default(args[i], 3600u64)
@@ -555,6 +586,27 @@ pub fn main() -> u8 {
 
         let resolved_db = if db_path.is_empty() { bite.server.join_path(root, ".bite/snack.db") } else { db_path.clone() }
         if blobs_dir.is_empty() { blobs_dir = bite.server.join_path(root, ".bite/blobs") }
+        let worker_token = if swarm_bots > 0u64 {
+            match try random_crockford(24u64) {
+                .Ok { value } => value,
+                .Err { .. } => "snackbot-${std.sys.Clock.now()}",
+            }
+        } else {
+            ""
+        }
+        let processes: Vec<bite.server.ProcessSpec> = []
+        if swarm_bots > 0u64 {
+            if std.os.argv0_bytes() is .Some(program) {
+                processes.push(bite.server.ProcessSpec {
+                    name: "bots",
+                    program: std.text.from_utf8_lossy(program.view_of()),
+                    args: ["--bot-worker", "${port}", "${swarm_bots}", worker_token.clone()],
+                    restart_backoff_ms: 500u64,
+                    max_backoff_ms: 5000u64,
+                    stop_timeout_ms: 2000u64,
+                })
+            }
+        }
         let cfg = bite.server.Config {
             prod,
             port,
@@ -563,19 +615,20 @@ pub fn main() -> u8 {
             root: root.clone(),
             project: snack.config(),
             host_dir: bite.server.installed_host_dir(),
-            enable_tick: bot_ms > 0u64 || swarm_bots > 0u64 || reset_secs > 0u64,
+            processes: move processes,
+            enable_tick: bot_ms > 0u64 || reset_secs > 0u64,
             watch_wasm,
         }
 
         try {
             if resolved_db == ":memory:" {
                 provide { sql.sqlite.Memory } {
-                    serve_snack_with_db(move cfg, seed_users, bot_ms, swarm_bots, reset_secs, blobs_dir)?
+                    serve_snack_with_db(move cfg, seed_users, bot_ms, reset_secs, blobs_dir, worker_token)?
                 }
             } else {
                 bite.server.ensure_parent_dir(resolved_db.clone())
                 provide { sql.sqlite.Open(resolved_db, sql.sqlite.OpenOptions { trusted: true }) } {
-                    serve_snack_with_db(move cfg, seed_users, bot_ms, swarm_bots, reset_secs, blobs_dir)?
+                    serve_snack_with_db(move cfg, seed_users, bot_ms, reset_secs, blobs_dir, worker_token)?
                 }
             }
             0u8

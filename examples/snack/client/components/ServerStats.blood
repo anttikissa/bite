@@ -44,8 +44,15 @@ pub fn view_server_stats(a: SnackApp, mut cx: bite.Cx) -> bite.View {
     let pill_label = if s.rss_kb > 0u64 { "${mem} · ${cpu} CPU" } else { "Server" }
     let total_bytes = fmt_bytes_short(s.bytes_in + s.bytes_out)
     let rate = "${fmt_bytes_short(s.bytes_per_sec)}/s"
-    let conns = "${s.active_conns} active"
-    let activity = "${s.bots} bots · ${s.changes_per_sec}/s"
+    let users = if s.active_conns >= s.bots { s.active_conns - s.bots } else { 0u64 }
+    let conns = if s.bots > 0u64 {
+        let u_lbl = if users == 1u64 { "user" } else { "users" }
+        let b_lbl = if s.bots == 1u64 { "bot" } else { "bots" }
+        "${s.active_conns} (${users} ${u_lbl}, ${s.bots} ${b_lbl})"
+    } else {
+        "${s.active_conns} active"
+    }
+    let activity = "${s.changes_per_sec} edits/s"
     let reset_str = fmt_reset_secs(s.reset_in_secs)
     bite.html"""
     <div class="ServerStats" class:open=${open} aria-label="Server telemetry">

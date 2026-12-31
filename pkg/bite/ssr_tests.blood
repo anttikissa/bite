@@ -14,7 +14,8 @@ priv struct SsrApp {
     pub title: Signal<str>
     pub items: Store<str>
     pub picked: Signal<str>
-    pub boundary: Boundary
+    pub loading: Loading
+    pub errored: Errored
     pub suspend_child: Signal<bool>
     pub fail_child: Signal<bool>
     pub theme: Signal<str>
@@ -26,7 +27,8 @@ priv fn SsrApp.new() -> SsrApp {
     let title = ids.signal("Hello <Bite> & \"Friends\"")
     let items: Store<str> = ids.store()
     let picked = ids.signal("two")
-    let boundary = ids.boundary()
+    let loading = ids.loading()
+    let errored = ids.errored()
     let suspend_child = ids.signal(false)
     let fail_child = ids.signal(false)
     let theme = ids.signal("dark")
@@ -34,7 +36,7 @@ priv fn SsrApp.new() -> SsrApp {
     let cx = Cx.new(0u32, 0u32, LocalStore.new())
     items.put(mut cx, 1u64, "First & Best")
     items.put(mut cx, 2u64, "Second <Row>")
-    SsrApp { title, items, picked, boundary, suspend_child, fail_child, theme, show_portal }
+    SsrApp { title, items, picked, loading, errored, suspend_child, fail_child, theme, show_portal }
 }
 
 impl Ui<SsrNode> for SsrApp {
@@ -46,12 +48,8 @@ impl Ui<SsrNode> for SsrApp {
                 let path = cx.url().path.clone()
                 let ids = a.items.ids(mut cx)
                 let body = bite.html"<div>${bite.child(SsrNode.Child)}</div>"
-                let wrapped = a.boundary.show(
-                    mut cx,
-                    body,
-                    bite.html"<p class='loading'>Loading...</p>",
-                    { err, _ => bite.html"<p class='err'>${err.clone()}</p>" }
-                )
+                let guarded = a.loading.show(mut cx, body, bite.html"<p class='loading'>Loading...</p>")
+                let wrapped = a.errored.show(mut cx, guarded, { err, _ => bite.html"<p class='err'>${err.clone()}</p>" })
                 let port = if a.show_portal.get(mut cx) {
                     bite.portal("#modal", SsrNode.Child)
                 } else {

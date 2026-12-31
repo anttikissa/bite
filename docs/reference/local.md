@@ -4,14 +4,14 @@ Per-component-instance reactive state scoped to one mounted owner generation. Ea
 
 > **Compared to React, Solid, and Vue:**
 > - [React `useState`](https://react.dev/reference/react/useState) inside a child component: every mounted instance gets private state that resets when unmounted.
-> - Unlike React or Solid closures, Bite keeps the `Local<T>` key handle on your app struct (allocated once via `Ids.local()`), while the runtime stores each instance's value inside `LocalStore` keyed by `(owner, gen, cell)`.
+> - Unlike React or Solid closures, Bite keeps the `Local<T>` key handle on your app struct (allocated once via `Ids.local()`), while the runtime stores each instance's value inside `LocalStore` keyed by `(owner, gen, source)`.
 
 ## Type signature
 
 ```blood
-pub struct Local<T> { pub cell: u32 }
+pub struct Local<T> { pub source: u32 }
 
-pub fn Local.new<T>(cell: u32) -> Local<T>
+pub fn Local.new<T>(source: u32) -> Local<T>
 pub fn Local.of<T: bind.Pack + std.Default>(l: Local<T>, mut cx: Cx) -> T
 pub fn Local.set<T: bind.Pack>(l: Local<T>, mut cx: Cx, v: T)
 ```

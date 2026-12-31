@@ -3,13 +3,13 @@
 /// owner-local storage types below. The runtime uses those IDs to wake readers.
 namespace bite
 
-/// Reactive dependency key (`cell` ID + entity/owner `key`).
+/// Reactive dependency key (`source` ID + entity/owner `key`).
 @derive(Copy, Eq, Hash)
-pub struct Dep { pub cell: u32, pub key: u64 }
+pub struct Dep { pub source: u32, pub key: u64 }
 
-/// Runtime-owned local storage key: `(owner, gen, cell)`.
+/// Runtime-owned local storage key: `(owner, gen, source)`.
 @derive(Copy, Eq, Hash)
-pub struct LocalKey { pub owner: u32, pub gen: u32, pub cell: u32 }
+pub struct LocalKey { pub owner: u32, pub gen: u32, pub source: u32 }
 
 /// Runtime-backed per-owner local storage (freed automatically on owner disposal).
 pub struct LocalStore {
@@ -292,45 +292,48 @@ pub fn Cx.replace_url_transition(mut cx: Cx, url: str, transition: str) {
     cx.set_url(url, true)
 }
 
-/// Single-value tracked reactive cell (packable on `App`).
+/// Single reactive value, like Solid's `createSignal` (packable on `App`).
 @derive(bind.Pack)
-pub struct Signal<T> { cell: u32, val: T }
+pub struct Signal<T> { source: u32, val: T }
 
-pub fn Signal.new<T>(cell: u32, move val: T) -> Signal<T> {
-    Signal { cell, val }
+pub fn Signal.new<T>(source: u32, move val: T) -> Signal<T> {
+    Signal { source, val }
 }
 
 pub fn Signal.get<T: std.Clone>(c: Signal<T>, mut cx: Cx) -> T {
-    cx.read(Dep { cell: c.cell, key: 0u64 })
+    cx.read(Dep { source: c.source, key: 0u64 })
     c.val.clone()
 }
 
-pub fn Signal.peek<T: std.Clone>(c: Signal<T>) -> T {
+pub fn Signal.untrack<T: std.Clone>(c: Signal<T>) -> T {
     c.val.clone()
 }
 
-pub fn Signal.set<T>(mut c: Signal<T>, mut cx: Cx, move v: T) {
+/// Setting an equal value wakes nobody, as in Solid.
+pub fn Signal.set<T: Eq>(mut c: Signal<T>, mut cx: Cx, move v: T) {
+    if c.val == v { return }
     c.val = move v
-    cx.wrote(Dep { cell: c.cell, key: 0u64 })
+    cx.wrote(Dep { source: c.source, key: 0u64 })
 }
 
+/// Tracks one active ID, a common use of Solid's `createProjection`.
 /// Each row subscribes to its own ID with is_selected. Changing the selection
 /// wakes the old and new IDs plus readers of the selection as a whole; unrelated
 /// rows need no work.
 @derive(Copy, Eq, bind.Pack)
-pub struct Projection { cell: u32, val: Option<u64> }
+pub struct Projection { source: u32, val: Option<u64> }
 
-pub fn Projection.new(cell: u32, val: Option<u64>) -> Projection {
-    Projection { cell, val }
+pub fn Projection.new(source: u32, val: Option<u64>) -> Projection {
+    Projection { source, val }
 }
 
 pub fn Projection.is_selected(s: Projection, mut cx: Cx, id: u64) -> bool {
-    cx.read(Dep { cell: s.cell, key: id })
+    cx.read(Dep { source: s.source, key: id })
     s.val == .Some(id)
 }
 
 pub fn Projection.get(s: Projection, mut cx: Cx) -> Option<u64> {
-    cx.read(Dep { cell: s.cell, key: ORDER_KEY })
+    cx.read(Dep { source: s.source, key: ORDER_KEY })
     s.val
 }
 
@@ -343,12 +346,12 @@ pub fn Projection.set(mut s: Projection, mut cx: Cx, next: Option<u64>) {
     let prev = s.val
     s.val = next
     if prev is .Some(old_id) {
-        cx.wrote(Dep { cell: s.cell, key: old_id })
+        cx.wrote(Dep { source: s.source, key: old_id })
     }
     if next is .Some(new_id) {
-        cx.wrote(Dep { cell: s.cell, key: new_id })
+        cx.wrote(Dep { source: s.source, key: new_id })
     }
-    cx.wrote(Dep { cell: s.cell, key: ORDER_KEY })
+    cx.wrote(Dep { source: s.source, key: ORDER_KEY })
 }
 
 pub fn Projection.clear(mut s: Projection, mut cx: Cx) {
@@ -360,7 +363,7 @@ pub fn Projection.clear(mut s: Projection, mut cx: Cx) {
 /// moves row values. Each row, group and the full order have distinct read keys.
 @derive(bind.Pack)
 pub struct Store<T> {
-    cell: u32
+    source: u32
     keys: Vec<u64>
     values: Vec<T>
     order: Vec<u64>
@@ -371,9 +374,9 @@ pub struct Store<T> {
 const ORDER_KEY: u64 = std.u64.MAX
 const GROUP_BASE: u64 = 0xffff_ff00_0000_0000u64
 
-pub fn Store.new<T>(cell: u32) -> Store<T> {
+pub fn Store.new<T>(source: u32) -> Store<T> {
     Store {
-        cell
+        source
         keys: []
         values: []
         order: []
@@ -415,7 +418,7 @@ priv fn Store.write_row_raw<T>(mut s: Store<T>, id: u64, move row: T) -> bool {
 
 priv fn Store.write_row<T>(mut s: Store<T>, mut cx: Cx, id: u64, move row: T) {
     if s.write_row_raw(id, move row) {
-        cx.wrote(Dep { cell: s.cell, key: ORDER_KEY })
+        cx.wrote(Dep { source: s.source, key: ORDER_KEY })
     }
 }
 
@@ -459,11 +462,11 @@ priv fn Store.insert_group<T>(mut s: Store<T>, group: u64, id: u64, sorted: bool
 }
 
 pub fn Store.get<T>(s: Store<T>, mut cx: Cx, id: u64) -> Option<view T> {
-    cx.read(Dep { cell: s.cell, key: id })
+    cx.read(Dep { source: s.source, key: id })
     s.untrack(id)
 }
 
-pub fn Store.peek<T>(s: Store<T>, id: u64) -> Option<view T> {
+pub fn Store.untrack<T>(s: Store<T>, id: u64) -> Option<view T> {
     let pos = bsearch_u64(s.keys, id)
     if pos < s.keys.len() && s.keys[pos] == id {
         Option<view T>.Some { value: s.values[pos] }
@@ -473,7 +476,7 @@ pub fn Store.peek<T>(s: Store<T>, id: u64) -> Option<view T> {
 }
 
 pub fn Store.ids<T>(s: Store<T>, mut cx: Cx) -> Vec<u64> {
-    cx.read(Dep { cell: s.cell, key: ORDER_KEY })
+    cx.read(Dep { source: s.source, key: ORDER_KEY })
     s.order.clone()
 }
 
@@ -482,7 +485,7 @@ pub fn Store.untrack_ids<T>(s: Store<T>) -> Vec<u64> {
 }
 
 pub fn Store.len<T>(s: Store<T>, mut cx: Cx) -> u64 {
-    cx.read(Dep { cell: s.cell, key: ORDER_KEY })
+    cx.read(Dep { source: s.source, key: ORDER_KEY })
     s.order.len()
 }
 
@@ -504,7 +507,7 @@ pub fn Store.seed_grouped<T>(mut s: Store<T>, id: u64, group: u64, move row: T) 
 
 pub fn Store.put<T>(mut s: Store<T>, mut cx: Cx, id: u64, move row: T) {
     s.write_row(mut cx, id, move row)
-    cx.wrote(Dep { cell: s.cell, key: id })
+    cx.wrote(Dep { source: s.source, key: id })
 }
 
 /// A content edit in the same group leaves its order alone. Explicit moves
@@ -514,17 +517,17 @@ priv fn Store.place<T>(mut s: Store<T>, mut cx: Cx, id: u64, group: u64, sorted:
     if s.find_row_group(id) is .Some(old) {
         if old == group && before is .None { return }
         s.remove_from_group(old, id)
-        cx.wrote(Dep { cell: s.cell, key: GROUP_BASE + old })
+        cx.wrote(Dep { source: s.source, key: GROUP_BASE + old })
     }
     s.insert_group(group, id, sorted, before ?? 0u64)
     s.set_row_group(id, group)
-    cx.wrote(Dep { cell: s.cell, key: GROUP_BASE + group })
+    cx.wrote(Dep { source: s.source, key: GROUP_BASE + group })
 }
 
 pub fn Store.put_grouped<T>(mut s: Store<T>, mut cx: Cx, id: u64, group: u64, move row: T) {
     s.write_row(mut cx, id, move row)
     s.place(mut cx, id, group, false, .None)
-    cx.wrote(Dep { cell: s.cell, key: id })
+    cx.wrote(Dep { source: s.source, key: id })
 }
 
 /// Inserts or updates a grouped row keeping IDs in ascending order within the group.
@@ -532,12 +535,12 @@ pub fn Store.put_grouped<T>(mut s: Store<T>, mut cx: Cx, id: u64, group: u64, mo
 pub fn Store.put_grouped_sorted<T>(mut s: Store<T>, mut cx: Cx, id: u64, group: u64, move row: T) {
     s.write_row(mut cx, id, move row)
     s.place(mut cx, id, group, true, .None)
-    cx.wrote(Dep { cell: s.cell, key: id })
+    cx.wrote(Dep { source: s.source, key: id })
 }
 
 /// Reads the ordered IDs belonging to one group bucket (wakes only when that group's membership/order changes).
 pub fn Store.group_ids<T>(s: Store<T>, mut cx: Cx, group: u64) -> Vec<u64> {
-    cx.read(Dep { cell: s.cell, key: GROUP_BASE + group })
+    cx.read(Dep { source: s.source, key: GROUP_BASE + group })
     s.untrack_group_ids(group)
 }
 
@@ -563,10 +566,10 @@ pub fn Store.remove<T>(mut s: Store<T>, mut cx: Cx, id: u64) {
     if s.find_row_group(id) is .Some(g) {
         s.row_group.retain({ rg => rg.0 != id })
         s.remove_from_group(g, id)
-        cx.wrote(Dep { cell: s.cell, key: GROUP_BASE + g })
+        cx.wrote(Dep { source: s.source, key: GROUP_BASE + g })
     }
-    cx.wrote(Dep { cell: s.cell, key: ORDER_KEY })
-    cx.wrote(Dep { cell: s.cell, key: id })
+    cx.wrote(Dep { source: s.source, key: ORDER_KEY })
+    cx.wrote(Dep { source: s.source, key: id })
 }
 
 /// Dropping a whole list invalidates order and group readers. The runtime
@@ -575,14 +578,14 @@ pub fn Store.remove<T>(mut s: Store<T>, mut cx: Cx, id: u64) {
 pub fn Store.clear<T>(mut s: Store<T>, mut cx: Cx) {
     if s.keys.is_empty() && s.order.is_empty() { return }
     for g in s.groups {
-        cx.wrote(Dep { cell: s.cell, key: GROUP_BASE + g.0 })
+        cx.wrote(Dep { source: s.source, key: GROUP_BASE + g.0 })
     }
     s.keys.clear()
     s.values.clear()
     s.order.clear()
     s.groups.clear()
     s.row_group.clear()
-    cx.wrote(Dep { cell: s.cell, key: ORDER_KEY })
+    cx.wrote(Dep { source: s.source, key: ORDER_KEY })
 }
 
 /// Drops all rows belonging to one group so windowed feeds can swap slices cleanly without gaps.
@@ -599,15 +602,15 @@ pub fn Store.clear_group<T>(mut s: Store<T>, mut cx: Cx, group: u64) {
         s.row_group.retain({ rg => rg.0 != id })
     }
     s.groups.retain({ g => g.0 != group })
-    cx.wrote(Dep { cell: s.cell, key: GROUP_BASE + group })
-    cx.wrote(Dep { cell: s.cell, key: ORDER_KEY })
+    cx.wrote(Dep { source: s.source, key: GROUP_BASE + group })
+    cx.wrote(Dep { source: s.source, key: ORDER_KEY })
 }
 
 /// Swaps two positions in `Store.order` in O(1) without touching individual row subscriptions.
 pub fn Store.swap_order<T>(mut s: Store<T>, mut cx: Cx, a: u64, b: u64) {
     if a < s.order.len() && b < s.order.len() && a != b {
         s.order.swap(a, b)
-        cx.wrote(Dep { cell: s.cell, key: ORDER_KEY })
+        cx.wrote(Dep { source: s.source, key: ORDER_KEY })
     }
 }
 
@@ -616,7 +619,7 @@ pub fn Store.modify<T>(mut s: Store<T>, mut cx: Cx, id: u64, f: (mut T) -> ()) {
     let pos = bsearch_u64(s.keys, id)
     if pos < s.keys.len() && s.keys[pos] == id {
         f(mut s.values[pos])
-        cx.wrote(Dep { cell: s.cell, key: id })
+        cx.wrote(Dep { source: s.source, key: id })
     }
 }
 
@@ -624,13 +627,13 @@ pub fn Store.modify<T>(mut s: Store<T>, mut cx: Cx, id: u64, f: (mut T) -> ()) {
 /// one owner generation. Reordering or adoption keeps it. Disposal and a new
 /// runtime after hot reload both drop it, even when an ID is reused.
 @derive(Copy, Eq, bind.Pack)
-pub struct Local<T> { pub cell: u32 }
+pub struct Local<T> { pub source: u32 }
 
-pub fn Local.new<T>(cell: u32) -> Local<T> { Local { cell } }
+pub fn Local.new<T>(source: u32) -> Local<T> { Local { source } }
 
 pub fn Local.of<T: bind.Pack + std.Default>(l: Local<T>, mut cx: Cx) -> T {
-    let k = LocalKey { owner: cx.owner, gen: cx.gen, cell: l.cell }
-    cx.read(Dep { cell: l.cell, key: cx.owner.to_u64() })
+    let k = LocalKey { owner: cx.owner, gen: cx.gen, source: l.source }
+    cx.read(Dep { source: l.source, key: cx.owner.to_u64() })
     match cx.locals.get(k) {
         .Some(bytes) => unpack<T>(bytes) ?? Default.default()
         .None => Default.default()
@@ -638,110 +641,130 @@ pub fn Local.of<T: bind.Pack + std.Default>(l: Local<T>, mut cx: Cx) -> T {
 }
 
 pub fn Local.set<T: bind.Pack>(l: Local<T>, mut cx: Cx, v: T) {
-    let k = LocalKey { owner: cx.owner, gen: cx.gen, cell: l.cell }
+    let k = LocalKey { owner: cx.owner, gen: cx.gen, source: l.source }
     cx.locals.set(k, pack(v))
-    cx.wrote(Dep { cell: l.cell, key: cx.owner.to_u64() })
+    cx.wrote(Dep { source: l.source, key: cx.owner.to_u64() })
 }
 
 pub const BOUNDARY_READY: u8 = 0u8
 pub const BOUNDARY_PENDING: u8 = 1u8
 pub const BOUNDARY_ERROR: u8 = 2u8
 
-/// Coordinated Suspense + Error boundary handle (packable on `App`, state stored per owner).
-@derive(Copy, Eq, bind.Pack)
-pub struct Boundary { pub cell: u32 }
-
-pub fn Boundary.new(cell: u32) -> Boundary { Boundary { cell } }
-
-priv fn Boundary.read_state(b: Boundary, mut cx: Cx) -> (u8, str) {
-    let k = LocalKey { owner: cx.owner, gen: cx.gen, cell: b.cell }
-    cx.read(Dep { cell: b.cell, key: cx.owner.to_u64() })
+/// The status belongs to the owner that shows the boundary, so one handle on the
+/// app can serve many component instances.
+priv fn read_bound(mut cx: Cx, source: u32) -> (u8, str) {
+    let k = LocalKey { owner: cx.owner, gen: cx.gen, source }
+    cx.read(Dep { source, key: cx.owner.to_u64() })
     cx.locals.get_bound(k)
 }
 
-/// Wraps `body` in a coordinated Suspense + Error boundary without extra wrapper DOM elements.
-/// While any descendant emits `suspend()`/`await_view(Pending)`, `body` stays live (parked)
-/// and `loading` is shown until all descendants settle. Any descendant `failed()` latches
-/// error state, disposes `body`, and renders `failed(err)` until `b.reset(mut cx)` is called.
-pub fn Boundary.show(b: Boundary, mut cx: Cx, body: View, loading: View, failed: (str, mut Cx) -> View) -> View {
-    let (status, err) = b.read_state(mut cx)
-    let mark = Hole.BoundaryMark { cell: b.cell }
-    if status == BOUNDARY_ERROR {
-        let fv = failed(err, mut cx)
-        bite.html"${mark}${empty()}${fv}"
-    } else if status == BOUNDARY_PENDING {
-        bite.html"${mark}${body}${loading}"
+/// Handle for a `<Loading>` boundary (packable on `App`, state stored per owner).
+@derive(Copy, Eq, bind.Pack)
+pub struct Loading { pub source: u32 }
+
+pub fn Loading.new(source: u32) -> Loading { Loading { source } }
+
+/// Shows `fallback` while any descendant of `body` waits for data. `body` stays
+/// mounted but hidden, so its requests and local state continue. Errors pass
+/// through to the nearest enclosing `Errored`.
+pub fn Loading.show(l: Loading, mut cx: Cx, body: View, fallback: View) -> View {
+    let mark = Hole.BoundaryMark { source: l.source, errored: false }
+    if l.is_pending(mut cx) {
+        bite.html"${mark}${body}${fallback}"
     } else {
         bite.html"${mark}${body}${empty()}"
     }
 }
 
-pub fn Boundary.is_pending(b: Boundary, mut cx: Cx) -> bool {
-    b.read_state(mut cx).0 == BOUNDARY_PENDING
+pub fn Loading.is_pending(l: Loading, mut cx: Cx) -> bool {
+    read_bound(mut cx, l.source).0 == BOUNDARY_PENDING
 }
 
-pub fn Boundary.error(b: Boundary, mut cx: Cx) -> Option<str> {
-    let (status, err) = b.read_state(mut cx)
+/// Handle for an `<Errored>` boundary (packable on `App`, state stored per owner).
+@derive(Copy, Eq, bind.Pack)
+pub struct Errored { pub source: u32 }
+
+pub fn Errored.new(source: u32) -> Errored { Errored { source } }
+
+/// Replaces `body` with `fallback` when any descendant fails, and keeps the
+/// fallback until `reset`. Pending descendants pass through to the nearest
+/// enclosing `Loading`.
+pub fn Errored.show(e: Errored, mut cx: Cx, body: View, fallback: (str, mut Cx) -> View) -> View {
+    let mark = Hole.BoundaryMark { source: e.source, errored: true }
+    if e.error(mut cx) is .Some(err) {
+        let fv = fallback(err, mut cx)
+        bite.html"${mark}${empty()}${fv}"
+    } else {
+        bite.html"${mark}${body}${empty()}"
+    }
+}
+
+pub fn Errored.error(e: Errored, mut cx: Cx) -> Option<str> {
+    let (status, err) = read_bound(mut cx, e.source)
     if status == BOUNDARY_ERROR { .Some(err) } else { .None }
 }
 
 /// A retry from the boundary's own owner resets just that occurrence. A retry
 /// from another owner has no local occurrence, so reset every owner using the
 /// same handle. Wake each subscriber without rebuilding the local store.
-pub fn Boundary.reset(b: Boundary, mut cx: Cx) {
-    let key = LocalKey { owner: cx.owner, gen: cx.gen, cell: b.cell }
+pub fn Errored.reset(e: Errored, mut cx: Cx) {
+    let key = LocalKey { owner: cx.owner, gen: cx.gen, source: e.source }
     let local = bound_index(cx.locals, key)
     for i in 0..cx.locals.bounds.len() {
         let k = cx.locals.bounds[i].0
-        if k.cell != b.cell || (local is .Some(pos) && i != pos) { continue }
+        if k.source != e.source || (local is .Some(pos) && i != pos) { continue }
         cx.locals.bounds[i] = (k, BOUNDARY_READY, "")
-        cx.wrote(Dep { cell: b.cell, key: k.owner.to_u64() })
+        cx.wrote(Dep { source: e.source, key: k.owner.to_u64() })
     }
 }
 
-/// Monotonic allocator preventing duplicate cell and DomRef IDs.
-pub struct Ids { next_cell: u32, next_ref: u32 }
+/// Monotonic allocator preventing duplicate source and DomRef IDs.
+pub struct Ids { next_source: u32, next_ref: u32 }
 
-pub fn Ids.new() -> Ids { Ids { next_cell: 1u32, next_ref: 1u32 } }
+pub fn Ids.new() -> Ids { Ids { next_source: 1u32, next_ref: 1u32 } }
 
 priv fn Ids.alloc(mut ids: Ids) -> u32 {
-    let id = c.next_cell
-    c.next_cell += 1u32
+    let id = ids.next_source
+    ids.next_source += 1u32
     id
 }
 
 pub fn Ids.signal<T>(mut ids: Ids, move val: T) -> Signal<T> {
-    Signal.new(c.alloc(), move val)
+    Signal.new(ids.alloc(), move val)
 }
 
 pub fn Ids.projection(mut ids: Ids) -> Projection {
-    Projection.new(c.alloc(), .None)
+    Projection.new(ids.alloc(), .None)
 }
 
 pub fn Ids.store<T>(mut ids: Ids) -> Store<T> {
-    Store.new(c.alloc())
+    Store.new(ids.alloc())
 }
 
 pub fn Ids.local<T>(mut ids: Ids) -> Local<T> {
-    Local.new(c.alloc())
+    Local.new(ids.alloc())
 }
 
 pub fn Ids.dom_ref(mut ids: Ids) -> DomRef {
-    let id = c.next_ref
-    c.next_ref += 1u32
+    let id = ids.next_ref
+    ids.next_ref += 1u32
     DomRef { id }
 }
 
 pub fn Ids.query<K, T>(mut ids: Ids) -> Query<K, T> {
-    Query.new<K, T>(c.alloc())
+    Query.new<K, T>(ids.alloc())
 }
 
-pub fn Ids.boundary(mut ids: Ids) -> Boundary {
-    Boundary.new(c.alloc())
+pub fn Ids.loading(mut ids: Ids) -> Loading {
+    Loading.new(ids.alloc())
+}
+
+pub fn Ids.errored(mut ids: Ids) -> Errored {
+    Errored.new(ids.alloc())
 }
 
 pub fn Ids.memo<T>(mut ids: Ids) -> Memo<T> {
-    Memo.new<T>(c.alloc())
+    Memo.new<T>(ids.alloc())
 }
 
 /// Component rendering and event dispatch interface implemented by every Bite app.

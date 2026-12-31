@@ -6,16 +6,16 @@ namespace bite
 /// Keyed async resource that keeps prior data visible during refreshes, automatically
 /// aborts superseded requests on key changes, and sanitizes in-flight state on HMR pack.
 pub struct Query<K, T> {
-    cell: u32
+    source: u32
     shown_key: Option<K>
     pending_key: Option<K>
     state: Async<T>
     in_flight: u32
 }
 
-pub fn Query.new<K, T>(cell: u32) -> Query<K, T> {
+pub fn Query.new<K, T>(source: u32) -> Query<K, T> {
     Query {
-        cell
+        source
         shown_key: .None
         pending_key: .None
         state: Async.Idle
@@ -24,22 +24,22 @@ pub fn Query.new<K, T>(cell: u32) -> Query<K, T> {
 }
 
 pub fn Query.state<K, T: std.Clone>(q: Query<K, T>, mut cx: Cx) -> Async<T> {
-    cx.read(Dep { cell: q.cell, key: 0u64 })
+    cx.read(Dep { source: q.source, key: 0u64 })
     q.state.clone()
 }
 
 pub fn Query.shown_key<K: std.Clone, T>(q: Query<K, T>, mut cx: Cx) -> Option<K> {
-    cx.read(Dep { cell: q.cell, key: 0u64 })
+    cx.read(Dep { source: q.source, key: 0u64 })
     q.shown_key.clone()
 }
 
 pub fn Query.pending_key<K: std.Clone, T>(q: Query<K, T>, mut cx: Cx) -> Option<K> {
-    cx.read(Dep { cell: q.cell, key: 0u64 })
+    cx.read(Dep { source: q.source, key: 0u64 })
     q.pending_key.clone()
 }
 
 pub fn Query.is_loading<K, T>(q: Query<K, T>, mut cx: Cx) -> bool {
-    cx.read(Dep { cell: q.cell, key: 0u64 })
+    cx.read(Dep { source: q.source, key: 0u64 })
     q.in_flight != 0u32
 }
 
@@ -70,7 +70,7 @@ pub fn Query.start<K: std.Clone, T: std.Clone>(mut q: Query<K, T>, mut cx: Cx, k
         .Some(v) => Async.Refreshing(move v)
         .None => Async.Pending
     }
-    cx.wrote(Dep { cell: q.cell, key: 0u64 })
+    cx.wrote(Dep { source: q.source, key: 0u64 })
 }
 
 /// Emit the old abort before the replacement fetch. Clearing the ID here keeps
@@ -112,7 +112,7 @@ pub fn Query.resolve<K: std.Clone, T>(mut q: Query<K, T>, mut cx: Cx, req_id: u3
     q.pending_key = .None
     q.in_flight = 0u32
     q.state = Async.Ready(move val)
-    cx.wrote(Dep { cell: q.cell, key: 0u64 })
+    cx.wrote(Dep { source: q.source, key: 0u64 })
     true
 }
 
@@ -123,7 +123,7 @@ pub fn Query.fail<K, T: std.Clone>(mut q: Query<K, T>, mut cx: Cx, req_id: u32, 
     q.pending_key = .None
     q.in_flight = 0u32
     q.state = Async.Failed { err: err.clone(), old }
-    cx.wrote(Dep { cell: q.cell, key: 0u64 })
+    cx.wrote(Dep { source: q.source, key: 0u64 })
     true
 }
 
@@ -137,7 +137,7 @@ pub fn Query.cancel<K, T: std.Clone>(mut q: Query<K, T>, mut cx: Cx) {
         .Refreshing(v) => Async.Ready(v.clone())
         _ => q.state.clone()
     }
-    cx.wrote(Dep { cell: q.cell, key: 0u64 })
+    cx.wrote(Dep { source: q.source, key: 0u64 })
 }
 
 /// A replacement module has a new request table. Preserve the field layout
@@ -145,7 +145,7 @@ pub fn Query.cancel<K, T: std.Clone>(mut q: Query<K, T>, mut cx: Cx) {
 /// request cannot accidentally match an ID from the old module.
 impl<K: bind.Pack, T: bind.Pack> bind.Pack for Query<K, T> {
     fn pack(x: Self, mut out: buf<u8>) {
-        bind.Pack.pack(x.cell, mut out)
+        bind.Pack.pack(x.source, mut out)
         bind.Pack.pack(x.shown_key, mut out)
         let no_pending: Option<K> = .None
         bind.Pack.pack(no_pending, mut out)
@@ -154,13 +154,13 @@ impl<K: bind.Pack, T: bind.Pack> bind.Pack for Query<K, T> {
     }
 
     fn unpack(bytes: [u8], mut r: bind.Reader) -> Self fails { std.Malformed } {
-        let cell = bind.Pack.unpack<u32>(bytes, mut r)?
+        let source = bind.Pack.unpack<u32>(bytes, mut r)?
         let shown_key = bind.Pack.unpack<Option<K>>(bytes, mut r)?
         let _ = bind.Pack.unpack<Option<K>>(bytes, mut r)?
         let state = bind.Pack.unpack<Async<T>>(bytes, mut r)?
         let _ = bind.Pack.unpack<u32>(bytes, mut r)?
         Query {
-            cell
+            source
             shown_key
             pending_key: .None
             state

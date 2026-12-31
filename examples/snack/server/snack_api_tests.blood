@@ -305,7 +305,7 @@ test "Snack 90+ unreads: windowed around-last-read open, after paging, progressi
     }
 }
 
-test "Snack starts with all its routes, stats endpoint, 100-bot swarm, and hourly reset" {
+test "Snack starts with all its routes, realistic stats, bot worker endpoint, and hourly reset" {
     let cfg = bite.server.Config {}
     let metrics = metrics_new(1000u64)
     defer std.sync.Shared.release_mutex_with<MetricsState>(move metrics, { move _m => () })
@@ -318,7 +318,7 @@ test "Snack starts with all its routes, stats endpoint, 100-bot swarm, and hourl
         snack.routes.api.messages.Messages.Live,
         snack.routes.api.threads.Thread.Live,
         snack.routes.api.SnackApi.Live,
-        SnackAppRoutes(0u64, 100u64, 3600u64, 2u64, "/tmp/bite-snack-start-test", "https://example.test", metrics),
+        SnackAppRoutes(0u64, 3600u64, 2u64, "/tmp/bite-snack-start-test", "https://example.test", "test-worker-secret", metrics),
         bite.server.DevWatch.Live(cfg.clone()),
         bite.server.BiteExchange(cfg),
     } {
@@ -334,20 +334,41 @@ test "Snack starts with all its routes, stats endpoint, 100-bot swarm, and hourl
         let home = srv.call(http.TestReq.get("/").header("Accept", "text/markdown"))
         assert home.body_text()?.contains("# Bite Snack")
 
+        // With no live SSE connections, stats must report 0 active_conns and 0 bots (never hardcoded)
         let st = srv.get("/api/snack/stats")
         assert st.status == 200u16
         let st_txt = st.body_text()?
-        assert st_txt.contains("\"bots\":100")
+        assert st_txt.contains("\"active_conns\":0")
+        assert st_txt.contains("\"bots\":0")
         assert st_txt.contains("\"rss_kb\":")
 
-        // Verify 100-bot swarm fires live changes and hourly reset returns to clean seeded baseline
+        // Real user + bot SSE connections are counted accurately together and individually
+        let user_conn = http.ConnId { slot: 2u32, gen: 1u32 }
+        let bot_conn = http.ConnId { slot: 3u32, gen: 1u32 }
+        metrics_conn_open(metrics, user_conn, false)
+        metrics_conn_open(metrics, bot_conn, true)
+        let st2 = srv.get("/api/snack/stats").body_text()?
+        assert st2.contains("\"active_conns\":2")
+        assert st2.contains("\"bots\":1")
+        metrics_conn_close(metrics, bot_conn)
+        let st3 = srv.get("/api/snack/stats").body_text()?
+        assert st3.contains("\"active_conns\":1")
+        assert st3.contains("\"bots\":0")
+
+        // Internal bot action endpoint rejects unauthorized callers and executes authorized bot actions
+        assert srv.call(http.TestReq.post("/internal/bot-action").body_text("1\t1")).status == 403u16
+        assert http.SseHub.subscribe(user_conn, sse_topic(1u64))
+        let r_bot = srv.call(
+            http.TestReq.post("/internal/bot-action")
+                .header("X-Snack-Worker", "test-worker-secret")
+                .body_text("1\t1"),
+        )
+        assert r_bot.status == 200u16
+
+        // Verify hourly reset returns to clean seeded baseline
         let swarm = snack.server.workers.swarm_state_new()
-        let conn = http.ConnId { slot: 2u32, gen: 1u32 }
-        assert http.SseHub.subscribe(conn, sse_topic(1u64))
-        snack.server.workers.tick_swarm(swarm, metrics, "/tmp/bite-snack-start-test", 1000u64, 100u64, 3600u64, 2u64)
-        snack.server.workers.tick_swarm(swarm, metrics, "/tmp/bite-snack-start-test", 1100u64, 100u64, 3600u64, 2u64)
-        // Trigger reset after 3601s
-        snack.server.workers.tick_swarm(swarm, metrics, "/tmp/bite-snack-start-test", 3602000u64, 100u64, 3600u64, 2u64)
+        snack.server.workers.tick_maintenance(swarm, "/tmp/bite-snack-start-test", 1000u64, 3600u64, 2u64)
+        snack.server.workers.tick_maintenance(swarm, "/tmp/bite-snack-start-test", 3602000u64, 3600u64, 2u64)
         let _ = swarm.into_inner()
         let frames = http.SseHub.drain_pending()
         assert !frames.is_empty()
@@ -367,7 +388,7 @@ test "Snack enforces message ownership across HTTP routes and protects user mess
         snack.routes.api.messages.Messages.Live,
         snack.routes.api.threads.Thread.Live,
         snack.routes.api.SnackApi.Live,
-        SnackAppRoutes(0u64, 100u64, 3600u64, 2u64, "/tmp/bite-snack-ownership-test", "https://example.test", metrics),
+        SnackAppRoutes(0u64, 3600u64, 2u64, "/tmp/bite-snack-ownership-test", "https://example.test", "", metrics),
         bite.server.DevWatch.Live(cfg.clone()),
         bite.server.BiteExchange(cfg),
     } {
@@ -416,14 +437,9 @@ test "Snack enforces message ownership across HTTP routes and protects user mess
         assert r_unauth.status == 403u16
 
         // Run 400 swarm bot actions across the workspace -> Alice's comment must remain untouched
-        let swarm = snack.server.workers.swarm_state_new()
-        let t: u64 = 1000u64
-        snack.server.workers.tick_swarm(swarm, metrics, "/tmp/bite-snack-ownership-test", t, 100u64, 3600u64, 2u64)
-        for _ in 0u64..40u64 {
-            t += 100u64
-            snack.server.workers.tick_swarm(swarm, metrics, "/tmp/bite-snack-ownership-test", t, 100u64, 3600u64, 2u64)
+        for k in 0u64..400u64 {
+            snack.server.workers.run_one_swarm_action(k % 50u64, k, metrics, "/tmp/bite-snack-ownership-test")
         }
-        let _ = swarm.into_inner()
 
         let feed_after = srv.get("/api/snack/messages?channel=2&around=${mid}&limit=5").body_text()?
         assert feed_after.contains("\tMy protected comment\t0\t")
@@ -459,7 +475,7 @@ test "Snack production hardening: private DMs, per-user reactions & saves, CSRF,
         snack.routes.api.messages.Messages.Live,
         snack.routes.api.threads.Thread.Live,
         snack.routes.api.SnackApi.Live,
-        SnackAppRoutes(0u64, 0u64, 0u64, 2u64, "/tmp/bite-snack-prod-test", "https://snack.example.test", metrics),
+        SnackAppRoutes(0u64, 0u64, 2u64, "/tmp/bite-snack-prod-test", "https://snack.example.test", "", metrics),
         bite.server.DevWatch.Live(cfg.clone()),
         bite.server.BiteExchange(cfg),
     } {

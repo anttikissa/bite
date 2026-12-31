@@ -4,7 +4,7 @@
 
 > **Compared to React, Solid, and Svelte:**
 > - `DomRef` corresponds to [React `useRef`](https://react.dev/reference/react/useRef) / Solid `ref`, remaining serializable via `bind.Pack` so refs survive HMR.
-> - `DomRef.attach` corresponds to [Svelte `use:` actions](https://svelte.dev/docs/svelte/use) and [Solid `use:` directives](https://docs.solidjs.com/reference/jsx-attributes/use).
+> - `DomRef.attach` corresponds to [Svelte `use:` actions](https://svelte.dev/docs/svelte/use) and Solid 2 `ref={directive(options)}` factories.
 
 ## Type signature
 

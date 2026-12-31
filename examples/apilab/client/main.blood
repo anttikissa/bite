@@ -38,7 +38,8 @@ pub struct ApiLabApp {
     pub err: bite.Signal<str>
     pub history: bite.Signal<Vec<ReqItem>>
     pub active_req: bite.Signal<u32>
-    pub bound: bite.Boundary
+    pub waiting: bite.Loading
+    pub errored: bite.Errored
 }
 
 priv fn preset_item(idx: u32) -> ReqItem {
@@ -53,7 +54,7 @@ priv fn preset_item(idx: u32) -> ReqItem {
 priv fn start_request(mut a: ApiLabApp, mut cx: bite.Cx) {
     let prev = a.active_req.untrack()
     if prev != 0u32 { cx.abort(prev) }
-    a.bound.reset(mut cx)
+    a.errored.reset(mut cx)
     let mode = a.mode.untrack()
     let url = a.url.untrack()
     let body = a.body.untrack()
@@ -96,7 +97,8 @@ priv fn ApiLabApp.new() -> ApiLabApp {
         err: ids.signal(""),
         history: ids.signal([]),
         active_req: ids.signal(0u32),
-        bound: ids.boundary(),
+        waiting: ids.loading(),
+        errored: ids.errored(),
     }
 }
 
@@ -119,7 +121,7 @@ impl bite.Ui<Node> for ApiLabApp {
           ${api_presets(status, mut cx)}
           ${request_form(mode, url, body, active, mut cx)}
           <div class="panes">
-            ${response_pane(chunks, count, bytes, loading, err, a.bound, mut cx)}
+            ${response_pane(chunks, count, bytes, loading, err, a.waiting, a.errored, mut cx)}
             ${history_list(history, mut cx)}
           </div>
         </section>

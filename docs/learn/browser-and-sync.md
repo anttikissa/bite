@@ -4,7 +4,7 @@ Because Bite WASM modules have **zero WASM imports**, your Blood code never touc
 
 > **Compared to React, Solid, and Svelte:**
 > - `DomRef` corresponds to React `useRef` or Solid `ref`, except commands like `cx.focus(r)`, `cx.set_scroll(r, ...)`, and `cx.query_rect(...)` run automatically **after** Bite finishes updating the DOM.
-> - `DomRef.attach` works like [Svelte actions (`use:`)](https://svelte.dev/docs/svelte/use) or [Solid directives (`use:`)](https://docs.solidjs.com/reference/jsx-attributes/use) — attaching a custom JS bridge observer or adapter with automatic unmount cleanup.
+> - `DomRef.attach` works like [Svelte actions (`use:`)](https://svelte.dev/docs/svelte/use) or Solid 2 `ref={directive(options)}` factories — attaching a custom JS bridge observer or adapter with automatic unmount cleanup.
 
 ## Element references (`DomRef`) and commands
 

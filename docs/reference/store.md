@@ -11,9 +11,9 @@ Reactive keyed record collection (`u64 -> T`) with optional grouped ID lists. Tr
 ```blood
 pub struct Store<T>
 
-pub fn Store.new<T>(cell: u32) -> Store<T>
+pub fn Store.new<T>(source: u32) -> Store<T>
 pub fn Store.get<T>(s: Store<T>, mut cx: Cx, id: u64) -> Option<view T>
-pub fn Store.peek<T>(s: Store<T>, id: u64) -> Option<view T>
+pub fn Store.untrack<T>(s: Store<T>, id: u64) -> Option<view T>
 pub fn Store.ids<T>(s: Store<T>, mut cx: Cx) -> Vec<u64>
 pub fn Store.untrack_ids<T>(s: Store<T>) -> Vec<u64>
 pub fn Store.len<T>(s: Store<T>, mut cx: Cx) -> u64

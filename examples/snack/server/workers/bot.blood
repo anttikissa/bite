@@ -1,7 +1,6 @@
 /// Alive Snack bot workers:
 /// - `BiteBot`: replies immediately when a human or agent posts a message (including procedural canvas images).
-/// - 100-bot MMO swarm: simulates 100 teammates producing ~100 live changes/sec (messages, reactions,
-///   thread replies, message edits, typing indicators) across the workspace, with scheduled hourly reset.
+/// - Swarm actions driven by connected bot clients (`swarm_client.blood`) plus periodic hourly workspace reset.
 namespace snack.server.workers
 
 pub struct BotState {
@@ -181,19 +180,20 @@ priv fn pick_recent_bot_message_id(ch_id: u64, offset: u64) -> u64 needs { sql.D
     }
 }
 
-priv fn run_one_swarm_action(
+pub fn run_one_swarm_action(
+    bot_idx: u64,
     seq: u64,
     metrics: std.sync.Shared<std.sync.Mutex<snack.server.MetricsState>>,
     blobs_dir: str,
 ) needs { sql.Db, std.sys.Fs, std.sys.Clock, http.SseHub } {
     let h = swarm_hash(seq.wrapping_mul(0x517cc1b727220a95u64).wrapping_add(1337u64))
-    let bot_idx = seq % 100u64
     let author = swarm_bot_name(bot_idx)
     let ch_id = pick_swarm_channel(h)
+    let subs = http.SseHub.subscriber_count(snack.server.sse_topic(ch_id))
     let kind = (h >> 16u64) % 100u64
 
-    if kind < 1u64 {
-        // Post a fresh message (~1/sec workspace-wide so every channel stays calm and under 1000/hr)
+    if kind < 2u64 {
+        // Post a fresh message (~0.5/sec workspace-wide so every channel stays calm and under 1000/hr)
         let text = swarm_short_msg(seq)
         let att_wire = ""
         if (seq % 4000u64) < 100u64 && ((h >> 40u64) % 4u64) == 0u64 {
@@ -203,20 +203,20 @@ priv fn run_one_swarm_action(
             }
         }
         if (try snack.server.post_bot_message_rich(ch_id, author, text, att_wire)).ok() is .Some((_, line)) {
-            snack.server.metrics_record_sse(metrics, line.len() + 12u64, true)
+            snack.server.metrics_record_sse(metrics, line.len() + 12u64, subs, true)
         }
         return
     }
 
     if kind < 50u64 {
-        // React to one of the latest 10 messages in this channel (49% of traffic)
+        // React to one of the latest 10 messages in this channel
         let off = (h >> 24u64) % 10u64
         let emojis: Vec<str> = ["🚀", "🔥", "👀", "🎉", "✅", "👍", "🙌", "⚡", "💡"]
         let em = emojis[(h >> 32u64) % emojis.len()].clone()
         let mid = pick_recent_message_id(ch_id, off)
         if mid > 0u64 {
             if (try snack.server.add_bot_reaction(ch_id, mid, em)).ok() is .Some(line) {
-                snack.server.metrics_record_sse(metrics, line.len() + 12u64, true)
+                snack.server.metrics_record_sse(metrics, line.len() + 12u64, subs, true)
             }
         }
         return
@@ -229,20 +229,20 @@ priv fn run_one_swarm_action(
         if mid > 0u64 {
             let next_txt = "${swarm_short_msg(seq)}${swarm_edit_suffix(seq)}"
             if (try snack.server.edit_bot_message_rich(ch_id, mid, next_txt)).ok() is .Some(eline) {
-                snack.server.metrics_record_sse(metrics, eline.len() + 12u64, true)
+                snack.server.metrics_record_sse(metrics, eline.len() + 12u64, subs, true)
             }
         }
         return
     }
 
     if kind < 90u64 {
-        // Add a thread reply to one of the latest 6 messages in this channel (12% of traffic)
+        // Add a thread reply to one of the latest 6 messages in this channel
         let off = (h >> 24u64) % 6u64
         let mid = pick_recent_message_id(ch_id, off)
         if mid > 0u64 {
             let reply_txt = swarm_reply_line(seq)
             if (try snack.server.add_reply_rich(2u64, ch_id, mid, author, reply_txt, false)).ok() is .Some((rline, _)) {
-                snack.server.metrics_record_sse(metrics, rline.len() + 12u64, true)
+                snack.server.metrics_record_sse(metrics, rline.len() + 12u64, subs, true)
             }
         }
         return
@@ -250,62 +250,40 @@ priv fn run_one_swarm_action(
 
     // Typing indicator (lightweight SSE-only pulse)
     let frame_str = "typing\t${ch_id}\t${author}\t1"
-    let _ = http.SseHub.publish(snack.server.sse_topic(ch_id), http.SseFrame.data(frame_str.clone()))
-    snack.server.metrics_record_sse(metrics, frame_str.len() + 12u64, true)
+    let delivered = http.SseHub.publish(snack.server.sse_topic(ch_id), http.SseFrame.data(frame_str.clone()))
+    snack.server.metrics_record_sse(metrics, frame_str.len() + 12u64, delivered, false)
 }
 
-/// Drives the 100-bot MMO swarm (~`bot_count` changes/sec) and periodic hourly workspace reset.
-pub fn tick_swarm(
+/// Runs periodic workspace maintenance (hourly reset + retention GC).
+/// Live bot edits arrive over real HTTP/SSE connections from `run_bot_worker`.
+pub fn tick_maintenance(
     st: std.sync.Mutex<SwarmState>,
-    metrics: std.sync.Shared<std.sync.Mutex<snack.server.MetricsState>>,
     blobs_dir: str,
     now_ms: u64,
-    bot_count: u64,
     reset_secs: u64,
     seed_users: u64,
 ) needs { sql.Db, std.sys.Fs, std.sys.Clock, http.SseHub, std.sys.Stdio } {
-    let (due_count, start_seq, do_reset, do_gc): (u64, u64, bool, bool) = st.with({ mut s =>
+    let (do_reset, do_gc): (bool, bool) = st.with({ mut s =>
         if s.last_tick_ms == 0u64 {
             s.last_tick_ms = now_ms
             s.last_reset_ms = now_ms
             s.last_gc_ms = now_ms
-            return (0u64, 0u64, false, false)
+            return (false, false)
         }
+        s.last_tick_ms = now_ms
         let reset = reset_secs > 0u64 && now_ms >= s.last_reset_ms && (now_ms - s.last_reset_ms) >= reset_secs * 1000u64
         if reset {
             s.last_reset_ms = now_ms
-            s.last_tick_ms = now_ms
-            s.budget_milli = 0u64
-            return (0u64, 0u64, true, false)
+            return (true, false)
         }
         let gc = now_ms >= s.last_gc_ms && (now_ms - s.last_gc_ms) >= 60_000u64
         if gc { s.last_gc_ms = now_ms }
-        let n = 0u64
-        let base_seq = s.seq
-        if bot_count > 0u64 && now_ms > s.last_tick_ms {
-            let dt = now_ms - s.last_tick_ms
-            let clamped_dt = if dt > 250u64 { 250u64 } else { dt }
-            s.last_tick_ms = now_ms
-            s.budget_milli += clamped_dt * bot_count
-            if s.budget_milli > 15_000u64 { s.budget_milli = 15_000u64 }
-            let raw_n = s.budget_milli / 1000u64
-            let capped = if raw_n > 10u64 { 10u64 } else { raw_n }
-            s.budget_milli -= capped * 1000u64
-            s.seq += capped
-            n = capped
-        } else {
-            s.last_tick_ms = now_ms
-        }
-        (n, base_seq, false, gc)
+        (false, gc)
     })
 
     if do_reset {
         snack.server.reset_workspace_to_seed(blobs_dir, seed_users)
         return
-    }
-
-    for k in 0u64..due_count {
-        run_one_swarm_action(start_seq + k, metrics, blobs_dir)
     }
 
     if do_gc {

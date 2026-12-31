@@ -1,15 +1,15 @@
 # Reactivity & State
 
-Bite uses fine-grained dependency tracking. Every time a component's `view` function reads a reactive value through `Cx`, Bite records which owner read which cell. When an event handler writes to that cell, Bite reruns only the owners and memos that actually read it.
+Bite uses fine-grained dependency tracking. Every time a component's `view` function reads a reactive value through `Cx`, Bite records which owner read which value. When an event handler changes that value, Bite reruns only the owners and memos that actually read it.
 
 > **Compared to Solid 2, React, and Svelte:**
-> - **SolidJS 2.0:** `Signal<T>` is [Solid's `createSignal`](https://docs.solidjs.com/reference/solid-js/reactivity/create-signal), `Memo<T>` is [`createMemo`](https://docs.solidjs.com/reference/solid-js/reactivity/create-memo), and `Projection` is [`createSelector`](https://docs.solidjs.com/reference/solid-js/reactivity/create-selector).
-> - **React:** Unlike [React's `useState`](https://react.dev/reference/react/useState), updating a `Signal<T>` never re-renders the entire parent subtree. Only owners that read that cell update.
+> - **SolidJS 2.0:** `Signal<T>` is [Solid's `createSignal`](https://docs.solidjs.com/reference/solid-js/reactivity/create-signal), `Memo<T>` is [`createMemo`](https://docs.solidjs.com/reference/solid-js/reactivity/create-memo), and `Projection` covers the active-row use of `createProjection`.
+> - **React:** Unlike [React's `useState`](https://react.dev/reference/react/useState), updating a `Signal<T>` never re-renders the entire parent subtree. Only owners that read that signal update.
 > - **Svelte 5 / Vue 3:** `Signal<T>` plays the same role as Svelte's `$state` or Vue's `ref`, and `Memo<T>` plays the same role as `$derived` or `computed`.
 
 ## Allocating handles with `Ids`
 
-Every reactive handle carries a numeric cell ID. Allocate all handles once in your app constructor with `Ids` so no two fields ever share an ID:
+Every reactive handle carries a numeric ID. Allocate all handles once in your app constructor with `Ids` so no two fields ever share an ID:
 
 ```blood
 priv fn App.new() -> App {
@@ -37,7 +37,7 @@ a.count.set(mut cx, a.count.untrack() + 1i64)
 
 ## Derived values with `Memo<T>`
 
-A `Memo<T>` caches a derived value and recomputes it only when one of the cells it read changes. If the recomputed result equals the old value, downstream owners do not re-render at all.
+A `Memo<T>` caches a derived value and recomputes it only when a value it read changes. If the recomputed result equals the old value, downstream owners do not re-render at all.
 
 ```blood
 let sum = a.summary.get(mut cx, { mut cx =>
@@ -77,6 +77,6 @@ When a child component moves between columns via `Store.move_grouped`, its `Loca
 
 ## Common problems
 
-- **Reading a cell with `untrack()` inside `view()`:** The view renders once and never updates when the cell changes. Always use `.get(mut cx)` inside `view()`.
+- **Reading a signal with `untrack()` inside `view()`:** The view renders once and does not update when the signal changes. Always use `.get(mut cx)` inside `view()`.
 - **Passing a borrowed `view` string straight into `bite.html`:** `Store.get` returns `Option<view T>`. Clone owned fields (`it.text.clone()`) before passing them into `bite.html"""..."""`.
-- **Creating duplicate cell IDs manually:** Always allocate handles from one `Ids` instance instead of calling `Signal.new(1u32, ...)` by hand.
+- **Creating duplicate IDs manually:** Always allocate handles from one `Ids` instance instead of calling `Signal.new(1u32, ...)` by hand.

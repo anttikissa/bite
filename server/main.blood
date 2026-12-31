@@ -157,24 +157,50 @@ priv fn build_showcase_pages(root: str, build_id: str, asset_base: str) -> (Vec<
         })
     }
 
+    let examples_md = std.bytes.Bytes.with_capacity(2048u64)
+    examples_md.push_str("# Bite Examples\n\nEvery example has a server-rendered overview at `/examples/<slug>` and a live WebAssembly app at `/<slug>`.\n\n")
     for app in apps {
-        if app.external_server {
-            // Sigma's own server renders /sigma/ via Bite SSR; list it here for sitemap and Markdown.
-            pages.push(bite.server.PublicPage {
-                path: app.path.clone(),
-                title: "${app.name} — Bite",
-                description: app.description.clone(),
-                kind: "app",
-                image: "/logo.png",
-                index: app.index,
-                markdown: "${app.description}\n\n- [Source code](${REPO_URL}/blob/main/${app.src})",
-            })
-            continue
+        let intro_path = example_intro_path(app.path)
+        examples_md.push_str("- [${app.name}](${PUBLIC_ORIGIN}${intro_path}) ([live app](${PUBLIC_ORIGIN}${app.path})): ${app.description}\n")
+    }
+    pages.push(bite.server.PublicPage {
+        path: "/examples",
+        title: "Examples — Bite",
+        description: "Interactive Blood WebAssembly examples built with Bite, from team chat and vector design to synth audio, spreadsheets, and SQLite auth.",
+        kind: "doc",
+        image: "/logo.png",
+        index: true,
+        markdown: std.text.from_utf8_lossy(examples_md.view_of()),
+        html: render_examples_index_page(apps, version, asset_base),
+    })
+
+    for app in apps {
+        let intro_path = example_intro_path(app.path)
+        let md_buf = std.bytes.Bytes.with_capacity(1024u64)
+        md_buf.push_str("${app.description}\n\n")
+        for line in app.highlights {
+            md_buf.push_str("- ${line}\n")
         }
-        let md = if app.key == "snack" {
-            "${app.description}\n\n- [Source code](${REPO_URL}/blob/main/${app.src})\n- [Guide for agents](${PUBLIC_ORIGIN}/snack/llms.txt): how to log in, read and post over HTTP"
-        } else {
-            "${app.description}\n\n- [Source code](${REPO_URL}/blob/main/${app.src})"
+        md_buf.push_str("\n- [Open interactive app](${PUBLIC_ORIGIN}${app.path})\n")
+        md_buf.push_str("- [Source code](${REPO_URL}/blob/main/${app.src})\n")
+        if app.key == "snack" {
+            md_buf.push_str("- [Guide for agents](${PUBLIC_ORIGIN}/snack/llms.txt): how to log in, read and post over HTTP\n")
+        }
+        let md = std.text.from_utf8_lossy(md_buf.view_of())
+
+        pages.push(bite.server.PublicPage {
+            path: intro_path,
+            title: "${app.name} — Bite Example",
+            description: app.description.clone(),
+            kind: "example",
+            image: "/logo.png",
+            index: true,
+            markdown: md.clone(),
+            html: render_example_intro_page(app, asset_base),
+        })
+
+        if app.external_server {
+            continue
         }
         pages.push(bite.server.PublicPage {
             path: app.path.clone(),
@@ -184,9 +210,9 @@ priv fn build_showcase_pages(root: str, build_id: str, asset_base: str) -> (Vec<
             image: "/logo.png",
             aliases: app.aliases.clone(),
             subpaths: app.subpaths,
-            index: app.index,
+            index: false,
             markdown: md,
-            html: render_app_page(app, apps, build_id, asset_base),
+            html: render_live_app_page(app, apps, build_id, asset_base),
         })
     }
 
@@ -680,9 +706,46 @@ test "Showcase BiteExchange serves full Bite SSR site, docs, tap-to-launch apps,
             assert srv.get("/styles/Editor.css").body_text()?.contains(".Editor")
             assert srv.get("/styles/Snack.css").body_text()?.contains(".Snack")
 
-            // Interactive app pages: rich Bite SSR overview + API reference pills + tap-to-launch WASM.
+            // Example intro pages (`/examples` and `/examples/<slug>`): pure SSR, zero JS, indexed.
+            let ex_index = srv.get("/examples").body_text()?
+            assert ex_index.contains("Bite Examples")
+            assert ex_index.contains("href=\"/examples/snack\"")
+            assert ex_index.contains("href=\"/examples/sigma\"")
+            assert ex_index.contains("href=\"/examples/kanban-stats\"")
+            assert !ex_index.contains("<script")
+
+            let ex_snack = srv.get("/examples/snack").body_text()?
+            assert ex_snack.contains("<title>Snack — Bite Example</title>")
+            assert ex_snack.contains("<link rel=\"canonical\" href=\"https://bite.kissa.dev/examples/snack\">")
+            assert ex_snack.contains("content=\"index,follow\"")
+            assert ex_snack.contains("<a href=\"/snack\" class=\"Button\">Open interactive app</a>")
+            assert ex_snack.contains("href=\"/snack/llms.txt\"")
+            assert !ex_snack.contains("<script")
+
+            let ex_todo = srv.get("/examples/todo").body_text()?
+            assert ex_todo.contains("<title>Todo — Bite Example</title>")
+            assert ex_todo.contains("<link rel=\"canonical\" href=\"https://bite.kissa.dev/examples/todo\">")
+            assert ex_todo.contains("content=\"index,follow\"")
+            assert ex_todo.contains("<a href=\"/todo\" class=\"Button\">Open interactive app</a>")
+            assert ex_todo.contains("href=\"/docs/reference/for-each\"")
+            assert !ex_todo.contains("<script")
+            let bot = srv.call(http.TestReq.get("/examples/todo").header("User-Agent", "Googlebot/2.1")).body_text()?
+            assert bot == ex_todo
+
+            let ex_sigma = srv.get("/examples/sigma").body_text()?
+            assert ex_sigma.contains("<link rel=\"canonical\" href=\"https://bite.kissa.dev/examples/sigma\">")
+            assert ex_sigma.contains("<a href=\"/sigma/\" class=\"Button\">Open interactive app</a>")
+            assert !ex_sigma.contains("<script")
+
+            let ex_stats = srv.get("/examples/kanban-stats").body_text()?
+            assert ex_stats.contains("<a href=\"/kanban-stats\" class=\"Button\">Open interactive app</a>")
+            assert !ex_stats.contains("<script")
+
+            // Live app pages (`/<slug>`): boot WASM directly, no intro card, noindex.
             let synth = srv.get("/bite-106").body_text()?
             assert synth.contains("Bite-106") && synth.contains("/wasm/examples/bite-106.wasm")
+            assert synth.contains("content=\"noindex,follow\"")
+            assert !synth.contains("Open interactive app")
             assert srv.get("/bite-106/bridge.js").body_text()?.contains("export function audio")
             assert srv.get("/bite-106/worklet.js").body_text()?.contains("registerProcessor")
             let css = srv.get("/bite-106/Synth.css").body_text()?
@@ -690,16 +753,20 @@ test "Showcase BiteExchange serves full Bite SSR site, docs, tap-to-launch apps,
             let todo = srv.get("/todo").body_text()?
             assert todo.contains("<title>Todo — Bite</title>")
             assert todo.contains("<link rel=\"canonical\" href=\"https://bite.kissa.dev/todo\">")
+            assert todo.contains("content=\"noindex,follow\"")
             assert todo.contains("data-wasm=\"/wasm/examples/todo.wasm?v=7\"")
-            assert todo.contains("Open interactive app")
-            assert todo.contains("href=\"/docs/reference/for-each\"")
+            assert todo.contains("href=\"/examples/todo\"")
+            assert !todo.contains("Open interactive app")
             assert todo.contains("<option value=\"/todo\" selected>Todo</option>")
             assert !todo.contains("rel=\"preload\"")
             assert !todo.contains("{{page.")
-            let bot = srv.call(http.TestReq.get("/todo").header("User-Agent", "Googlebot/2.1")).body_text()?
-            assert bot == todo
 
-            // Snack stays out of search results, including its aliases and subpaths.
+            let snack_live = srv.get("/snack").body_text()?
+            assert snack_live.contains("content=\"noindex,follow\"")
+            assert snack_live.contains("data-wasm=\"/wasm/examples/snack.wasm?v=7\"")
+            assert !snack_live.contains("Open interactive app")
+
+            // Live aliases and subpaths stay noindex too.
             let r_spa = srv.get("/channel/c7k9m2x")
             assert r_spa.status == 200u16
             assert r_spa.body_text()?.contains("content=\"noindex,follow\"")
@@ -728,22 +795,32 @@ test "Showcase BiteExchange serves full Bite SSR site, docs, tap-to-launch apps,
             assert map.contains("<loc>https://bite.kissa.dev/docs</loc>")
             assert map.contains("<loc>https://bite.kissa.dev/recipes</loc>")
             assert map.contains("<loc>https://bite.kissa.dev/benchmarks</loc>")
-            assert map.contains("<loc>https://bite.kissa.dev/todo</loc>")
-            assert !map.contains("/snack")
+            assert map.contains("<loc>https://bite.kissa.dev/examples</loc>")
+            assert map.contains("<loc>https://bite.kissa.dev/examples/todo</loc>")
+            assert map.contains("<loc>https://bite.kissa.dev/examples/snack</loc>")
+            assert map.contains("<loc>https://bite.kissa.dev/examples/sigma</loc>")
+            assert map.contains("<loc>https://bite.kissa.dev/examples/kanban-stats</loc>")
+            assert !map.contains("<loc>https://bite.kissa.dev/todo</loc>")
+            assert !map.contains("<loc>https://bite.kissa.dev/snack</loc>")
+            assert !map.contains("<loc>https://bite.kissa.dev/sigma/</loc>")
 
             // Markdown negotiation works on every page without duplicating H1s on docs.
-            let md = srv.call(http.TestReq.get("/todo").header("Accept", "text/markdown, text/html, */*"))
+            let md = srv.call(http.TestReq.get("/examples/todo").header("Accept", "text/markdown, text/html, */*"))
             assert (md.header("content-type") ?? "") == "text/markdown; charset=utf-8"
-            assert md.body_text()?.starts_with("# Todo — Bite\n")
+            assert md.body_text()?.starts_with("# Todo — Bite Example\n")
             let docs_md = srv.call(http.TestReq.get("/benchmarks").header("Accept", "text/markdown"))
             assert (docs_md.header("content-type") ?? "") == "text/markdown; charset=utf-8"
             assert docs_md.body_text()?.starts_with("# ")
             let intro = srv.get("/llms.txt").body_text()?
             assert intro.contains("](https://bite.kissa.dev/docs)")
-            assert intro.contains("](https://bite.kissa.dev/todo)")
+            assert intro.contains("](https://bite.kissa.dev/examples)")
+            assert intro.contains("](https://bite.kissa.dev/examples/todo)")
+            assert intro.contains("](https://bite.kissa.dev/examples/snack)")
+            assert intro.contains("](https://bite.kissa.dev/examples/sigma)")
+            assert !intro.contains("](https://bite.kissa.dev/todo)")
             assert srv.call(http.TestReq.get("/").header("Accept", "text/markdown")).body_text()? == intro
             assert srv.call(http.TestReq.get("/nope").header("Accept", "text/markdown")).status == 404u16
-            assert srv.call(http.TestReq.get("/todo").header("Accept", "text/html,*/*;q=0.8")).body_text()? == todo
+            assert srv.call(http.TestReq.get("/examples/todo").header("Accept", "text/html,*/*;q=0.8")).body_text()? == ex_todo
         }
     }
 }

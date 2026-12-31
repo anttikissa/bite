@@ -12,7 +12,7 @@ Cached derived computation that tracks every reactive read made inside its closu
 ```blood
 pub struct Memo<T>
 
-pub fn Memo.new<T>(cell: u32) -> Memo<T>
+pub fn Memo.new<T>(source: u32) -> Memo<T>
 pub fn Memo.get<T: bind.Pack>(m: Memo<T>, mut cx: Cx, compute: (mut Cx) -> T) -> T
 pub fn Memo.get_key<T: bind.Pack>(m: Memo<T>, mut cx: Cx, key: u64, compute: (mut Cx) -> T) -> T
 pub fn Memo.evict_key<T>(m: Memo<T>, mut cx: Cx, key: u64)

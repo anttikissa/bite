@@ -1,9 +1,9 @@
 # Projection
 
-O(1) active-selection signal for lists and tables. When the selected ID changes, Bite wakes only the previously selected row and the newly selected row instead of every row in the list.
+Tracks one active ID for lists and tables. When the selected ID changes, Bite wakes only the previously selected row and the newly selected row instead of every row in the list.
 
 > **Compared to Solid 2 and React:**
-> - [Solid `createSelector`](https://docs.solidjs.com/reference/solid-js/reactivity/create-selector): exact equivalent.
+> - Solid `createProjection`: covers its most common use, one active row. Solid 2 replaced `createSelector` with `createProjection`.
 > - React: avoids passing `selectedId` down through every row or writing custom `React.memo` comparators.
 
 ## Type signature
@@ -11,7 +11,7 @@ O(1) active-selection signal for lists and tables. When the selected ID changes,
 ```blood
 pub struct Projection
 
-pub fn Projection.new(cell: u32, val: Option<u64>) -> Projection
+pub fn Projection.new(source: u32, val: Option<u64>) -> Projection
 pub fn Projection.is_selected(s: Projection, mut cx: Cx, id: u64) -> bool
 pub fn Projection.get(s: Projection, mut cx: Cx) -> Option<u64>
 pub fn Projection.untrack(s: Projection) -> Option<u64>

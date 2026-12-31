@@ -24,7 +24,7 @@ Bite passes your app struct `a` into every `Ui.view(a, node, cx)` call automatic
 
 1. **Zero prop drilling.** Any deep component (including portals and adopted list items) already holds `a` and reads any `Signal<T>` or `Store<T>` directly: `a.pref_compact.get(mut cx)`.
 2. **No global-state hazard.** `a` belongs to one running app instance, not a module global. Server renders (`bite.render_app`), unit tests, and multiple mounted apps stay isolated.
-3. **Fine-grained by default.** Reading individual cells on `a` subscribes a component only to the fields it actually uses.
+3. **Fine-grained by default.** Reading individual signals on `a` subscribes a component only to the fields it actually uses.
 4. **Explicit per-subtree data.** When two parts of one page need different local values (such as four Kanban columns or two editor panes), the `Node` variant carries its own ID (`Node.Column { col }`, `Node.Panel { id }`) or an inline helper takes a normal argument.
 
 Even for reusable UI helpers that do not know your `App` type, `Context<T>` did not help in Bite. Because Bite allocates reactive handles on `App` (`cs.context()`), a helper still needed `a` or the `Context<T>` handle passed as a parameter just to read it. Passing a plain value or `Signal<T>` directly is simpler and avoids the extra indirection.
@@ -35,7 +35,7 @@ We added `Context<T>` in `v0.0.28.3` and adopted it across our examples. When we
 
 - **Auth (`me_ctx`):** Replaced `a.me.get(mut cx)` with `a.me_ctx.get_or(...)` inside functions that already received `a`. It added a second field and a provider wrapper for no gain.
 - **Kanban (`col_ctx`):** Every card already stored `c.col` in `a.cards`. Context only avoided one lookup.
-- **Snack (`ws_ctx`):** Actively hurt performance. It bundled 7 unrelated cells (display name, presence, status emoji, status text, guest flag, compact mode, theme) into one `WorkspaceCtx` struct. Updating a user's status emoji or presence invalidated `ws_ctx` and re-rendered every `Message` in the feed, even though messages only cared about compact mode and author ownership.
+- **Snack (`ws_ctx`):** Actively hurt performance. It bundled 7 unrelated signals (display name, presence, status emoji, status text, guest flag, compact mode, theme) into one `WorkspaceCtx` struct. Updating a user's status emoji or presence invalidated `ws_ctx` and re-rendered every `Message` in the feed, even though messages only cared about compact mode and author ownership.
 
 On top of encouraging coarse context structs that defeat fine-grained reactivity, wiring context inheritance, provider tracking, and cross-container adoption into `Runtime` added roughly 0.7 KB Brotli to every Bite WebAssembly binary -- including Hello World.
 

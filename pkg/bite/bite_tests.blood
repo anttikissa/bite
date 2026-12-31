@@ -754,8 +754,9 @@ priv enum TBoundMsg {
 }
 
 priv struct TBoundApp {
-    pub boundary: Boundary
-    pub inner_boundary: Boundary
+    pub loading: Loading
+    pub errored: Errored
+    pub inner_errored: Errored
     pub a: Signal<Async<str>>
     pub b: Signal<Async<str>>
     pub inner_src: Signal<Async<str>>
@@ -771,8 +772,9 @@ priv struct TBoundApp {
 priv fn TBoundApp.new() -> TBoundApp {
     let ids = Ids.new()
     TBoundApp {
-        boundary: ids.boundary()
-        inner_boundary: ids.boundary()
+        loading: ids.loading()
+        errored: ids.errored()
+        inner_errored: ids.errored()
         a: ids.signal(Async<str>.Pending)
         b: ids.signal(Async<str>.Pending)
         inner_src: ids.signal(Async<str>.Ready("ok"))
@@ -809,11 +811,11 @@ impl Ui<TBoundNode> for TBoundApp {
                   ${child(TBoundNode.Inner)}
                 </div>
                 """
-                let loading = bite.html"<div class='loading'>Loading...</div>"
+                let guarded = a.loading.show(mut cx, body, bite.html"<div class='loading'>Loading...</div>")
                 bite.html"""
                 <main>
                   <canvas ${attach_hole} ${post_hole}></canvas>
-                  ${a.boundary.show(mut cx, body, loading, { err, mut cx =>
+                  ${a.errored.show(mut cx, guarded, { err, mut cx =>
                       bite.html"<div class='err'>${err}<button on:click=${cx.on(TBoundMsg.Retry)}>Retry</button></div>"
                   })}
                 </main>
@@ -835,7 +837,7 @@ impl Ui<TBoundNode> for TBoundApp {
             .Inner => {
                 let st = a.inner_src.get(mut cx)
                 let inner_body = await_view(st, { txt => bite.html"<span>${txt}</span>" })
-                a.inner_boundary.show(mut cx, inner_body, bite.html"<em>inner-loading</em>", { e, mut _cx =>
+                a.inner_errored.show(mut cx, inner_body, { e, mut _cx =>
                     bite.html"<b>inner-err:${e}</b>"
                 })
             }
@@ -848,7 +850,7 @@ impl Ui<TBoundNode> for TBoundApp {
         match m {
             .Retry => {
                 a.a.set(mut cx, Async.Ready("recovered"))
-                a.boundary.reset(mut cx)
+                a.errored.reset(mut cx)
             }
             .JsReply | .AttachEv => {
                 if ev is .Js { kind, data, .. } {
@@ -927,18 +929,16 @@ test "a short host buffer preserves the full frame for retry" {
     assert bytes_eq(retry, direct)
 }
 
-test "coordinated suspense parks until all descendants settle and error boundary latches and resets" {
+test "Loading parks until all descendants settle; Errored latches and resets" {
     let app = TBoundApp.new()
     let rt = Runtime.new()
     let _ = rt.mount_root<TBoundApp, TBoundNode>(app, TBoundNode.Root)
 
     // Initial mount: both PaneA and PaneB are Pending -> outer boundary must park in ONE flush!
-    assert rt.boundary_insts.len() == 2u64
-    let outer_bid = rt.boundary_insts[0u64]
-    let outer_inst = if rt.insts[outer_bid.to_u64()].boundary_cell == app.boundary.cell {
-        outer_bid
-    } else {
-        rt.boundary_insts[1u64]
+    assert rt.boundary_insts.len() == 3u64
+    let outer_inst = 0u32
+    for bid in rt.boundary_insts {
+        if rt.insts[bid.to_u64()].boundary_source == app.loading.source { outer_inst = bid }
     }
     assert rt.insts[outer_inst.to_u64()].parked
     assert count_op_bytes(rt.ops.ops.view_of(), OP_PARK) == 1u32
@@ -967,7 +967,7 @@ test "coordinated suspense parks until all descendants settle and error boundary
     assert !rt.insts[outer_inst.to_u64()].parked
     assert count_op_bytes(rt.ops.ops.view_of(), OP_PARK) == 2u32 // boundary + portal unparked
 
-    // Refreshing must NOT re-trigger suspense!
+    // Refreshing must NOT show the loading fallback again!
     rt.ops.clear()
     let cx3 = Cx.new(0u32, 1u32, move rt.locals)
     app.a.set(mut cx3, Async.Refreshing("A-ready"))
@@ -977,6 +977,16 @@ test "coordinated suspense parks until all descendants settle and error boundary
     assert !rt.insts[outer_inst.to_u64()].parked
     assert count_op_bytes(rt.ops.ops.view_of(), OP_PARK) == 0u32
 
+    // A pending pane inside the inner Errored passes through to the outer Loading.
+    for waits in [true, false] {
+        let cxp = Cx.new(0u32, 1u32, move rt.locals)
+        app.inner_src.set(mut cxp, if waits { Async<str>.Pending } else { Async<str>.Ready("ok") })
+        rt.locals = move cxp.locals
+        rt.wake(cxp.writes)
+        rt.flush<TBoundApp, TBoundNode>(app)
+        assert rt.insts[outer_inst.to_u64()].parked == waits
+    }
+
     // Nested boundary isolates inner error without tripping outer boundary!
     rt.ops.clear()
     let cx4 = Cx.new(0u32, 1u32, move rt.locals)
@@ -985,10 +995,10 @@ test "coordinated suspense parks until all descendants settle and error boundary
     rt.wake(cx4.writes)
     rt.flush<TBoundApp, TBoundNode>(app)
     let cx_check = Cx.new(0u32, 1u32, move rt.locals)
-    assert app.boundary.error(mut cx_check) is .None
+    assert app.errored.error(mut cx_check) is .None
     rt.locals = move cx_check.locals
 
-    // Outer failure latches ErrorBoundary and disposes PaneA/PaneB/Inner/Tip owners!
+    // Outer failure latches Errored and disposes PaneA/PaneB/Inner/Tip owners!
     let owners_before_err = rt.live_owners()
     let cx5 = Cx.new(0u32, 1u32, move rt.locals)
     app.a.set(mut cx5, Async.Failed { err: "network down", old: .None })
@@ -997,14 +1007,14 @@ test "coordinated suspense parks until all descendants settle and error boundary
     rt.flush<TBoundApp, TBoundNode>(app)
     assert rt.live_owners() < owners_before_err
     let cx_err = Cx.new(0u32, 1u32, move rt.locals)
-    assert app.boundary.error(mut cx_err) == .Some("network down")
+    assert app.errored.error(mut cx_err) == .Some("network down")
     rt.locals = move cx_err.locals
 
     // Reset boundary via Retry handler -> recovers and remounts body!
     let retry_h = Handler { owner: 0u32, gen: 1u32, msg: pack(TBoundMsg.Retry) }
     rt.dispatch_handler<TBoundApp, TBoundNode>(mut app, retry_h, Event.None)
     let cx_rec = Cx.new(0u32, 1u32, move rt.locals)
-    assert app.boundary.error(mut cx_rec) is .None
+    assert app.errored.error(mut cx_rec) is .None
     rt.locals = move cx_rec.locals
     assert rt.live_owners() == owners_before_err
 }
@@ -1372,7 +1382,7 @@ test "memo caching, diamond equality cutoff, dynamic deps, read-after-write, key
     assert same_hole_val(rt.insts[row2_inst.to_u64()].holes[0u64], Hole.Int { n: 40i64 })
 
     dispatch_memo(mut rt, mut app, root_id, TMemoMsg.EvictRow { id: 2u64 })
-    assert rt.memos.find(Dep { cell: app.row_double.cell, key: 2u64 }) is .None
+    assert rt.memos.find(Dep { source: app.row_double.source, key: 2u64 }) is .None
 
     // 7. HMR snapshot roundtrip preserves Memo handles and recomputes cleanly on a fresh Runtime.
     let h = combine_schema(TMemoApp.schema_hash(), combine_schema(TMemoNode.schema_hash(), TMemoMsg.schema_hash()))
@@ -1555,4 +1565,14 @@ test "bite.attach and bite.attach_post run lifecycle without a DomRef" {
     rt.wake(cx1.writes)
     rt.flush<TGlobalAttachApp, TGlobalAttachNode>(app)
     assert count_op_bytes(rt.ops.ops.view_of(), OP_ABORT) == 2u32
+}
+
+test "Signal.set wakes readers only when the value changes" {
+    let ids = Ids.new()
+    let name = ids.signal("a")
+    let cx = Cx.new(0u32, 1u32, LocalStore.new())
+    name.set(mut cx, "a")
+    assert cx.writes.is_empty()
+    name.set(mut cx, "b")
+    assert cx.writes.len() == 1u64 && name.untrack() == "b"
 }
