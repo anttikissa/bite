@@ -1,4 +1,5 @@
-/// `bite dev`, `bite build` and `bite serve` for the project that `app.blood` describes.
+/// `bite dev`, `bite build`, and `bite serve` driven by `bite.toml`.
+/// Supervises `server` and `workers` as independent sibling processes with targeted dev reloads.
 namespace bite.server
 
 priv fn has_mtime_changes(prev: Vec<(str, i64)>, next: Vec<(str, i64)>) -> bool {
@@ -10,6 +11,14 @@ priv fn has_mtime_changes(prev: Vec<(str, i64)>, next: Vec<(str, i64)>) -> bool 
         }
     }
     false
+}
+
+priv fn file_mtime_ns(path: str) -> i64 needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.stat(path)?.modified.ns
+    } catch {
+        std.sys.IoError { .. } => 0i64,
+    }
 }
 
 priv fn build_server_args(
@@ -35,48 +44,61 @@ priv fn build_server_args(
     args
 }
 
-priv fn stop_child(move child: std.sys.IoChild) needs { std.sys.Process } {
-    let pid = child.pid()
-    if pid > 0u32 {
-        let _ = try std.sys.Process.kill(pid.to_u64(), SIGTERM_NUM)
-        let exited = try { child.wait_within(2000000000u64)? } catch { std.sys.IoError { .. } => .None }
-        if exited is .Some(_) {
-            let _ = try child.wait()
-            return
-        }
-    }
-    child.abort()
+priv fn resolve_abs_path(path: str) -> str needs { std.sys.Fs } {
+    try { std.sys.Fs.resolve(path)? } catch { std.sys.IoError { .. } => path.clone() }
 }
 
-priv fn spawn_app_server(bin_path: str, args: Vec<str>, root: str) -> Result<std.sys.IoChild, str> needs { std.sys.Process } {
-    let cmd = std.sys.Command {
-        program: bin_path.clone(),
-        args: args.clone(),
+priv fn project_child_env(port: u16, token: str, abs_config: str) -> Vec<str> needs { std.sys.Env } {
+    let overrides: Vec<(str, str)> = [
+        ("BITE_PORT", "${port}"),
+        ("BITE_CONFIG", abs_config.clone()),
+    ]
+    if !token.is_empty() {
+        overrides.push(("BITE_WORKER_TOKEN", token.clone()))
+    }
+    build_child_env(overrides)
+}
+
+priv fn make_server_spec(
+    root: str,
+    bin: str,
+    prod: bool,
+    port: u16,
+    max_conns: u64,
+    extra_args: [str],
+    env: Vec<str>,
+) -> ProcessSpec {
+    ProcessSpec {
+        name: "server",
+        program: bin.clone(),
+        args: build_server_args(prod, port, max_conns, root, prod, extra_args),
         cwd: root.clone(),
-        stdout: .Inherit,
-        stderr: .Inherit,
-        timeout_ns: 0u64,
+        env: .Some(env.clone()),
+        restart_backoff_ms: 500u64,
+        max_backoff_ms: 5000u64,
+        stop_timeout_ms: 2000u64,
     }
-    let opts = std.sys.SpawnOptions {
-        stdin: .Null,
-        stdout: .Inherit,
-        stderr: .Inherit,
-        own_group: true,
-        reset_sigpipe: true,
-        detached: false,
-    }
-    try {
-        .Ok { value: std.sys.spawn_io(cmd, opts)? }
-    } catch {
-        err => .Err { error: std.text.show(err) },
+}
+
+priv fn make_worker_spec(root: str, entry: str, bin: str, env: Vec<str>) -> ProcessSpec {
+    ProcessSpec {
+        name: entry.clone(),
+        program: bin.clone(),
+        args: [],
+        cwd: root.clone(),
+        env: .Some(env.clone()),
+        restart_backoff_ms: 500u64,
+        max_backoff_ms: 5000u64,
+        stop_timeout_ms: 2000u64,
     }
 }
 
 priv fn build_modules(root: str, project: bite.Config, prod: bool) -> bool needs { std.sys.Host } {
     for t in project_targets(root, project, prod) {
+        let dir = target_build_dir(root, t)
         std.sys.Stdio.eprintln("bite: building ${t.entry} -> ${t.build_out}")
-        ensure_parent_dir(t.build_out.clone())
-        match run_wasm_build(root, t.entry, t.build_out, if prod { .Some(t.optimize) } else { .None }) {
+        ensure_parent_dir(t.build_out)
+        match run_wasm_build(dir, t.entry, t.build_out, if prod { .Some(t.optimize) } else { .None }) {
             .Ok { .. } => {}
             .Err { error } => {
                 std.sys.Stdio.eprintln("bite: ${t.entry} failed to build:\n${error}")
@@ -87,9 +109,9 @@ priv fn build_modules(root: str, project: bite.Config, prod: bool) -> bool needs
     true
 }
 
-priv fn build_server(root: str, entry: str, out_bin: str, prod: bool) -> bool needs { std.sys.Host } {
+priv fn build_native_entry(root: str, entry: str, out_bin: str, prod: bool) -> bool needs { std.sys.Host } {
     std.sys.Stdio.eprintln("bite: building ${entry} -> ${out_bin}")
-    ensure_parent_dir(out_bin.clone())
+    ensure_parent_dir(out_bin)
     match run_native_build(root, entry, out_bin, prod) {
         .Ok { .. } => true
         .Err { error } => {
@@ -99,72 +121,152 @@ priv fn build_server(root: str, entry: str, out_bin: str, prod: bool) -> bool ne
     }
 }
 
-priv fn run_server_dev(
+priv struct WatchedWorker {
+    entry: str
+    bin: str
+    mtimes: Vec<(str, i64)>
+}
+
+priv fn run_project_dev(
     root: str,
-    project: bite.Config,
-    server: bite.Server,
+    abs_config: str,
+    initial: Project,
     port: u16,
     max_conns: u64,
     extra_args: [str],
 ) -> u8 needs { std.sys.Host } {
-    let out_bin = server_build_path(root, project, false)
-    let sources = source_paths(root, server.sources)
-    if !build_server(root, server.entry, out_bin, false) { return 1u8 }
-
-    let srv_args = build_server_args(false, port, max_conns, root, false, extra_args)
-    let child_opt: Option<std.sys.IoChild> = match spawn_app_server(out_bin, srv_args, root) {
-        .Ok { value } => .Some(move value),
+    let current = initial.clone()
+    let token = match generate_worker_token() {
+        .Ok { value } => value,
         .Err { error } => {
-            std.sys.Stdio.eprintln("bite dev: failed to start server: ${error}")
+            std.sys.Stdio.eprintln("bite dev: ${error}")
             return 1u8
         }
     }
+    let child_env = project_child_env(port, token, abs_config)
+
+    let server_bin = server_build_path(root, current.config, false)
+    if !build_native_entry(root, current.config.server, server_bin, false) { return 1u8 }
+
+    let specs: Vec<ProcessSpec> = [
+        make_server_spec(root, server_bin, false, port, max_conns, extra_args, child_env.clone()),
+    ]
+    let watched_workers: Vec<WatchedWorker> = []
+    for w_entry in current.config.workers {
+        let w_bin = worker_build_path(root, current.config, w_entry, false)
+        if !build_native_entry(root, w_entry, w_bin, false) { return 1u8 }
+        specs.push(make_worker_spec(root, w_entry, w_bin, child_env))
+        let w_paths = trace_entry_watch_files(root, w_entry, current.config.out_dir)
+        watched_workers.push(WatchedWorker { entry: w_entry.clone(), bin: w_bin, mtimes: stat_paths(w_paths) })
+    }
+
+    let sup = supervisor_new(specs)
+    defer supervisor_close(move sup)
+    let now0 = std.sys.Clock.now() / 1_000_000u64
+    supervisor_start_all(sup, now0)
+
     let signals = try {
         std.sys.Signals.open([.Int, .Term])?
     } catch {
         err => {
-            match move child_opt {
-                .Some(c) => stop_child(move c)
-                .None => {}
-            }
             std.sys.Stdio.eprintln("bite dev: failed to open signal handler: ${std.text.show(err)}")
             return 1u8
         }
     }
     defer signals.close() ?? ()
 
-    let prev_mtimes = scan_dirs(sources, ".blood")
+    let cfg_mtime = file_mtime_ns(abs_config)
+    let srv_mtimes = stat_paths(trace_entry_watch_files(root, current.config.server, current.config.out_dir))
+
     loop {
         let sig = try { std.sys.Signals.try_recv(signals)? } catch { std.sys.IoError { .. } => .None }
         if sig is .Some(_) {
-            match move child_opt {
-                .Some(c) => stop_child(move c)
-                .None => {}
-            }
             return 0u8
         }
+        let now_ms = std.sys.Clock.now() / 1_000_000u64
+        supervisor_tick(sup, now_ms)
 
-        let next_mtimes = scan_dirs(sources, ".blood")
-        if has_mtime_changes(prev_mtimes, next_mtimes) {
-            prev_mtimes = next_mtimes.clone()
-            std.sys.Stdio.eprintln("[bite dev] server source changed; rebuilding ${server.entry}...")
-            let stage_bin = "${out_bin}.next"
-            match run_native_build(root, server.entry, stage_bin.clone(), false) {
-                .Ok { .. } => {
-                    let old_child = std.mem.replace(mut child_opt, .None)
-                    match move old_child {
-                        .Some(c) => stop_child(move c)
-                        .None => {}
+        // 1. Check `bite.toml` edits
+        let next_cfg_mtime = file_mtime_ns(abs_config)
+        if next_cfg_mtime != 0i64 && next_cfg_mtime != cfg_mtime {
+            cfg_mtime = next_cfg_mtime
+            match load_project_file(abs_config) {
+                .Err { error } => {
+                    std.sys.Stdio.eprintln("[bite dev] invalid bite.toml (keeping current processes):\n${error}")
+                }
+                .Ok { value: next_proj } => {
+                    if project_problem(root, next_proj.config) is .Some(prob) {
+                        std.sys.Stdio.eprintln("[bite dev] invalid bite.toml (keeping current processes): ${prob}")
+                    } else if next_proj.config.server.is_empty() {
+                        std.sys.Stdio.eprintln("[bite dev] server entry removed from bite.toml; restart `bite dev` to switch to static mode")
+                    } else {
+                        let settings_changed = !current.settings.equals(next_proj.settings)
+                        let server_changed = current.config.server != next_proj.config.server || current.config.out_dir != next_proj.config.out_dir
+                        let apps_changed = current.config.apps != next_proj.config.apps || current.config.out_dir != next_proj.config.out_dir
+                        let workers_changed = current.config.workers != next_proj.config.workers || current.config.out_dir != next_proj.config.out_dir
+
+                        if apps_changed {
+                            let _ = build_modules(root, next_proj.config, false)
+                        }
+                        let next_srv_bin = server_build_path(root, next_proj.config, false)
+                        if server_changed {
+                            if build_native_entry(root, next_proj.config.server, next_srv_bin, false) {
+                                server_bin = next_srv_bin
+                                supervisor_replace_process(sup, "server", make_server_spec(root, server_bin, false, port, max_conns, extra_args, child_env), now_ms)
+                                srv_mtimes = stat_paths(trace_entry_watch_files(root, next_proj.config.server, next_proj.config.out_dir))
+                            }
+                        } else if settings_changed || apps_changed {
+                            std.sys.Stdio.eprintln("[bite dev] bite.toml changed; restarting server...")
+                            supervisor_replace_process(sup, "server", make_server_spec(root, server_bin, false, port, max_conns, extra_args, child_env), now_ms)
+                        }
+
+                        if workers_changed || settings_changed {
+                            // Stop removed workers
+                            for old_w in current.config.workers {
+                                if !next_proj.config.workers.contains(old_w) {
+                                    supervisor_remove_process(sup, old_w)
+                                }
+                            }
+                            let next_watched: Vec<WatchedWorker> = []
+                            for w_entry in next_proj.config.workers {
+                                let w_bin = worker_build_path(root, next_proj.config, w_entry, false)
+                                let was_present = current.config.workers.contains(w_entry)
+                                if !was_present || current.config.out_dir != next_proj.config.out_dir {
+                                    if build_native_entry(root, w_entry, w_bin, false) {
+                                        if was_present {
+                                            supervisor_replace_process(sup, w_entry, make_worker_spec(root, w_entry, w_bin, child_env), now_ms)
+                                        } else {
+                                            supervisor_add_process(sup, make_worker_spec(root, w_entry, w_bin, child_env), now_ms)
+                                        }
+                                    }
+                                } else if settings_changed {
+                                    std.sys.Stdio.eprintln("[bite dev] [settings] changed; restarting worker ${w_entry}...")
+                                    supervisor_replace_process(sup, w_entry, make_worker_spec(root, w_entry, w_bin, child_env), now_ms)
+                                }
+                                let w_paths = trace_entry_watch_files(root, w_entry, next_proj.config.out_dir)
+                                next_watched.push(WatchedWorker { entry: w_entry.clone(), bin: w_bin, mtimes: stat_paths(w_paths) })
+                            }
+                            watched_workers = move next_watched
+                        }
+                        current = move next_proj
                     }
-                    let _ = try std.sys.Fs.rename(stage_bin, out_bin)
-                    match spawn_app_server(out_bin, srv_args, root) {
-                        .Ok { value } => {
-                            let prev_none = std.mem.replace(mut child_opt, .Some(move value))
-                            match move prev_none { .Some(c) => stop_child(move c), .None => {} }
-                        }
-                        .Err { error } => {
-                            std.sys.Stdio.eprintln("[bite dev] failed to restart server: ${error}")
-                        }
+                }
+            }
+        }
+
+        // 2. Check server traced source changes (restarts ONLY server; workers keep running)
+        let next_srv_mtimes = stat_paths(trace_entry_watch_files(root, current.config.server, current.config.out_dir))
+        if has_mtime_changes(srv_mtimes, next_srv_mtimes) {
+            srv_mtimes = next_srv_mtimes.clone()
+            std.sys.Stdio.eprintln("[bite dev] server source changed; rebuilding ${current.config.server}...")
+            let stage_bin = "${server_bin}.next"
+            match run_native_build(root, current.config.server, stage_bin, false) {
+                .Ok { .. } => {
+                    try {
+                        std.sys.Fs.rename(stage_bin, server_bin)?
+                        supervisor_replace_process(sup, "server", make_server_spec(root, server_bin, false, port, max_conns, extra_args, child_env), now_ms)
+                    } catch {
+                        err => std.sys.Stdio.eprintln("[bite dev] failed to swap server binary: ${std.text.show(err)}")
                     }
                 }
                 .Err { error } => {
@@ -172,35 +274,94 @@ priv fn run_server_dev(
                 }
             }
         }
+
+        // 3. Check each worker's traced source changes (restarts ONLY that worker; server stays running)
+        for wi in 0..watched_workers.len() {
+            let w_entry = watched_workers[wi].entry.clone()
+            let w_bin = watched_workers[wi].bin.clone()
+            let next_wm = stat_paths(trace_entry_watch_files(root, w_entry, current.config.out_dir))
+            if has_mtime_changes(watched_workers[wi].mtimes, next_wm) {
+                watched_workers[wi].mtimes = next_wm.clone()
+                std.sys.Stdio.eprintln("[bite dev] worker source changed; rebuilding ${w_entry}...")
+                let stage_w = "${w_bin}.next"
+                match run_native_build(root, w_entry, stage_w, false) {
+                    .Ok { .. } => {
+                        try {
+                            std.sys.Fs.rename(stage_w, w_bin)?
+                            supervisor_replace_process(sup, w_entry, make_worker_spec(root, w_entry, w_bin, child_env), now_ms)
+                        } catch {
+                            err => std.sys.Stdio.eprintln("[bite dev] failed to swap worker ${w_entry} binary: ${std.text.show(err)}")
+                        }
+                    }
+                    .Err { error } => {
+                        std.sys.Stdio.eprintln("[bite dev] worker ${w_entry} rebuild failed (keeping current worker running):\n${error}")
+                    }
+                }
+            }
+        }
+
         std.sys.Clock.sleep(std.time.millis(200))
     }
 }
 
-priv fn run_server_prod(
+priv fn run_project_prod(
     root: str,
+    abs_config: str,
     project: bite.Config,
     port: u16,
     max_conns: u64,
     extra_args: [str],
 ) -> u8 needs { std.sys.Host } {
-    let bin = server_build_path(root, project, true)
-    if !file_exists(bin) {
-        std.sys.Stdio.eprintln("bite serve: ${bin} not found. Run `build` first.")
+    let srv_bin = server_build_path(root, project, true)
+    if !file_exists(srv_bin) {
+        std.sys.Stdio.eprintln("bite serve: ${srv_bin} not found. Run `bite build` first.")
         return 1u8
     }
-    let srv_args = build_server_args(true, port, max_conns, root, true, extra_args)
-    let child = match spawn_app_server(bin, srv_args, root) {
+    for w_entry in project.workers {
+        let w_bin = worker_build_path(root, project, w_entry, true)
+        if !file_exists(w_bin) {
+            std.sys.Stdio.eprintln("bite serve: ${w_bin} not found. Run `bite build` first.")
+            return 1u8
+        }
+    }
+    let token = if project.workers.is_empty() {
+        ""
+    } else {
+        match generate_worker_token() {
+            .Ok { value } => value,
+            .Err { error } => {
+                std.sys.Stdio.eprintln("bite serve: ${error}")
+                return 1u8
+            }
+        }
+    }
+    let child_env = project_child_env(port, token, abs_config)
+
+    // Supervise workers; run server directly so a server crash exits non-zero cleanly for systemd.
+    let worker_specs: Vec<ProcessSpec> = []
+    for w_entry in project.workers {
+        let w_bin = worker_build_path(root, project, w_entry, true)
+        worker_specs.push(make_worker_spec(root, w_entry, w_bin, child_env))
+    }
+    let srv_spec = make_server_spec(root, srv_bin, true, port, max_conns, extra_args, child_env)
+    let srv_child = match spawn_spec(srv_spec) {
         .Ok { value } => move value,
         .Err { error } => {
             std.sys.Stdio.eprintln("bite serve: failed to launch server: ${error}")
             return 1u8
         }
     }
+    let worker_sup = supervisor_new(worker_specs)
+    defer supervisor_close(move worker_sup)
+    let now0 = std.sys.Clock.now() / 1_000_000u64
+    supervisor_start_all(worker_sup, now0)
+
     let signals = try {
         std.sys.Signals.open([.Int, .Term])?
     } catch {
         err => {
-            stop_child(move child)
+            supervisor_stop_all(worker_sup)
+            stop_child_gracefully(move srv_child, 2000u64)
             std.sys.Stdio.eprintln("bite serve: signal handler failed: ${std.text.show(err)}")
             return 1u8
         }
@@ -209,13 +370,20 @@ priv fn run_server_prod(
     loop {
         let sig = try { std.sys.Signals.try_recv(signals)? } catch { std.sys.IoError { .. } => .None }
         if sig is .Some(_) {
-            stop_child(move child)
+            supervisor_stop_all(worker_sup)
+            stop_child_gracefully(move srv_child, 2000u64)
             return 0u8
         }
-        let exited = try { child.try_wait()? } catch { std.sys.IoError { .. } => .None }
-        if exited is .Some(_) {
-            let _ = try child.wait()
-            return 0u8
+        let now_ms = std.sys.Clock.now() / 1_000_000u64
+        supervisor_tick(worker_sup, now_ms)
+        let exited = try { srv_child.try_wait()? } catch { std.sys.IoError { .. } => .None }
+        if exited is .Some(status) {
+            let _ = try srv_child.wait()
+            supervisor_stop_all(worker_sup)
+            return match status {
+                .Code { code } => code,
+                _ => 1u8,
+            }
         }
         std.sys.Clock.sleep(std.time.millis(100))
     }
@@ -228,7 +396,7 @@ priv fn print_run_usage() needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("Options: [--port 4177] [--max-conns 32768] [--root DIR] [--proxy /api=http://127.0.0.1:8080] [-- <server-args...>]")
 }
 
-/// Runs `dev`, `build` or `serve` from the command line. Returns the exit code.
+/// Runs `dev`, `build`, or `serve` from the command line. Returns the exit code.
 pub fn run() -> u8 needs { std.sys.Host } {
     let args = std.os.args()
     let command = ""
@@ -280,37 +448,43 @@ pub fn run() -> u8 needs { std.sys.Host } {
         print_run_usage()
         return 2u8
     }
-    std.sys.Stdio.eprintln("bite: reading app.blood")
-    let project = match load_app_file(root) {
+
+    let abs_root = resolve_abs_path(root)
+    let abs_config = resolve_abs_path(join_path(abs_root, CONFIG_FILE_NAME))
+    let loaded = match load_project_file(abs_config) {
         .Ok { value } => value,
         .Err { error } => {
             std.sys.Stdio.eprintln(error)
             return 1u8
         }
     }
-    if project_problem(root, project) is .Some(problem) {
+    if project_problem(abs_root, loaded.config) is .Some(problem) {
         std.sys.Stdio.eprintln("bite: ${problem}")
         return 1u8
     }
 
     if command == "build" {
-        if !build_modules(root, project, true) { return 1u8 }
-        if project.server is .Some(server) {
-            if !build_server(root, server.entry, server_build_path(root, project, true), true) { return 1u8 }
+        if !build_modules(abs_root, loaded.config, true) { return 1u8 }
+        if !loaded.config.server.is_empty() {
+            if !build_native_entry(abs_root, loaded.config.server, server_build_path(abs_root, loaded.config, true), true) { return 1u8 }
+        }
+        for w_entry in loaded.config.workers {
+            if !build_native_entry(abs_root, w_entry, worker_build_path(abs_root, loaded.config, w_entry, true), true) { return 1u8 }
         }
         return 0u8
     }
 
     let prod = command == "serve"
     if !prod {
-        let built = build_modules(root, project, false)
+        let built = build_modules(abs_root, loaded.config, false)
         if !built { std.sys.Stdio.eprintln("bite: waiting for a fix") }
     }
-    if project.server is .Some(server) {
-        if prod { return run_server_prod(root, project, port, max_conns, extra_args) }
-        return run_server_dev(root, project, server, port, max_conns, extra_args)
+    if !loaded.config.server.is_empty() {
+        if prod { return run_project_prod(abs_root, abs_config, loaded.config, port, max_conns, extra_args) }
+        return run_project_dev(abs_root, abs_config, loaded, port, max_conns, extra_args)
     }
-    let cfg = Config { prod, port, max_conns, root, project: project.clone(), host_dir: installed_host_dir(), proxies }
+
+    let cfg = Config { prod, port, max_conns, root: abs_root, project: loaded.config.clone(), host_dir: installed_host_dir(), proxies }
     try {
         serve_static(move cfg)?
         0u8

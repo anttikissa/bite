@@ -1,37 +1,61 @@
 # Config & serve
 
-Core server configuration and entry points in `pkg/bite.server`, built on [Blood's first-party `http` package](https://blood-lang.org).
+Project configuration (`bite.toml`) and server entry points in `pkg/bite.server`, built on [Blood's first-party `http` package](https://blood-lang.org).
 
 > **Zero JS runtime:** `pkg/bite.server` compiles to a standalone native Blood binary that idles around 2.8 MB RAM and handles tens of thousands of concurrent HTTP/SSE connections on a single core (see [Benchmarks](/benchmarks)).
 
-## Type signature
+## `bite.toml` reference
+
+```toml
+server = "myapp.server.main"          # optional native HTTP server entry
+workers = "myapp.bots.main"           # optional string or list of worker entries
+out_dir = "dist"                      # optional build output directory (default "dist")
+
+[settings]                            # optional app-owned config table
+bots = 50
+reset_secs = 3600
+
+[app]                                 # single app (or use [apps.<name>] for multiple)
+entry = "myapp.client.main"           # required browser WASM entry
+url = "/"                             # optional URL prefix (default "/")
+css = "client/styles.css"             # optional base stylesheet
+js = "client/bridge.js"               # optional JS module (served at <url>/app.js)
+html = "index.html"                   # optional custom HTML shell
+files = ["client/worklet.js"]         # optional static files (served at <url>/<filename>)
+
+[app.wasm.engine]                     # optional extra WASM (served at <url>/engine.wasm)
+entry = "myengine.root"
+dir = "engine"                        # optional relative package directory
+optimize = "speed"                    # "size" (default) or "speed"
+```
+
+## Loading config and `[settings]` in Blood
 
 ```blood
 namespace bite.server
 
-pub struct WasmTarget {
-    pub route: str
-    pub file: str
-    pub entry: str
-    pub dir: str
-    pub build_out: str
-}
+pub struct Settings { pub entries: Vec<toml.Entry> = [] }
+pub struct Project { pub config: bite.Config, pub settings: Settings }
 
-pub struct CssWatch {
-    pub dir: str
-    pub href: str
-}
+pub fn load_project(root: str) -> Result<Project, str> needs { std.sys.Fs }
+pub fn load_active_project(root: str) -> Result<Project, str> needs { std.sys.Fs, std.sys.Env }
+pub fn settings(root: str) -> Result<Settings, str> needs { std.sys.Fs, std.sys.Env }
+```
+
+`Settings` provides typed accessors: `str_or`, `int_or`, `u64_or`, `bool_or`, `float_or`, and `sub`.
+
+## `bite.server.Config` and `serve`
+
+```blood
+namespace bite.server
 
 pub struct Config {
     pub prod: bool = false
     pub port: u16 = 4177u16
     pub max_conns: u64 = DEFAULT_MAX_CONNS
     pub root: str = "."
-    pub app_name: str = ""
-    pub client_entry: str = ""
-    pub bite_js_fallback: str = "host/bite.js"
-    pub index_html: str = ""
-    pub styles_css: str = ""
+    pub project: bite.Config = bite.Config {}
+    pub host_dir: str = ""
     pub wasm_targets: Vec<WasmTarget> = []
     pub css_watches: Vec<CssWatch> = []
     pub shared_watch_dirs: Vec<str> = []
@@ -49,42 +73,16 @@ pub fn serve(move config: Config) needs {
     std.sys.Host,
     http.SseHub,
     AppRoutes,
-} fails { std.sys.IoError, http.RouteConflict }
+} fails { std.sys.IoError, http.RouteConflict, BadConfig }
 
 pub fn serve_static(move cfg: Config) needs {
     std.sys.Host,
-} fails { std.sys.IoError, http.RouteConflict }
+} fails { std.sys.IoError, http.RouteConflict, BadConfig }
 ```
-
-## Key fields
-
-- `prod` — enables in-memory Brotli/ETag asset caching, `304 Not Modified`, and pre-minified `bite.min.js`; disables `/__hmr` file watching.
-- `port` / `max_conns` — HTTP listener port and connection cap (defaults to `4177` and `32768`).
-- `pages` / `missing_html` / `public_origin` — registers `PublicPage` SSR documents, 404 page, `/robots.txt`, `/sitemap.xml`, `/llms.txt`, and `Accept: text/markdown`.
-- `proxies` / `processes` — reverse proxy rules (`ProxyRule`) and supervised background binaries (`ProcessSpec`).
-- `build_id` — cache-busting version tag embedded in WASM URLs (auto-populated if left empty; set it before rendering SSR documents when referencing `?v=<build_id>`).
 
 ## Built-in routes
 
-`BiteExchange` serves `/`, `/bite.js`, `/bite-web.js`, `/logo.png`, `/__hmr` (dev SSE), `/app.wasm`, `/styles.css` (tree-shaken colocated CSS bundle), `/bridge.js`, `/client/{file}`, your `AppRoutes`, any `ProxyRule` prefixes, and the `PublicPage` / SPA fallback.
-
-## Example
-
-```blood
-let cfg = bite.server.Config {
-    prod: is_prod,
-    port: 4177u16,
-    root: ".",
-    app_name: "MyApp",
-    client_entry: "myapp.client.main",
-    public_origin: "https://example.com",
-    pages: my_ssr_pages,
-    missing_html: my_404_html,
-}
-provide { http.SseHub.Memory(sse_cfg), MyRoutes } {
-    bite.server.serve(move cfg)?
-}
-```
+For each configured app at `<url>`, `BiteExchange` serves its HTML page, `<url>/app.wasm`, `<url>/styles.css` (base CSS plus tree-shaken colocated component CSS), `<url>/app.js`, extra `[app.wasm.*]` modules, and `files`, plus `/bite.js`, `/bite-web.js`, `/__hmr` (dev SSE), your `AppRoutes`, and any `ProxyRule` prefixes.
 
 ## Related
 

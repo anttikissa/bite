@@ -522,20 +522,14 @@ priv fn serve_snack_with_db(
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let args = std.os.args()
-        if args.len() >= 4u64 && args[0u64] == "--bot-worker" {
-            let w_port = snack.common.parse_u64_default(args[1u64], 4177u64).to_u16()
-            let w_bots = snack.common.parse_u64_default(args[2u64], 50u64)
-            return snack.server.workers.run_bot_worker(w_port, w_bots, args[3u64])
-        }
         let prod = false
-        let port: u16 = 4177u16
+        let port: u16 = snack.common.parse_u64_default(std.sys.Env.var("BITE_PORT") ?? "4177", 4177u64).to_u16()
         let max_conns: u64 = bite.server.DEFAULT_MAX_CONNS
         let db_path: str = ""
         let blobs_dir: str = ""
         let seed_users: u64 = 1u64
-        let bot_ms: u64 = 45000u64
-        let swarm_bots: u64 = 50u64
-        let reset_secs: u64 = 3600u64
+        let bot_ms_override: Option<u64> = .None
+        let reset_secs_override: Option<u64> = .None
         let root: str = "."
         let public_origin = ""
         let watch_wasm = true
@@ -570,13 +564,10 @@ pub fn main() -> u8 {
                 seed_users = snack.common.parse_u64_default(args[i], 1u64)
             } else if a == "--bot-ms" && i + 1u64 < args.len() {
                 i += 1u64
-                bot_ms = snack.common.parse_u64_default(args[i], 0u64)
-            } else if a == "--bots" && i + 1u64 < args.len() {
-                i += 1u64
-                swarm_bots = snack.common.parse_u64_default(args[i], 50u64)
+                bot_ms_override = .Some(snack.common.parse_u64_default(args[i], 0u64))
             } else if a == "--reset-secs" && i + 1u64 < args.len() {
                 i += 1u64
-                reset_secs = snack.common.parse_u64_default(args[i], 3600u64)
+                reset_secs_override = .Some(snack.common.parse_u64_default(args[i], 3600u64))
             } else if a == "--root" && i + 1u64 < args.len() {
                 i += 1u64
                 root = args[i].clone()
@@ -584,38 +575,26 @@ pub fn main() -> u8 {
             i += 1u64
         }
 
+        let loaded = match bite.server.load_active_project(root) {
+            .Ok { value } => value,
+            .Err { error } => {
+                std.sys.Stdio.eprintln(error)
+                return 1u8
+            }
+        }
+        let bot_ms = bot_ms_override ?? loaded.settings.u64_or("bot_ms", 45000u64)
+        let reset_secs = reset_secs_override ?? loaded.settings.u64_or("reset_secs", 3600u64)
         let resolved_db = if db_path.is_empty() { bite.server.join_path(root, ".bite/snack.db") } else { db_path.clone() }
         if blobs_dir.is_empty() { blobs_dir = bite.server.join_path(root, ".bite/blobs") }
-        let worker_token = if swarm_bots > 0u64 {
-            match try random_crockford(24u64) {
-                .Ok { value } => value,
-                .Err { .. } => "snackbot-${std.sys.Clock.now()}",
-            }
-        } else {
-            ""
-        }
-        let processes: Vec<bite.server.ProcessSpec> = []
-        if swarm_bots > 0u64 {
-            if std.os.argv0_bytes() is .Some(program) {
-                processes.push(bite.server.ProcessSpec {
-                    name: "bots",
-                    program: std.text.from_utf8_lossy(program.view_of()),
-                    args: ["--bot-worker", "${port}", "${swarm_bots}", worker_token.clone()],
-                    restart_backoff_ms: 500u64,
-                    max_backoff_ms: 5000u64,
-                    stop_timeout_ms: 2000u64,
-                })
-            }
-        }
+        let worker_token = std.sys.Env.var("BITE_WORKER_TOKEN") ?? ""
         let cfg = bite.server.Config {
             prod,
             port,
             public_origin,
             max_conns,
             root: root.clone(),
-            project: snack.config(),
+            project: loaded.config,
             host_dir: bite.server.installed_host_dir(),
-            processes: move processes,
             enable_tick: bot_ms > 0u64 || reset_secs > 0u64,
             watch_wasm,
         }

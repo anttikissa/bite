@@ -6,6 +6,7 @@ pub struct Builds {
 
 priv struct BuildTarget {
     entry: str
+    build_dir: str
     build_out: str
     route: str = ""
     worker: str = ""
@@ -18,16 +19,47 @@ priv fn any_under(paths: [str], dirs: [str]) -> bool {
     false
 }
 
-priv fn queue_changes(mut q: BuildQueue, cfg: Config, changes: Vec<str>) {
+priv fn any_in_list(changes: [str], watched: [str]) -> bool {
+    for c in changes {
+        for w in watched {
+            if w == c { return true }
+        }
+    }
+    false
+}
+
+priv fn queue_changes(mut q: BuildQueue, cfg: Config, changes: Vec<str>) needs { std.sys.Fs } {
     let shared = any_under(changes, cfg.shared_watch_dirs)
     for t in effective_targets(cfg) {
-        if shared || any_under(changes, t.sources) {
-            enqueue(mut q, BuildTarget { entry: t.entry.clone(), build_out: t.build_out.clone(), route: t.route.clone() })
+        let hit = if shared {
+            true
+        } else if !t.sources.is_empty() {
+            any_under(changes, t.sources)
+        } else {
+            let watched = target_watched_blood_paths(cfg, t)
+            any_in_list(changes, watched) || any_under(changes, [target_build_dir(cfg.root, t)])
+        }
+        if hit {
+            // Re-verify conservative match when untraced deleted file fell inside target dir
+            let exact_hit = shared || !t.sources.is_empty() || any_in_list(changes, target_watched_blood_paths(cfg, t)) || (for c in changes { if !file_exists(c) && is_under(c, target_build_dir(cfg.root, t)) { break true } } else { false })
+            if exact_hit {
+                enqueue(mut q, BuildTarget {
+                    entry: t.entry.clone(),
+                    build_dir: target_build_dir(cfg.root, t),
+                    build_out: t.build_out.clone(),
+                    route: t.route.clone(),
+                })
+            }
         }
     }
     for p in cfg.processes {
         if !p.dev_entry.is_empty() && any_under(changes, p.dev_sources) {
-            enqueue(mut q, BuildTarget { entry: p.dev_entry.clone(), build_out: p.program.clone(), worker: p.name.clone() })
+            enqueue(mut q, BuildTarget {
+                entry: p.dev_entry.clone(),
+                build_dir: if p.cwd.is_empty() { cfg.root.clone() } else { p.cwd.clone() },
+                build_out: p.program.clone(),
+                worker: p.name.clone(),
+            })
         }
     }
 }
@@ -61,9 +93,10 @@ priv fn discard_build(move job: Option<Build>) needs { std.sys.Process } {
     }
 }
 
+/// Deduplicates queued builds by output path so distinct outputs sharing an entry are both built.
 priv fn enqueue(mut q: BuildQueue, t: BuildTarget) {
-    if t.entry.is_empty() { return }
-    for p in q.pending { if p.entry == t.entry { return } }
+    if t.entry.is_empty() || t.build_out.is_empty() { return }
+    for p in q.pending { if p.build_out == t.build_out { return } }
     q.pending.push(t.clone())
 }
 
@@ -84,10 +117,11 @@ priv fn poll_build(mut q: BuildQueue, root: str, now: u64) -> Option<BuildTarget
         let t = q.pending.pop() ?? return .None
         q.started = now
         ensure_parent_dir(t.build_out)
+        let dir = if t.build_dir.is_empty() { root.clone() } else { t.build_dir.clone() }
         let cmd = if t.worker.is_empty() {
-            wasm_command(root, t.entry, "${t.build_out}.next.wasm", .None)
+            wasm_command(dir, t.entry, "${t.build_out}.next.wasm", .None)
         } else {
-            native_command(root, t.entry, "${t.build_out}.next", false)
+            native_command(dir, t.entry, "${t.build_out}.next", false)
         }
         try {
             let child = launch(cmd)?

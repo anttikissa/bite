@@ -93,7 +93,7 @@ test "bundle_component_css includes used component CSS and excludes unused compo
         std.sys.Fs.write("${root}/client/components/UnusedGhost.blood", std.bytes.of_str("namespace demo.client\npub fn render_ghost() -> str { \"boo\" }\n"))?
         std.sys.Fs.write("${root}/client/components/UnusedGhost.css", std.bytes.of_str(".UnusedGhost { color: red; }\n"))?
 
-        let app = bite.App { url: "/", title: "Demo", entry: "demo.client.main", access: .Public, sources: ["client"], styles: "client/styles.css" }
+        let app = bite.App { url: "/", entry: "demo.client.main", css: "client/styles.css" }
         let (css, files) = bundle_component_css(root, app)
         assert css.contains(".Base")
         assert css.contains(".UsedCard")
@@ -108,9 +108,10 @@ priv layer AdminOnly: AppRoutes {
     fn pull(_meta: http.RequestMeta, _flight: http.FlightId, mut _out: std.bytes.Bytes) -> http.PullStep { .Done }
     fn on_tick(_now_ms: u64) {}
     fn on_close(_meta: http.RequestMeta, _reason: http.StreamCloseReason) {}
-    fn deny(app_url: str, req: http.Request) -> Option<http.Response> {
-        if app_url == "/admin" && (req.header("cookie") ?? "") == "role=admin" { return .None }
-        .Some(http.Response.text(403u16, "Admins only"))
+    fn access(app_url: str, req: http.Request) -> AppAccess {
+        if app_url == "/" { return .Public }
+        if app_url == "/admin" && (req.header("cookie") ?? "") == "role=admin" { return .Private }
+        .Deny { response: http.Response.text(403u16, "Admins only") }
     }
 }
 
@@ -135,12 +136,12 @@ priv fn two_apps(root: str) -> Config {
             out_dir: "out",
             apps: [
                 bite.App {
-                    url: "/", title: "Site", entry: "demo.site.main", access: .Public, sources: ["site"], bridge: "site/bridge.js",
+                    url: "/", entry: "demo.site.main", js: "site/bridge.js",
                     wasms: [bite.Wasm { url: "engine.wasm", entry: "demo.engine.main", optimize: .Speed }],
                     files: [bite.File { url: "worklet.js", path: "site/worklet.js" }],
                 },
                 bite.App {
-                    url: "/admin", title: "Panel", entry: "demo.panel.main", access: .Checked, sources: ["panel"], styles: "panel/panel.css",
+                    url: "/admin", entry: "demo.panel.main", css: "panel/panel.css",
                     files: [bite.File { url: "report.js", path: "panel/report.js" }],
                 },
             ],
@@ -159,14 +160,14 @@ test "each app serves its own page and exactly the files that the config names" 
                 let page = srv.get(path)
                 assert page.status == 200u16
                 let html = page.body_text()?
-                assert html.contains("<title>Site</title>")
-                assert html.contains("import * as bridge from \"/bridge.js\"")
+                assert !html.contains("<title>")
+                assert html.contains("import * as bridge from \"/app.js\"")
                 assert html.contains("mountModule(\"/app.wasm?")
                 assert html.contains("base: \"/\", nested: [\"/admin\"]")
             }
             assert srv.get("/app.wasm").body_text()? == "public module"
             assert srv.get("/engine.wasm").body_text()? == "engine module"
-            assert srv.get("/bridge.js").body_text()?.contains("export function ping")
+            assert srv.get("/app.js").body_text()?.contains("export function ping")
             assert srv.get("/worklet.js").body_text()?.contains("// worklet")
             assert srv.get("/bite.js").status == 200u16
             assert srv.get("/bite-web.js").body_text()?.contains("web.storage.get")
@@ -180,7 +181,7 @@ test "each app serves its own page and exactly the files that the config names" 
             let admin = srv.call(http.TestReq.get("/admin/users/1").header("Cookie", "role=admin"))
             assert admin.status == 200u16
             let admin_html = admin.body_text()?
-            assert admin_html.contains("<title>Panel</title>") && admin_html.contains("mountModule(\"/admin/app.wasm?")
+            assert admin_html.contains("mountModule(\"/admin/app.wasm?")
             assert admin_html.contains("href=\"/admin/styles.css\"")
         }
     }
@@ -207,7 +208,7 @@ test "a checked app and all its files stay closed and out of caches" {
                 assert (no.header("cache-control") ?? "") == "private, no-store"
             }
         }
-        // Without its own check, a checked app is closed to everyone.
+        // Without its own check, a non-root app fails closed to everyone.
         provide { http.SseHub.Memory(http.SseHubConfig { max_pending_per_conn: 1024u64, max_topics: 1024u64, max_topics_per_conn: 64u64 }), AppRoutes.Empty, DevWatch.Live(cfg.clone()), BiteExchange(cfg) } {
             let srv = http.TestServer.new()?
             for path in paths { assert srv.call(http.TestReq.get(path).header("Cookie", "role=admin")).status == 403u16 }
@@ -222,7 +223,7 @@ test "a mistake in the config is reported before the server starts" {
         write_two_apps(root)?
         let project = two_apps(root).project
         assert project_problem(root, project) is .None
-        project.apps[0u64].bridge = "site/gone.js"
+        project.apps[0u64].js = "site/gone.js"
         let .Some(problem) = project_problem(root, project) else { assert false; return }
         assert problem.contains("site/gone.js")
     }
@@ -297,7 +298,7 @@ test "prod mode caches static assets and CSS in memory, and returns ETag and 304
             project: bite.Config {
                 out_dir: "out",
                 apps: [bite.App {
-                    url: "/", title: "Cache", entry: "demo.client.main", access: .Public, sources: ["client"], styles: "client/styles.css",
+                    url: "/", entry: "demo.client.main", css: "client/styles.css",
                     files: [bite.File { url: "helper.js", path: "client/helper.js" }],
                 }],
             },
@@ -369,7 +370,7 @@ test "default page fills in page details and preloads the same address that it m
         let cfg = Config {
             root: "/tmp/hal-89-eur-default-page",
             build_id: "42",
-            project: bite.Config { out_dir: "out", apps: [bite.App { url: "/", title: "Demo", entry: "demo.root", access: .Public, sources: [] }] },
+            project: bite.Config { out_dir: "out", apps: [bite.App { url: "/", entry: "demo.root" }] },
             pages: [PublicPage { path: "/", title: "Demo & more", description: "Try it" }],
         }
         provide {

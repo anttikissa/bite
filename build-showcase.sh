@@ -29,10 +29,14 @@ step "Building Bite showcase server"
 blood build bite_server.main --lto full -o dist/bite-server
 step "Building Snack server"
 blood build snack.server.main --lto full -o dist/examples/snack-server
+step "Building Snack bots worker"
+blood build snack.bots.main --lto full -o dist/examples/snack-bots
 step "Building Auth server"
 blood build auth.server.main --lto full -o dist/examples/auth-server
 step "Building Sigma server"
 blood build sigma.server.main --lto full -o dist/examples/sigma-server
+step "Building Sigma bots worker"
+blood build sigma.bots.main --lto full -o dist/examples/sigma-bots
 
 TARGETS="
 todo.root:dist/examples/todo

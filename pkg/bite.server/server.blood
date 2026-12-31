@@ -15,6 +15,16 @@ pub const ROUTE_PROXY_STRIDE: u32 = 10u32
 /// Route IDs >= `ROUTE_APP_BASE` are reserved for the host app's `AppRoutes` service.
 pub const ROUTE_APP_BASE: u32 = 1000u32
 
+/// Access decision returned by `AppRoutes.access` for an app's page and files.
+pub enum AppAccess {
+    /// Allowed and cacheable under normal prod/dev rules.
+    Public
+    /// Allowed for this visitor only; never cached publicly (`Cache-Control: private, no-store`).
+    Private
+    /// Denied with this HTTP response (`Cache-Control: private, no-store`).
+    Deny { response: http.Response }
+}
+
 /// Maps a watched CSS directory to the stylesheet href published over dev HMR.
 /// When `href` ends with `/`, the changed file's basename is appended (e.g. `"/styles/"` + `"App.css"`).
 pub struct CssWatch {
@@ -51,22 +61,27 @@ pub struct Config {
     pub build_id: str = ""
 }
 
-/// Extension point implemented by each Bite app to mount its HTTP/SSE routes and periodic workers.
+/// Extension point implemented by each Bite app to mount its HTTP/SSE routes and access checks.
 pub service AppRoutes {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict }
     fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome
     fn pull(meta: http.RequestMeta, flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep
     fn on_tick(now_ms: u64)
     fn on_close(meta: http.RequestMeta, reason: http.StreamCloseReason)
-    /// The access check for apps with `access: .Checked`. Runs before the page and each of its files.
-    /// Return the response that turns the visitor away, or `.None` to let the visitor in.
-    /// `app_url` is the `url` from the config, so `/admin/users/1` arrives as `/admin`.
-    /// The app's API routes must check access themselves.
-    fn deny(_app_url: str, _req: http.Request) -> Option<http.Response> {
-        .Some(http.Response.text(403u16, "Access denied."))
+    /// Access policy for each app's page, WASM, CSS, JS, files, and proxied paths under its URL.
+    /// `app_url` is the configured app `url` (so `/admin/users/1` arrives as `"/admin"`).
+    /// By default, `"/"` is `.Public` and any non-root app fails closed with 403.
+    /// Explicit API routes registered in `routes()` must check access themselves.
+    fn access(app_url: str, _req: http.Request) -> AppAccess {
+        if app_url == "/" {
+            .Public
+        } else {
+            .Deny { response: http.Response.text(403u16, "Forbidden") }
+        }
     }
 }
 
+/// Default empty `AppRoutes` for servers without custom API routes (non-root apps stay closed).
 pub layer AppRoutes.Empty: AppRoutes {
     fn routes(mut _b: http.RouterBuilder) fails { http.RouteConflict } {}
     fn handle(_meta: http.RequestMeta, mut _req: http.Request, _body: http.CompletedBody) -> http.Outcome {
@@ -77,6 +92,20 @@ pub layer AppRoutes.Empty: AppRoutes {
     }
     fn on_tick(_now_ms: u64) {}
     fn on_close(_meta: http.RequestMeta, _reason: http.StreamCloseReason) {}
+}
+
+/// Public static-only `AppRoutes` used by `serve_static` when `bite.toml` has no `server`.
+pub layer AppRoutes.Static: AppRoutes {
+    fn routes(mut _b: http.RouterBuilder) fails { http.RouteConflict } {}
+    fn handle(_meta: http.RequestMeta, mut _req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        http.Outcome.Reply(http.Response.text(404u16, "Not found"))
+    }
+    fn pull(_meta: http.RequestMeta, _flight: http.FlightId, mut _out: std.bytes.Bytes) -> http.PullStep {
+        http.PullStep.Done
+    }
+    fn on_tick(_now_ms: u64) {}
+    fn on_close(_meta: http.RequestMeta, _reason: http.StreamCloseReason) {}
+    fn access(_app_url: str, _req: http.Request) -> AppAccess { .Public }
 }
 
 /// Folder where Bite's installer puts its browser files.
@@ -372,19 +401,6 @@ pub shareable service DevWatch {
     fn tick(now_ms: u64, builds: Builds, sup: Supervisor)
 }
 
-priv fn add_watch_dir(mut dirs: Vec<str>, dir: str) {
-    if dir.is_empty() { return }
-    for existing in dirs {
-        if is_under(dir, existing) { return }
-    }
-    let kept: Vec<str> = []
-    for existing in dirs {
-        if !is_under(existing, dir) { kept.push(existing.clone()) }
-    }
-    kept.push(dir.clone())
-    dirs = move kept
-}
-
 priv fn path_leaf(path: str) -> str {
     let last_slash = 0u64
     let found = false
@@ -448,9 +464,9 @@ pub layer DevWatch.Live(cfg: Config): DevWatch needs { std.sys.Fs, std.sys.Proce
         })
         if !should_scan { return }
 
-        // 1. Check CSS changes
+        // 1. Check CSS additions, modifications, and deletions
         let next_css = watch_css_files(cfg)
-        let changed_css: Vec<str> = std.sync.Shared.with_mutex(st, { mut w =>
+        let dirty_css_paths: Vec<str> = std.sync.Shared.with_mutex(st, { mut w =>
             let out: Vec<str> = []
             for i in 0..next_css.len() {
                 let path = next_css[i].0
@@ -459,18 +475,26 @@ pub layer DevWatch.Live(cfg: Config): DevWatch needs { std.sys.Fs, std.sys.Proce
                     .Some(prev) => prev != mt,
                     .None => true,
                 }
-                if dirty {
-                    for href in css_hrefs_for_path(cfg, path) {
-                        if !out.contains(href) { out.push(href.clone()) }
-                    }
+                if dirty { out.push(path.clone()) }
+            }
+            for prev in w.css_mtimes {
+                if find_mtime(next_css, prev.0) is .None {
+                    out.push(prev.0.clone())
                 }
             }
             w.css_mtimes = next_css.clone()
             out
         })
+        let changed_css: Vec<str> = []
+        for path in dirty_css_paths {
+            for href in css_hrefs_for_path(cfg, path) {
+                if !changed_css.contains(href) { changed_css.push(href.clone()) }
+            }
+        }
         if !changed_css.is_empty() {
             let _ = http.SseHub.publish(HMR_TOPIC, http.SseFrame.data(sse_css_json(changed_css, now_ms)))
         }
+
         if !cfg.watch_wasm { return }
         let next_blood = watch_blood_files(cfg)
         let changed_blood: Vec<str> = std.sync.Shared.with_mutex(st, { mut w =>
@@ -491,6 +515,18 @@ pub layer DevWatch.Live(cfg: Config): DevWatch needs { std.sys.Fs, std.sys.Proce
             out
         })
         if changed_blood.is_empty() { return }
+        // A Blood edit can add or remove a component reference, changing an app's CSS bundle.
+        let blood_css_hrefs: Vec<str> = []
+        for app in cfg.project.apps {
+            let watched = trace_entry_watch_files(cfg.root, app.entry, cfg.project.out_dir)
+            if any_in_list(changed_blood, watched) {
+                let href = app.file_url("styles.css")
+                if !blood_css_hrefs.contains(href) { blood_css_hrefs.push(href) }
+            }
+        }
+        if !blood_css_hrefs.is_empty() {
+            let _ = http.SseHub.publish(HMR_TOPIC, http.SseFrame.data(sse_css_json(blood_css_hrefs, now_ms)))
+        }
         std.sync.Shared.with_mutex(builds.inner, { mut q => queue_changes(mut q, cfg, changed_blood) })
     }
 }
@@ -512,6 +548,10 @@ priv fn new_flight_counter() -> std.sync.Atomic<u64> {
     std.sync.Atomic.new<u64>(1u64)
 }
 
+priv fn new_private_set() -> std.sync.Shared<std.sync.Mutex<Vec<u64>>> {
+    std.sync.Shared.new_mutex<Vec<u64>>([])
+}
+
 pub layer BiteExchange(cfg: Config): http.Exchange needs {
     std.sys.Fs,
     http.SseHub,
@@ -520,6 +560,7 @@ pub layer BiteExchange(cfg: Config): http.Exchange needs {
 } {
     let next_flight: std.sync.Atomic<u64> = new_flight_counter()
     let prod_cache: std.sync.Shared<std.sync.Mutex<Vec<CachedAsset>>> = std.sync.Shared.new_mutex<Vec<CachedAsset>>([])
+    let private_reqs: std.sync.Shared<std.sync.Mutex<Vec<u64>>> = new_private_set()
 
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/", ROUTE_SITE)?
@@ -544,7 +585,6 @@ pub layer BiteExchange(cfg: Config): http.Exchange needs {
             b.add(.Patch, pat, base + 8u32)?
             b.add(.Delete, pat, base + 9u32)?
         }
-        // App files, and every page address inside an app such as `/channel/c7k9m2x`.
         b.add(.Get, "/*path", ROUTE_SITE_BELOW)?
     }
 
@@ -580,13 +620,17 @@ pub layer BiteExchange(cfg: Config): http.Exchange needs {
                 .Some(i) => .Some(cfg.project.apps[i].clone())
                 .None => .None
             }
-            let checked = if app is .Some(a) { a.access == .Checked } else { false }
-            if checked && app is .Some(a) {
-                if AppRoutes.deny(a.url, req) is .Some(resp) {
-                    return http.Outcome.Reply(resp.with_header("Cache-Control", "private, no-store"))
+            let is_private = false
+            if app is .Some(a) {
+                match AppRoutes.access(a.url, req) {
+                    .Public => {}
+                    .Private => { is_private = true }
+                    .Deny { response } => {
+                        return http.Outcome.Reply(response.with_header("Cache-Control", "private, no-store"))
+                    }
                 }
             }
-            if path == "/" && (wants_markdown(req) || !req.query().is_empty()) {
+            if path == "/" && !is_private && (wants_markdown(req) || !req.query().is_empty()) {
                 let app_meta = http.RequestMeta {
                     request_id: meta.request_id,
                     start_ns: meta.start_ns,
@@ -604,14 +648,15 @@ pub layer BiteExchange(cfg: Config): http.Exchange needs {
                 }
             }
             if app is .Some(a) {
-                if serve_app_file(cfg, a, req, prod_cache, path) is .Some(resp) { return http.Outcome.Reply(move resp) }
+                if serve_app_file(cfg, a, req, prod_cache, path, is_private) is .Some(resp) {
+                    return http.Outcome.Reply(move resp)
+                }
             }
-            if !cfg.pages.is_empty() && !checked {
+            if !cfg.pages.is_empty() && !is_private {
                 return http.Outcome.Reply(serve_page(cfg, req, prod_cache, path, app))
             }
-            // Browsers mark page loads as "navigate". A script or image that asks for a missing file gets a 404.
             if app is .Some(a) && (req.header("sec-fetch-mode") ?? "navigate") == "navigate" {
-                return http.Outcome.Reply(serve_app_page(cfg, a, req, prod_cache))
+                return http.Outcome.Reply(serve_app_page(cfg, a, req, prod_cache, is_private))
             }
             return http.Outcome.Reply(http.Response.text(404u16, "Not found"))
         }
@@ -621,7 +666,22 @@ pub layer BiteExchange(cfg: Config): http.Exchange needs {
             if idx < cfg.proxies.len() {
                 let rule = cfg.proxies[idx]
                 let path_s = std.text.from_utf8_lossy(req.path())
-                if wants_markdown(req) && page_at_index(cfg.pages, path_s) is .Some(pi) {
+                let is_private = false
+                if cfg.project.app_at(path_s) is .Some(ai) {
+                    match AppRoutes.access(cfg.project.apps[ai].url, req) {
+                        .Public => {}
+                        .Private => {
+                            is_private = true
+                            std.sync.Shared.with_mutex(private_reqs, { mut list =>
+                                if !list.contains(meta.request_id) { list.push(meta.request_id) }
+                            })
+                        }
+                        .Deny { response } => {
+                            return http.Outcome.Reply(response.with_header("Cache-Control", "private, no-store"))
+                        }
+                    }
+                }
+                if !is_private && wants_markdown(req) && page_at_index(cfg.pages, path_s) is .Some(pi) {
                     return http.Outcome.Reply(markdown_reply(cfg.prod, 200u16, cfg.pages[pi], cfg))
                 }
                 let q_s = std.text.from_utf8_lossy(req.query())
@@ -655,6 +715,21 @@ pub layer BiteExchange(cfg: Config): http.Exchange needs {
         http.Outcome.Reply(http.Response.text(404u16, "Not found"))
     }
 
+    fn on_send(meta: http.RequestMeta, mut head: http.ResponseHead) {
+        let mark_private = std.sync.Shared.with_mutex(private_reqs, { mut list =>
+            let found = false
+            let keep: Vec<u64> = []
+            for id in list {
+                if id == meta.request_id { found = true } else { keep.push(id) }
+            }
+            if found { list = move keep }
+            found
+        })
+        if mark_private {
+            let _ = try head.headers.set("Cache-Control", "private, no-store")
+        }
+    }
+
     fn pull(meta: http.RequestMeta, flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep {
         AppRoutes.pull(meta, flight, mut out)
     }
@@ -666,7 +741,6 @@ pub layer BiteExchange(cfg: Config): http.Exchange needs {
 }
 
 /// Runs a Bite server with `AppRoutes`, `http.SseHub`, optional HMR watcher, and supervised auxiliary processes.
-/// Callers `provide { http.SseHub, AppRoutes, ... }` around `serve` (or use `serve_with_hub` for the default hub).
 pub fn serve(move config: Config) needs {
     std.sys.Host,
     http.SseHub,
@@ -723,8 +797,7 @@ pub fn serve(move config: Config) needs {
     }
 }
 
-/// Convenience wrapper providing the default in-memory `http.SseHub` and `AppRoutes.Empty`
-/// for frontend-only apps or CLI commands without custom API routes.
+/// Convenience wrapper for static-only projects (no `server` in `bite.toml`).
 pub fn serve_static(move cfg: Config) needs {
     std.sys.Host,
 } fails { std.sys.IoError, http.RouteConflict, BadConfig } {
@@ -735,7 +808,7 @@ pub fn serve_static(move cfg: Config) needs {
     }
     provide {
         http.SseHub.Memory(sse_cfg),
-        AppRoutes.Empty,
+        AppRoutes.Static,
     } {
         serve(move cfg)?
     }

@@ -1,61 +1,63 @@
 # Project shapes
 
-Bite supports three clean project shapes using the same Blood packages and templates. Pick the smallest shape that fits what you are building.
+Bite uses an explicit `bite.toml` file in your project root. You can place your Blood, CSS, HTML, and JS files in any folders you choose.
 
-## 1. Client-only WASM app
+## 1. Full-stack app (UI + server + workers)
 
-Best for interactive tools, calculators, editors, canvases, games, and dashboards that do not need a custom backend.
+Best for apps with databases, authentication, HTTP APIs, live SSE streams, or background workers (such as [Snack](/snack), [Auth & Devices](/auth), and [Sigma](/sigma/)).
 
-```text
-myapp/
-  package.blood          # deps: [bite], ffi: Ffi { symbols: ["bite_*"] }
-  client/
-    main.blood           # Ui<Node> + Host WASM exports
-    styles.css           # Base CSS tokens and layout
-    components/
-      Row.blood          # Component view function
-      Row.css            # Colocated scoped CSS for .Row
+```toml
+server = "myapp.server.main"
+workers = "myapp.bots.main"
+
+[settings]
+bots = 50
+reset_secs = 3600
+
+[app]
+entry = "myapp.client.main"
+css = "client/styles.css"
+js = "client/bridge.js"
 ```
 
-Run `bite dev` to develop and `bite build` + `bite serve` to host. Bite serves a clean default HTML page, or uses your own `index.html` when present.
+- `bite dev` builds and supervises `server` and each worker as independent sibling processes. Editing server code restarts only `server`; editing worker code restarts only that worker; editing client code hot-reloads WASM without restarting either.
+- Editing `[settings]` in `bite.toml` restarts affected processes immediately with no recompile.
+- `server` and `workers` read `[settings]` from `bite.toml` via `bite.server.settings(".")`, and receive `BITE_PORT`, `BITE_WORKER_TOKEN`, and `BITE_CONFIG` in the environment.
 
-## 2. Full-stack app (client + server in one package)
+For apps with multiple independent browser bundles (such as a public app and an `/admin` panel), use `[apps.<name>]`:
 
-Best for apps with databases, authentication, HTTP APIs, live SSE streaming, or background workers (such as [Snack](/snack) and [Auth & Devices](/auth)).
+```toml
+server = "myapp.server.main"
 
-```text
-myapp/
-  package.blood          # entry: "myapp.server.main", deps: [bite, bite.server, http, sql.sqlite]
-  common/
-    wire.blood           # Shared structs packed between server and client
-  client/
-    main.blood           # Compiled to WASM (myapp.client.main)
-    styles.css
-    components/
-  routes/
-    api/                 # HTTP and SSE endpoints using Blood's http package
-  server/
-    main.blood           # Calls bite.server.serve(...) with AppRoutes + SQLite
+[apps.main]
+entry = "myapp.client.main"
+css = "client/styles.css"
+
+[apps.admin]
+url = "/admin"
+entry = "myapp.admin.main"
 ```
 
-In a full-stack app, `bite dev` compiles both the WASM client and the native server binary, restarts the server on server edits, and hot-reloads the WASM client on client edits while keeping client state intact.
+Gate non-root apps in server code by implementing `AppRoutes.access(app_url, req)`. Non-root apps fail closed with HTTP 403 unless `access` allows the request.
 
-See [Styling & Full-Stack Server](/docs/concepts/server-and-styling) and `AppRoutes` for details.
+## 2. Browser-only WASM demo
+
+Best for standalone interactive tools, editors, synths, and benchmarks that need no backend. Omit `server` in `bite.toml` and Bite serves your app directly:
+
+```toml
+[app]
+entry = "bite106.root"
+js = "client/bridge.js"
+files = ["client/worklet.js"]
+
+[app.wasm.engine]
+entry = "bite106_engine.root"
+dir = "engine"
+optimize = "speed"
+```
+
+Run `bite dev` to develop and `bite build` + `bite serve` to host.
 
 ## 3. Pure SSR site (zero JS, optional tap-to-launch WASM)
 
-Best for documentation sites, marketing pages, blogs, and showcases like `bite.kissa.dev` itself.
-
-```text
-mysite/
-  package.blood          # entry: "mysite.main", deps: [bite, bite.server, http]
-  site/
-    Document.blood       # Shared <!doctype html> Bite view
-    Landing.blood        # Pure SSR homepage rendered with bite.render_html
-    DocPage.blood        # Documentation pages rendered with bite.render_html
-  main.blood             # Registers PublicPage entries with .html and calls bite.server.serve
-```
-
-Pure SSR pages render native Blood `bite.html` views directly to HTML strings with `bite.render_html` or `bite.render_app`. They ship zero JavaScript and zero WebAssembly to browsers and search engines.
-
-If part of your site includes interactive apps, those routes serve a complete SSR page and load their WASM module only when activated, replacing `#root` wholesale with no hydration. Read [Rendering & SSR](/docs/concepts/ssr) for the full design.
+Best for documentation sites, marketing pages, blogs, and showcases like `bite.kissa.dev`. Render native Blood `bite.html` views to HTML strings with `bite.render_html` or `bite.render_app` and register them as `PublicPage` entries on `bite.server.Config`. Read [Rendering & SSR](/docs/concepts/ssr) for details.

@@ -1,73 +1,55 @@
-/// App config: which apps a project has, where each one is served, and who may open it.
-/// Plain data without host services, so browser-only packages can declare it too.
+/// Project configuration data: apps, server entry, worker entries, extra WASMs, and static files.
+/// Plain data without host capabilities, shared across Bite's server and tooling.
 namespace bite
 
-/// Who may load an app's page, code, styles and files.
-@derive(Copy, Eq, std.Json)
-pub enum Access {
-    Public
-    /// The server's access check decides on every request. Without a check, the app stays closed.
-    Checked
-}
-
-@derive(Copy, Eq, std.Json)
+@derive(Copy, Eq)
 pub enum Optimize { Size, Speed }
 
-/// An extra WASM module that the app's own JavaScript loads, such as an audio engine.
-@derive(Eq, std.Json)
+/// An extra WASM module that an app's JavaScript loads, such as an audio engine.
+@derive(Eq)
 pub struct Wasm {
     /// Address below the app's `url`, for example `"engine.wasm"`.
     pub url: str
+    /// Blood entry point of the WASM module, for example `"bite106_engine.root"`.
     pub entry: str
-    /// Folders to watch in development. Empty means the app's own `sources`.
-    pub sources: Vec<str> = []
+    /// Relative folder when the WASM lives in its own Blood package, for example `"engine"`.
+    pub dir: str = ""
     pub optimize: Optimize = .Size
 }
 
-/// A file served as it is.
-@derive(Eq, std.Json)
+/// A static file served below an app's `url`.
+@derive(Eq)
 pub struct File {
     /// Address below the app's `url`, for example `"worklet.js"`.
     pub url: str
     pub path: str
 }
 
-/// One independent Bite app. Paths are relative to the project root.
-@derive(Eq, std.Json)
+/// One independent Bite browser app. Paths are relative to the project root.
+@derive(Eq)
 pub struct App {
-    pub url: str
-    pub title: str
+    pub url: str = "/"
     /// Blood entry point of the browser code, for example `"snack.client.main"`.
     pub entry: str
-    pub access: Access
-    /// Folders to watch in development, and to search for component styles.
-    pub sources: Vec<str>
-    /// Base stylesheet, placed before the component styles.
-    pub styles: str = ""
-    /// JavaScript module passed to the app as its bridge.
-    pub bridge: str = ""
-    /// The author's own page. Bite generates one when this is empty.
+    /// Optional base stylesheet placed before colocated component styles.
+    pub css: str = ""
+    /// Optional browser JavaScript module imported by the app shell.
+    pub js: str = ""
+    /// Optional custom HTML shell. Bite generates one when empty.
     pub html: str = ""
     pub wasms: Vec<Wasm> = []
     pub files: Vec<File> = []
 }
 
-/// The project's own server program, for projects with an API or a database.
-@derive(Eq, std.Json)
-pub struct Server {
-    /// Blood entry point of the server, for example `"snack.server.main"`.
-    pub entry: str
-    /// Folders that restart the server in development.
-    pub sources: Vec<str>
-}
-
-@derive(Eq, std.Json)
+@derive(Eq)
 pub struct Config {
     /// Folder for build results.
-    pub out_dir: str
-    pub apps: Vec<App>
-    /// Without a server, Bite serves the apps itself.
-    pub server: Option<Server> = .None
+    pub out_dir: str = "dist"
+    /// Optional Blood entry point of the project's HTTP server binary.
+    pub server: str = ""
+    /// Optional Blood entry points of independent background worker binaries.
+    pub workers: Vec<str> = []
+    pub apps: Vec<App> = []
 }
 
 /// Address of one of the app's own files: `"/admin"` and `"app.wasm"` give `"/admin/app.wasm"`.
@@ -115,8 +97,20 @@ priv fn bad_file_url(url: str) -> bool {
 /// The first mistake in the config, in words the author can act on.
 pub fn Config.problem(cfg: Config) -> Option<str> {
     if cfg.out_dir.is_empty() { return .Some("out_dir is empty") }
-    if cfg.apps.is_empty() { return .Some("apps is empty") }
-    if cfg.server is .Some(server) && server.entry.is_empty() { return .Some("the server has no entry") }
+    if cfg.apps.is_empty() { return .Some("at least one [app] or [apps.<name>] is required") }
+    if cfg.server.is_empty() && !cfg.workers.is_empty() {
+        return .Some("workers require a server entry")
+    }
+    for i in 0..cfg.workers.len() {
+        let w = cfg.workers[i]
+        if w.is_empty() { return .Some("worker entry is empty") }
+        if !cfg.server.is_empty() && w == cfg.server {
+            return .Some("worker entry \"${w}\" duplicates server entry")
+        }
+        for j in 0..i {
+            if cfg.workers[j] == w { return .Some("duplicate worker entry \"${w}\"") }
+        }
+    }
     for i in 0..cfg.apps.len() {
         let app = cfg.apps[i]
         if bad_app_url(app.url) { return .Some("app url \"${app.url}\" must start with / and must not end with /") }
@@ -124,7 +118,7 @@ pub fn Config.problem(cfg: Config) -> Option<str> {
         for j in 0..i {
             if cfg.apps[j].url == app.url { return .Some("two apps use the url ${app.url}") }
         }
-        let taken: Vec<str> = ["app.wasm", "styles.css", "bridge.js"]
+        let taken: Vec<str> = ["app.wasm", "styles.css", "app.js"]
         for w in app.wasms {
             if w.entry.is_empty() { return .Some("${w.url} in app ${app.url} has no entry") }
             if bad_file_url(w.url) { return .Some("file url \"${w.url}\" in app ${app.url} must be relative to the app") }
@@ -132,6 +126,7 @@ pub fn Config.problem(cfg: Config) -> Option<str> {
             taken.push(w.url.clone())
         }
         for f in app.files {
+            if f.path.is_empty() { return .Some("file \"${f.url}\" in app ${app.url} has no path") }
             if bad_file_url(f.url) { return .Some("file url \"${f.url}\" in app ${app.url} must be relative to the app") }
             if taken.contains(f.url) { return .Some("two files in app ${app.url} use the url ${f.url}") }
             taken.push(f.url.clone())

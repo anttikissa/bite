@@ -146,45 +146,55 @@ Every Bite app is **one Blood package** (no scaffolding generator needed):
 ```sh
 blood new myapp
 cd myapp
-blood pkg add github:anttikissa/bite@v0.0.28.4 --path pkg/bite
+blood pkg add github:anttikissa/bite@v0.0.28.9 --path pkg/bite
 ```
 
-Add `ffi: Ffi { symbols: ["bite_*"] }` to `package.blood`, implement `bite.Ui<Node>` in `client/main.blood`, and run:
+Add `ffi: Ffi { symbols: ["bite_*"] }` to `package.blood`, create a `bite.toml` declaring your browser entry, and run:
+
+```toml
+[app]
+entry = "myapp.root"
+css = "client/styles.css"
+```
 
 ```sh
 bite dev
 ```
 
-Open `http://127.0.0.1:4177`. `bite dev` compiles WASM automatically, serves a default HTML shell (or your own `index.html` and `client/styles.css`), and hot-reloads on save.
+Open `http://127.0.0.1:4177`. `bite dev` compiles WASM, traces your imports to watch Blood files and bundle colocated component CSS, serves a clean HTML shell (or your own `html`), and hot-reloads on save.
 
-### Full-stack app (UI + API + workers in one project)
+### Full-stack app (UI + server + workers in one project)
 
 Add `pkg/bite.server` to the same project:
 
 ```sh
-blood pkg add github:anttikissa/bite@v0.0.28.4 --path pkg/bite.server
+blood pkg add github:anttikissa/bite@v0.0.28.9 --path pkg/bite.server
 ```
 
-Organize your project cleanly inside one folder:
+Declare the server, optional background workers, app settings, and browser apps in `bite.toml` (put your files in any folders you like):
 
-```text
-myapp/
-  package.blood          # entry: "myapp.server.main"
-  client/main.blood      # browser WASM UI (`myapp.client.main`)
-  routes/                # page views + `routes/api/` HTTP/SSE endpoints
-  server/main.blood      # mounts API routes + workers via `bite.server.serve(...)`
-  common/                # types and helpers shared by client and server
+```toml
+server = "myapp.server.main"
+workers = "myapp.bots.main"
+
+[settings]
+reset_secs = 3600
+
+[app]
+entry = "myapp.client.main"
+css = "client/styles.css"
+js = "client/bridge.js"
 ```
 
 Run the exact same commands:
 
 ```sh
-bite dev    # builds WASM + server, hot-reloads UI, restarts server on edits, runs workers
-bite build  # builds dist/app.wasm (zero imports) + dist/server
-bite serve  # runs the exact same server and workers in prod
+bite dev    # builds WASM, server, and workers; hot-reloads UI; restarts changed processes
+bite build  # builds dist/apps/app.wasm (zero imports), dist/server, and dist/workers/*
+bite serve  # runs the server and workers in production
 ```
 
-See `examples/snack/` for a complete single-project full-stack app with SQLite, `@derive(http.Api)`, `@derive(http.Query)`, `http.SseHub`, and a periodic bot worker.
+See `examples/snack/` for a complete full-stack app with SQLite, `@derive(http.Api)`, `http.SseHub`, `[settings]`, and an independent bot worker.
 
 ## Hot module replacement (HMR)
 

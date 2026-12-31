@@ -3,76 +3,67 @@
 /// supervised backend servers (`snack-server`, `auth-server`, `sigma-server`), and dev HMR.
 namespace bite_server
 
-/// An example app: its name in the showcase's addresses, its folder, its stylesheet and its own config.
+/// An example app: its name in the showcase's addresses, its folder, its stylesheet, and its `bite.toml` config.
 priv struct Example { slug: str, dir: str, style: str, project: bite.Config }
 
-/// Snack and Auth contain their own server program, and Blood lets no other package import such a package.
-/// Their app is therefore named here.
-priv fn server_example(title: str, entry: str) -> bite.Config {
-    bite.Config {
-        out_dir: "dist",
-        apps: [
-            bite.App {
-                url: "/",
-                title: title.clone(),
-                entry: entry.clone(),
-                access: .Public,
-                sources: ["client", "common", "routes"],
-                styles: "client/styles.css",
-            },
-        ],
+priv fn load_example(root: str, slug: str, dir: str, style: str) -> Example needs { std.sys.Fs } {
+    let project = match bite.server.load_project(bite.server.join_path(root, dir)) {
+        .Ok { value } => value.config,
+        .Err { .. } => bite.Config {},
     }
+    Example { slug: slug.clone(), dir: dir.clone(), style: style.clone(), project }
 }
 
-priv fn showcase_examples() -> Vec<Example> {
+priv fn showcase_examples(root: str) -> Vec<Example> needs { std.sys.Fs } {
     [
-        Example { slug: "todo", dir: "examples/todo", style: "/styles/Todo.css", project: todo.config() },
-        Example { slug: "kanban", dir: "examples/kanban", style: "/styles/Kanban.css", project: kanban.config() },
-        Example { slug: "editor", dir: "examples/editor", style: "/styles/Editor.css", project: editor.config() },
-        Example { slug: "snack", dir: "examples/snack", style: "/styles/Snack.css", project: server_example("Snack", "snack.client.main") },
-        Example { slug: "auth", dir: "examples/auth", style: "/styles/Auth.css", project: server_example("Auth", "auth.client.main") },
-        Example { slug: "bench", dir: "examples/bench", style: "/styles/Bench.css", project: bench.config() },
-        Example { slug: "kanban_stats", dir: "examples/kanban_stats", style: "/styles/KanbanStats.css", project: kanban_stats.config() },
-        Example { slug: "orderbook", dir: "examples/orderbook", style: "/styles/Orderbook.css", project: orderbook.config() },
-        Example { slug: "outline", dir: "examples/outline", style: "/styles/Outline.css", project: outline.config() },
-        Example { slug: "sheet", dir: "examples/sheet", style: "/styles/Sheet.css", project: sheet.config() },
-        Example { slug: "datagrid", dir: "examples/datagrid", style: "/styles/DataGrid.css", project: datagrid.config() },
-        Example { slug: "collab", dir: "examples/collab", style: "/styles/Collab.css", project: collab.config() },
-        Example { slug: "apilab", dir: "examples/apilab", style: "/styles/ApiLab.css", project: apilab.config() },
-        Example { slug: "logs", dir: "examples/logs", style: "/styles/Logs.css", project: logs.config() },
-        Example { slug: "monitor", dir: "examples/monitor", style: "/styles/Monitor.css", project: monitor.config() },
-        Example { slug: "bite-106", dir: "examples/bite-106", style: "/bite-106/Synth.css", project: bite106.config() },
+        load_example(root, "todo", "examples/todo", "/styles/Todo.css"),
+        load_example(root, "kanban", "examples/kanban", "/styles/Kanban.css"),
+        load_example(root, "editor", "examples/editor", "/styles/Editor.css"),
+        load_example(root, "snack", "examples/snack", "/styles/Snack.css"),
+        load_example(root, "auth", "examples/auth", "/styles/Auth.css"),
+        load_example(root, "bench", "examples/bench", "/styles/Bench.css"),
+        load_example(root, "kanban_stats", "examples/kanban_stats", "/styles/KanbanStats.css"),
+        load_example(root, "orderbook", "examples/orderbook", "/styles/Orderbook.css"),
+        load_example(root, "outline", "examples/outline", "/styles/Outline.css"),
+        load_example(root, "sheet", "examples/sheet", "/styles/Sheet.css"),
+        load_example(root, "datagrid", "examples/datagrid", "/styles/DataGrid.css"),
+        load_example(root, "collab", "examples/collab", "/styles/Collab.css"),
+        load_example(root, "apilab", "examples/apilab", "/styles/ApiLab.css"),
+        load_example(root, "logs", "examples/logs", "/styles/Logs.css"),
+        load_example(root, "monitor", "examples/monitor", "/styles/Monitor.css"),
+        load_example(root, "bite-106", "examples/bite-106", "/bite-106/Synth.css"),
     ]
 }
 
-priv fn showcase_target(root: str, ex: Example, file: str, entry: str, sources: [str], optimize: bite.Optimize) -> bite.server.WasmTarget {
-    let dirs: Vec<str> = []
-    for s in sources { dirs.push(bite.server.join_path(root, if s == "." { ex.dir } else { "${ex.dir}/${s}" })) }
+priv fn showcase_target(root: str, ex: Example, file: str, entry: str, wdir: str, optimize: bite.Optimize) -> bite.server.WasmTarget {
+    let base_dir = bite.server.join_path(root, ex.dir)
+    let build_dir = if wdir.is_empty() { base_dir } else { bite.server.join_path(base_dir, wdir) }
     bite.server.WasmTarget {
         route: "/wasm/examples/${file}",
         entry: entry.clone(),
-        sources: dirs,
+        build_dir,
         build_out: bite.server.join_path(root, "dist/examples/${file}"),
         optimize,
     }
 }
 
 /// `<slug>.wasm` for each example, and `<slug>-<name>` for its extra modules.
-priv fn showcase_targets(root: str) -> Vec<bite.server.WasmTarget> {
+priv fn showcase_targets(root: str) -> Vec<bite.server.WasmTarget> needs { std.sys.Fs } {
     let out: Vec<bite.server.WasmTarget> = []
-    for ex in showcase_examples() {
+    for ex in showcase_examples(root) {
+        if ex.project.apps.is_empty() { continue }
         let app = ex.project.apps[0u64]
-        out.push(showcase_target(root, ex, "${ex.slug}.wasm", app.entry, app.sources, .Size))
+        out.push(showcase_target(root, ex, "${ex.slug}.wasm", app.entry, "", .Size))
         for w in app.wasms {
-            out.push(showcase_target(root, ex, "${ex.slug}-${w.url}", w.entry, if w.sources.is_empty() { app.sources } else { w.sources }, w.optimize))
+            out.push(showcase_target(root, ex, "${ex.slug}-${w.url}", w.entry, w.dir, w.optimize))
         }
     }
     out
 }
 
-priv fn showcase_css_watches(root: str) -> Vec<bite.server.CssWatch> {
+priv fn showcase_css_watches(root: str) -> Vec<bite.server.CssWatch> needs { std.sys.Fs } {
     let out: Vec<bite.server.CssWatch> = [bite.server.CssWatch { dir: bite.server.join_path(root, "server/site"), href: "/styles/" }]
-    for ex in showcase_examples() {
+    for ex in showcase_examples(root) {
         out.push(bite.server.CssWatch { dir: bite.server.join_path(root, ex.dir), href: ex.style.clone() })
     }
     out
@@ -222,6 +213,7 @@ priv fn build_showcase_pages(root: str, build_id: str, asset_base: str) -> (Vec<
 priv const SYNTH_JS: u32 = 1001u32
 priv const SYNTH_WORKLET: u32 = 1002u32
 priv const SYNTH_CSS: u32 = 1003u32
+priv const SYNTH_ENGINE_WASM: u32 = 1011u32
 priv const SNACK_BRIDGE_JS: u32 = 1004u32
 priv const SHOWCASE_JS: u32 = 1005u32
 priv const SHOWCASE_LOGO: u32 = 1006u32
@@ -274,8 +266,8 @@ priv fn example_css(
     cache_control: str,
     req: http.Request,
 ) -> Option<http.Response> needs { std.sys.Fs } {
-    for ex in showcase_examples() {
-        if ex.style == href {
+    for ex in showcase_examples(root) {
+        if ex.style == href && !ex.project.apps.is_empty() {
             return bite.server.serve_cached_css_bundle(assets, prod, req, bite.server.join_path(root, ex.dir), ex.project.apps[0u64], cache_control)
         }
     }
@@ -291,6 +283,7 @@ priv layer ShowcaseRoutes(root: str, prod: bool, releases_dir: str): bite.server
         b.add(.Get, "/bite-106/bridge.js", SYNTH_JS)?
         b.add(.Get, "/bite-106/worklet.js", SYNTH_WORKLET)?
         b.add(.Get, "/bite-106/Synth.css", SYNTH_CSS)?
+        b.add(.Get, "/bite-106/engine.wasm", SYNTH_ENGINE_WASM)?
         b.add(.Get, "/snack/bridge.js", SNACK_BRIDGE_JS)?
         b.add(.Get, "/showcase.js", SHOWCASE_JS)?
         b.add(.Get, "/logo.png", SHOWCASE_LOGO)?
@@ -316,6 +309,10 @@ priv layer ShowcaseRoutes(root: str, prod: bool, releases_dir: str): bite.server
         }
         if rid == SYNTH_CSS {
             return .Reply(example_css(assets, prod, root, "/bite-106/Synth.css", cc, req) ?? http.Response.text(404u16, "Not found"))
+        }
+        if rid == SYNTH_ENGINE_WASM {
+            let path = bite.server.join_path(root, "dist/examples/bite-106-engine.wasm")
+            return .Reply(bite.server.serve_cached_file(assets, prod, req, path, "application/wasm", cc, true))
         }
         if rid == SNACK_BRIDGE_JS {
             let path = bite.server.join_path(root, "examples/snack/client/bridge.js")
@@ -489,11 +486,27 @@ pub fn main() -> u8 {
         if data_dir.is_empty() { data_dir = bite.server.join_path(root, ".bite") }
         let asset_base = if release.is_empty() { "" } else { "/r/${release}" }
 
+        let abs_root = try { std.sys.Fs.resolve(root)? } catch { std.sys.IoError { .. } => root.clone() }
         let snack_port: u16 = if port < 65535u16 { port + 1u16 } else { port - 1u16 }
         let snack_bin = bite.server.join_path(root, "dist/examples/snack-server")
+        let snack_bots_bin = bite.server.join_path(root, "dist/examples/snack-bots")
         let resolved_db = if db_path.is_empty() { bite.server.join_path(data_dir, "snack.db") } else { db_path.clone() }
         let processes: Vec<bite.server.ProcessSpec> = []
+        let worker_processes: Vec<bite.server.ProcessSpec> = []
         if bite.server.file_exists(snack_bin) {
+            let snack_token = match bite.server.generate_worker_token() {
+                .Ok { value } => value,
+                .Err { error } => {
+                    std.sys.Stdio.eprintln("bite showcase: ${error}")
+                    return 1u8
+                }
+            }
+            let snack_cfg_path = bite.server.join_path(abs_root, "examples/snack/bite.toml")
+            let snack_env = bite.server.build_child_env([
+                ("BITE_PORT", "${snack_port}"),
+                ("BITE_WORKER_TOKEN", snack_token),
+                ("BITE_CONFIG", snack_cfg_path),
+            ])
             let s_args = build_snack_args(snack_port, max_conns, resolved_db, seed_users, bot_ms, bite.server.join_path(root, "examples/snack"), blobs_dir, prod)
             processes.push(bite.server.ProcessSpec {
                 name: "snack-api",
@@ -502,10 +515,25 @@ pub fn main() -> u8 {
                 dev_sources: example_server_sources(root, "examples/snack"),
                 args: s_args,
                 cwd: root.clone(),
+                env: .Some(snack_env.clone()),
                 restart_backoff_ms: 500u64,
                 max_backoff_ms: 5000u64,
                 stop_timeout_ms: 2000u64,
             })
+            if bite.server.file_exists(snack_bots_bin) {
+                worker_processes.push(bite.server.ProcessSpec {
+                    name: "snack-bots",
+                    program: snack_bots_bin,
+                    dev_entry: "snack.bots.main",
+                    dev_sources: [bite.server.join_path(root, "examples/snack/bots"), bite.server.join_path(root, "examples/snack/common")],
+                    args: [],
+                    cwd: bite.server.join_path(root, "examples/snack"),
+                    env: .Some(snack_env),
+                    restart_backoff_ms: 500u64,
+                    max_backoff_ms: 5000u64,
+                    stop_timeout_ms: 2000u64,
+                })
+            }
             proxies.push(bite.server.ProxyRule {
                 prefix: "/api/snack",
                 upstream: "http://127.0.0.1:${snack_port}",
@@ -526,6 +554,11 @@ pub fn main() -> u8 {
         let auth_bin = bite.server.join_path(root, "dist/examples/auth-server")
         let auth_db = bite.server.join_path(data_dir, "auth.db")
         if bite.server.file_exists(auth_bin) {
+            let auth_cfg_path = bite.server.join_path(abs_root, "examples/auth/bite.toml")
+            let auth_env = bite.server.build_child_env([
+                ("BITE_PORT", "${auth_port}"),
+                ("BITE_CONFIG", auth_cfg_path),
+            ])
             let a_args: Vec<str> = [
                 "--prod",
                 "--port", "${auth_port}",
@@ -540,6 +573,7 @@ pub fn main() -> u8 {
                 dev_sources: example_server_sources(root, "examples/auth"),
                 args: a_args,
                 cwd: root.clone(),
+                env: .Some(auth_env),
                 restart_backoff_ms: 500u64,
                 max_backoff_ms: 5000u64,
                 stop_timeout_ms: 2000u64,
@@ -554,8 +588,14 @@ pub fn main() -> u8 {
 
         let sigma_port: u16 = if port < 65533u16 { port + 3u16 } else { port - 3u16 }
         let sigma_bin = bite.server.join_path(root, "dist/examples/sigma-server")
+        let sigma_bots_bin = bite.server.join_path(root, "dist/examples/sigma-bots")
         let sigma_db = bite.server.join_path(data_dir, "sigma.db")
         if bite.server.file_exists(sigma_bin) {
+            let sigma_cfg_path = bite.server.join_path(abs_root, "examples/sigma/bite.toml")
+            let sigma_env = bite.server.build_child_env([
+                ("BITE_PORT", "${sigma_port}"),
+                ("BITE_CONFIG", sigma_cfg_path),
+            ])
             let sig_args: Vec<str> = [
                 "--port", "${sigma_port}",
                 "--root", bite.server.join_path(root, "examples/sigma"),
@@ -570,13 +610,28 @@ pub fn main() -> u8 {
                 name: "sigma-api",
                 program: sigma_bin,
                 dev_entry: "sigma.server.main",
-                dev_sources: [bite.server.join_path(root, "examples/sigma")],
+                dev_sources: [bite.server.join_path(root, "examples/sigma/server"), bite.server.join_path(root, "examples/sigma/common")],
                 args: sig_args,
                 cwd: root.clone(),
+                env: .Some(sigma_env.clone()),
                 restart_backoff_ms: 500u64,
                 max_backoff_ms: 5000u64,
                 stop_timeout_ms: 2000u64,
             })
+            if bite.server.file_exists(sigma_bots_bin) {
+                worker_processes.push(bite.server.ProcessSpec {
+                    name: "sigma-bots",
+                    program: sigma_bots_bin,
+                    dev_entry: "sigma.bots.main",
+                    dev_sources: [bite.server.join_path(root, "examples/sigma/bots"), bite.server.join_path(root, "examples/sigma/common")],
+                    args: [],
+                    cwd: bite.server.join_path(root, "examples/sigma"),
+                    env: .Some(sigma_env),
+                    restart_backoff_ms: 500u64,
+                    max_backoff_ms: 5000u64,
+                    stop_timeout_ms: 2000u64,
+                })
+            }
             proxies.push(bite.server.ProxyRule {
                 prefix: "/api/sigma",
                 upstream: "http://127.0.0.1:${sigma_port}",
@@ -587,6 +642,10 @@ pub fn main() -> u8 {
             })
         } else {
             std.sys.Stdio.eprintln("bite showcase: ${sigma_bin} not found (run `./build-showcase.sh` to enable Sigma backend)")
+        }
+        // Append workers after API servers so reverse-order shutdown stops workers first.
+        for wp in move worker_processes {
+            processes.push(move wp)
         }
 
         let build_id = if release.is_empty() { "${std.sys.Clock.now() / 1000000u64}" } else { release.clone() }

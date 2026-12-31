@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.28.9 — 2026-12-31
+
+- Breaking: explicit `bite.toml` project configuration replaces implicit folder rules and `app.blood`, with `server`, `workers`, `[settings]`, `[app]` or `[apps.<name>]`, extra WASM modules, and static files.
+- Background workers build and restart independently from the HTTP server, with `BITE_PORT`, `BITE_WORKER_TOKEN`, and `BITE_CONFIG` passed in the environment.
+- Entry-based tracing drives dev file watching and colocated component CSS bundling with no manual source folder lists.
+- App access control moves into server code via `AppRoutes.access`, failing closed on non-root apps and keeping private responses out of caches.
+- All 17 examples now ship `bite.toml` and standalone CSS themes for running directly with `bite dev`.
+
 ## 0.0.28.8 — 2026-12-31
 
 - Breaking: the API uses Solid 2 names. `Cell` is now `Signal`, `Cells` is `Ids`, `Selector` is `Projection`, `each` is `for_each`, `each_view` is `for_each_view`, `peek` is `untrack`, and `failed` is `errored`.

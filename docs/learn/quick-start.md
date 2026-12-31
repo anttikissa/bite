@@ -20,7 +20,7 @@ Every Bite app is a normal [Blood package](https://blood-lang.org):
 ```sh
 blood new counter
 cd counter
-blood pkg add github:anttikissa/bite@v0.0.28.4 --path pkg/bite
+blood pkg add github:anttikissa/bite@v0.0.28.9 --path pkg/bite
 ```
 
 Open `package.blood` and expose Bite's WASM exports with `ffi`:
@@ -91,13 +91,20 @@ impl bite.Ui<Node> for App {
 
 Add the thin WASM entry wrapper (`Host`) at the bottom of `client/main.blood`, or copy the layout from the [Todo example](https://github.com/anttikissa/bite/blob/main/examples/todo/client/main.blood).
 
+Create `bite.toml` in the project root:
+
+```toml
+[app]
+entry = "counter.main"
+```
+
 ## 4. Run the dev server
 
 ```sh
 bite dev
 ```
 
-Open `http://127.0.0.1:4177`. Bite compiles your Blood code to `.bite/app.wasm`, bundles colocated CSS, and watches for changes.
+Open `http://127.0.0.1:4177`. Bite compiles your Blood code to `dist/dev/apps/app.wasm`, bundles colocated CSS, and watches for changes.
 
 Edit the heading or add a button and save. Bite recompiles the module and preserves your live `count` value automatically via `bite.Schema` and `bind.Pack`.
 
@@ -108,7 +115,7 @@ bite build
 bite serve
 ```
 
-`bite build` compiles your WASM module with size optimization, verifies that it has zero WASM imports via `check_wasm_bytes`, and prepares `dist/app.wasm`.
+`bite build` compiles your WASM module with size optimization, verifies that it has zero WASM imports via `check_wasm_bytes`, and prepares `dist/apps/app.wasm`.
 
 ## Next steps
 

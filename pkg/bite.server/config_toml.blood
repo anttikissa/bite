@@ -1,0 +1,409 @@
+/// Strict `bite.toml` parser and typed `[settings]` access for Bite servers and workers.
+namespace bite.server
+
+pub const CONFIG_FILE_NAME: str = "bite.toml"
+
+pub const CONFIG_FILE_HELP: str = "bite: no bite.toml here. Create one:\n\nserver = \"my_app.server.main\"\n\n[app]\nentry = \"my_app.client.main\"\ncss = \"client/styles.css\""
+
+/// App-owned `[settings]` table from `bite.toml`.
+pub struct Settings {
+    pub entries: Vec<toml.Entry> = []
+}
+
+/// Complete parsed `bite.toml`: framework configuration plus app-owned `[settings]`.
+pub struct Project {
+    pub config: bite.Config
+    pub settings: Settings
+}
+
+priv fn toml_val_eq(a: toml.Value, b: toml.Value) -> bool {
+    match (a, b) {
+        (.Str { v: x }, .Str { v: y }) => x == y,
+        (.Int { v: x }, .Int { v: y }) => x == y,
+        (.Float { v: x }, .Float { v: y }) => x == y,
+        (.Bool { v: x }, .Bool { v: y }) => x == y,
+        (.DateTime { raw: x, .. }, .DateTime { raw: y, .. }) => x == y,
+        (.Array { items: xs }, .Array { items: ys }) => {
+            if xs.len() != ys.len() { return false }
+            for i in 0..xs.len() {
+                if !toml_val_eq(xs[i], ys[i]) { return false }
+            }
+            true
+        }
+        (.Table { entries: xs }, .Table { entries: ys }) => toml_entries_eq(xs, ys),
+        _ => false,
+    }
+}
+
+priv fn toml_entries_eq(a: [toml.Entry], b: [toml.Entry]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        let found = for j in 0..b.len() {
+            if b[j].key == a[i].key {
+                break toml_val_eq(a[i].value, b[j].value)
+            }
+        } else { false }
+        if !found { return false }
+    }
+    true
+}
+
+pub fn Settings.equals(a: Settings, b: Settings) -> bool {
+    toml_entries_eq(a.entries, b.entries)
+}
+
+pub fn Settings.get(s: Settings, key: str) -> Option<toml.Value> {
+    for i in 0..s.entries.len() {
+        if s.entries[i].key == key {
+            return .Some(s.entries[i].value.clone())
+        }
+    }
+    .None
+}
+
+pub fn Settings.str_opt(s: Settings, key: str) -> Option<str> {
+    match s.get(key) {
+        .Some(.Str { v }) => .Some(v),
+        _ => .None,
+    }
+}
+
+pub fn Settings.str_or(s: Settings, key: str, fallback: str) -> str {
+    s.str_opt(key) ?? fallback.clone()
+}
+
+pub fn Settings.int_opt(s: Settings, key: str) -> Option<i64> {
+    match s.get(key) {
+        .Some(.Int { v }) => .Some(v),
+        _ => .None,
+    }
+}
+
+pub fn Settings.int_or(s: Settings, key: str, fallback: i64) -> i64 {
+    s.int_opt(key) ?? fallback
+}
+
+pub fn Settings.u64_or(s: Settings, key: str, fallback: u64) -> u64 {
+    match s.int_opt(key) {
+        .Some(v) => if v >= 0i64 { v.to_u64() } else { fallback },
+        .None => fallback,
+    }
+}
+
+pub fn Settings.bool_opt(s: Settings, key: str) -> Option<bool> {
+    match s.get(key) {
+        .Some(.Bool { v }) => .Some(v),
+        _ => .None,
+    }
+}
+
+pub fn Settings.bool_or(s: Settings, key: str, fallback: bool) -> bool {
+    s.bool_opt(key) ?? fallback
+}
+
+pub fn Settings.float_opt(s: Settings, key: str) -> Option<f64> {
+    match s.get(key) {
+        .Some(.Float { v }) => .Some(v),
+        .Some(.Int { v }) => .Some(v.to_f64()),
+        _ => .None,
+    }
+}
+
+pub fn Settings.float_or(s: Settings, key: str, fallback: f64) -> f64 {
+    s.float_opt(key) ?? fallback
+}
+
+pub fn Settings.sub(s: Settings, key: str) -> Settings {
+    match s.get(key) {
+        .Some(.Table { entries }) => Settings { entries },
+        _ => Settings {},
+    }
+}
+
+priv fn expect_str(val: toml.Value, ctx: str) -> Result<str, str> {
+    match val {
+        .Str { v } => .Ok { value: v.clone() },
+        _ => .Err { error: "bite.toml: ${ctx} must be a string" },
+    }
+}
+
+priv fn parse_wasm_table(table_name: str, entries: [toml.Entry], ctx: str) -> Result<bite.Wasm, str> {
+    let url = if table_name.ends_with(".wasm") { table_name.clone() } else { "${table_name}.wasm" }
+    let entry = ""
+    let dir = ""
+    let optimize = bite.Optimize.Size
+    for e in entries {
+        if e.key == "entry" {
+            entry = expect_str(e.value.clone(), "${ctx}.entry")?
+        } else if e.key == "dir" {
+            dir = expect_str(e.value.clone(), "${ctx}.dir")?
+        } else if e.key == "optimize" {
+            let mode = expect_str(e.value.clone(), "${ctx}.optimize")?
+            if mode == "size" {
+                optimize = .Size
+            } else if mode == "speed" {
+                optimize = .Speed
+            } else {
+                return .Err { error: "bite.toml: ${ctx}.optimize must be \"size\" or \"speed\"" }
+            }
+        } else {
+            return .Err { error: "bite.toml: unknown key \"${e.key}\" in ${ctx}" }
+        }
+    }
+    if entry.is_empty() {
+        return .Err { error: "bite.toml: ${ctx}.entry is required" }
+    }
+    .Ok { value: bite.Wasm { url, entry, dir, optimize } }
+}
+
+priv fn parse_app_table(entries: [toml.Entry], ctx: str) -> Result<bite.App, str> {
+    let url = "/"
+    let entry = ""
+    let css = ""
+    let js = ""
+    let html = ""
+    let wasms: Vec<bite.Wasm> = []
+    let files: Vec<bite.File> = []
+
+    for e in entries {
+        if e.key == "url" {
+            url = expect_str(e.value.clone(), "${ctx}.url")?
+        } else if e.key == "entry" {
+            entry = expect_str(e.value.clone(), "${ctx}.entry")?
+        } else if e.key == "css" {
+            css = expect_str(e.value.clone(), "${ctx}.css")?
+        } else if e.key == "js" {
+            js = expect_str(e.value.clone(), "${ctx}.js")?
+        } else if e.key == "html" {
+            html = expect_str(e.value.clone(), "${ctx}.html")?
+        } else if e.key == "files" {
+            match e.value.clone() {
+                .Array { items } => {
+                    for item in items {
+                        let path = expect_str(item, "${ctx}.files item")?
+                        let leaf = path_leaf(path)
+                        files.push(bite.File { url: leaf, path })
+                    }
+                }
+                .Table { entries: fentries } => {
+                    for fe in fentries {
+                        let path = expect_str(fe.value.clone(), "${ctx}.files.${fe.key}")?
+                        files.push(bite.File { url: fe.key.clone(), path })
+                    }
+                }
+                _ => return .Err { error: "bite.toml: ${ctx}.files must be a list of paths or a table" },
+            }
+        } else if e.key == "wasm" {
+            match e.value.clone() {
+                .Table { entries: wentries } => {
+                    for we in wentries {
+                        match we.value.clone() {
+                            .Table { entries: sub } => {
+                                wasms.push(parse_wasm_table(we.key, sub, "${ctx}.wasm.${we.key}")?)
+                            }
+                            _ => return .Err { error: "bite.toml: ${ctx}.wasm.${we.key} must be a table" },
+                        }
+                    }
+                }
+                _ => return .Err { error: "bite.toml: ${ctx}.wasm must be a table" },
+            }
+        } else {
+            return .Err { error: "bite.toml: unknown key \"${e.key}\" in ${ctx}" }
+        }
+    }
+    if entry.is_empty() {
+        return .Err { error: "bite.toml: ${ctx}.entry is required" }
+    }
+    .Ok { value: bite.App { url, entry, css, js, html, wasms, files } }
+}
+
+/// Parses and validates a `bite.toml` document.
+pub fn parse_project_toml(text: str) -> Result<Project, str> {
+    let doc = try {
+        toml.parse(text)?
+    } catch {
+        toml.Error { line, col, msg, .. } => return .Err { error: "bite.toml:${line}:${col}: ${msg}" },
+    }
+    let .Table { entries } = move doc else {
+        return .Err { error: "bite.toml: document root must be a table" }
+    }
+    let out_dir = "dist"
+    let server = ""
+    let workers: Vec<str> = []
+    let apps: Vec<bite.App> = []
+    let settings_entries: Vec<toml.Entry> = []
+    let has_app = false
+    let has_apps = false
+
+    for e in entries {
+        if e.key == "out_dir" {
+            out_dir = expect_str(e.value.clone(), "out_dir")?
+        } else if e.key == "server" {
+            server = expect_str(e.value.clone(), "server")?
+            if server.is_empty() {
+                return .Err { error: "bite.toml: server cannot be empty" }
+            }
+        } else if e.key == "workers" {
+            match e.value.clone() {
+                .Str { v } => {
+                    if v.is_empty() { return .Err { error: "bite.toml: workers entry cannot be empty" } }
+                    workers.push(v)
+                }
+                .Array { items } => {
+                    for item in items {
+                        let w = expect_str(item, "workers item")?
+                        if w.is_empty() { return .Err { error: "bite.toml: workers entry cannot be empty" } }
+                        workers.push(w)
+                    }
+                }
+                _ => return .Err { error: "bite.toml: workers must be a string or list of strings" },
+            }
+        } else if e.key == "settings" {
+            match e.value.clone() {
+                .Table { entries: sentries } => { settings_entries = move sentries }
+                _ => return .Err { error: "bite.toml: [settings] must be a table" },
+            }
+        } else if e.key == "app" {
+            has_app = true
+            match e.value.clone() {
+                .Table { entries: aentries } => {
+                    apps.push(parse_app_table(aentries, "[app]")?)
+                }
+                _ => return .Err { error: "bite.toml: [app] must be a table" },
+            }
+        } else if e.key == "apps" {
+            has_apps = true
+            match e.value.clone() {
+                .Table { entries: map_entries } => {
+                    for ae in map_entries {
+                        match ae.value.clone() {
+                            .Table { entries: aentries } => {
+                                apps.push(parse_app_table(aentries, "[apps.${ae.key}]")?)
+                            }
+                            _ => return .Err { error: "bite.toml: [apps.${ae.key}] must be a table" },
+                        }
+                    }
+                }
+                _ => return .Err { error: "bite.toml: [apps] must be a table" },
+            }
+        } else {
+            return .Err { error: "bite.toml: unknown key \"${e.key}\"" }
+        }
+    }
+
+    if has_app && has_apps {
+        return .Err { error: "bite.toml: use either [app] or [apps.<name>], not both" }
+    }
+    let config = bite.Config { out_dir, server, workers, apps }
+    if config.problem() is .Some(msg) {
+        return .Err { error: "bite.toml: ${msg}" }
+    }
+    .Ok { value: Project { config, settings: Settings { entries: settings_entries } } }
+}
+
+/// Loads `bite.toml` from an exact file path.
+pub fn load_project_file(path: str) -> Result<Project, str> needs { std.sys.Fs } {
+    let text = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .Err { error: CONFIG_FILE_HELP.clone() },
+        std.sys.IoError { kind, .. } => return .Err { error: "bite: could not read ${path}: ${std.text.show(kind)}" },
+        std.Malformed { .. } => return .Err { error: "bite: ${path} is not valid UTF-8" },
+    }
+    parse_project_toml(text)
+}
+
+/// Resolves the active `bite.toml` path for `root`, honoring `BITE_CONFIG` when `root` is empty or `"."`.
+pub fn active_config_path(root: str) -> str needs { std.sys.Env } {
+    if root.is_empty() || root == "." {
+        if std.sys.Env.var("BITE_CONFIG") is .Some(env_path) && !env_path.is_empty() {
+            return env_path
+        }
+    }
+    join_path(root, CONFIG_FILE_NAME)
+}
+
+/// Loads `bite.toml` from `root`.
+pub fn load_project(root: str) -> Result<Project, str> needs { std.sys.Fs } {
+    load_project_file(join_path(root, CONFIG_FILE_NAME))
+}
+
+/// Loads the active project (`BITE_CONFIG` if `root` is `"."`/empty, otherwise `<root>/bite.toml`).
+pub fn load_active_project(root: str) -> Result<Project, str> needs { std.sys.Fs, std.sys.Env } {
+    load_project_file(active_config_path(root))
+}
+
+/// Loads only `[settings]` from the active `bite.toml`.
+pub fn settings(root: str) -> Result<Settings, str> needs { std.sys.Fs, std.sys.Env } {
+    let proj = load_active_project(root)?
+    .Ok { value: proj.settings }
+}
+
+test "parse_project_toml handles single app, multi-app, workers, settings, and errors" {
+    let snack_toml = """
+server = "snack.server.main"
+workers = "snack.bots.main"
+
+[settings]
+bots = 50
+bot_ms = 45000
+reset_secs = 3600
+
+[app]
+entry = "snack.client.main"
+css = "client/styles.css"
+js = "client/bridge.js"
+"""
+    let .Ok { value: p1 } = parse_project_toml(snack_toml) else { assert false; return }
+    assert p1.config.server == "snack.server.main"
+    assert p1.config.workers == ["snack.bots.main"]
+    assert p1.config.out_dir == "dist"
+    assert p1.config.apps.len() == 1u64
+    assert p1.config.apps[0u64].url == "/"
+    assert p1.config.apps[0u64].css == "client/styles.css"
+    assert p1.config.apps[0u64].js == "client/bridge.js"
+    assert p1.settings.u64_or("bots", 0u64) == 50u64
+    assert p1.settings.u64_or("bot_ms", 0u64) == 45000u64
+    assert p1.settings.u64_or("reset_secs", 0u64) == 3600u64
+
+    let synth_toml = """
+[app]
+entry = "bite106.root"
+js = "client/bridge.js"
+files = ["client/worklet.js"]
+
+[app.wasm.engine]
+entry = "bite106_engine.root"
+dir = "engine"
+optimize = "speed"
+"""
+    let .Ok { value: p2 } = parse_project_toml(synth_toml) else { assert false; return }
+    assert p2.config.server.is_empty()
+    assert p2.config.apps[0u64].files.len() == 1u64
+    assert p2.config.apps[0u64].files[0u64].url == "worklet.js"
+    assert p2.config.apps[0u64].wasms.len() == 1u64
+    assert p2.config.apps[0u64].wasms[0u64].url == "engine.wasm"
+    assert p2.config.apps[0u64].wasms[0u64].dir == "engine"
+    assert p2.config.apps[0u64].wasms[0u64].optimize == .Speed
+
+    let multi_toml = """
+server = "my.server.main"
+workers = ["my.bots.main", "my.mailer.main"]
+
+[apps.main]
+entry = "my.client.main"
+
+[apps.admin]
+url = "/admin"
+entry = "my.admin.main"
+"""
+    let .Ok { value: p3 } = parse_project_toml(multi_toml) else { assert false; return }
+    assert p3.config.workers.len() == 2u64
+    assert p3.config.apps.len() == 2u64
+    assert p3.config.apps[0u64].url == "/"
+    assert p3.config.apps[1u64].url == "/admin"
+
+    assert parse_project_toml("unknown = 1\n[app]\nentry = \"a.root\"\n") is .Err { .. }
+    assert parse_project_toml("workers = \"a.bots\"\n[app]\nentry = \"a.root\"\n") is .Err { .. }
+    assert parse_project_toml("[app]\nentry = \"a.root\"\n[apps.x]\nentry = \"b.root\"\n") is .Err { .. }
+}

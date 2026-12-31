@@ -62,7 +62,7 @@ smoke() { # BASE_URL RELEASE
 fill_public() { # BASE_URL RELEASE_DIR
   local base="$1" dir="$2" f path
   local -a paths=(showcase.js bite.js bite-web.js logo.png favicon.ico snack/bridge.js
-    bite-106/bridge.js bite-106/worklet.js bite-106/Synth.css)
+    bite-106/bridge.js bite-106/worklet.js bite-106/Synth.css bite-106/engine.wasm)
   for f in "$dir"/server/site/*.css; do paths+=("styles/${f##*/}"); done
   for f in $(sed -n 's/.*style: "\([A-Za-z]*\.css\)".*/\1/p' "$dir/server/site/registry.blood"); do paths+=("styles/$f"); done
   for f in "$dir"/dist/examples/*.wasm; do paths+=("wasm/examples/${f##*/}"); done

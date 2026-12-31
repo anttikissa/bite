@@ -160,20 +160,38 @@ pub layer AuthAppRoutes: bite.server.AppRoutes needs { sql.Db, std.sys.Random, h
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let args = std.os.args()
-        let cfg = bite.server.Config { project: auth.config(), host_dir: bite.server.installed_host_dir() }
+        let prod = false
+        let watch_wasm = true
+        let root = "."
+        let port: u16 = bite.server.parse_u64_default(std.sys.Env.var("BITE_PORT") ?? "4177", 4177u64).to_u16()
         let db = ""
         let i = 0u64
         while i < args.len() {
             let a = args[i]
-            if a == "--prod" { cfg.prod = true }
-            else if a == "--no-watch-wasm" { cfg.watch_wasm = false }
+            if a == "--prod" { prod = true }
+            else if a == "--no-watch-wasm" { watch_wasm = false }
             else if i + 1u64 < args.len() {
                 let value = args[i + 1u64]
-                if a == "--root" { cfg.root = value.clone() }
+                if a == "--root" { root = value.clone() }
                 else if a == "--db" { db = value.clone() }
-                else if a == "--port" { cfg.port = bite.server.parse_u64_default(value, 4177u64).to_u16() }
+                else if a == "--port" { port = bite.server.parse_u64_default(value, 4177u64).to_u16() }
             }
             i += 1u64
+        }
+        let loaded = match bite.server.load_active_project(root) {
+            .Ok { value } => value,
+            .Err { error } => {
+                std.sys.Stdio.eprintln(error)
+                return 1u8
+            }
+        }
+        let cfg = bite.server.Config {
+            prod,
+            port,
+            root: root.clone(),
+            project: loaded.config,
+            host_dir: bite.server.installed_host_dir(),
+            watch_wasm,
         }
         if db.is_empty() { db = bite.server.join_path(cfg.root, ".bite/auth.db") }
         bite.server.ensure_parent_dir(db.clone())

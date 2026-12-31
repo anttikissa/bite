@@ -15,7 +15,7 @@ export function audio({ el, emit, signal, fail }) {
   wake();
   let stop;
   Promise.all([
-    WebAssembly.compileStreaming(fetch(new URL("../wasm/examples/bite-106-engine.wasm", import.meta.url), { signal })),
+    WebAssembly.compileStreaming(fetch(new URL("./engine.wasm", import.meta.url), { signal })),
     ac.audioWorklet.addModule(new URL("./worklet.js", import.meta.url)),
   ]).then(([module]) => {
     if (signal.aborted) return;

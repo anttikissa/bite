@@ -3,9 +3,11 @@ namespace bite
 priv fn two_apps() -> Config {
     Config {
         out_dir: "dist"
+        server: "snack.server.main"
+        workers: ["snack.bots.main"]
         apps: [
-            App { url: "/", title: "Snack", entry: "snack.client.main", access: .Public, sources: ["client"] },
-            App { url: "/admin", title: "Snack Admin", entry: "snack.admin.main", access: .Checked, sources: ["admin"] },
+            App { url: "/", entry: "snack.client.main" },
+            App { url: "/admin", entry: "snack.admin.main" },
         ]
     }
 }
@@ -51,4 +53,12 @@ test "the config check names the mistake" {
     let outside = two_apps()
     outside.apps[1u64].files = [File { url: "/logo.png", path: "logo.png" }]
     assert outside.problem() == .Some("file url \"/logo.png\" in app /admin must be relative to the app")
+
+    let no_srv = two_apps()
+    no_srv.server = ""
+    assert no_srv.problem() == .Some("workers require a server entry")
+
+    let dup_w = two_apps()
+    dup_w.workers = ["snack.bots.main", "snack.bots.main"]
+    assert dup_w.problem() == .Some("duplicate worker entry \"snack.bots.main\"")
 }

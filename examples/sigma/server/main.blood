@@ -15,21 +15,6 @@ const STATS: u32 = 3110u32
 const SNAPSHOT_EVERY: i64 = 500i64
 const KEEP_TAIL_EDITS: i64 = 1500i64
 
-@derive(Copy, std.Json)
-struct BotCount { count: u64 }
-
-@derive(std.Json)
-struct Submission { base: i64, client: str, serial: i64, changes: Vec<sigma.Change> }
-
-@derive(std.Json)
-struct Record { rev: i64, client: str, serial: i64, changes: Vec<sigma.Change> }
-
-@derive(std.Json)
-struct StateSnapshot { epoch: u64, rev: i64, layers: Vec<sigma.Layer> }
-
-@derive(Copy, std.Json)
-struct ResetEvent { reset: bool, epoch: u64, rev: i64 }
-
 @derive(sql.Row)
 struct Stored { rev: i64, client: str, serial: i64, changes: str }
 
@@ -85,11 +70,11 @@ priv fn load_server_state(now_ms: u64) -> ServerState needs { sql.Db } fails { s
     }
 }
 
-priv fn after(base: i64) -> Vec<Record> needs { sql.Db } fails { sql.Error, std.json.Bad } {
+priv fn after(base: i64) -> Vec<sigma.common.Record> needs { sql.Db } fails { sql.Error, std.json.Bad } {
     let rows = sql.query_as<Stored>("SELECT rev,client,serial,changes FROM edits WHERE rev>? ORDER BY rev", [sql.int(base)])?
-    let records: Vec<Record> = []
+    let records: Vec<sigma.common.Record> = []
     for row in rows {
-        records.push(Record { rev: row.rev, client: row.client.clone(), serial: row.serial, changes: std.json.decode<Vec<sigma.Change>>(row.changes)? })
+        records.push(sigma.common.Record { rev: row.rev, client: row.client.clone(), serial: row.serial, changes: std.json.decode<Vec<sigma.Change>>(row.changes)? })
     }
     records
 }
@@ -136,7 +121,7 @@ priv fn reset_sigma_state(
                 st.last_reset_ms = now_ms
                 st.layers = sigma.poster()
             })
-            let payload = std.json.encode(ResetEvent { reset: true, epoch: next_epoch, rev: 0i64 })
+            let payload = std.json.encode(sigma.common.ResetEvent { reset: true, epoch: next_epoch, rev: 0i64 })
             metrics_record_sse(metrics, payload.len() + 8u64, false)
             let _ = http.SseHub.publish("sigma", http.SseFrame.data(move payload))
             std.sys.Stdio.eprintln("[sigma] reset to clean studio state (epoch ${next_epoch})")
@@ -152,7 +137,7 @@ priv fn submit(
     state: std.sync.Shared<std.sync.Mutex<ServerState>>,
     metrics: std.sync.Shared<std.sync.Mutex<MetricsState>>,
 ) -> http.Response needs { sql.Db, http.SseHub } fails { sql.Error, std.json.Bad } {
-    let form = std.json.decode<Submission>(std.text.from_utf8_lossy(req.body_bytes()))?
+    let form = std.json.decode<sigma.common.Submission>(std.text.from_utf8_lossy(req.body_bytes()))?
     let (head_rev, oldest_rev) = std.sync.Shared.with_mutex(state, { st => (st.rev, st.oldest_rev) })
     if form.base < oldest_rev || form.base > head_rev {
         return http.Response.text(409u16, "Snapshot required.")
@@ -171,7 +156,7 @@ priv fn submit(
         }
     }
     let row = sql.returning_one<Revision>("INSERT INTO edits(client,serial,changes) VALUES(?,?,?) RETURNING rev", [sql.text(form.client), sql.int(form.serial), sql.text(std.json.encode(form.changes))])?
-    let accepted = Record { rev: row.rev, client: form.client.clone(), serial: form.serial, changes: form.changes.clone() }
+    let accepted = sigma.common.Record { rev: row.rev, client: form.client.clone(), serial: form.serial, changes: form.changes.clone() }
     std.sync.Shared.with_mutex(state, { mut st =>
         for op in form.changes {
             let _ = sigma.apply_change_to_rows(mut st.layers, op)
@@ -201,7 +186,7 @@ priv fn api(
     http.Response.json(200u16, after(base)?)
 }
 
-priv fn resolve_asset_path(root: str, name: str) -> str needs { std.sys.Fs } {
+priv fn resolve_asset_path(root: str, name: str, prod: bool) -> str needs { std.sys.Fs, std.sys.Env } {
     let direct = bite.server.join_path(root, name)
     if bite.server.file_exists(direct) { return direct }
     let client = bite.server.join_path(root, "client/${name}")
@@ -209,19 +194,24 @@ priv fn resolve_asset_path(root: str, name: str) -> str needs { std.sys.Fs } {
     let assets = bite.server.join_path(root, "assets/${name}")
     if bite.server.file_exists(assets) { return assets }
     if name == "sigma.wasm" {
+        let own_wasm = bite.server.join_path(root, if prod { "dist/apps/app.wasm" } else { "dist/dev/apps/app.wasm" })
+        if bite.server.file_exists(own_wasm) { return own_wasm }
         let dist_wasm = bite.server.join_path(root, "../../dist/examples/sigma.wasm")
         if bite.server.file_exists(dist_wasm) { return dist_wasm }
     }
-    if name == "bite.js" {
-        let dist_js = bite.server.join_path(root, "../../dist/bite.js")
+    if name == "bite.js" || name == "bite-web.js" {
+        let host_name = if name == "bite-web.js" { "bite-web.js" } else if prod { "bite.min.js" } else { "bite.js" }
+        let installed = bite.server.join_path(bite.server.installed_host_dir(), host_name)
+        if bite.server.file_exists(installed) { return installed }
+        let dist_js = bite.server.join_path(root, "../../dist/${name}")
         if bite.server.file_exists(dist_js) { return dist_js }
-        let host_js = bite.server.join_path(root, "../../host/bite.js")
+        let host_js = bite.server.join_path(root, "../../host/${host_name}")
         if bite.server.file_exists(host_js) { return host_js }
     }
     direct
 }
 
-priv fn asset(root: str, req: http.Request, prod: bool) -> http.Response needs { std.sys.Fs } {
+priv fn asset(root: str, req: http.Request, prod: bool) -> http.Response needs { std.sys.Fs, std.sys.Env } {
     let name = req.param(0u64) ?? ""
     let mime = if bite.server.is_safe_leaf(name, ".js") { "text/javascript" }
         else if bite.server.is_safe_leaf(name, ".css") { "text/css" }
@@ -230,7 +220,7 @@ priv fn asset(root: str, req: http.Request, prod: bool) -> http.Response needs {
         else if name == "sigma.wasm" { "application/wasm" }
         else { return http.Response.text(404u16, "Not found.") }
     let allow_br = name == "sigma.wasm" || name == "bite.js"
-    bite.server.serve_file_response(req, resolve_asset_path(root, name), mime, if prod { "public" } else { "no-store" }, allow_br)
+    bite.server.serve_file_response(req, resolve_asset_path(root, name, prod), mime, if prod { "public" } else { "no-store" }, allow_br)
 }
 
 /// `asset_base` ends with `/` and points at the folder that holds the page's files.
@@ -278,7 +268,7 @@ layer SigmaRoutes(
     metrics: std.sync.Shared<std.sync.Mutex<MetricsState>>,
     reset_secs: u64,
     asset_base: str,
-): bite.server.AppRoutes needs { sql.Db, http.SseHub, std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
+): bite.server.AppRoutes needs { sql.Db, http.SseHub, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Post, "/api/sigma", SUBMIT)?
         b.add(.Get, "/api/sigma/state", STATE)?
@@ -317,7 +307,7 @@ layer SigmaRoutes(
         }
         if meta.route_id == STATE {
             let snap = std.sync.Shared.with_mutex(state, { st =>
-                StateSnapshot { epoch: st.epoch, rev: st.rev, layers: st.layers.clone() }
+                sigma.common.StateSnapshot { epoch: st.epoch, rev: st.rev, layers: st.layers.clone() }
             })
             let resp = http.Response.json(200u16, snap).with_header("Cache-Control", "no-store")
             metrics_record_io(metrics, req_bytes, resp.body.as_bytes().len() + 64u64)
@@ -338,14 +328,14 @@ layer SigmaRoutes(
         }
         if meta.route_id == BOTS || meta.route_id == SET_BOTS {
             if meta.route_id == SET_BOTS {
-                let .Some(form) = (try std.json.decode<BotCount>(std.text.from_utf8_lossy(req.body_bytes()))).ok() else { return .Reply(http.Response.text(400u16, "Invalid bot count.")) }
+                let .Some(form) = (try std.json.decode<sigma.common.BotCount>(std.text.from_utf8_lossy(req.body_bytes()))).ok() else { return .Reply(http.Response.text(400u16, "Invalid bot count.")) }
                 if form.count != 0u64 && form.count != 5u64 && form.count != 50u64 && form.count != 100u64 {
                     return .Reply(http.Response.text(400u16, "Use 0, 5, 50 or 100 bots."))
                 }
                 std.sync.Shared.with_mutex(bots, { mut count => count = form.count })
             }
             let current = std.sync.Shared.with_mutex(bots, { count => count })
-            let resp = http.Response.json(200u16, BotCount { count: current }).with_header("Cache-Control", "no-store")
+            let resp = http.Response.json(200u16, sigma.common.BotCount { count: current }).with_header("Cache-Control", "no-store")
             metrics_record_io(metrics, req_bytes, resp.body.as_bytes().len() + 64u64)
             return .Reply(move resp)
         }
@@ -388,13 +378,13 @@ layer SigmaRoutes(
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let args = std.os.args()
-        if args.len() == 2u64 && args[0u64] == "--worker" { return worker(bite.server.parse_u64_default(args[1u64], 4177u64).to_u16()) }
         let cfg = bite.server.Config { watch_wasm: false, enable_tick: true }
         cfg.prod = args.contains("--prod")
+        cfg.port = bite.server.parse_u64_default(std.sys.Env.var("BITE_PORT") ?? "4177", 4177u64).to_u16()
         let db = ""
         let asset_base = "./"
-        let initial_bots = 100u64
-        let reset_secs = 3600u64
+        let bots_override: Option<u64> = .None
+        let reset_override: Option<u64> = .None
         let i = 0u64
         while i + 1u64 < args.len() {
             let value = args[i + 1u64]
@@ -402,12 +392,16 @@ pub fn main() -> u8 {
             else if args[i] == "--db" { db = value.clone() }
             else if args[i] == "--asset-base" { asset_base = value.clone() }
             else if args[i] == "--port" { cfg.port = bite.server.parse_u64_default(value, 4177u64).to_u16() }
-            else if args[i] == "--bots" { initial_bots = bite.server.parse_u64_default(value, 100u64) }
-            else if args[i] == "--reset-secs" { reset_secs = bite.server.parse_u64_default(value, 3600u64) }
+            else if args[i] == "--bots" { bots_override = .Some(bite.server.parse_u64_default(value, 100u64)) }
+            else if args[i] == "--reset-secs" { reset_override = .Some(bite.server.parse_u64_default(value, 3600u64)) }
             i += 1u64
         }
-        let .Some(program) = std.os.argv0_bytes() else { return 1u8 }
-        cfg.processes.push(bite.server.ProcessSpec { name: "bots", program: std.text.from_utf8_lossy(program.view_of()), args: ["--worker", "${cfg.port}"] })
+        let s = match bite.server.load_active_project(cfg.root) {
+            .Ok { value } => value.settings,
+            .Err { .. } => bite.server.Settings {},
+        }
+        let initial_bots = bots_override ?? s.u64_or("bots", 100u64)
+        let reset_secs = reset_override ?? s.u64_or("reset_secs", 3600u64)
         if db.is_empty() { db = bite.server.join_path(cfg.root, ".bite/sigma.db") }
         bite.server.ensure_parent_dir(db)
         let bots = std.sync.Shared.new_mutex<u64>(initial_bots)
