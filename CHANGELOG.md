@@ -2,7 +2,7 @@
 
 ## 0.0.29.1 — 2026-12-31
 
-- Bite now requires Blood 0.0.29.
+- Built and tested with Blood 0.0.29. No API changes.
 
 ## 0.0.28.16 — 2026-12-31
 
