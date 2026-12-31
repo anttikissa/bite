@@ -40,12 +40,12 @@ priv fn open_events(port: u16, worker_token: str) -> i32 needs { std.sys.Net } {
     std.os.into_raw(move fd)
 }
 
-priv fn close_events(fd: i32) needs { std.sys.Net } {
+priv fn close_events(fd: i32) needs { std.os.Libc, std.sys.Net } {
     if fd >= 0i32 { std.sys.Net.close_quiet(std.os.from_raw(fd)) }
 }
 
 /// Reads and discards everything that has arrived. Returns false when the server closed the stream.
-priv fn drain_events(fd: i32, mut buf: std.bytes.Bytes) -> bool needs { std.sys.Net } {
+priv fn drain_events(fd: i32, mut buf: std.bytes.Bytes) -> bool needs { std.os.Libc, std.sys.Net } {
     let f = std.os.from_raw(fd)
     let open = true
     while true {
@@ -71,7 +71,7 @@ priv fn drain_events(fd: i32, mut buf: std.bytes.Bytes) -> bool needs { std.sys.
 }
 
 /// Drains every stream and reopens the closed ones.
-priv fn keep_streams(mut streams: Vec<i32>, mut buf: std.bytes.Bytes, port: u16, worker_token: str) needs { std.sys.Net } {
+priv fn keep_streams(mut streams: Vec<i32>, mut buf: std.bytes.Bytes, port: u16, worker_token: str) needs { std.os.Libc, std.sys.Net } {
     for i in 0u64..streams.len() {
         if streams[i] >= 0i32 && !drain_events(streams[i], mut buf) {
             close_events(streams[i])
@@ -109,7 +109,7 @@ priv fn sync_state(url: str) -> BotState needs { std.sys.Poll, std.sys.Net, std.
     }
 }
 
-priv fn run_bots(url: str, port: u16, worker_token: str, mut streams: Vec<i32>, signals: std.sys.SignalWatcher) needs { std.sys.Poll, std.sys.Net, std.sys.Clock, std.sys.Signals, http.HostLookup, http.Tls } fails { http.ClientError, BotProtocol, std.json.Bad } {
+priv fn run_bots(url: str, port: u16, worker_token: str, mut streams: Vec<i32>, signals: std.sys.SignalWatcher) needs { std.os.Libc, std.sys.Poll, std.sys.Net, std.sys.Clock, std.sys.Signals, http.HostLookup, http.Tls } fails { http.ClientError, BotProtocol, std.json.Bad } {
     let state = sync_state(url)?
     let run = std.sys.Clock.now()
     let step = 1u64
@@ -141,7 +141,7 @@ priv fn run_bots(url: str, port: u16, worker_token: str, mut streams: Vec<i32>, 
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.os.Libc } {
         let port: u16 = bite.server.parse_u64_default(std.sys.Env.var("BITE_PORT") ?? "4177", 4177u64).to_u16()
         let worker_token = std.sys.Env.var("BITE_WORKER_TOKEN") ?? ""
         let bot_count: u64 = match bite.server.settings(".") {

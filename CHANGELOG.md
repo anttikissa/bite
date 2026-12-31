@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.29.1 — 2026-12-31
+
+- Bite now requires Blood 0.0.29.
+
 ## 0.0.28.16 — 2026-12-31
 
 - Fixed stuck keys on iPad and touchscreens in Bite-106 by reconciling active touches against the live touch list and releasing held notes on cancel or window blur.

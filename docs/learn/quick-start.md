@@ -1,6 +1,6 @@
 # Quick start
 
-This guide installs the Bite CLI, creates a working Blood WebAssembly app, and starts live hot reload. You need only the [Blood compiler](https://blood-lang.org) (`0.0.28`). You do not need Node.js, Bun, npm, or Vite.
+This guide installs the Bite CLI, creates a working Blood WebAssembly app, and starts live hot reload. You need only the [Blood compiler](https://blood-lang.org) (`0.0.29`). You do not need Node.js, Bun, npm, or Vite.
 
 ## 1. Install the Bite CLI
 
@@ -20,7 +20,7 @@ Every Bite app is a normal [Blood package](https://blood-lang.org):
 ```sh
 blood new counter
 cd counter
-blood pkg add github:anttikissa/bite@v0.0.28.14 --path pkg/bite
+blood pkg add github:anttikissa/bite@v0.0.29.1 --path pkg/bite
 ```
 
 Open `package.blood` and expose Bite's WASM exports with `ffi`:

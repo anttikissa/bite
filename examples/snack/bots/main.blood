@@ -18,13 +18,13 @@ priv fn step_of_io(err: std.sys.IoError) -> ReadStep {
     }
 }
 
-priv fn close_raw_fd(fd: i32) needs { std.sys.Net } {
+priv fn close_raw_fd(fd: i32) needs { std.os.Libc, std.sys.Net } {
     if fd < 0i32 { return }
     let f = std.os.from_raw(fd)
     std.sys.Net.close_quiet(move f)
 }
 
-priv fn drain_sse_fd(fd: i32, mut buf: std.bytes.Bytes) -> ReadStep needs { std.sys.Net } {
+priv fn drain_sse_fd(fd: i32, mut buf: std.bytes.Bytes) -> ReadStep needs { std.os.Libc, std.sys.Net } {
     let f = std.os.from_raw(fd)
     let st: ReadStep = try {
         let n = std.sys.Net.recv_upto(f, mut buf, 8192u64)?
@@ -112,7 +112,7 @@ priv fn open_action_fd(addr: std.sys.SocketAddr) -> i32 needs { std.sys.Net } {
     std.os.into_raw(move fd)
 }
 
-priv fn send_all_nonblocking(fd: i32, data: [u8], deadline_ns: u64) -> bool needs { std.sys.Net, std.sys.Clock } {
+priv fn send_all_nonblocking(fd: i32, data: [u8], deadline_ns: u64) -> bool needs { std.os.Libc, std.sys.Net, std.sys.Clock } {
     let tx = std.bytes.Bytes.with_capacity(data.len())
     tx.push_bytes(data)
     let off: u64 = 0u64
@@ -143,7 +143,7 @@ priv fn send_bot_action(
     bot_idx: u64,
     seq: u64,
     mut rx: std.bytes.Bytes,
-) -> Result<(), u16> needs { std.sys.Net, std.sys.Clock } {
+) -> Result<(), u16> needs { std.os.Libc, std.sys.Net, std.sys.Clock } {
     if action_fd < 0i32 {
         action_fd = open_action_fd(addr)
         if action_fd < 0i32 { return .Err { error: 0u16 } }
@@ -200,6 +200,7 @@ priv fn send_bot_action(
 }
 
 priv fn run_bot_swarm(port: u16, bot_count: u64, worker_token: str) -> u8 needs {
+    std.os.Libc,
     std.sys.Net,
     std.sys.Poll,
     std.sys.Clock,
@@ -360,7 +361,7 @@ priv fn run_bot_swarm(port: u16, bot_count: u64, worker_token: str) -> u8 needs 
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.os.Libc } {
         let port: u16 = snack.common.parse_u64_default(std.sys.Env.var("BITE_PORT") ?? "4177", 4177u64).to_u16()
         let worker_token = std.sys.Env.var("BITE_WORKER_TOKEN") ?? ""
         let bot_count: u64 = match bite.server.settings(".") {
