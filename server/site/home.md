@@ -45,7 +45,7 @@ css = "client/styles.css"
 
 ## Read next
 
-- [Learn Bite](https://bite.kissa.dev/docs): overview, quick start, `bite.toml` project shapes, reactivity, stores, async, routing, workers, and native SSR without hydration
+- [Learn Bite](https://bite.kissa.dev/docs): overview, quick start, `bite.toml` project shapes, reactivity, collections, async, routing, workers, and native SSR without hydration
 - [API Reference](https://bite.kissa.dev/docs/reference): every public type, directive, `bite.toml` setting, `AppRoutes.access`, and server API with examples
 - [Recipes](https://bite.kissa.dev/recipes): live sync, shared text editing, routing, and APIs for agents
 - [Benchmarks](https://bite.kissa.dev/benchmarks): measured browser speed, memory, bundle size, and single-core server scaling
