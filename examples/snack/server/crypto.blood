@@ -81,15 +81,21 @@ pub fn normalize_crockford(raw: str) -> str {
     std.text.from_utf8_lossy(out.view_of())
 }
 
-// Argon2id parameters: fast enough for responsive interactive demo logins while using real Argon2id.
-const ARGON_MEM_KIB: u32 = 4096u32
+// OWASP-aligned Argon2id defaults (19 MiB, 2 iterations, 1 lane).
+// Stored hashes embed m/t/p so older parameters continue to verify seamlessly.
+const ARGON_MEM_KIB: u32 = 19456u32
 const ARGON_ITERS: u32 = 2u32
 const ARGON_PAR: u32 = 1u32
+const MIN_PASSWORD_LEN: u64 = 8u64
+const MAX_PASSWORD_LEN: u64 = 128u64
 
 /// Hashes a password with a fresh 16-byte random salt using Blood's `std.crypto.argon2id`.
 pub fn hash_password(password: str) -> str needs { std.sys.Random } fails { SnackErr } {
-    if password.len() < 4u64 {
-        fail SnackErr.BadInput { reason: "Password must be at least 4 characters" }
+    if password.len() < MIN_PASSWORD_LEN {
+        fail SnackErr.BadInput { reason: "Password must be at least 8 characters" }
+    }
+    if password.len() > MAX_PASSWORD_LEN {
+        fail SnackErr.BadInput { reason: "Password must be at most 128 characters" }
     }
     let salt: Vec<u8> = try { std.sys.Random.bytes(16u64)? } catch {
         _ => fail SnackErr.Storage { reason: "Random generator unavailable" }
@@ -103,16 +109,55 @@ pub fn hash_password(password: str) -> str needs { std.sys.Random } fails { Snac
     "argon2id$$m=${ARGON_MEM_KIB},t=${ARGON_ITERS},p=${ARGON_PAR}$$${hex_encode(salt)}$$${hex_encode(hash)}"
 }
 
+priv fn parse_argon_params(spec: str) -> (u32, u32, u32) {
+    let mem = ARGON_MEM_KIB
+    let iters = ARGON_ITERS
+    let par = ARGON_PAR
+    for item in spec.split(",") {
+        let t = item.trim()
+        if t.starts_with("m=") {
+            let v = parse_u64_default(t[2u64..], 0u64)
+            if v >= 1024u64 && v <= 262144u64 { mem = v.to_u32() }
+        } else if t.starts_with("t=") {
+            let v = parse_u64_default(t[2u64..], 0u64)
+            if v >= 1u64 && v <= 16u64 { iters = v.to_u32() }
+        } else if t.starts_with("p=") {
+            let v = parse_u64_default(t[2u64..], 0u64)
+            if v >= 1u64 && v <= 8u64 { par = v.to_u32() }
+        }
+    }
+    (mem, iters, par)
+}
+
 /// Verifies `password` against a stored `argon2id$...` hash in constant time.
 pub fn verify_password(password: str, stored: str) -> bool {
+    if password.len() > MAX_PASSWORD_LEN { return false }
     let parts = stored.split("$")
     if parts.len() != 4u64 || parts[0u64] != "argon2id" { return false }
+    let (mem, iters, par) = parse_argon_params(parts[1u64])
     let .Some(salt) = hex_decode(parts[2u64]) else { return false }
     let .Some(expected) = hex_decode(parts[3u64]) else { return false }
     let pw_bytes = std.bytes.of_str(password)
-    let .Ok { value: actual } = try std.crypto.argon2id(pw_bytes, salt, ARGON_MEM_KIB, ARGON_ITERS, ARGON_PAR, expected.len()) else { return false }
+    let .Ok { value: actual } = try std.crypto.argon2id(pw_bytes, salt, mem, iters, par, expected.len()) else { return false }
     if actual.len() != expected.len() { return false }
     std.crypto.ct_eq(actual, expected)
+}
+
+/// Extracts a normalized client IP key for IP-based rate limiting.
+pub fn client_ip_from_req(req: http.Request) -> str {
+    if req.header("x-forwarded-for") is .Some(xff) {
+        let first = xff.split(",")[0u64].trim()
+        if !first.is_empty() && first.len() <= 64u64 {
+            return clean_wire_field(first)
+        }
+    }
+    if req.header("x-real-ip") is .Some(xri) {
+        let t = xri.trim()
+        if !t.is_empty() && t.len() <= 64u64 {
+            return clean_wire_field(t)
+        }
+    }
+    "local"
 }
 
 /// Simple per-key sliding-window rate limiter shared equally across humans and agents.

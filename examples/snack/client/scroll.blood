@@ -76,6 +76,7 @@ pub fn SnackApp.mark_current_channel_read(mut a: SnackApp, mut cx: bite.Cx) {
         a.channels.put(mut cx, ch, move c1)
     }
     if had_divider { a.start_divider_fade(mut cx) }
+    if !a.me_logged_in.peek() { return }
     // Sending last_read_id = 0 with marked_unread = 0 tells the server to mark up to SQLite's MAX(id).
     a.read_inflight = true
     let _ = cx.fetch(bite.METHOD_PUT, "/api/snack/channels/${ch}/read", "0\t0", cx.on(Msg.ReadRes))
@@ -121,14 +122,16 @@ pub fn SnackApp.advance_read_to(mut a: SnackApp, mut cx: bite.Cx, target_id: u64
     }
     a.channels.put(mut cx, ch, move c1)
 
-    if a.read_inflight {
-        if a.read_want_ch != ch || eff_lr > a.read_want_id {
-            a.read_want_ch = ch
-            a.read_want_id = eff_lr
+    if a.me_logged_in.peek() {
+        if a.read_inflight {
+            if a.read_want_ch != ch || eff_lr > a.read_want_id {
+                a.read_want_ch = ch
+                a.read_want_id = eff_lr
+            }
+        } else {
+            a.read_inflight = true
+            let _ = cx.fetch(bite.METHOD_PUT, "/api/snack/channels/${ch}/read", "${eff_lr}\t0", cx.on(Msg.ReadRes))
         }
-    } else {
-        a.read_inflight = true
-        let _ = cx.fetch(bite.METHOD_PUT, "/api/snack/channels/${ch}/read", "${eff_lr}\t0", cx.on(Msg.ReadRes))
     }
 
     if next_unread == 0u32 && !a.has_newer.peek() && a.at_bottom {

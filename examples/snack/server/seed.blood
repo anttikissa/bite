@@ -32,6 +32,9 @@ pub const STMT_INC_REPLY: u64 = 24u64
 pub const STMT_EDIT_MSG: u64 = 25u64
 pub const STMT_SIM_LATEST_MSG: u64 = 26u64
 pub const STMT_USER_CH_COUNT: u64 = 27u64
+pub const STMT_INSERT_SEARCH_TERM: u64 = 28u64
+pub const STMT_DELETE_SEARCH_TERM: u64 = 29u64
+pub const STMT_INSERT_SEARCH_BATCH: u64 = 30u64
 
 priv fn splitmix64(x0: u64) -> u64 {
     let z = x0.wrapping_add(0x9e3779b97f4a7c15u64)
@@ -200,6 +203,121 @@ priv fn format_time_hm(idx: u64) -> str {
     "${hs}:${ms}"
 }
 
+/// Formats a Unix epoch timestamp into `HH:MM` (Europe/Helsinki standard offset UTC+2).
+pub fn format_epoch_hm(epoch_s: i64) -> str {
+    if epoch_s <= 0i64 { return "00:00" }
+    let shifted = epoch_s + 7200i64
+    let day_s = ((shifted % 86400i64) + 86400i64) % 86400i64
+    let h = day_s / 3600i64
+    let m = (day_s % 3600i64) / 60i64
+    let hs = if h < 10i64 { "0${h}" } else { "${h}" }
+    let ms = if m < 10i64 { "0${m}" } else { "${m}" }
+    "${hs}:${ms}"
+}
+
+/// Resolves a stored message/reply timestamp so legacy `"now"` rows render real creation times.
+pub fn resolve_time_label(stored: str, created_at: i64) -> str {
+    if !stored.is_empty() && stored != "now" { return stored.clone() }
+    if created_at > 0i64 { format_epoch_hm(created_at) } else { "00:00" }
+}
+
+priv fn is_search_tok_byte(b: u8) -> bool {
+    (b >= 48u8 && b <= 57u8)
+        || (b >= 65u8 && b <= 90u8)
+        || (b >= 97u8 && b <= 122u8)
+        || b == 95u8
+        || b >= 128u8
+}
+
+priv fn is_search_stopword(tok: str) -> bool {
+    let n = tok.len()
+    if n < 3u64 || n > 6u64 { return n < 3u64 }
+    if n == 3u64 {
+        return tok == "the" || tok == "and" || tok == "for" || tok == "are" || tok == "was"
+            || tok == "has" || tok == "you" || tok == "can" || tok == "not" || tok == "but"
+            || tok == "out" || tok == "one" || tok == "two" || tok == "all" || tok == "now"
+            || tok == "our" || tok == "new" || tok == "its" || tok == "too" || tok == "who"
+            || tok == "how" || tok == "why" || tok == "any" || tok == "may" || tok == "did"
+            || tok == "had" || tok == "her" || tok == "his" || tok == "she" || tok == "via"
+            || tok == "use" || tok == "per"
+    }
+    if n == 4u64 {
+        return tok == "with" || tok == "this" || tok == "that" || tok == "from" || tok == "have"
+            || tok == "into" || tok == "onto" || tok == "over" || tok == "more" || tok == "also"
+            || tok == "only" || tok == "just" || tok == "your" || tok == "they" || tok == "them"
+            || tok == "then" || tok == "than" || tok == "been" || tok == "were" || tok == "will"
+            || tok == "when" || tok == "what"
+    }
+    if n == 5u64 {
+        return tok == "after" || tok == "about" || tok == "there" || tok == "their"
+            || tok == "which" || tok == "where" || tok == "would" || tok == "could"
+    }
+    tok == "should"
+}
+
+/// Tokenizes text into unique lowercase index terms (>= 3 bytes, stopwords skipped, capped at `max_tokens`).
+pub fn tokenize_search_text(text: str, max_tokens: u64) -> Vec<str> {
+    let low = text.lower()
+    let n = low.len()
+    let out: Vec<str> = []
+    let i: u64 = 0u64
+    while i < n && out.len() < max_tokens {
+        while i < n && !is_search_tok_byte(low.byte(i)) { i += 1u64 }
+        let start = i
+        while i < n && is_search_tok_byte(low.byte(i)) { i += 1u64 }
+        let len = i - start
+        if len >= 3u64 {
+            let cut = if len > 48u64 { low.floor_char_boundary(start + 48u64) } else { i }
+            let tok = low[start..cut].clone()
+            if !is_search_stopword(tok) {
+                let dup = for existing in out {
+                    if existing == tok { break true }
+                } else { false }
+                if !dup { out.push(move tok) }
+            }
+        }
+    }
+    out
+}
+
+/// Inserts inverted search index entries for a brand-new message (`kind=0`) or reply (`kind=1`).
+pub fn index_search_terms(scope: sql.TxScope, kind: i64, item_id: i64, author: str, text: str) needs { sql.Db } {
+    let combined = "${author} ${text}"
+    if combined.trim().is_empty() { return }
+    let toks = tokenize_search_text(combined, 64u64)
+    for tok in toks {
+        let _ = try sql.Db.run(
+            scope,
+            .Exec,
+            "INSERT OR IGNORE INTO search_terms(token, kind, item_id) VALUES(?, ?, ?)",
+            [sql.text(tok), sql.int(kind), sql.int(item_id)],
+            STMT_INSERT_SEARCH_TERM,
+        )
+    }
+}
+
+/// Removes inverted search index entries by primary key `(token, kind, item_id)` using the previous text.
+pub fn delete_search_terms_for_text(scope: sql.TxScope, kind: i64, item_id: i64, old_author: str, old_text: str) needs { sql.Db } {
+    let combined = "${old_author} ${old_text}"
+    if combined.trim().is_empty() { return }
+    let toks = tokenize_search_text(combined, 64u64)
+    for tok in toks {
+        let _ = try sql.Db.run(
+            scope,
+            .Exec,
+            "DELETE FROM search_terms WHERE token = ? AND kind = ? AND item_id = ?",
+            [sql.text(tok), sql.int(kind), sql.int(item_id)],
+            STMT_DELETE_SEARCH_TERM,
+        )
+    }
+}
+
+/// Updates inverted search index entries on edit by removing old PK entries and inserting new ones.
+pub fn update_search_terms(scope: sql.TxScope, kind: i64, item_id: i64, old_author: str, old_text: str, new_author: str, new_text: str) needs { sql.Db } {
+    delete_search_terms_for_text(scope, kind, item_id, old_author, old_text)
+    index_search_terms(scope, kind, item_id, new_author, new_text)
+}
+
 /// Deterministic popularity-weighted set of joined channel IDs for `user_id`.
 /// - User 1 (default UI user): gets channels 1..4, DMs 5..7, plus 46 more channels (50 channels + 3 DMs).
 /// - Users >= 2 (real benchmark users): gets exactly 50 distinct channels (never DMs 5..7),
@@ -268,6 +386,7 @@ pub fn user_joined_channels(user_id: u64) -> Vec<u64> {
 pub fn init_schema_and_seed(raw_seed_users: u64) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     let seed_users = if raw_seed_users == 0u64 { 1u64 } else { raw_seed_users }
     sql.Db.exec_script("""
+PRAGMA foreign_keys = ON;
 PRAGMA synchronous = NORMAL;
 PRAGMA cache_size = -16384;
 PRAGMA wal_autocheckpoint = 4000;
@@ -302,6 +421,7 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 CREATE INDEX IF NOT EXISTS idx_messages_ch_id ON messages(channel_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_messages_ch_created ON messages(channel_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_messages_nonce ON messages(channel_id, author_id, nonce);
 CREATE TABLE IF NOT EXISTS reactions (
     message_id INTEGER NOT NULL,
     emoji TEXT NOT NULL,
@@ -309,13 +429,42 @@ CREATE TABLE IF NOT EXISTS reactions (
     mine INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (message_id, emoji)
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS user_reactions (
+    message_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    emoji TEXT NOT NULL,
+    created_at INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (message_id, user_id, emoji)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_user_reactions_msg ON user_reactions(message_id, emoji);
+CREATE TABLE IF NOT EXISTS user_saves (
+    user_id INTEGER NOT NULL,
+    message_id INTEGER NOT NULL,
+    created_at INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id, message_id)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS dm_participants (
+    channel_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    PRIMARY KEY (channel_id, user_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_dm_part_user ON dm_participants(user_id, channel_id);
+CREATE TABLE IF NOT EXISTS search_terms (
+    token TEXT NOT NULL,
+    kind INTEGER NOT NULL,
+    item_id INTEGER NOT NULL,
+    PRIMARY KEY (token, kind, item_id)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS replies (
     id INTEGER PRIMARY KEY,
     channel_id INTEGER NOT NULL,
     parent_id INTEGER NOT NULL,
+    author_id INTEGER NOT NULL DEFAULT 0,
     author TEXT NOT NULL,
     time_label TEXT NOT NULL,
     created_at INTEGER NOT NULL,
+    edited INTEGER NOT NULL DEFAULT 0,
+    deleted INTEGER NOT NULL DEFAULT 0,
     text TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_replies_parent ON replies(channel_id, parent_id, id);
@@ -439,7 +588,7 @@ CREATE TABLE IF NOT EXISTS preferences (
 );
 """)?
 
-    ensure_message_ownership_columns()?
+    ensure_production_schema()?
 
     let .Rows { rows: cnt_rows } = sql.Db.run(
         .Auto,
@@ -466,7 +615,7 @@ CREATE TABLE IF NOT EXISTS preferences (
     }
 }
 
-priv fn ensure_message_ownership_columns() needs { sql.Db } fails { sql.Error } {
+priv fn ensure_production_schema() needs { sql.Db } fails { sql.Error } {
     let .Rows { rows } = sql.Db.run(.Auto, .Query, "PRAGMA table_info(messages)", [], 0u64)? else { return }
     let has_author_id = false
     let has_is_bot = false
@@ -483,6 +632,53 @@ priv fn ensure_message_ownership_columns() needs { sql.Db } fails { sql.Error } 
     }
     if !has_is_bot {
         let _ = sql.Db.run(.Auto, .Exec, "ALTER TABLE messages ADD COLUMN is_bot INTEGER NOT NULL DEFAULT 0", [], 0u64)?
+    }
+    let _ = sql.Db.run(.Auto, .Exec, "DROP INDEX IF EXISTS idx_search_terms_item", [], 0u64)?
+    let _ = sql.Db.run(.Auto, .Exec, "CREATE INDEX IF NOT EXISTS idx_messages_nonce ON messages(channel_id, author_id, nonce)", [], 0u64)?
+
+    let .Rows { rows: rrows } = sql.Db.run(.Auto, .Query, "PRAGMA table_info(replies)", [], 0u64)? else { return }
+    let r_has_aid = false
+    let r_has_ed = false
+    let r_has_del = false
+    for i in 0u64..rrows.items.len() {
+        let col = match rrows.items[i].vals[1u64] {
+            sql.Val.Text(s) => s.clone(),
+            _ => "",
+        }
+        if col == "author_id" { r_has_aid = true }
+        if col == "edited" { r_has_ed = true }
+        if col == "deleted" { r_has_del = true }
+    }
+    if !r_has_aid {
+        let _ = sql.Db.run(.Auto, .Exec, "ALTER TABLE replies ADD COLUMN author_id INTEGER NOT NULL DEFAULT 0", [], 0u64)?
+    }
+    if !r_has_ed {
+        let _ = sql.Db.run(.Auto, .Exec, "ALTER TABLE replies ADD COLUMN edited INTEGER NOT NULL DEFAULT 0", [], 0u64)?
+    }
+    if !r_has_del {
+        let _ = sql.Db.run(.Auto, .Exec, "ALTER TABLE replies ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0", [], 0u64)?
+    }
+
+    // Backfill dm_participants for seeded DMs (5=Aino/3, 6=Mika/4, 7=Linnea/5) if empty on an existing DB
+    let .Rows { rows: dcnt } = sql.Db.run(.Auto, .Query, "SELECT COUNT(*) FROM dm_participants", [], 0u64)? else { return }
+    let dm_n: i64 = if dcnt.items.len() > 0u64 { dcnt.items[0u64].vals[0u64].as_i64() ?? 0i64 } else { 0i64 }
+    if dm_n == 0i64 {
+        let _ = sql.Db.run(.Auto, .Exec, "INSERT OR IGNORE INTO dm_participants(channel_id, user_id) SELECT id, 1 FROM channels WHERE kind = 'dm' AND id IN (5, 6, 7)", [], 0u64)?
+        let _ = sql.Db.run(.Auto, .Exec, "INSERT OR IGNORE INTO dm_participants(channel_id, user_id) SELECT id, 3 FROM channels WHERE kind = 'dm' AND id = 5", [], 0u64)?
+        let _ = sql.Db.run(.Auto, .Exec, "INSERT OR IGNORE INTO dm_participants(channel_id, user_id) SELECT id, 4 FROM channels WHERE kind = 'dm' AND id = 6", [], 0u64)?
+        let _ = sql.Db.run(.Auto, .Exec, "INSERT OR IGNORE INTO dm_participants(channel_id, user_id) SELECT id, 5 FROM channels WHERE kind = 'dm' AND id = 7", [], 0u64)?
+    }
+
+    // Backfill per-user saves and reactions from legacy global flags if empty
+    let .Rows { rows: scnt } = sql.Db.run(.Auto, .Query, "SELECT COUNT(*) FROM user_saves", [], 0u64)? else { return }
+    let save_n: i64 = if scnt.items.len() > 0u64 { scnt.items[0u64].vals[0u64].as_i64() ?? 0i64 } else { 0i64 }
+    if save_n == 0i64 {
+        let _ = sql.Db.run(.Auto, .Exec, "INSERT OR IGNORE INTO user_saves(user_id, message_id, created_at) SELECT 1, id, created_at FROM messages WHERE saved = 1", [], 0u64)?
+    }
+    let .Rows { rows: urcnt } = sql.Db.run(.Auto, .Query, "SELECT COUNT(*) FROM user_reactions", [], 0u64)? else { return }
+    let ur_n: i64 = if urcnt.items.len() > 0u64 { urcnt.items[0u64].vals[0u64].as_i64() ?? 0i64 } else { 0i64 }
+    if ur_n == 0i64 {
+        let _ = sql.Db.run(.Auto, .Exec, "INSERT OR IGNORE INTO user_reactions(message_id, user_id, emoji, created_at) SELECT message_id, 1, emoji, 0 FROM reactions WHERE mine = 1", [], 0u64)?
     }
 }
 
@@ -559,7 +755,7 @@ priv fn seed_initial_data(now_s: i64) needs { sql.Db } fails { sql.Error } {
     let ins_ch_sql = "INSERT INTO channels(id, slug, kind, name, topic, unread, presence, popularity) VALUES(?, ?, ?, ?, ?, ?, ?, ?)"
     let ins_msg_sql = "INSERT INTO messages(id, channel_id, author_id, is_bot, author, time_label, created_at, edited, replies, saved, nonce, text) VALUES(?, ?, ?, 0, ?, ?, ?, 0, ?, ?, '', ?)"
     let ins_rx_sql = "INSERT INTO reactions(message_id, emoji, count, mine) VALUES(?, ?, ?, ?)"
-    let ins_rep_sql = "INSERT INTO replies(id, channel_id, parent_id, author, time_label, created_at, text) VALUES(?, ?, ?, ?, ?, ?, ?)"
+    let ins_rep_sql = "INSERT INTO replies(id, channel_id, parent_id, author_id, author, time_label, created_at, edited, deleted, text) VALUES(?, ?, ?, ?, ?, ?, ?, 0, 0, ?)"
 
     let _ = sql.tx_write(|mut tx: sql.Tx| -> () {
         let scope = sql.TxScope.In(tx.id())
@@ -579,6 +775,15 @@ priv fn seed_initial_data(now_s: i64) needs { sql.Db } fails { sql.Error } {
                 sql.int(b.0), sql.text(b.1), sql.text(b.2), sql.text(b.3),
                 sql.text(b.4), sql.int(b.5), sql.text(b.6), sql.int(b.7),
             ], STMT_INSERT_CH)?
+        }
+        // Seed strict DM participants for default demo DMs (5: user 1 <-> Aino/3, 6: user 1 <-> Mika/4, 7: user 1 <-> Linnea/5)
+        let dm_pairs: [(i64, i64); 6] = [
+            (5i64, 1i64), (5i64, 3i64),
+            (6i64, 1i64), (6i64, 4i64),
+            (7i64, 1i64), (7i64, 5i64),
+        ]
+        for dp in dm_pairs {
+            let _ = sql.Db.run(scope, .Exec, "INSERT OR IGNORE INTO dm_participants(channel_id, user_id) VALUES(?, ?)", [sql.int(dp.0), sql.int(dp.1)], 0u64)?
         }
         // Channels 8..103 (96 named company channels)
         for id in 8u64..104u64 {
@@ -652,17 +857,22 @@ priv fn seed_initial_data(now_s: i64) needs { sql.Db } fails { sql.Error } {
                     sql.text(format_time_hm(n)), sql.int(created_at),
                     sql.int(rep_count), sql.int(saved), sql.text(text),
                 ], STMT_INSERT_MSG)?
+                if saved != 0i64 {
+                    let _ = sql.Db.run(scope, .Exec, "INSERT OR IGNORE INTO user_saves(user_id, message_id, created_at) VALUES(1, ?, ?)", [sql.int(mid), sql.int(created_at)], 0u64)?
+                }
 
                 // Seed initial reactions on recent & popular messages
                 if ch <= 4u64 && n == 59u64 {
                     let _ = sql.Db.run(scope, .Exec, ins_rx_sql, [sql.int(mid), sql.text("🚀"), sql.int(3i64), sql.int(0i64)], STMT_INSERT_RX)?
-                    let _ = sql.Db.run(scope, .Exec, ins_rx_sql, [sql.int(mid), sql.text("🎉"), sql.int(2i64), sql.int(1i64)], STMT_INSERT_RX)?
+                    let _ = sql.Db.run(scope, .Exec, ins_rx_sql, [sql.int(mid), sql.text("🎉"), sql.int(2i64), sql.int(0i64)], STMT_INSERT_RX)?
+                    let _ = sql.Db.run(scope, .Exec, "INSERT OR IGNORE INTO user_reactions(message_id, user_id, emoji, created_at) VALUES(?, 1, ?, ?)", [sql.int(mid), sql.text("🎉"), sql.int(created_at)], 0u64)?
                     let _ = sql.Db.run(scope, .Exec, ins_rx_sql, [sql.int(mid), sql.text("👀"), sql.int(1i64), sql.int(0i64)], STMT_INSERT_RX)?
                 } else if ch <= 4u64 && n == 58u64 {
                     let _ = sql.Db.run(scope, .Exec, ins_rx_sql, [sql.int(mid), sql.text("✅"), sql.int(4i64), sql.int(0i64)], STMT_INSERT_RX)?
                     let _ = sql.Db.run(scope, .Exec, ins_rx_sql, [sql.int(mid), sql.text("🔥"), sql.int(2i64), sql.int(0i64)], STMT_INSERT_RX)?
                 } else if ch <= 4u64 && n == 57u64 {
-                    let _ = sql.Db.run(scope, .Exec, ins_rx_sql, [sql.int(mid), sql.text("👍"), sql.int(3i64), sql.int(1i64)], STMT_INSERT_RX)?
+                    let _ = sql.Db.run(scope, .Exec, ins_rx_sql, [sql.int(mid), sql.text("👍"), sql.int(3i64), sql.int(0i64)], STMT_INSERT_RX)?
+                    let _ = sql.Db.run(scope, .Exec, "INSERT OR IGNORE INTO user_reactions(message_id, user_id, emoji, created_at) VALUES(?, 1, ?, ?)", [sql.int(mid), sql.text("👍"), sql.int(created_at)], 0u64)?
                     let _ = sql.Db.run(scope, .Exec, ins_rx_sql, [sql.int(mid), sql.text("🙌"), sql.int(2i64), sql.int(0i64)], STMT_INSERT_RX)?
                 } else if (n + ch) % 9u64 == 0u64 {
                     let _ = sql.Db.run(scope, .Exec, ins_rx_sql, [sql.int(mid), sql.text("👍"), sql.int(2i64), sql.int(0i64)], STMT_INSERT_RX)?
@@ -671,14 +881,14 @@ priv fn seed_initial_data(now_s: i64) needs { sql.Db } fails { sql.Error } {
                 if is_thread {
                     let _ = sql.Db.run(scope, .Exec, ins_rep_sql, [
                         sql.int(next_rid), sql.int(ch.to_i64()), sql.int(mid),
-                        sql.text("Linnea"), sql.text(format_time_hm(n + 1u64)),
+                        sql.int(5i64), sql.text("Linnea"), sql.text(format_time_hm(n + 1u64)),
                         sql.int(created_at + 120i64),
                         sql.text("Confirmed locally — SQLite query plan hits the composite index cleanly."),
                     ], STMT_INSERT_REPLY)?
                     next_rid += 1i64
                     let _ = sql.Db.run(scope, .Exec, ins_rep_sql, [
                         sql.int(next_rid), sql.int(ch.to_i64()), sql.int(mid),
-                        sql.text("Olli"), sql.text(format_time_hm(n + 2u64)),
+                        sql.int(6i64), sql.text("Olli"), sql.text(format_time_hm(n + 2u64)),
                         sql.int(created_at + 300i64),
                         sql.text("Looks sharp on mobile too. Shipping this now."),
                     ], STMT_INSERT_REPLY)?
@@ -727,7 +937,8 @@ pub fn reset_workspace_to_seed(blobs_dir: str, raw_seed_users: u64) needs { sql.
         let _ = sql.tx_write(|mut tx: sql.Tx| -> () {
             let scope = sql.TxScope.In(tx.id())
             let tables: Vec<str> = [
-                "message_attachments", "message_meta", "pins", "reactions", "replies",
+                "message_attachments", "message_meta", "pins", "user_reactions", "reactions",
+                "user_saves", "dm_participants", "search_terms", "replies",
                 "messages", "channel_reads", "thread_reads", "drafts", "draft_ops",
                 "changes", "pairing_codes", "sessions", "blobs", "preferences",
                 "user_channels", "users", "channels",
