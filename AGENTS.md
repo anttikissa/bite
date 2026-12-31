@@ -1,6 +1,6 @@
 # Bite
 
-- No magic. An app wires itself in code: every directory, entry point, URL and access check. Bite never assumes a folder or file name (such as `client/`, `server/` or `bridge.js`) and never changes behavior because a file exists. Existing assumptions of this kind are bugs to remove.
+- No magic. App authors must be able to wire their app as they choose and specify all directories explicitly, in code or a config file. Bite must not depend on implicit folder or file conventions (such as `client/`, `server/`, or `bridge.js`).
 - Always use the latest published release of `anomalyco/blood`. Check `gh release list -R anomalyco/blood --limit 1` before starting work and upgrade immediately when a newer release exists.
 - Keep `VERSION` in `<blood-version>.<bite-release>` format, starting at `.1` for each new Blood release (e.g. `0.0.26.1`).
 - The current build checks reject WASM files that declare imports.
