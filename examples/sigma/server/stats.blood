@@ -10,6 +10,7 @@ pub struct ServerStatsSnapshot {
     pub bytes_in: u64
     pub bytes_out: u64
     pub bytes_per_sec: u64
+    pub bots: u64
     pub changes_per_sec: u64
     pub reset_in_secs: u64
     pub uptime_secs: u64
@@ -30,6 +31,7 @@ pub struct MetricsState {
     pub bytes_in: u64
     pub bytes_out: u64
     pub conns: Vec<u64>
+    pub bot_conns: Vec<u64>
 }
 
 pub fn metrics_new(now_ms: u64) -> std.sync.Shared<std.sync.Mutex<MetricsState>> {
@@ -48,6 +50,7 @@ pub fn metrics_new(now_ms: u64) -> std.sync.Shared<std.sync.Mutex<MetricsState>>
         bytes_in: 0u64
         bytes_out: 0u64
         conns: []
+        bot_conns: []
     })
 }
 
@@ -55,10 +58,11 @@ priv fn conn_key(id: http.ConnId) -> u64 {
     (id.slot.to_u64() << 32u64) | id.gen.to_u64()
 }
 
-pub fn metrics_conn_open(m: std.sync.Shared<std.sync.Mutex<MetricsState>>, id: http.ConnId) {
+pub fn metrics_conn_open(m: std.sync.Shared<std.sync.Mutex<MetricsState>>, id: http.ConnId, is_bot: bool) {
     let key = conn_key(id)
     std.sync.Shared.with_mutex(m, { mut st =>
         if !st.conns.contains(key) { st.conns.push(key) }
+        if is_bot && !st.bot_conns.contains(key) { st.bot_conns.push(key) }
     })
 }
 
@@ -66,6 +70,7 @@ pub fn metrics_conn_close(m: std.sync.Shared<std.sync.Mutex<MetricsState>>, id: 
     let key = conn_key(id)
     std.sync.Shared.with_mutex(m, { mut st =>
         st.conns.retain({ x => x != key })
+        st.bot_conns.retain({ x => x != key })
     })
 }
 
@@ -170,6 +175,7 @@ pub fn metrics_snapshot(
             bytes_in: st.bytes_in
             bytes_out: st.bytes_out
             bytes_per_sec: st.bytes_per_sec
+            bots: st.bot_conns.len()
             changes_per_sec: st.changes_per_sec
             reset_in_secs
             uptime_secs: uptime

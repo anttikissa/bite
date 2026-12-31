@@ -56,7 +56,7 @@ export function connect(root,send,signal,scene,onActor) {
   const local=document.documentElement.hasAttribute('data-preview');
   const client=clientId(),api='/api/sigma',buffer=new Map();
   const label=local?'Local preview · same browser':'Shared project';
-  let rev=0, epoch=0, pending, busy=false, timer, retry, statsTimer, count=0, tick=0;
+  let rev=0, epoch=0, pending, busy=false, retry, statsTimer;
   let initial=true, needSnap=!local;
   let actor='You', changed=0, last=performance.now(), elapsed=0, paints=0;
   const entries=[];
@@ -161,20 +161,6 @@ export function connect(root,send,signal,scene,onActor) {
     if(waiting){waiting=false;busy=false;actor='You';}
     queueMicrotask(pump);
   }
-  function setCount(n) {
-    count=n;
-    for(const b of panel.querySelectorAll('[data-bots]'))b.classList.toggle('active',+b.dataset.bots===n);
-  }
-  async function bots(n) {
-    if(!local) {setCount((await json(api+'/bots',n===undefined?undefined:{count:n})).count);return;}
-    clearInterval(timer);setCount(n||0);
-    if(!count)return;
-    timer=setInterval(()=>{
-      const id=tick%count;
-      actor='Bot '+(id+1);send('bot',{id,x:1+Math.floor(tick++/count)});
-      queueMicrotask(()=>actor='You');
-    },1000/count);
-  }
   function setStatsOpen(open) {
     if(!statsBox)return;
     statsBox.classList.toggle('open',open);
@@ -203,7 +189,8 @@ export function connect(root,send,signal,scene,onActor) {
     const set=(k,v)=>{const el=statsBox.querySelector('[data-stat="'+k+'"]');if(el)el.textContent=v;};
     set('mem',mem);
     set('cpu',cpu+' (1 core)');
-    set('conns',String(s.active_conns)+' active');
+    const users=s.active_conns-s.bots;
+    set('conns',s.bots?s.active_conns+' ('+users+(users===1?' user, ':' users, ')+s.bots+(s.bots===1?' bot)':' bots)'):s.active_conns+' active');
     set('bytes',fmtBytes(s.bytes_in+s.bytes_out));
     set('rate',fmtBytes(s.bytes_per_sec)+'/s');
     set('activity',s.changes_per_sec+' edits/s');
@@ -233,7 +220,7 @@ export function connect(root,send,signal,scene,onActor) {
   } else if(statsBox) {
     statsBox.hidden=true;
   }
-  signal.addEventListener('abort',()=>{clearInterval(timer);clearTimeout(retry);clearInterval(statsTimer);events?.close();});
-  bots();pump();
-  return {log,toggle,bots,outbox,measure,draw(ms){elapsed+=ms;paints++;}};
+  signal.addEventListener('abort',()=>{clearTimeout(retry);clearInterval(statsTimer);events?.close();});
+  pump();
+  return {log,toggle,outbox,measure,draw(ms){elapsed+=ms;paints++;}};
 }

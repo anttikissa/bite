@@ -555,7 +555,7 @@ function stage({el,emit,signal}) {
   });
   listen(root,'click',e=>{
     const b=e.target.closest('button');if(!b)return;
-    const {command,panel,tool:name,bots}=b.dataset;
+    const {command,panel,tool:name}=b.dataset;
     if(panel)root.dataset.open=root.dataset.open===panel?'':panel;
     if(b.closest('.Row')&&b.classList.contains('label')) {
       choose(+b.closest('.Row').dataset.id,e.shiftKey||e.metaKey||e.ctrlKey);delete root.dataset.open;
@@ -566,7 +566,6 @@ function stage({el,emit,signal}) {
     if(command==='export')scene.download(selected);
     if(command==='export-svg')scene.downloadSvg(selected);
     if(command==='activity')room.toggle();
-    if(bots!==undefined)room.bots(+bots);
     if(command)obj.command(command);
   });
   for(const kind of ['copy','cut'])listen(window,kind,e=>{

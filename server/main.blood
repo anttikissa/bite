@@ -518,18 +518,18 @@ pub fn main() -> u8 {
         let resolved_db = if db_path.is_empty() { bite.server.join_path(data_dir, "snack.db") } else { db_path.clone() }
         let processes: Vec<bite.server.ProcessSpec> = []
         let worker_processes: Vec<bite.server.ProcessSpec> = []
-        if bite.server.file_exists(snack_bin) {
-            let snack_token = match bite.server.generate_worker_token() {
-                .Ok { value } => value,
-                .Err { error } => {
-                    std.sys.Stdio.eprintln("bite showcase: ${error}")
-                    return 1u8
-                }
+        let worker_token = match bite.server.generate_worker_token() {
+            .Ok { value } => value,
+            .Err { error } => {
+                std.sys.Stdio.eprintln("bite showcase: ${error}")
+                return 1u8
             }
+        }
+        if bite.server.file_exists(snack_bin) {
             let snack_cfg_path = bite.server.join_path(abs_root, "examples/snack/bite.toml")
             let snack_env = bite.server.build_child_env([
                 ("BITE_PORT", "${snack_port}"),
-                ("BITE_WORKER_TOKEN", snack_token),
+                ("BITE_WORKER_TOKEN", worker_token.clone()),
                 ("BITE_CONFIG", snack_cfg_path),
             ])
             let s_args = build_snack_args(snack_port, max_conns, resolved_db, seed_users, bot_ms, bite.server.join_path(root, "examples/snack"), blobs_dir, prod)
@@ -619,6 +619,7 @@ pub fn main() -> u8 {
             let sigma_cfg_path = bite.server.join_path(abs_root, "examples/sigma/bite.toml")
             let sigma_env = bite.server.build_child_env([
                 ("BITE_PORT", "${sigma_port}"),
+                ("BITE_WORKER_TOKEN", worker_token),
                 ("BITE_CONFIG", sigma_cfg_path),
             ])
             let sig_args: Vec<str> = [

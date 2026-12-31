@@ -1,6 +1,9 @@
 /// Independent Sigma collaborative bot worker (`sigma.bots.main`).
-/// Polls `http://127.0.0.1:<BITE_PORT>/api/sigma/bots` and drives live studio edits.
+/// Each bot holds its own event stream to the Sigma server and edits the studio once every two seconds.
+/// Reads `bots` from `bite.toml` `[settings]` and `BITE_PORT` / `BITE_WORKER_TOKEN` from env.
 namespace sigma.bots
+
+priv const EDIT_INTERVAL_NS: u64 = 2_000_000_000u64
 
 priv struct BotState {
     epoch: u64
@@ -16,6 +19,68 @@ priv fn BotState.receive(mut state: BotState, record: sigma.common.Record) fails
     state.rev = record.rev
     for op in record.changes {
         if !state.texts.apply(op) { fail BotProtocol { message: "Invalid text edit" } }
+    }
+}
+
+/// Opens one bot's event stream as a raw non-blocking socket, or returns -1.
+priv fn open_events(port: u16, worker_token: str) -> i32 needs { std.sys.Net } {
+    let timeout = std.os.Timespec { sec: 2i64, nsec: 0i64 }
+    let connected = try { std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .Some(timeout))? }
+    let .Ok { value: fd } = move connected else { return -1i32 }
+    let req = "GET /api/sigma/events HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nAccept: text/event-stream\r\nX-Sigma-Worker: ${worker_token}\r\nConnection: keep-alive\r\n\r\n"
+    let sent = try {
+        std.sys.Net.send(fd, std.bytes.of_str(req))?
+        std.sys.Net.set_nonblocking(fd, true)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if !sent {
+        std.sys.Net.close_quiet(move fd)
+        return -1i32
+    }
+    std.os.into_raw(move fd)
+}
+
+priv fn close_events(fd: i32) needs { std.sys.Net } {
+    if fd >= 0i32 { std.sys.Net.close_quiet(std.os.from_raw(fd)) }
+}
+
+/// Reads and discards everything that has arrived. Returns false when the server closed the stream.
+priv fn drain_events(fd: i32, mut buf: std.bytes.Bytes) -> bool needs { std.sys.Net } {
+    let f = std.os.from_raw(fd)
+    let open = true
+    while true {
+        buf.clear()
+        let n = try { std.sys.Net.recv_upto(f, mut buf, 8192u64)? } catch {
+            err => {
+                open = match err.kind {
+                    .WouldBlock => true,
+                    .Other { code } => code == std.os.EINTR,
+                    _ => false,
+                }
+                break
+            }
+        }
+        if n == 0u64 {
+            open = false
+            break
+        }
+        if n < 8192u64 { break }
+    }
+    let _ = std.os.into_raw(move f)
+    open
+}
+
+/// Drains every stream and reopens the closed ones.
+priv fn keep_streams(mut streams: Vec<i32>, mut buf: std.bytes.Bytes, port: u16, worker_token: str) needs { std.sys.Net } {
+    for i in 0u64..streams.len() {
+        if streams[i] >= 0i32 && !drain_events(streams[i], mut buf) {
+            close_events(streams[i])
+            streams[i] = -1i32
+        }
+        if streams[i] < 0i32 {
+            streams[i] = open_events(port, worker_token)
+            if streams[i] < 0i32 { return }
+        }
     }
 }
 
@@ -44,16 +109,19 @@ priv fn sync_state(url: str) -> BotState needs { std.sys.Poll, std.sys.Net, std.
     }
 }
 
-priv fn run_bots(url: str, count: u64, signals: std.sys.SignalWatcher) -> bool needs { std.sys.Poll, std.sys.Net, std.sys.Clock, std.sys.Signals, http.HostLookup, http.Tls } fails { http.ClientError, BotProtocol, std.json.Bad } {
+priv fn run_bots(url: str, port: u16, worker_token: str, mut streams: Vec<i32>, signals: std.sys.SignalWatcher) needs { std.sys.Poll, std.sys.Net, std.sys.Clock, std.sys.Signals, http.HostLookup, http.Tls } fails { http.ClientError, BotProtocol, std.json.Bad } {
     let state = sync_state(url)?
     let run = std.sys.Clock.now()
     let step = 1u64
     let next = run
-    let step_ns = 1_000_000_000u64 / count
+    let count = streams.len()
+    let step_ns = EDIT_INTERVAL_NS / count
+    let buf = std.bytes.Bytes.with_capacity(8192u64)
     while true {
         for i in 0u64..count {
             let sig = try { std.sys.Signals.try_recv(signals)? } catch { std.sys.IoError { .. } => .None }
-            if sig is .Some(_) { return true }
+            if sig is .Some(_) { return }
+            keep_streams(mut streams, mut buf, port, worker_token)
             let now = std.sys.Clock.now()
             if next > now { std.sys.Clock.sleep(std.time.nanos(next - now)) }
             next = std.num.max(next, now) + step_ns
@@ -68,15 +136,18 @@ priv fn run_bots(url: str, count: u64, signals: std.sys.SignalWatcher) -> bool n
             if records.is_empty() { fail BotProtocol { message: "Missing acknowledgement" } }
             for rec in records { state.receive(rec)? }
         }
-        if bot_request<sigma.common.BotCount>(http.ClientRequest.get("${url}/bots"))?.count != count { return false }
         step += 1u64
     }
-    false
 }
 
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let port: u16 = bite.server.parse_u64_default(std.sys.Env.var("BITE_PORT") ?? "4177", 4177u64).to_u16()
+        let worker_token = std.sys.Env.var("BITE_WORKER_TOKEN") ?? ""
+        let bot_count: u64 = match bite.server.settings(".") {
+            .Ok { value: s } => s.u64_or("bots", 50u64),
+            .Err { .. } => 50u64,
+        }
         let args = std.os.args()
         let i: u64 = 0u64
         while i + 1u64 < args.len() {
@@ -97,13 +168,19 @@ pub fn main() -> u8 {
         }
         defer signals.close() ?? ()
         provide { http.LiteralLookup, http.TlsNone } {
+            let streams: Vec<i32> = []
+            for _ in 0u64..bot_count { streams.push(-1i32) }
             let url = "http://127.0.0.1:${port}/api/sigma"
             while true {
                 let sig = try { std.sys.Signals.try_recv(signals)? } catch { std.sys.IoError { .. } => .None }
                 if sig is .Some(_) { break }
+                if bot_count == 0u64 {
+                    std.sys.Clock.sleep(std.time.nanos(500_000_000u64))
+                    continue
+                }
                 let stop = try {
-                    let count = bot_request<sigma.common.BotCount>(http.ClientRequest.get("${url}/bots"))?.count
-                    if count > 0u64 { run_bots(url, count, signals)? } else { false }
+                    run_bots(url, port, worker_token, mut streams, signals)?
+                    true
                 } catch {
                     BotProtocol { message } => { std.sys.Stdio.eprintln("[bots] ${message}"); false }
                     std.json.Bad { .. } => { std.sys.Stdio.eprintln("[bots] Invalid JSON response"); false }
@@ -112,6 +189,7 @@ pub fn main() -> u8 {
                 if stop { break }
                 std.sys.Clock.sleep(std.time.nanos(500_000_000u64))
             }
+            for fd in streams { close_events(fd) }
         }
         0u8
     }

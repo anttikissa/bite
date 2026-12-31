@@ -4,8 +4,6 @@ const SUBMIT: u32 = 3100u32
 const AFTER: u32 = 3101u32
 const EVENTS: u32 = 3102u32
 const ASSET: u32 = 3103u32
-const BOTS: u32 = 3104u32
-const SET_BOTS: u32 = 3105u32
 const SIGMA_REDIRECT: u32 = 3106u32
 const SIGMA_INDEX: u32 = 3107u32
 const SIGMA_ASSET: u32 = 3108u32
@@ -263,7 +261,7 @@ priv fn render_sigma_page(asset_base: str) -> str {
 layer SigmaRoutes(
     root: str,
     prod: bool,
-    bots: std.sync.Shared<std.sync.Mutex<u64>>,
+    worker_token: str,
     state: std.sync.Shared<std.sync.Mutex<ServerState>>,
     metrics: std.sync.Shared<std.sync.Mutex<MetricsState>>,
     reset_secs: u64,
@@ -275,8 +273,6 @@ layer SigmaRoutes(
         b.add(.Get, "/api/sigma/stats", STATS)?
         b.add(.Get, "/api/sigma/after/{revision}", AFTER)?
         b.add(.Get, "/api/sigma/events", EVENTS, http.RoutePolicy { route_kind: .Sse })?
-        b.add(.Get, "/api/sigma/bots", BOTS)?
-        b.add(.Post, "/api/sigma/bots", SET_BOTS)?
         b.add(.Get, "/sigma", SIGMA_REDIRECT)?
         b.add(.Get, "/sigma/", SIGMA_INDEX)?
         b.add(.Get, "/sigma/{file}", SIGMA_ASSET)?
@@ -325,22 +321,10 @@ layer SigmaRoutes(
             metrics_record_io(metrics, req_bytes, resp.body.as_bytes().len() + 64u64)
             return .Reply(move resp)
         }
-        if meta.route_id == BOTS || meta.route_id == SET_BOTS {
-            if meta.route_id == SET_BOTS {
-                let .Some(form) = (try std.json.decode<sigma.common.BotCount>(std.text.from_utf8_lossy(req.body_bytes()))).ok() else { return .Reply(http.Response.text(400u16, "Invalid bot count.")) }
-                if form.count != 0u64 && form.count != 5u64 && form.count != 50u64 && form.count != 100u64 {
-                    return .Reply(http.Response.text(400u16, "Use 0, 5, 50 or 100 bots."))
-                }
-                std.sync.Shared.with_mutex(bots, { mut count => count = form.count })
-            }
-            let current = std.sync.Shared.with_mutex(bots, { count => count })
-            let resp = http.Response.json(200u16, sigma.common.BotCount { count: current }).with_header("Cache-Control", "no-store")
-            metrics_record_io(metrics, req_bytes, resp.body.as_bytes().len() + 64u64)
-            return .Reply(move resp)
-        }
         if meta.route_id == EVENTS {
             if !http.SseHub.subscribe(meta.conn_id, "sigma") { return .Reply(http.Response.text(503u16, "Cannot subscribe.")) }
-            metrics_conn_open(metrics, meta.conn_id)
+            let is_bot = !worker_token.is_empty() && (req.header("X-Sigma-Worker") ?? "") == worker_token
+            metrics_conn_open(metrics, meta.conn_id, is_bot)
             metrics_record_io(metrics, req_bytes, 64u64)
             return .Sse { head: http.ResponseHead {} }
         }
@@ -382,7 +366,6 @@ pub fn main() -> u8 {
         cfg.port = bite.server.parse_u64_default(std.sys.Env.var("BITE_PORT") ?? "4177", 4177u64).to_u16()
         let db = ""
         let asset_base = "./"
-        let bots_override: Option<u64> = .None
         let reset_override: Option<u64> = .None
         let i = 0u64
         while i + 1u64 < args.len() {
@@ -391,7 +374,6 @@ pub fn main() -> u8 {
             else if args[i] == "--db" { db = value.clone() }
             else if args[i] == "--asset-base" { asset_base = value.clone() }
             else if args[i] == "--port" { cfg.port = bite.server.parse_u64_default(value, 4177u64).to_u16() }
-            else if args[i] == "--bots" { bots_override = .Some(bite.server.parse_u64_default(value, 100u64)) }
             else if args[i] == "--reset-secs" { reset_override = .Some(bite.server.parse_u64_default(value, 3600u64)) }
             i += 1u64
         }
@@ -399,12 +381,10 @@ pub fn main() -> u8 {
             .Ok { value } => value.settings,
             .Err { .. } => bite.server.Settings {},
         }
-        let initial_bots = bots_override ?? s.u64_or("bots", 100u64)
+        let worker_token = std.sys.Env.var("BITE_WORKER_TOKEN") ?? ""
         let reset_secs = reset_override ?? s.u64_or("reset_secs", 3600u64)
         if db.is_empty() { db = bite.server.join_path(cfg.root, ".bite/sigma.db") }
         bite.server.ensure_parent_dir(db)
-        let bots = std.sync.Shared.new_mutex<u64>(initial_bots)
-        defer std.sync.Shared.release_mutex_with<u64>(move bots, { move _count => () })
         let now_ms = std.sys.Clock.now() / 1_000_000u64
         let metrics = metrics_new(now_ms)
         defer std.sync.Shared.release_mutex_with<MetricsState>(move metrics, { move _m => () })
@@ -421,7 +401,7 @@ pub fn main() -> u8 {
                 let initial_state = load_server_state(now_ms)?
                 let state = std.sync.Shared.new_mutex<ServerState>(move initial_state)
                 defer std.sync.Shared.release_mutex_with<ServerState>(move state, { move _s => () })
-                provide { SigmaRoutes(cfg.root.clone(), cfg.prod, bots, state, metrics, reset_secs, asset_base) } {
+                provide { SigmaRoutes(cfg.root.clone(), cfg.prod, worker_token, state, metrics, reset_secs, asset_base) } {
                     bite.server.serve(move cfg)?
                 }
             }
