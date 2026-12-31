@@ -45,7 +45,7 @@ Looking for `createContext` / `useContext`? Read [Context considered harmful](/d
 | Events & commands | `Cx`, `Handler`, `Event`, `pack`, `unpack` |
 | Routing | `Url`, `Params`, `cx.url()`, `cx.navigate()`, View Transitions |
 | DOM & layout | `DomRef`, `DomRef.attach`, `Rect`, `compute_popover_pos` |
-| Browser Web APIs | `storage_get`, `idb_get`, `geo_current`, `observe_resize`, `observe_intersect`, `CanvasCmds` |
+| Browser Web APIs | `storage_get`, `idb_get`, `observe_resize`, `observe_intersect`, `CanvasCmds` |
 | Editing & OT | `utf16_to_utf8`, `diff_utf16_edit`, `apply_utf16_splice`, `OtOp`, `ot_diff`, `ot_transform` |
 | Native SSR | `bite.render_html`, `bite.render_app`, `RenderError` |
 | HMR & Snapshots | `bite.Schema`, `bind.Pack` |

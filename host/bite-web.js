@@ -110,46 +110,6 @@ async function idbKeys({ data }) {
 }
 
 // ---------------------------------------------------------------------------
-// Geolocation (`web.geo.*`)
-// ---------------------------------------------------------------------------
-
-function encodeGeoPos(pos) {
-  const out = new Uint8Array(28);
-  const dv = new DataView(out.buffer);
-  const c = pos.coords;
-  dv.setFloat64(0, c.latitude || 0, true);
-  dv.setFloat64(8, c.longitude || 0, true);
-  dv.setFloat32(16, c.accuracy || 0, true);
-  dv.setFloat32(20, c.heading == null ? -1 : c.heading, true);
-  dv.setFloat32(24, c.speed == null ? -1 : c.speed, true);
-  return out;
-}
-
-function geoCurrent({ data, signal }) {
-  if (!navigator.geolocation) throw new Error("Geolocation unavailable");
-  const enableHighAccuracy = !!(data.length && data[0]);
-  return new Promise((resolve, reject) => {
-    if (signal.aborted) return;
-    navigator.geolocation.getCurrentPosition(
-      (pos) => resolve(encodeGeoPos(pos)),
-      (err) => reject(new Error(err.message || "Geolocation error")),
-      { enableHighAccuracy }
-    );
-  });
-}
-
-function geoWatch({ data, emit, fail }) {
-  if (!navigator.geolocation) throw new Error("Geolocation unavailable");
-  const enableHighAccuracy = !!(data.length && data[0]);
-  const wid = navigator.geolocation.watchPosition(
-    (pos) => emit(encodeGeoPos(pos)),
-    (err) => fail(err.message || "Geolocation error"),
-    { enableHighAccuracy }
-  );
-  return () => navigator.geolocation.clearWatch(wid);
-}
-
-// ---------------------------------------------------------------------------
 // DOM observers & safe allowlisted element calls (`web.dom.*`)
 // ---------------------------------------------------------------------------
 
@@ -297,8 +257,6 @@ export const bridge = {
   "web.idb.set": idbSet,
   "web.idb.delete": idbDelete,
   "web.idb.keys": idbKeys,
-  "web.geo.current": geoCurrent,
-  "web.geo.watch": geoWatch,
   "web.dom.resize": domResize,
   "web.dom.intersect": domIntersect,
   "web.dom.call": domCall,

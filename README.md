@@ -83,7 +83,7 @@ Bite was born on 2026-12-28. Because version numbers track Blood compiler releas
 | Dev hot reloading (HMR) | Done | Auto-rebuild with `@derive(bite.Schema)` state preservation |
 | Async, streaming & loading | Done | `Query<K, T>`, `Async<T>`, `fetch`/`stream_get`/`sse`, auto-abort, `await_view`/`errored`, and wrapper-free `Loading` and `Errored` boundaries |
 | DOM refs | Done | `DomRef` supports focus, selection, scroll, animation, geometry queries, and declarative `.attach()` / `.observe_resize()` / `.observe_intersect()` / Canvas / element access |
-| Arbitrary JS / Web API interop | Done | Explicit `js` and `files` in `bite.toml`, binary `OP_JS` bridge (`cx.js`/`cx.js_at`/`cx.post_js`/`r.attach`), and lazy-loaded `bite-web.js` (`localStorage`, IndexedDB, geolocation, Canvas 2D, `AudioWorklet` DSP) |
+| Arbitrary JS / Web API interop | Done | Explicit `js` and `files` in `bite.toml`, binary `OP_JS` bridge (`cx.js`/`cx.js_at`/`cx.post_js`/`r.attach`), and lazy-loaded `bite-web.js` (`localStorage`, IndexedDB, Canvas 2D, `AudioWorklet` DSP) |
 
 ## How it works
 
@@ -146,7 +146,7 @@ Every Bite app is **one Blood package** (no scaffolding generator needed):
 ```sh
 blood new myapp
 cd myapp
-blood pkg add github:anttikissa/bite@v0.0.28.12 --path pkg/bite
+blood pkg add github:anttikissa/bite@v0.0.28.13 --path pkg/bite
 ```
 
 Add `ffi: Ffi { symbols: ["bite_*"] }` to `package.blood`, create a `bite.toml` declaring your browser entry, and run:
@@ -168,7 +168,7 @@ Open `http://127.0.0.1:4177`. `bite dev` compiles WASM, traces your imports to w
 Add `pkg/bite.server` to the same project:
 
 ```sh
-blood pkg add github:anttikissa/bite@v0.0.28.12 --path pkg/bite.server
+blood pkg add github:anttikissa/bite@v0.0.28.13 --path pkg/bite.server
 ```
 
 Declare the server, optional background workers, app settings, and browser apps in `bite.toml` (put your files in any folders you like):

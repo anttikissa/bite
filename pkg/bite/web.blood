@@ -1,5 +1,5 @@
-/// Encodes calls to host/bite-web.js and decodes its binary replies. Storage,
-/// location and element helpers use the JS request channel. Canvas draws batch
+/// Encodes calls to host/bite-web.js and decodes its binary replies. Storage
+/// and element helpers use the JS request channel. Canvas draws batch
 /// commands into a single buffer, and audio updates address a running worklet.
 namespace bite
 
@@ -52,41 +52,6 @@ pub fn idb_keys(mut cx: Cx, db: str, reply: Handler) -> u32 {
 
 priv fn read_f32(data: [u8], off: u64) -> f32 {
     std.f32.from_bits(std.bytes.load_u32_le(data, off))
-}
-
-@derive(Copy, Eq)
-pub struct GeoPos {
-    pub lat: f64
-    pub lng: f64
-    pub accuracy_m: f32
-    pub heading: f32
-    pub speed: f32
-}
-
-pub fn geo_current(mut cx: Cx, high_accuracy: bool, reply: Handler) -> u32 {
-    let flags: [u8; 1] = [if high_accuracy { 1u8 } else { 0u8 }]
-    cx.js("web.geo.current", flags, reply)
-}
-
-/// Each position arrives as a data event on the same request. Abort the ID
-/// when the consumer no longer needs it. Disposing the callback's owner also
-/// aborts the request and runs the adapter's geolocation cleanup.
-pub fn geo_watch(mut cx: Cx, high_accuracy: bool, reply: Handler) -> u32 {
-    let flags: [u8; 1] = [if high_accuracy { 1u8 } else { 0u8 }]
-    cx.js("web.geo.watch", flags, reply)
-}
-
-/// A current position and a watch update have the same layout. Coordinates use
-/// double precision; accuracy, heading and speed use single precision. The adapter
-/// reports missing heading or speed as -1. Reject a short record before reading.
-pub fn decode_geo_pos(data: [u8]) -> Option<GeoPos> {
-    if data.len() < 28u64 { return .None }
-    let lat = std.f64.from_bits(std.bytes.load_u64_le(data, 0u64))
-    let lng = std.f64.from_bits(std.bytes.load_u64_le(data, 8u64))
-    let accuracy_m = read_f32(data, 16u64)
-    let heading = read_f32(data, 20u64)
-    let speed = read_f32(data, 24u64)
-    .Some(GeoPos { lat, lng, accuracy_m, heading, speed })
 }
 
 @derive(Copy, Eq)

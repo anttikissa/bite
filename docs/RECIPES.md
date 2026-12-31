@@ -77,7 +77,7 @@ For your first bridge, follow [Write a bridge](/docs/write-a-bridge).
 
 - **Bring a piece of JS:** declare `js = "client/bridge.js"` in `bite.toml` (`bite.server` serves it at `<url>/app.js` and passes `{ bridge }` into `mountModule`). List helper scripts such as Web Workers or `AudioWorklet` processors in `files = [...]` so Bite serves them at `<url>/<filename>`.
 - **Declarative DOM ref lifecycle:** `<canvas ${a.canvas.attach("my.canvas", cfg, cx.on(Msg.CanvasEv))}>` binds the `DomRef`, calls `bridge["my.canvas"]({ el, data, signal, emit, fail, wasm })` after mount, and automatically runs its returned cleanup function on config change, unmount, bulk clear, or HMR.
-- **Zero-JS optional Web APIs (`pkg/bite/web.blood` + lazy `host/bite-web.js`):** `bite.storage_get`/`storage_set`, `bite.idb_get`/`idb_set`, `bite.geo_current`/`geo_watch`, `r.observe_resize`, `r.observe_intersect`, `cx.dom_call`, and binary `bite.CanvasCmds` (`cx.canvas_draw`). Minimal apps never download `bite-web.js`.
+- **Zero-JS optional Web APIs (`pkg/bite/web.blood` + lazy `host/bite-web.js`):** `bite.storage_get`/`storage_set`, `bite.idb_get`/`idb_set`, `r.observe_resize`, `r.observe_intersect`, `cx.dom_call`, and binary `bite.CanvasCmds` (`cx.canvas_draw`). Minimal apps never download `bite-web.js`.
 
 ### Run Blood in a Web Worker
 

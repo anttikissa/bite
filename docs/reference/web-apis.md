@@ -1,10 +1,10 @@
 # Browser APIs (bite-web)
 
-Typed Blood wrappers in `pkg/bite/web.blood` for browser platform APIs executed by `host/bite-web.js`: localStorage, IndexedDB, Geolocation, ResizeObserver, IntersectionObserver, and batched Canvas 2D drawing.
+Typed Blood wrappers in `pkg/bite/web.blood` for browser platform APIs executed by `host/bite-web.js`: localStorage, IndexedDB, ResizeObserver, IntersectionObserver, and batched Canvas 2D drawing.
 
 > **Why a binary protocol?** Every call encodes a compact binary payload via `cx.js` / `DomRef.attach`, so your Blood code stays pure, portable, and testable without JS glue.
 
-For any other browser feature, [write a bridge](/docs/write-a-bridge) in your app.
+For any other browser feature, such as location, [write a bridge](/docs/write-a-bridge) in your app.
 
 ## Storage & IndexedDB
 
@@ -33,16 +33,6 @@ pub fn DomRef.observe_intersect(r: DomRef, root_margin: str, reply: Handler) -> 
 pub fn decode_intersect(data: [u8]) -> Option<IntersectInfo>
 
 pub fn Cx.dom_call(mut cx: Cx, r: DomRef, method: str, arg: str)
-```
-
-## Geolocation
-
-```blood
-pub struct GeoPos { pub lat: f64, pub lng: f64, pub accuracy_m: f32, pub heading: f32, pub speed: f32 }
-
-pub fn geo_current(mut cx: Cx, high_accuracy: bool, reply: Handler) -> u32
-pub fn geo_watch(mut cx: Cx, high_accuracy: bool, reply: Handler) -> u32
-pub fn decode_geo_pos(data: [u8]) -> Option<GeoPos>
 ```
 
 ## Batched Canvas 2D (`CanvasCmds`)

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.28.13 — 2026-12-31
+
+- Breaking: `geo_current`, `geo_watch`, `decode_geo_pos`, and `GeoPos` are removed. To use location, copy `location` from the Device Features example into your own bridge.
+
 ## 0.0.28.12 — 2026-12-31
 
 - Device Features example: location, compass, voice, video, photos, and a saved note.

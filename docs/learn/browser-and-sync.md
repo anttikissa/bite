@@ -28,10 +28,9 @@ In `on()`, queue imperative commands that execute after the DOM flush:
 
 - **Storage & IndexedDB:** `storage_get`, `storage_set`, `storage_remove`, `idb_get`, `idb_set`, `idb_delete`, `idb_keys`.
 - **Observers:** `DomRef.observe_resize` and `DomRef.observe_intersect` (automatically cleaned up when the element unmounts).
-- **Geolocation:** `geo_current`, `geo_watch`, `decode_geo_pos`.
 - **Batched Canvas 2D:** build a binary draw buffer with `CanvasCmds` (`fill_rect`, `stroke_rect`, `line`, `circle`, `text`, `translate`, `scale`, `save`, `restore`) and submit in one call with `cx.canvas_draw`.
 
-For any other browser feature, [write a bridge](/docs/write-a-bridge).
+For any other browser feature, such as location or the camera, [write a bridge](/docs/write-a-bridge).
 
 ## Text editing and Operational Transformation (OT)
 
