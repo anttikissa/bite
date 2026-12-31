@@ -1,0 +1,81 @@
+namespace hello
+
+@derive(Copy, Eq, bind.Pack, bite.Schema)
+pub enum Node { Root }
+
+@derive(Copy, Eq, bind.Pack, bite.Schema)
+pub enum Msg { Inc }
+
+@derive(bind.Pack, bite.Schema)
+pub struct HelloApp { count: bite.Cell<i64> }
+
+pub fn HelloApp.new() -> HelloApp {
+    HelloApp { count: bite.Cell.new(1u32, 0i64) }
+}
+
+impl bite.Ui<Node> for HelloApp {
+    fn view(a: Self, _node: Node, mut cx: bite.Cx) -> bite.View {
+        let n = a.count.get(mut cx)
+        bite.html"""
+        <main><h1>Hello Bite</h1><button on:click=${cx.on(Msg.Inc)}>Count: ${n}</button></main>
+        """
+    }
+
+    fn on(mut a: Self, _node: Node, msg: [u8], _ev: bite.Event, mut cx: bite.Cx) {
+        let .Some(m) = bite.unpack<Msg>(msg) else { return }
+        match m { .Inc => a.count.set(mut cx, a.count.peek() + 1i64) }
+    }
+}
+
+priv fn schema() -> u64 {
+    bite.combine_schema(HelloApp.schema_hash(), bite.combine_schema(Node.schema_hash(), Msg.schema_hash()))
+}
+
+@export("bite_open")
+pub fn bite_open() -> u64 { bite.host_open<HelloApp, Node>(HelloApp.new(), Node.Root, schema()) }
+
+@export("bite_init")
+pub fn bite_init(handle: u64, mut out: [u8]) -> u32 { bite.host_init<HelloApp, Node>(handle, mut out) }
+
+@export("bite_flush")
+pub fn bite_flush(handle: u64, mut out: [u8]) -> u32 { bite.host_flush<HelloApp, Node>(handle, mut out) }
+
+@export("bite_event")
+pub fn bite_event(handle: u64, owner: u32, gen: u32, inst: u32, slot: u32, kind: u32, payload: [u8], mut out: [u8]) -> u32 {
+    bite.host_event<HelloApp, Node>(handle, owner, gen, inst, slot, kind, payload, mut out)
+}
+
+@export("bite_resume")
+pub fn bite_resume(handle: u64, payload: [u8], mut out: [u8]) -> u32 {
+    bite.host_resume<HelloApp, Node>(handle, payload, mut out)
+}
+
+@export("bite_export_state")
+pub fn bite_export_state(handle: u64, mut out: [u8]) -> u32 {
+    bite.host_export_state<HelloApp, Node>(handle, mut out)
+}
+
+@export("bite_import_state")
+pub fn bite_import_state(handle: u64, data: [u8], mut out: [u8]) -> u32 {
+    bite.host_import_state<HelloApp, Node>(handle, data, mut out)
+}
+
+@export("bite_close")
+pub fn bite_close(handle: u64) -> u32 { bite.host_close<HelloApp, Node>(handle) }
+
+@export("bite_root")
+pub fn root(flag: u32) -> u32 {
+    if flag == 0x4245_4e43u32 {
+        let h = bite_open()
+        let inp: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+        let out: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+        let _ = bite_init(h, mut out)
+        let _ = bite_flush(h, mut out)
+        let _ = bite_event(h, 0u32, 0u32, 0u32, 0u32, 0u32, inp, mut out)
+        let _ = bite_resume(h, inp, mut out)
+        let _ = bite_export_state(h, mut out)
+        let _ = bite_import_state(h, inp, mut out)
+        let _ = bite_close(h)
+    }
+    0x4245_4e43u32
+}
