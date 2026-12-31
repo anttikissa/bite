@@ -3,7 +3,7 @@
 Tracks one active ID for lists and tables. When the selected ID changes, Bite wakes only the previously selected row and the newly selected row instead of every row in the list.
 
 > **Compared to Solid 2 and React:**
-> - Solid `createProjection`: covers its most common use, one active row. Solid 2 replaced `createSelector` with `createProjection`.
+> - Solid `createProjection`: Bite supports only row selection today, and you set the selected ID yourself. Solid derives any object or list from other reactive values. Solid 2 replaced `createSelector` with `createProjection`.
 > - React: avoids passing `selectedId` down through every row or writing custom `React.memo` comparators.
 
 ## Type signature
@@ -49,4 +49,4 @@ pub fn Projection.set(mut s: Projection, mut cx: Cx, next: Option<u64>)
 
 ## Related
 
-- `Signal<T>`, `Store<T>`, `bite.for_each`, `Ids`
+- `Signal<T>`, `Collection<T>`, `bite.for_each`, `Ids`

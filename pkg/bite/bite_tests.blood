@@ -28,7 +28,7 @@ priv struct TCard {
 
 @derive(bind.Pack, bite.Schema)
 priv struct TApp {
-    pub cards: Store<TCard>
+    pub cards: Collection<TCard>
     pub count: Signal<u64>
     pub async_state: Async<str>
     pub card_clicks: Local<u64>
@@ -37,7 +37,7 @@ priv struct TApp {
 
 priv fn TApp.new() -> TApp {
     let ids = Ids.new()
-    let cards: Store<TCard> = ids.store()
+    let cards: Collection<TCard> = ids.collection()
     let count = ids.signal(0u64)
     let card_clicks: Local<u64> = ids.local()
     let menu_open: Local<bool> = ids.local()
@@ -377,7 +377,7 @@ test "line framer handles 1-byte split utf8 emoji chunks and drops stale req_id"
 
 test "store put_grouped_sorted inserts in order and single row update avoids group wake" {
     let ids = Ids.new()
-    let store: Store<TCard> = ids.store()
+    let store: Collection<TCard> = ids.collection()
     let cx = Cx.new(0u32, 1u32, LocalStore.new())
     store.put_grouped_sorted(mut cx, 30u64, 1u64, TCard { title: "c", col: 1u32 })
     store.put_grouped_sorted(mut cx, 10u64, 1u64, TCard { title: "a", col: 1u32 })
@@ -429,7 +429,7 @@ test "owner disposal auto-aborts pending async requests" {
 enum TOrderNode { List, Item { id: u64 } }
 
 @derive(bind.Pack, Schema)
-struct TOrderApp { items: Store<u8> }
+struct TOrderApp { items: Collection<u8> }
 
 impl Ui<TOrderNode> for TOrderApp {
     fn view(a: Self, node: TOrderNode, mut cx: Cx) -> View {
@@ -449,7 +449,7 @@ impl Ui<TOrderNode> for TOrderApp {
 
 test "owner root template swap mounts before next sibling, preserving list order" {
     let ids = Ids.new()
-    let items: Store<u8> = ids.store()
+    let items: Collection<u8> = ids.collection()
     let cx0 = Cx.new(0u32, 0u32, LocalStore.new())
     items.put(mut cx0, 1u64, 1u8)
     items.put(mut cx0, 2u64, 0u8)
@@ -559,7 +559,7 @@ priv struct TRow { label: str }
 
 @derive(bind.Pack)
 priv struct TSelApp {
-    rows: Store<TRow>
+    rows: Collection<TRow>
     sel: Projection
 }
 
@@ -583,7 +583,7 @@ impl Ui<TSelNode> for TSelApp {
 
 test "mixed keyed edits retain the right owners and move only the displaced row" {
     let ids = Ids.new()
-    let rows: Store<TRow> = ids.store()
+    let rows: Collection<TRow> = ids.collection()
     let cx = Cx.new(0u32, 0u32, LocalStore.new())
     for i in 1..13u64 { rows.put(mut cx, i, TRow { label: "r-${i}" }) }
     let app = TSelApp { rows, sel: ids.projection() }
@@ -607,7 +607,7 @@ test "mixed keyed edits retain the right owners and move only the displaced row"
 
 test "selector O(1) wake, store swap/modify/clear, and OP_CLEAR_SLOT" {
     let ids = Ids.new()
-    let rows: Store<TRow> = ids.store()
+    let rows: Collection<TRow> = ids.collection()
     let sel = ids.projection()
     let cx0 = Cx.new(0u32, 0u32, LocalStore.new())
     for i in 1..21u64 {
@@ -636,7 +636,7 @@ test "selector O(1) wake, store swap/modify/clear, and OP_CLEAR_SLOT" {
     rt.flush<TSelApp, TSelNode>(app)
     assert rt.stat_renders == r1 + 2u64
 
-    // Store.modify row 3 in-place: must render ONLY 1 row (row 3), NOT List!
+    // Collection.modify row 3 in-place: must render ONLY 1 row (row 3), NOT List!
     let r2 = rt.stat_renders
     let cx3 = Cx.new(0u32, 0u32, move rt.locals)
     app.rows.modify(mut cx3, 3u64, { mut row => row.label.push("!") })
@@ -645,7 +645,7 @@ test "selector O(1) wake, store swap/modify/clear, and OP_CLEAR_SLOT" {
     rt.flush<TSelApp, TSelNode>(app)
     assert rt.stat_renders == r2 + 1u64
 
-    // Store.swap_order(1, 18): 2-row swap fast path emits exactly 2 moves and 0 mounts/disposes!
+    // Collection.swap_order(1, 18): 2-row swap fast path emits exactly 2 moves and 0 mounts/disposes!
     let mv0 = rt.stat_moves
     let m0 = rt.stat_mounts
     let d0 = rt.stat_disposes
@@ -658,7 +658,7 @@ test "selector O(1) wake, store swap/modify/clear, and OP_CLEAR_SLOT" {
     assert rt.stat_mounts == m0
     assert rt.stat_disposes == d0
 
-    // Store.clear: must dispose all 20 rows and emit OP_CLEAR_SLOT instead of 20 OP_REMOVE_INST!
+    // Collection.clear: must dispose all 20 rows and emit OP_CLEAR_SLOT instead of 20 OP_REMOVE_INST!
     rt.ops.clear()
     let cx5 = Cx.new(0u32, 0u32, move rt.locals)
     app.rows.clear(mut cx5)
@@ -1191,7 +1191,7 @@ priv struct TMemoApp {
     pub flag: Signal<bool>
     pub a: Signal<u64>
     pub b: Signal<u64>
-    pub rows: Store<u64>
+    pub rows: Collection<u64>
     pub is_odd: Memo<bool>
     pub is_big: Memo<bool>
     pub both: Memo<bool>
@@ -1202,7 +1202,7 @@ priv struct TMemoApp {
 
 priv fn TMemoApp.new() -> TMemoApp {
     let ids = Ids.new()
-    let rows: Store<u64> = ids.store()
+    let rows: Collection<u64> = ids.collection()
     let cx = Cx.new(0u32, 0u32, LocalStore.new())
     rows.put(mut cx, 1u64, 10u64)
     rows.put(mut cx, 2u64, 20u64)
@@ -1511,9 +1511,9 @@ impl Ui<TGlobalAttachNode> for TGlobalAttachApp {
     }
 }
 
-test "Store.seed and Store.seed_grouped populate stores without Cx" {
+test "Collection.seed and Collection.seed_grouped populate stores without Cx" {
     let ids = Ids.new()
-    let items: Store<str> = ids.store()
+    let items: Collection<str> = ids.collection()
     items.seed(2u64, "two")
     items.seed(1u64, "one")
     items.seed(2u64, "two-updated")
@@ -1521,7 +1521,7 @@ test "Store.seed and Store.seed_grouped populate stores without Cx" {
     assert items.untrack(1u64) == .Some("one")
     assert items.untrack(2u64) == .Some("two-updated")
 
-    let cards: Store<str> = ids.store()
+    let cards: Collection<str> = ids.collection()
     cards.seed_grouped(10u64, 1u64, "a")
     cards.seed_grouped(11u64, 1u64, "b")
     cards.seed_grouped(10u64, 1u64, "a2")

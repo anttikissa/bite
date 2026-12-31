@@ -47,10 +47,10 @@ bite.html"""
 
 ## Lifecycle & adoption
 
-- **Reordering or cross-column moves (`bite.for_each` + `Store.move_grouped`):** `Local<T>` state is preserved automatically alongside the DOM node.
+- **Reordering or cross-column moves (`bite.for_each` + `Collection.move_grouped`):** `Local<T>` state is preserved automatically alongside the DOM node.
 - **Disposal:** When an owner unmounts, Bite drops its local entries cleanly.
-- **Hot reload (HMR):** Ephemeral local UI state resets on a fresh runtime reload, while app-level `Signal<T>` and `Store<T>` state is restored via `bind.Pack`.
+- **Hot reload (HMR):** Ephemeral local UI state resets on a fresh runtime reload, while app-level `Signal<T>` and `Collection<T>` state is restored via `bind.Pack`.
 
 ## Related
 
-- `Signal<T>`, `Store<T>`, `Ids`, `bite.for_each`, `bite.child`
+- `Signal<T>`, `Collection<T>`, `Ids`, `bite.for_each`, `bite.child`

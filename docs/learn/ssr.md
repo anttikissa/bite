@@ -34,7 +34,7 @@ let html = bite.render_html(view)?
 
 ## Rendering stateful apps with `bite.render_app`
 
-When you want to server-render a full `Ui<N>` application (with `Signal<T>`, `Store<T>`, `Memo<T>`, `bite.for_each`, and settled `Loading` and `Errored` fallbacks), call `bite.render_app`:
+When you want to server-render a full `Ui<N>` application (with `Signal<T>`, `Collection<T>`, `Memo<T>`, `bite.for_each`, and settled `Loading` and `Errored` fallbacks), call `bite.render_app`:
 
 ```blood
 let app = MyApp.with_server_data(rows)

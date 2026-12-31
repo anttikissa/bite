@@ -162,9 +162,9 @@ let sum = a.summary.get(mut cx, { mut cx =>
 })
 ```
 
-- Automatically tracks every `Signal`, `Store`, `Projection`, `Url`, and nested `Memo` read inside the closure.
+- Automatically tracks every `Signal`, `Collection`, `Projection`, `Url`, and nested `Memo` read inside the closure.
 - Compares packed output bytes on recomputation; unchanged outputs skip downstream memos and soft-dirty owners.
-- Immediately invalidates on writes during `Ui.on`, so reading a memo right after `Signal.set` or `Store.put` always returns the updated value.
+- Immediately invalidates on writes during `Ui.on`, so reading a memo right after `Signal.set` or `Collection.put` always returns the updated value.
 - Use `get_key(mut cx, key, ...)` for per-entity caches (such as filtered Kanban columns) and `evict_key(mut cx, key)` when dropping keys.
 
 ## 10. Route Transitions (`data-transition`, `cx.navigate_transition`)

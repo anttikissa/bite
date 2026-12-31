@@ -44,8 +44,8 @@ a.count.set(mut cx, a.count.untrack() + 1i64)
 
 - Allocate with `Ids.cell` rather than calling `Signal.new` manually.
 - `T` must implement `Eq`. Add `@derive(Eq)` to your own types.
-- For large collections of records, use `Store<T>` instead of `Signal<Vec<T>>` so editing one record does not rerun every row.
+- For large collections of records, use `Collection<T>` instead of `Signal<Vec<T>>` so editing one record does not rerun every row.
 
 ## Related
 
-- `Ids`, `Store<T>`, `Memo<T>`, `Projection`, `Local<T>`, `Cx`
+- `Ids`, `Collection<T>`, `Memo<T>`, `Projection`, `Local<T>`, `Cx`

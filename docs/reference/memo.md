@@ -50,4 +50,4 @@ let sum = a.summary.get(mut cx, { mut cx =>
 
 ## Related
 
-- `Signal<T>`, `Store<T>`, `Ids`, `bite.Schema`
+- `Signal<T>`, `Collection<T>`, `Ids`, `bite.Schema`

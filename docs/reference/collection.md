@@ -1,35 +1,35 @@
-# Store<T>
+# Collection<T>
 
 Reactive keyed record collection (`u64 -> T`) with optional grouped ID lists. Tracks reads per row ID, per group ID, and on the global ID list so editing one row wakes only the component showing that row.
 
 > **Compared to Solid 2, React, and Redux:**
-> - [Solid `createStore`](https://docs.solidjs.com/concepts/stores): fine-grained nested updates without re-rendering siblings. Bite's `Store<T>` is normalized by `u64` ID and includes first-class grouped collections for kanban boards, channels, and folders.
+> - Solid `createStore`: a different tool. It tracks each property of nested objects and arrays. `Collection<T>` tracks whole records by `u64` ID, and has groups for kanban boards, channels, and folders.
 > - Redux Toolkit `createEntityAdapter`: similar normalized ID + lookup model, with reactive tracking built in.
 
 ## Type signature
 
 ```blood
-pub struct Store<T>
+pub struct Collection<T>
 
-pub fn Store.new<T>(source: u32) -> Store<T>
-pub fn Store.get<T>(s: Store<T>, mut cx: Cx, id: u64) -> Option<view T>
-pub fn Store.untrack<T>(s: Store<T>, id: u64) -> Option<view T>
-pub fn Store.ids<T>(s: Store<T>, mut cx: Cx) -> Vec<u64>
-pub fn Store.untrack_ids<T>(s: Store<T>) -> Vec<u64>
-pub fn Store.len<T>(s: Store<T>, mut cx: Cx) -> u64
-pub fn Store.seed<T>(mut s: Store<T>, id: u64, move row: T)
-pub fn Store.seed_grouped<T>(mut s: Store<T>, id: u64, group: u64, move row: T)
-pub fn Store.put<T>(mut s: Store<T>, mut cx: Cx, id: u64, move row: T)
-pub fn Store.put_grouped<T>(mut s: Store<T>, mut cx: Cx, id: u64, group: u64, move row: T)
-pub fn Store.put_grouped_sorted<T>(mut s: Store<T>, mut cx: Cx, id: u64, group: u64, move row: T)
-pub fn Store.group_ids<T>(s: Store<T>, mut cx: Cx, group: u64) -> Vec<u64>
-pub fn Store.untrack_group_ids<T>(s: Store<T>, group: u64) -> Vec<u64>
-pub fn Store.move_grouped<T>(mut s: Store<T>, mut cx: Cx, id: u64, dest_group: u64, before_id: u64)
-pub fn Store.modify<T>(mut s: Store<T>, mut cx: Cx, id: u64, f: (mut T) -> ())
-pub fn Store.swap_order<T>(mut s: Store<T>, mut cx: Cx, a: u64, b: u64)
-pub fn Store.remove<T>(mut s: Store<T>, mut cx: Cx, id: u64)
-pub fn Store.clear_group<T>(mut s: Store<T>, mut cx: Cx, group: u64)
-pub fn Store.clear<T>(mut s: Store<T>, mut cx: Cx)
+pub fn Collection.new<T>(source: u32) -> Collection<T>
+pub fn Collection.get<T>(s: Collection<T>, mut cx: Cx, id: u64) -> Option<view T>
+pub fn Collection.untrack<T>(s: Collection<T>, id: u64) -> Option<view T>
+pub fn Collection.ids<T>(s: Collection<T>, mut cx: Cx) -> Vec<u64>
+pub fn Collection.untrack_ids<T>(s: Collection<T>) -> Vec<u64>
+pub fn Collection.len<T>(s: Collection<T>, mut cx: Cx) -> u64
+pub fn Collection.seed<T>(mut s: Collection<T>, id: u64, move row: T)
+pub fn Collection.seed_grouped<T>(mut s: Collection<T>, id: u64, group: u64, move row: T)
+pub fn Collection.put<T>(mut s: Collection<T>, mut cx: Cx, id: u64, move row: T)
+pub fn Collection.put_grouped<T>(mut s: Collection<T>, mut cx: Cx, id: u64, group: u64, move row: T)
+pub fn Collection.put_grouped_sorted<T>(mut s: Collection<T>, mut cx: Cx, id: u64, group: u64, move row: T)
+pub fn Collection.group_ids<T>(s: Collection<T>, mut cx: Cx, group: u64) -> Vec<u64>
+pub fn Collection.untrack_group_ids<T>(s: Collection<T>, group: u64) -> Vec<u64>
+pub fn Collection.move_grouped<T>(mut s: Collection<T>, mut cx: Cx, id: u64, dest_group: u64, before_id: u64)
+pub fn Collection.modify<T>(mut s: Collection<T>, mut cx: Cx, id: u64, f: (mut T) -> ())
+pub fn Collection.swap_order<T>(mut s: Collection<T>, mut cx: Cx, a: u64, b: u64)
+pub fn Collection.remove<T>(mut s: Collection<T>, mut cx: Cx, id: u64)
+pub fn Collection.clear_group<T>(mut s: Collection<T>, mut cx: Cx, group: u64)
+pub fn Collection.clear<T>(mut s: Collection<T>, mut cx: Cx)
 ```
 
 ## Reading methods
@@ -68,8 +68,8 @@ a.cards.move_grouped(mut cx, card_id, next_col, 0u64)
 
 ## Common problems
 
-- **Returning a borrowed field directly to `bite.html`:** Because `Store.get` returns `Option<view T>`, copy strings or values you interpolate (`let title = card.title.clone()`).
-- **Calling `Store.get` for every item inside the parent view:** That subscribes the parent to every row. Delegate row rendering to a child `Node` mounted via `bite.for_each`.
+- **Returning a borrowed field directly to `bite.html`:** Because `Collection.get` returns `Option<view T>`, copy strings or values you interpolate (`let title = card.title.clone()`).
+- **Calling `Collection.get` for every item inside the parent view:** That subscribes the parent to every row. Delegate row rendering to a child `Node` mounted via `bite.for_each`.
 
 ## Related
 

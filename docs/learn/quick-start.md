@@ -120,4 +120,4 @@ bite serve
 ## Next steps
 
 - Learn how projects scale from client-only to full-stack in [Project shapes](/docs/project-shapes).
-- Explore how `Signal<T>`, `Memo<T>`, and `Store<T>` track updates in [Reactivity & State](/docs/concepts/reactivity).
+- Explore how `Signal<T>`, `Memo<T>`, and `Collection<T>` track updates in [Reactivity & State](/docs/concepts/reactivity).

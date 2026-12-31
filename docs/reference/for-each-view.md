@@ -39,7 +39,7 @@ bite.html"""
 ## When to prefer `bite.for_each_view` vs `bite.for_each`
 
 - Use `bite.for_each_view` for small lists (< ~30 items), `<select>` options, and all stateless SSR views rendered by `bite.render_html`.
-- Use `bite.for_each` for dynamic, filterable, reorderable, or large interactive lists backed by `Store<T>`.
+- Use `bite.for_each` for dynamic, filterable, reorderable, or large interactive lists backed by `Collection<T>`.
 
 ## Related
 

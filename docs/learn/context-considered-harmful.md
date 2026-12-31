@@ -22,7 +22,7 @@ Bite:           Runtime passes `a` directly to App, Layout, Feed, and Message
 
 Bite passes your app struct `a` into every `Ui.view(a, node, cx)` call automatically. That single design choice removes the problem `Context` exists to solve:
 
-1. **Zero prop drilling.** Any deep component (including portals and adopted list items) already holds `a` and reads any `Signal<T>` or `Store<T>` directly: `a.pref_compact.get(mut cx)`.
+1. **Zero prop drilling.** Any deep component (including portals and adopted list items) already holds `a` and reads any `Signal<T>` or `Collection<T>` directly: `a.pref_compact.get(mut cx)`.
 2. **No global-state hazard.** `a` belongs to one running app instance, not a module global. Server renders (`bite.render_app`), unit tests, and multiple mounted apps stay isolated.
 3. **Fine-grained by default.** Reading individual signals on `a` subscribes a component only to the fields it actually uses.
 4. **Explicit per-subtree data.** When two parts of one page need different local values (such as four Kanban columns or two editor panes), the `Node` variant carries its own ID (`Node.Column { col }`, `Node.Panel { id }`) or an inline helper takes a normal argument.
@@ -51,4 +51,4 @@ On top of encouraging coarse context structs that defeat fine-grained reactivity
 
 ## Related
 
-- `Signal<T>`, `Store<T>`, `Memo<T>`, `Local<T>`, `Ui<N>`
+- `Signal<T>`, `Collection<T>`, `Memo<T>`, `Local<T>`, `Ui<N>`

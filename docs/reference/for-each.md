@@ -14,7 +14,7 @@ pub fn each<T, N: bind.Pack>(xs: [T], key: T -> u64, item: T -> N) -> Hole
 
 ## Parameters
 
-- `xs: [T]` — slice or `Vec<T>` of items (commonly IDs from `Store.ids` or `Store.group_ids`).
+- `xs: [T]` — slice or `Vec<T>` of items (commonly IDs from `Collection.ids` or `Collection.group_ids`).
 - `key: T -> u64` — extracts a stable unique `u64` identity key for each item.
 - `item: T -> N` — maps each item to the child `Node` enum value to mount.
 
@@ -36,14 +36,14 @@ bite.html"""
 
 ### Cross-column adoption (Kanban)
 
-When a card moves from column 0 to column 2 via `Store.move_grouped`, column 0's `bite.for_each` releases the key and column 2's `bite.for_each` claims it in the same flush. Bite moves the existing DOM element directly into column 2 with zero remounts and keeps its `Local<T>` state intact.
+When a card moves from column 0 to column 2 via `Collection.move_grouped`, column 0's `bite.for_each` releases the key and column 2's `bite.for_each` claims it in the same flush. Bite moves the existing DOM element directly into column 2 with zero remounts and keeps its `Local<T>` state intact.
 
 ## Caveats & common problems
 
 - **Keys must be unique within a list:** Duplicate `u64` keys cause extra work and ambiguous adoption.
-- **Avoid packing huge structs into `Node`:** Pass only the `id: u64` (and small layout flags if needed) in `Node.Row { id }`, and read the row inside `Row` via `Store.get`.
+- **Avoid packing huge structs into `Node`:** Pass only the `id: u64` (and small layout flags if needed) in `Node.Row { id }`, and read the row inside `Row` via `Collection.get`.
 - **Stateless SSR (`bite.render_html`):** `bite.for_each` creates child `Ui<N>` owners, so it requires `bite.render_app` (or `bite.for_each_view` for stateless HTML rendering).
 
 ## Related
 
-- `bite.for_each_view`, `Store<T>`, `Local<T>`, `Projection`
+- `bite.for_each_view`, `Collection<T>`, `Local<T>`, `Projection`

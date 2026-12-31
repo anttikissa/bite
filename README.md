@@ -76,7 +76,7 @@ Bite was born on 2026-12-28. Because version numbers track Blood compiler releas
 
 | Area | Status | Notes |
 |---|---|---|
-| Signals / reactive stores | Done | `Signal<T>`, `Store<T>`, `Projection`, `Local<T>`, and computed `Memo<T>` |
+| Signals / reactive collections | Done | `Signal<T>`, `Collection<T>`, `Projection`, `Local<T>`, and computed `Memo<T>` |
 | Keyed lists & DOM adoption | Done | `for_each` with minimal-move reordering and cross-container state preservation |
 | Portals | Done | Render overlays (menus, dialogs) into `document.body` or any selector |
 | Routing & smart `<a href>` | Done | `cx.url()`, `match_path`, History API link interception, and View Transitions (`data-transition`, `cx.navigate_transition`, `cx.view_transition`) |
@@ -88,7 +88,7 @@ Bite was born on 2026-12-28. Because version numbers track Blood compiler releas
 ## How it works
 
 - **Native HTML templates:** `bite.html"""..."""` runs on Blood's `@interpolator` and patches only changed bindings in the real DOM.
-- **Fine-grained reactive state:** `Signal<T>`, `Store<T>`, `Projection`, `Local<T>`, `Memo<T>`, and `Query<K, T>` track which components read what, rerunning only affected owners.
+- **Fine-grained reactive state:** `Signal<T>`, `Collection<T>`, `Projection`, `Local<T>`, `Memo<T>`, and `Query<K, T>` track which components read what, rerunning only affected owners.
 - **Code-first routing:** `cx.url()` subscribes to the browser URL, `url.match_path("/channels/:id")` parses typed params/queries, normal `<a href="/channels/2">` links navigate via History API, and `data-transition` or `cx.navigate_transition` runs View Transitions.
 - **Keyed lists and portals:** Components can move across containers while keeping their DOM nodes and local state intact; portals render overlays (menus, dialogs) into `document.body`.
 - **Standalone WASM and thin JS host:** Apps compile to freestanding WebAssembly modules driven by `host/bite.js` in dev and pre-minified `host/bite.min.js` (`11.2 KB` Brotli) in prod, with zero JS runtime needed for users.
@@ -253,13 +253,13 @@ Try all 16 apps live at [bite.kissa.dev](https://bite.kissa.dev) or run them loc
 - **[Auth & Devices](https://bite.kissa.dev/auth)** (`examples/auth`) -- SQLite accounts with Blood Argon2id hashing, guarded routes, live SSE device sessions, user-agent parsing, and remote sign-out.
 - **[Kanban](https://bite.kissa.dev/kanban)** (`examples/kanban`) -- 4-column board with cross-column DOM adoption, live search, priority filters, and local card state.
 - **[Markdown Editor](https://bite.kissa.dev/editor)** (`examples/editor`) -- Editor with undo/redo, IME handling, caret-anchored slash menu portal, and live preview.
-- **[Todo](https://bite.kissa.dev/todo)** (`examples/todo`) -- TodoMVC with `bite.html`, `Store`, keyed lists, and state-preserving HMR.
+- **[Todo](https://bite.kissa.dev/todo)** (`examples/todo`) -- TodoMVC with `bite.html`, `Collection`, keyed lists, and state-preserving HMR.
 - **[Spreadsheet](https://bite.kissa.dev/sheet)** (`examples/sheet`) -- Formula parser, topological dependency DAG, cycle detection, and surgical cell updates in Blood WASM.
 - **[Employee Data Grid](https://bite.kissa.dev/datagrid)** (`examples/datagrid`) -- 10,000-row dataset sorted, filtered, paginated, and edited directly in Blood WASM.
 - **[Order Book](https://bite.kissa.dev/orderbook)** (`examples/orderbook`) -- Live bid/ask depth ladder with cumulative volume bars, spread telemetry, and high-frequency tick simulation.
 - **[Collaborative Editor](https://bite.kissa.dev/collab)** (`examples/collab`) -- Operational transformation via `bite.ot_transform` with up to 100 concurrent bots and caret-preserving splices.
 - **[Markdown Outline](https://bite.kissa.dev/outline)** (`examples/outline`) -- Structured block outliner with section folding, indentation, 500-block stress mode, and streamed imports.
-- **[Service Fleet Monitor](https://bite.kissa.dev/monitor)** (`examples/monitor`) -- 120 live service nodes with fine-grained `Store` patches, non-blocking restarts, and log streaming with `Loading`.
+- **[Service Fleet Monitor](https://bite.kissa.dev/monitor)** (`examples/monitor`) -- 120 live service nodes with fine-grained `Collection` patches, non-blocking restarts, and log streaming with `Loading`.
 - **[Log Explorer](https://bite.kissa.dev/logs)** (`examples/logs`) -- 10,000+ log archive in a 200-row DOM window with live burst streaming and detail inspection.
 - **[Stream Workbench](https://bite.kissa.dev/apilab)** (`examples/apilab`) -- HTTP streaming, SSE inspection, replay history, and `Loading` and `Errored` boundaries.
 - **[Table Benchmark](https://bite.kissa.dev/bench)** (`examples/bench`) -- Keyed 1k/10k row create, replace, update-every-10th, swap, select, and clear benchmark.

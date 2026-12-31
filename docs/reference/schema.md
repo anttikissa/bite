@@ -2,7 +2,7 @@
 
 Compile-time state fingerprinting (`@derive(bite.Schema)`) and binary serialization (`@derive(bind.Pack)`) power Bite's state-preserving hot reload (HMR) and type-safe message passing.
 
-> **How HMR keeps your state:** When you save a `.blood` file during `bite dev`, the browser asks the running WASM module to pack its app state (`bind.Pack`) tagged with `App.schema_hash()`. The new WASM module compares hashes; if the schema matches, it unpacks your live state and mounts cleanly with your open modals, filter settings, and store rows intact. If you changed struct fields, the hash differs and Bite performs a clean cold restart instead of corrupting memory.
+> **How HMR keeps your state:** When you save a `.blood` file during `bite dev`, the browser asks the running WASM module to pack its app state (`bind.Pack`) tagged with `App.schema_hash()`. The new WASM module compares hashes; if the schema matches, it unpacks your live state and mounts cleanly with your open modals, filter settings, and collection rows intact. If you changed struct fields, the hash differs and Bite performs a clean cold restart instead of corrupting memory.
 
 ## Type signature
 
@@ -29,7 +29,7 @@ pub struct TodoItem {
 
 @derive(bind.Pack, bite.Schema)
 pub struct TodoApp {
-    pub items: bite.Store<TodoItem>
+    pub items: bite.Collection<TodoItem>
     pub filter: bite.Signal<Filter>
     pub next_id: u64
 }
@@ -39,8 +39,8 @@ Pass `TodoApp.schema_hash()` when constructing `Host.new`, `Host.new_boot`, or `
 
 ## Built-in implementations
 
-`bite.Schema` and `bind.Pack` are implemented for all Bite state primitives (`Signal<T>`, `Store<T>`, `Projection`, `Memo<T>`, `Local<T>`, `Query<K, T>`, `Async<T>`, `Loading`, `Errored`, `DomRef`, `SseSyncState`, `PopoverPos`, `Handler`) as well as Blood primitives, `str`, `Vec<T>`, `Option<T>`, and tuples.
+`bite.Schema` and `bind.Pack` are implemented for all Bite state primitives (`Signal<T>`, `Collection<T>`, `Projection`, `Memo<T>`, `Local<T>`, `Query<K, T>`, `Async<T>`, `Loading`, `Errored`, `DomRef`, `SseSyncState`, `PopoverPos`, `Handler`) as well as Blood primitives, `str`, `Vec<T>`, `Option<T>`, and tuples.
 
 ## Related
 
-- `Ui<N>`, `Ids`, `Signal<T>`, `Store<T>`, `Async<T>`
+- `Ui<N>`, `Ids`, `Signal<T>`, `Collection<T>`, `Async<T>`

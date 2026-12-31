@@ -10,7 +10,7 @@ Every inline code symbol on `bite.kissa.dev` links directly to its reference pag
 |---|---|---|
 | `Ids` | Monotonic ID allocator for reactive handles | — |
 | `Signal<T>` | Single reactive value | [Solid `createSignal`](https://docs.solidjs.com/reference/solid-js/reactivity/create-signal), [React `useState`](https://react.dev/reference/react/useState), Svelte `$state` |
-| `Store<T>` | Keyed and grouped record collection | [Solid `createStore`](https://docs.solidjs.com/concepts/stores), Redux entity adapter |
+| `Collection<T>` | Keyed and grouped record collection | TanStack DB `Collection`, Redux Toolkit `createEntityAdapter` |
 | `Projection` | One active ID; only the old and new rows update | Solid `createProjection` |
 | `Memo<T>` | Cached derived computation | [Solid `createMemo`](https://docs.solidjs.com/reference/solid-js/reactivity/create-memo), [React `useMemo`](https://react.dev/reference/react/useMemo), Vue `computed` |
 | `Local<T>` | Per-owner component-local state | React per-instance `useState` |

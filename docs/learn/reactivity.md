@@ -73,10 +73,10 @@ let open = a.menu_open.of(mut cx)
 a.menu_open.set(mut cx, !open)
 ```
 
-When a child component moves between columns via `Store.move_grouped`, its `Local<T>` state travels with its DOM node. When the component unmounts, Bite drops its local state automatically.
+When a child component moves between columns via `Collection.move_grouped`, its `Local<T>` state travels with its DOM node. When the component unmounts, Bite drops its local state automatically.
 
 ## Common problems
 
 - **Reading a signal with `untrack()` inside `view()`:** The view renders once and does not update when the signal changes. Always use `.get(mut cx)` inside `view()`.
-- **Passing a borrowed `view` string straight into `bite.html`:** `Store.get` returns `Option<view T>`. Clone owned fields (`it.text.clone()`) before passing them into `bite.html"""..."""`.
+- **Passing a borrowed `view` string straight into `bite.html`:** `Collection.get` returns `Option<view T>`. Clone owned fields (`it.text.clone()`) before passing them into `bite.html"""..."""`.
 - **Creating duplicate IDs manually:** Always allocate handles from one `Ids` instance instead of calling `Signal.new(1u32, ...)` by hand.

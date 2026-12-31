@@ -2,7 +2,7 @@
 /// - Single-writer `<textarea>` (DOM owns typing & IME; Blood syncs on non-composing `input` + `compositionend`)
 /// - Shared UTF-16 <-> UTF-8 offset conversion (emoji-safe) + Blood-owned inverse-edit undo/redo
 /// - Two-beat `Q_CARET_RECT` + `bite.portal("body", Node.SlashMenu)` caret-anchored slash menu
-/// - Incremental block-level live Markdown preview via `bite.Store` + `bite.for_each`
+/// - Incremental block-level live Markdown preview via `bite.Collection` + `bite.for_each`
 namespace editor
 
 @derive(Eq, bind.Pack, bite.Schema)
@@ -37,7 +37,7 @@ pub enum Msg {
 @derive(bind.Pack, bite.Schema)
 pub struct EditorApp {
     pub doc: bite.Signal<str>
-    pub blocks: bite.Store<Block>
+    pub blocks: bite.Collection<Block>
     pub undo: Vec<bite.EditOp>
     pub redo: Vec<bite.EditOp>
     pub sel_start_u16: u32
@@ -140,7 +140,7 @@ priv fn parse_blocks(doc: str) -> Vec<Block> {
     out
 }
 
-priv fn sync_blocks(mut blocks: bite.Store<Block>, mut cx: bite.Cx, doc: str) {
+priv fn sync_blocks(mut blocks: bite.Collection<Block>, mut cx: bite.Cx, doc: str) {
     let parsed = parse_blocks(doc)
     let prev_ids = blocks.untrack_ids()
     for i in 0..parsed.len() {
@@ -164,7 +164,7 @@ priv fn EditorApp.new() -> EditorApp {
     let ids = bite.Ids.new()
     let initial = "# Bite Markdown Editor\n\nType `/` anywhere for a caret-anchored portal menu, or test multi-byte emoji: päivä 😀 x.\n\n## Verified contracts\n- Single-writer textarea with Chromium IME `compositionend` sync\n- Shared UTF-16 <-> UTF-8 offset conversion\n- Blood-owned inverse-edit Undo and Redo\n\n> Try Cmd/Ctrl+Z or the toolbar buttons above."
     let doc = ids.signal(initial.clone())
-    let blocks: bite.Store<Block> = ids.store()
+    let blocks: bite.Collection<Block> = ids.collection()
     let slash_open = ids.signal(false)
     let slash_idx = ids.signal(0u32)
     let slash_x = ids.signal(24i64)
