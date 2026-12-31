@@ -26,17 +26,17 @@ step "Linting Bite and all examples"
 blood lint
 
 step "Building Bite showcase server"
-blood build bite_server.main --lto full -o dist/bite-server
+blood build bite_server.main --lto thin -o dist/bite-server
 step "Building Snack server"
-blood build snack.server.main --lto full -o dist/examples/snack-server
+blood build snack.server.main --lto thin -o dist/examples/snack-server
 step "Building Snack bots worker"
-blood build snack.bots.main --lto full -o dist/examples/snack-bots
+blood build snack.bots.main --lto thin -o dist/examples/snack-bots
 step "Building Auth server"
-blood build auth.server.main --lto full -o dist/examples/auth-server
+blood build auth.server.main --lto thin -o dist/examples/auth-server
 step "Building Sigma server"
-blood build sigma.server.main --lto full -o dist/examples/sigma-server
+blood build sigma.server.main --lto thin -o dist/examples/sigma-server
 step "Building Sigma bots worker"
-blood build sigma.bots.main --lto full -o dist/examples/sigma-bots
+blood build sigma.bots.main --lto thin -o dist/examples/sigma-bots
 
 TARGETS="
 todo.root:dist/examples/todo
@@ -88,10 +88,8 @@ cp dist/bite.js dist/examples/sigma.wasm examples/sigma/index.html examples/sigm
    examples/sigma/client/*.js examples/sigma/client/*.css dist/examples/sigma/
 
 if command -v brotli >/dev/null 2>&1; then
-  for f in $ALL_FILES; do
-    step "Compressing $f with Brotli"
-    brotli -q 11 -f -k "$f"
-  done
+  step "Compressing built assets with Brotli"
+  printf '%s\n' $ALL_FILES | xargs -P 4 -n 1 brotli -q 11 -f -k
 fi
 
 step "Measuring download sizes"
