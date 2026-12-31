@@ -1,0 +1,54 @@
+namespace bite
+
+priv fn two_apps() -> Config {
+    Config {
+        out_dir: "dist"
+        apps: [
+            App { url: "/", title: "Snack", entry: "snack.client.main", access: .Public, sources: ["client"] },
+            App { url: "/admin", title: "Snack Admin", entry: "snack.admin.main", access: .Checked, sources: ["admin"] },
+        ]
+    }
+}
+
+test "a path belongs to the app with the longest matching address" {
+    let cfg = two_apps()
+    assert cfg.app_at("/") == .Some(0u64)
+    assert cfg.app_at("/channels/general") == .Some(0u64)
+    assert cfg.app_at("/admin") == .Some(1u64)
+    assert cfg.app_at("/admin/") == .Some(1u64)
+    assert cfg.app_at("/admin/users/123") == .Some(1u64)
+    assert cfg.app_at("/administrator") == .Some(0u64)
+}
+
+test "a path outside every app belongs to none" {
+    let cfg = two_apps()
+    cfg.apps = [cfg.apps[1u64].clone()]
+    assert cfg.app_at("/") == .None
+    assert cfg.app_at("/admin/users") == .Some(0u64)
+}
+
+test "an app's files live below its address" {
+    let cfg = two_apps()
+    assert cfg.apps[0u64].file_url("app.wasm") == "/app.wasm"
+    assert cfg.apps[1u64].file_url("app.wasm") == "/admin/app.wasm"
+}
+
+test "the config check names the mistake" {
+    assert two_apps().problem() == .None
+
+    let same = two_apps()
+    same.apps[1u64].url = "/"
+    assert same.problem() == .Some("two apps use the url /")
+
+    let slash = two_apps()
+    slash.apps[1u64].url = "/admin/"
+    assert slash.problem() == .Some("app url \"/admin/\" must start with / and must not end with /")
+
+    let clash = two_apps()
+    clash.apps[0u64].files = [File { url: "app.wasm", path: "x.wasm" }]
+    assert clash.problem() == .Some("two files in app / use the url app.wasm")
+
+    let outside = two_apps()
+    outside.apps[1u64].files = [File { url: "/logo.png", path: "logo.png" }]
+    assert outside.problem() == .Some("file url \"/logo.png\" in app /admin must be relative to the app")
+}

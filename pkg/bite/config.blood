@@ -1,0 +1,119 @@
+/// App config: which apps a project has, where each one is served, and who may open it.
+/// Plain data without host services, so browser-only packages can declare it too.
+namespace bite
+
+/// Who may load an app's page, code, styles and files.
+@derive(Copy, Eq)
+pub enum Access {
+    Public
+    /// The server's access check decides on every request. Without a check, the app stays closed.
+    Checked
+}
+
+@derive(Copy, Eq)
+pub enum Optimize { Size, Speed }
+
+/// An extra WASM module that the app's own JavaScript loads, such as an audio engine.
+@derive(Eq)
+pub struct Wasm {
+    /// Address below the app's `url`, for example `"engine.wasm"`.
+    pub url: str
+    pub entry: str
+    pub sources: Vec<str> = []
+    pub optimize: Optimize = .Size
+}
+
+/// A file served as it is.
+@derive(Eq)
+pub struct File {
+    /// Address below the app's `url`, for example `"worklet.js"`.
+    pub url: str
+    pub path: str
+}
+
+/// One independent Bite app. Paths are relative to the project root.
+@derive(Eq)
+pub struct App {
+    pub url: str
+    pub title: str
+    /// Blood entry point of the browser code, for example `"snack.client.main"`.
+    pub entry: str
+    pub access: Access
+    /// Folders to watch in development, and to search for component styles.
+    pub sources: Vec<str>
+    /// Base stylesheet, placed before the component styles.
+    pub styles: str = ""
+    /// JavaScript module passed to the app as its bridge.
+    pub bridge: str = ""
+    /// The author's own page. Bite generates one when this is empty.
+    pub html: str = ""
+    pub wasms: Vec<Wasm> = []
+    pub files: Vec<File> = []
+}
+
+@derive(Eq)
+pub struct Config {
+    /// Folder for build results.
+    pub out_dir: str
+    pub apps: Vec<App>
+}
+
+/// Address of one of the app's own files: `"/admin"` and `"app.wasm"` give `"/admin/app.wasm"`.
+pub fn App.file_url(app: App, name: str) -> str {
+    if app.url == "/" { "/${name}" } else { "${app.url}/${name}" }
+}
+
+/// True when `path` is the app's address or lies below it. `/admin` does not own `/administrator`.
+pub fn App.owns(app: App, path: str) -> bool {
+    app.url == "/" || path == app.url || path.starts_with("${app.url}/")
+}
+
+/// Index of the app that owns `path`. The longest matching address wins.
+pub fn Config.app_at(cfg: Config, path: str) -> Option<u64> {
+    let best: Option<u64> = .None
+    let best_len: u64 = 0u64
+    for i in 0..cfg.apps.len() {
+        let app = cfg.apps[i]
+        if app.owns(path) && app.url.len() > best_len {
+            best = .Some(i)
+            best_len = app.url.len()
+        }
+    }
+    best
+}
+
+priv fn bad_app_url(url: str) -> bool {
+    if url == "/" { return false }
+    !url.starts_with("/") || url.ends_with("/") || url.contains("//") || url.contains("..") || url.contains("?") || url.contains("#")
+}
+
+priv fn bad_file_url(url: str) -> bool {
+    url.is_empty() || url.starts_with("/") || url.contains("..") || url.contains("?") || url.contains("#")
+}
+
+/// The first mistake in the config, in words the author can act on.
+pub fn Config.problem(cfg: Config) -> Option<str> {
+    if cfg.out_dir.is_empty() { return .Some("out_dir is empty") }
+    if cfg.apps.is_empty() { return .Some("apps is empty") }
+    for i in 0..cfg.apps.len() {
+        let app = cfg.apps[i]
+        if bad_app_url(app.url) { return .Some("app url \"${app.url}\" must start with / and must not end with /") }
+        if app.entry.is_empty() { return .Some("app ${app.url} has no entry") }
+        for j in 0..i {
+            if cfg.apps[j].url == app.url { return .Some("two apps use the url ${app.url}") }
+        }
+        let taken: Vec<str> = ["app.wasm", "styles.css", "bridge.js"]
+        for w in app.wasms {
+            if w.entry.is_empty() { return .Some("${w.url} in app ${app.url} has no entry") }
+            if bad_file_url(w.url) { return .Some("file url \"${w.url}\" in app ${app.url} must be relative to the app") }
+            if taken.contains(w.url) { return .Some("two files in app ${app.url} use the url ${w.url}") }
+            taken.push(w.url.clone())
+        }
+        for f in app.files {
+            if bad_file_url(f.url) { return .Some("file url \"${f.url}\" in app ${app.url} must be relative to the app") }
+            if taken.contains(f.url) { return .Some("two files in app ${app.url} use the url ${f.url}") }
+            taken.push(f.url.clone())
+        }
+    }
+    .None
+}
