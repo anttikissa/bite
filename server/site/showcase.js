@@ -1,7 +1,6 @@
-// Standalone loader for Bite interactive showcase pages.
-// Strictly either-or (no hydration): static SSR content stays untouched until the
-// visitor taps "Open interactive app" (or lands on a live deep link / #live),
-// at which point bite.js + the WASM module load and replace #root wholesale.
+// Standalone loader for Bite live interactive showcase pages (`/<slug>`).
+// Static SSR overviews live on `/examples/<slug>` with zero JS; live app routes
+// boot bite.js + the WASM module straight into #root on load.
 
 const root = document.getElementById("root");
 const appSelect = document.getElementById("app-select");
@@ -56,13 +55,8 @@ async function launchInteractive() {
   const cssFile = root.dataset.style || "";
   const fullbleed = root.dataset.fullbleed === "1";
   const viewportLock = root.dataset.app === "kanban" || root.dataset.app === "editor";
-  const launchBtn = root.querySelector("[data-launch-app]");
   const errBox = document.getElementById("launch-err");
 
-  if (launchBtn) {
-    launchBtn.disabled = true;
-    launchBtn.textContent = "Loading interactive app...";
-  }
   if (errBox) {
     errBox.hidden = true;
     errBox.textContent = "";
@@ -103,9 +97,6 @@ async function launchInteractive() {
     const ms = Math.round(performance.now() - t0);
     setStat(`WASM · ${ms} ms`);
 
-    if (location.hash === "#live") {
-      history.replaceState(null, "", location.pathname + location.search);
-    }
     if (!fullbleed && (savedScrollX || savedScrollY)) {
       window.scrollTo(savedScrollX, savedScrollY);
     }
@@ -156,11 +147,7 @@ async function launchInteractive() {
   } catch (err) {
     launching = false;
     document.documentElement.classList.remove("app-fullbleed", "app-viewport");
-    setStat("SSR ready");
-    if (launchBtn) {
-      launchBtn.disabled = false;
-      launchBtn.textContent = "Retry interactive app";
-    }
+    setStat("Load failed");
     if (errBox) {
       errBox.hidden = false;
       errBox.textContent = `Could not start interactive app: ${err?.message || err}`;
@@ -172,26 +159,12 @@ if (appSelect) {
   appSelect.addEventListener("change", () => {
     const dest = appSelect.value;
     if (!dest) return;
-    location.assign(handle && !dest.endsWith("/") ? `${dest}#live` : dest);
+    location.assign(dest);
   });
 }
 
-if (root) {
-  root.addEventListener("click", (ev) => {
-    if (ev.target.closest("[data-launch-app]")) {
-      ev.preventDefault();
-      launchInteractive();
-    }
-  });
-
-  // Auto-launch ONLY on explicit #live transitions or direct deep client routes (e.g. /snack/channel/... or /auth/login).
-  const mountPath = root.dataset.mount || "/";
-  const hasSubpaths = root.dataset.subpaths === "1";
-  const path = location.pathname.replace(/\/+$/, "") || "/";
-  const isDeepRoute = hasSubpaths && path !== mountPath;
-  if (location.hash === "#live" || isDeepRoute) {
-    launchInteractive();
-  }
+if (root && root.dataset.wasm) {
+  launchInteractive();
 }
 
 if (window.visualViewport) {

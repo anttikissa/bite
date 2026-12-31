@@ -1,14 +1,21 @@
-/// Pure-SSR interactive app page with explicit tap-to-launch WASM (strictly no hydration).
+/// Pure-SSR example overview pages (`/examples` and `/examples/<slug>`, zero JS)
+/// and direct live interactive WASM app pages (`/<slug>`, noindex, immediate WASM boot).
 namespace bite_server
 
-pub fn render_app_page(app: AppMeta, all_apps: [AppMeta], build_id: str, asset_base: str) -> str {
-    let wasm_url = "${asset_base}/wasm/examples/${app.key}.wasm?v=${build_id}"
+pub fn example_slug(path: str) -> str {
+    let start = if path.starts_with("/") { 1u64 } else { 0u64 }
+    let end = if path.len() > start && path.ends_with("/") { path.len() - 1u64 } else { path.len() }
+    if end > start { path[start..end].clone() } else { path.clone() }
+}
+
+pub fn example_intro_path(path: str) -> str {
+    "/examples/${example_slug(path)}"
+}
+
+/// Pure-SSR introduction page at `/examples/<slug>` with zero JavaScript and zero WASM.
+pub fn render_example_intro_page(app: AppMeta, asset_base: str) -> str {
+    let intro_path = example_intro_path(app.path)
     let src_url = "${REPO_URL}/blob/main/${app.src}"
-    let robots = if app.index { "index,follow" } else { "noindex,follow" }
-    let fullbleed_flag = if app.fullbleed { "1" } else { "0" }
-    let options = bite.each_view(all_apps, { item =>
-        bite.html"<option value=${item.path}>${item.name}</option>"
-    })
     let highlights = bite.each_view(app.highlights, { line =>
         bite.html"<li>${line}</li>"
     })
@@ -27,6 +34,146 @@ pub fn render_app_page(app: AppMeta, all_apps: [AppMeta], build_id: str, asset_b
     }
 
     let body = bite.html"""
+    <header class="Header" id="app-header">
+      <nav class="nav" aria-label="Bite app bar">
+        <div class="row">
+          <a class="back-apps" href="/">
+            <img class="brand-logo" src=${"${asset_base}/logo.png"} alt="" width="20" height="20">
+            <span>Bite</span>
+          </a>
+          <span class="crumb-sep" aria-hidden="true">/</span>
+          <a class="crumb-link" href="/examples">Examples</a>
+          <span class="crumb-sep" aria-hidden="true">/</span>
+          <span class="crumb-current">${app.name}</span>
+          <div class="row-spacer"></div>
+          <span class="stat">SSR ready</span>
+          <div class="actions">
+            <a class="bar-link src-link" href=${src_url} target="_blank" rel="noopener">Source</a>
+            <a class="bar-link gh-link" href="/docs/reference">Reference</a>
+          </div>
+        </div>
+      </nav>
+    </header>
+
+    <main>
+      <section class="AppPage">
+        <div class="card">
+          <div class="head">
+            <span class="icon" aria-hidden="true">${bite.raw_html(app.icon_svg)}</span>
+            <div class="titles">
+              <span class="eyebrow">Bite WebAssembly Showcase · No Hydration</span>
+              <h1>${app.name}</h1>
+            </div>
+          </div>
+          <p class="lead">${app.description}</p>
+          <ul class="highlights">${highlights}</ul>
+          <div class="apis" aria-label="Bite APIs used">
+            <span class="apis-label">Bite APIs used:</span>
+            <div class="apis-list">${api_pills}</div>
+          </div>
+          <div class="actions">
+            <a class="Button" href=${app.path}>Open interactive app</a>
+            <a class="Button ghost" href=${src_url} target="_blank" rel="noopener">View Blood source</a>
+            ${agent_note}
+          </div>
+        </div>
+        <nav class="subnav" aria-label="More Bite pages">
+          <a href="/examples">All examples</a>
+          <a href="/">Home</a>
+          <a href="/docs">Learn Bite</a>
+          <a href="/docs/reference">API Reference</a>
+          <a href="/recipes">Recipes</a>
+          <a href="/benchmarks">Benchmarks</a>
+        </nav>
+      </section>
+    </main>
+    """
+
+    render_document(DocMeta {
+        title: "${app.name} — Bite Example",
+        description: app.description.clone(),
+        canonical_url: "${PUBLIC_ORIGIN}${intro_path}",
+        image_url: "${PUBLIC_ORIGIN}/logo.png",
+        robots: "index,follow",
+        surface: app.surface.clone(),
+        theme: app.theme.clone(),
+        app_attr: app.key.clone(),
+        extra_styles: ["/styles/Header.css", "/styles/AppPage.css"],
+        module_script: "",
+        asset_base: asset_base.clone(),
+    }, body)
+}
+
+/// Pure-SSR examples directory at `/examples` with zero JavaScript and zero WASM.
+pub fn render_examples_index_page(all_apps: [AppMeta], version: str, asset_base: str) -> str {
+    let cards = bite.each_view(all_apps, { app =>
+        let intro_path = example_intro_path(app.path)
+        let route_label = if app.path.ends_with("/") && app.path.len() > 1u64 {
+            app.path[0u64..(app.path.len() - 1u64)].clone()
+        } else {
+            app.path.clone()
+        }
+        bite.html"""
+        <article class="card">
+          <div class="top">
+            <span class="title">
+              <span class="icon" aria-hidden="true">${bite.raw_html(app.icon_svg)}</span>
+              <h2><a href=${intro_path}>${app.name}</a></h2>
+            </span>
+            <span class="route">${route_label}</span>
+          </div>
+          <p class="desc">${app.description}</p>
+          <div class="links">
+            <a class="Button small" href=${app.path}>Open app</a>
+            <a class="Button ghost small" href=${intro_path}>Overview</a>
+          </div>
+        </article>
+        """
+    })
+
+    let body = bite.html"""
+    <main class="Landing">
+      <div class="container">
+        ${view_site_topbar(version, "examples", asset_base)}
+        <section class="ExamplesIndex">
+          <div class="head">
+            <h1>Bite Examples</h1>
+            <p class="lead">Every showcase app has a server-rendered overview page with zero JavaScript and a direct live WebAssembly route.</p>
+          </div>
+          <div class="grid">
+            ${cards}
+          </div>
+        </section>
+      </div>
+    </main>
+    """
+
+    render_document(DocMeta {
+        title: "Examples — Bite",
+        description: "Interactive Blood WebAssembly examples built with Bite, from team chat and vector design to synth audio, spreadsheets, and SQLite auth.",
+        canonical_url: "${PUBLIC_ORIGIN}/examples",
+        image_url: "${PUBLIC_ORIGIN}/logo.png",
+        robots: "index,follow",
+        surface: "dark",
+        theme: "#09090b",
+        app_attr: "",
+        extra_styles: ["/styles/Landing.css", "/styles/AppPage.css"],
+        module_script: "",
+        asset_base: asset_base.clone(),
+    }, body)
+}
+
+/// Live interactive WASM app page at `/<slug>` (immediate WASM boot, noindex, no intro card).
+pub fn render_live_app_page(app: AppMeta, all_apps: [AppMeta], build_id: str, asset_base: str) -> str {
+    let wasm_url = "${asset_base}/wasm/examples/${app.key}.wasm?v=${build_id}"
+    let src_url = "${REPO_URL}/blob/main/${app.src}"
+    let intro_path = example_intro_path(app.path)
+    let fullbleed_flag = if app.fullbleed { "1" } else { "0" }
+    let options = bite.each_view(all_apps, { item =>
+        bite.html"<option value=${item.path}>${item.name}</option>"
+    })
+
+    let body = bite.html"""
     <div class="status-strip" aria-hidden="true"></div>
     <header class="Header" id="app-header">
       <nav class="nav" aria-label="Bite app bar">
@@ -40,8 +187,9 @@ pub fn render_app_page(app: AppMeta, all_apps: [AppMeta], build_id: str, asset_b
             ${options}
           </select>
           <div class="row-spacer"></div>
-          <span class="stat" id="stat">SSR ready</span>
+          <span class="stat" id="stat">Loading WASM...</span>
           <div class="actions">
+            <a class="bar-link" href=${intro_path}>About</a>
             <a class="bar-link src-link" href=${src_url} target="_blank" rel="noopener">Source</a>
             <button type="button" class="bar-link hmr-btn" id="hmr-btn" hidden>HMR</button>
             <a class="bar-link gh-link" href="/docs/reference">Reference</a>
@@ -59,36 +207,7 @@ pub fn render_app_page(app: AppMeta, all_apps: [AppMeta], build_id: str, asset_b
       data-fullbleed=${fullbleed_flag}
       data-subpaths=${if app.subpaths { "1" } else { "0" }}
       data-src=${src_url}>
-      <section class="AppPage">
-        <div class="card">
-          <div class="head">
-            <span class="icon" aria-hidden="true">${bite.raw_html(app.icon_svg)}</span>
-            <div class="titles">
-              <span class="eyebrow">Bite WebAssembly Showcase · No Hydration</span>
-              <h1>${app.name}</h1>
-            </div>
-          </div>
-          <p class="lead">${app.description}</p>
-          <ul class="highlights">${highlights}</ul>
-          <div class="apis" aria-label="Bite APIs used">
-            <span class="apis-label">Bite APIs used:</span>
-            <div class="apis-list">${api_pills}</div>
-          </div>
-          <div class="actions">
-            <button type="button" class="Button" data-launch-app>Open interactive app</button>
-            <a class="Button ghost" href=${src_url} target="_blank" rel="noopener">View Blood source</a>
-            ${agent_note}
-          </div>
-          <div class="launch-err" id="launch-err" hidden></div>
-        </div>
-        <nav class="subnav" aria-label="More Bite pages">
-          <a href="/">All Bite apps</a>
-          <a href="/docs">Learn Bite</a>
-          <a href="/docs/reference">API Reference</a>
-          <a href="/recipes">Recipes</a>
-          <a href="/benchmarks">Benchmarks</a>
-        </nav>
-      </section>
+      <div class="launch-err" id="launch-err" hidden></div>
     </main>
     <div id="err-overlay" hidden></div>
     """
@@ -98,7 +217,7 @@ pub fn render_app_page(app: AppMeta, all_apps: [AppMeta], build_id: str, asset_b
         description: app.description.clone(),
         canonical_url: "${PUBLIC_ORIGIN}${app.path}",
         image_url: "${PUBLIC_ORIGIN}/logo.png",
-        robots,
+        robots: "noindex,follow",
         surface: app.surface.clone(),
         theme: app.theme.clone(),
         app_attr: app.key.clone(),
