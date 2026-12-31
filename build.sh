@@ -30,7 +30,7 @@ if [ "${1:-}" = "--unminified" ]; then
   UNMINIFIED=1
 fi
 
-blood check pkg/bite/ pkg/bite.server/ server/ examples/todo/ examples/kanban/ examples/editor/ examples/snack/ examples/auth/ examples/bench/ examples/kanban_stats/ examples/orderbook/ examples/outline/ examples/sheet/ examples/datagrid/ examples/collab/ examples/apilab/ examples/logs/ examples/monitor/ examples/sigma/ examples/kr106/ examples/kr106/engine/
+blood check pkg/bite/ pkg/bite.server/ server/ examples/todo/ examples/kanban/ examples/editor/ examples/snack/ examples/auth/ examples/bench/ examples/kanban_stats/ examples/orderbook/ examples/outline/ examples/sheet/ examples/datagrid/ examples/collab/ examples/apilab/ examples/logs/ examples/monitor/ examples/sigma/
 blood lint
 
 # Pure native Blood CLI/showcase server + standalone full-stack servers (zero JS runtime required).
@@ -55,8 +55,6 @@ ex_collab.root:dist/examples/collab
 ex_apilab.root:dist/examples/apilab
 ex_logs.root:dist/examples/logs
 ex_monitor.root:dist/examples/monitor
-ex_kr106.root:dist/examples/kr106
-ex_kr106_engine.root:dist/examples/kr106-engine
 ex_sigma.root:dist/examples/sigma
 "
 
@@ -67,14 +65,9 @@ for pair in $TARGETS; do
   base="${pair##*:}"
   raw="${base}.raw.wasm"
   out="${base}.wasm"
-  # The sound engine must finish every block on time, so it is built for speed.
-  case "$entry" in
-    ex_kr106_engine.root) opt=3; wopt=-O3 ;;
-    *) opt=z; wopt=-Oz ;;
-  esac
-  blood build "$entry" -o "$raw" --emit cdylib --target wasm32-unknown-unknown --opt "$opt" --lto full
+  blood build "$entry" -o "$raw" --emit cdylib --target wasm32-unknown-unknown --opt z --lto full
   if command -v wasm-opt >/dev/null 2>&1; then
-    wasm-opt "$wopt" $WFLAGS --strip-debug --strip-producers --reorder-functions --reorder-locals "$raw" -o "$out"
+    wasm-opt -Oz $WFLAGS --strip-debug --strip-producers --reorder-functions --reorder-locals "$raw" -o "$out"
   else
     cp "$raw" "$out"
   fi

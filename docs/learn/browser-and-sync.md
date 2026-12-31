@@ -38,9 +38,8 @@ Attach built-in behaviors directly inside opening tags:
 - **Storage & IndexedDB:** `storage_get`, `storage_set`, `storage_remove`, `idb_get`, `idb_set`, `idb_delete`, `idb_keys`.
 - **Observers:** `DomRef.observe_resize`, `DomRef.observe_intersect`, and `DomRef.observe_feed` (automatically cleaned up when the element unmounts).
 - **Geolocation:** `geo_current`, `geo_watch`, `decode_geo_pos`.
-- **Batched Canvas 2D:** build a binary draw buffer with `CanvasCmds` (`fill_rect`, `stroke_rect`, `line`, `polyline`, `circle`, `text`, `translate`, `scale`, `save`, `restore`) and submit in one call with `cx.canvas_draw`.
-- **Web Audio worklets:** `audio_start`, `audio_param`, `DomRef.attach_audio`, and `audio_wave` (live output samples).
-- **Instrument input:** `DomRef.observe_drag`, `DomRef.observe_keys`, `DomRef.attach_midi`, and `midi_open`.
+- **Batched Canvas 2D:** build a binary draw buffer with `CanvasCmds` (`fill_rect`, `stroke_rect`, `line`, `circle`, `text`, `translate`, `scale`, `save`, `restore`) and submit in one call with `cx.canvas_draw`.
+- **Web Audio worklets:** `audio_start` and `audio_param`.
 
 ## Text editing, Markdown, and Operational Transformation (OT)
 

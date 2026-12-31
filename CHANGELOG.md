@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.28.7 — 2026-12-31
+
+- Restored Bite's browser APIs to their pre-Juno behavior and removed the Juno-106 example.
+
 ## 0.0.28.6 — 2026-12-30
 
 - Juno-106: the start page and the phone layout show the Ultramaster KR-106 credit and its GPL v3 license. Bite's main license file states that `examples/kr106` is GPL v3.

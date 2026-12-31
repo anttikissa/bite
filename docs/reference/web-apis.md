@@ -67,7 +67,6 @@ pub fn CanvasCmds.circle(mut c: CanvasCmds, cx_p: f32, cy_p: f32, radius: f32, f
 pub fn CanvasCmds.text(mut c: CanvasCmds, x: f32, y: f32, font: str, text: str)
 pub fn CanvasCmds.save(mut c: CanvasCmds)
 pub fn CanvasCmds.restore(mut c: CanvasCmds)
-pub fn CanvasCmds.polyline(mut c: CanvasCmds, points: [f32])
 pub fn CanvasCmds.translate(mut c: CanvasCmds, x: f32, y: f32)
 pub fn CanvasCmds.scale(mut c: CanvasCmds, sx: f32, sy: f32)
 pub fn Cx.canvas_draw(mut cx: Cx, r: DomRef, cmds: CanvasCmds)
@@ -78,20 +77,6 @@ pub fn Cx.canvas_draw(mut cx: Cx, r: DomRef, cmds: CanvasCmds)
 ```blood
 pub fn audio_start(mut cx: Cx, worklet_url: str, processor_name: str, wasm_url: str, reply: Handler) -> u32
 pub fn audio_param(mut cx: Cx, session_req_id: u32, param_name: str, value: f32)
-pub fn DomRef.attach_audio(r: DomRef, worklet_url: str, processor_name: str, wasm_url: str, reply: Handler) -> Hole
-pub fn audio_wave(mut cx: Cx, session_req_id: u32, samples: u32, reply: Handler) -> u32
-pub fn decode_wave(data: [u8]) -> Vec<f32>
-```
-
-## Instrument input
-
-```blood
-pub fn DomRef.observe_drag(r: DomRef, reply: Handler) -> Hole
-pub fn decode_drag(data: [u8]) -> Option<DragInfo>
-pub fn DomRef.observe_keys(r: DomRef, codes: str, reply: Handler) -> Hole
-pub fn DomRef.attach_midi(r: DomRef, reply: Handler) -> Hole
-pub fn midi_open(mut cx: Cx, prompt: bool, reply: Handler) -> u32
-pub fn decode_midi(data: [u8]) -> Option<MidiInput>
 ```
 
 ## Example
