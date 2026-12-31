@@ -221,6 +221,7 @@ priv const SHOWCASE_FAVICON: u32 = 1007u32
 priv const SHOWCASE_STYLE: u32 = 1008u32
 priv const SHOWCASE_WASM: u32 = 1009u32
 priv const RELEASE_ASSET: u32 = 1010u32
+priv const DOC_REDIRECT_BASE: u32 = 1012u32
 
 /// Release names and file names: letters, digits, `-`, `_` and `.`, never starting with a dot.
 priv fn is_safe_segment(s: str) -> bool {
@@ -274,10 +275,22 @@ priv fn example_css(
     .None
 }
 
+priv fn docs_reference_redirects() -> Vec<(str, str, u16)> {
+    [
+        ("cell", "signal", 301u16),
+        ("cells", "ids", 301u16),
+        ("each", "for-each", 301u16),
+        ("each-view", "for-each-view", 301u16),
+        ("selector", "projection", 302u16),
+        ("boundary", "loading", 301u16),
+    ]
+}
+
 /// Serves all showcase-specific assets, example bundles, bridges, and legacy `/?ex=...` redirects.
 /// `releases_dir` holds the published releases; empty turns `/r/<release>/...` off.
 priv layer ShowcaseRoutes(root: str, prod: bool, releases_dir: str): bite.server.AppRoutes needs { std.sys.Fs } {
     let assets: std.sync.Shared<std.sync.Mutex<Vec<bite.server.CachedAsset>>> = bite.server.asset_cache_new()
+    let doc_redirects: Vec<(str, str, u16)> = docs_reference_redirects()
 
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/bite-106/bridge.js", SYNTH_JS)?
@@ -291,12 +304,22 @@ priv layer ShowcaseRoutes(root: str, prod: bool, releases_dir: str): bite.server
         b.add(.Get, "/styles/{file}", SHOWCASE_STYLE)?
         b.add(.Get, "/wasm/examples/{file}", SHOWCASE_WASM)?
         b.add(.Get, "/r/*path", RELEASE_ASSET)?
+        for i in 0..doc_redirects.len() {
+            let (old, _, _) = doc_redirects[i]
+            let rid = DOC_REDIRECT_BASE + 2u32 * i.to_u32()
+            b.add(.Get, "/docs/reference/${old}", rid)?
+            b.add(.Get, "/docs/reference/${old}/", rid + 1u32)?
+        }
     }
 
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         let rid = meta.route_id
         let cc = if prod { "public, max-age=300" } else { "no-store" }
 
+        if rid >= DOC_REDIRECT_BASE && rid < DOC_REDIRECT_BASE + 2u32 * doc_redirects.len().to_u32() {
+            let (_, dest, status) = doc_redirects[((rid - DOC_REDIRECT_BASE) / 2u32).to_u64()]
+            return .Reply(http.Response.empty(status).with_header("Location", "/docs/reference/${dest}"))
+        }
         if rid == RELEASE_ASSET {
             let path = release_asset_path(releases_dir, req.param(0u64) ?? "")
             if path.is_empty() { return .Reply(http.Response.text(404u16, "Not found")) }
@@ -746,6 +769,24 @@ test "Showcase BiteExchange serves full Bite SSR site, docs, tap-to-launch apps,
             assert ref_query.contains("Query")
             assert ref_query.contains("href=\"/docs/reference/async\"")
             assert !ref_query.contains("<script")
+
+            for redirect in [
+                ("cell", "signal", 301u16),
+                ("cells", "ids", 301u16),
+                ("each", "for-each", 301u16),
+                ("each-view", "for-each-view", 301u16),
+                ("selector", "projection", 302u16),
+                ("boundary", "loading", 301u16),
+            ] {
+                let (old, new, status) = redirect
+                let dest = "/docs/reference/${new}"
+                for suffix in ["", "/"] {
+                    let res = srv.get("/docs/reference/${old}${suffix}")
+                    assert res.status == status
+                    assert (res.header("location") ?? "") == dest
+                }
+                assert srv.get(dest).status == 200u16
+            }
 
             let bench_html = srv.get("/benchmarks").body_text()?
             assert bench_html.contains("<table>")
