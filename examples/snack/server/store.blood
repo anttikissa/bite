@@ -6,8 +6,10 @@ namespace ex_snack.server
 @derive(Eq, Show)
 pub enum SnackErr {
     BadInput { reason: str },
+    Unauthorized { reason: str },
     Forbidden { reason: str },
     NotFound { reason: str },
+    TooLarge { reason: str },
     Storage { reason: str },
 }
 
@@ -15,8 +17,10 @@ impl http.Status for SnackErr {
     fn status(e: Self) -> u16 {
         match e {
             .BadInput { .. } => 400u16,
+            .Unauthorized { .. } => 401u16,
             .Forbidden { .. } => 403u16,
             .NotFound { .. } => 404u16,
+            .TooLarge { .. } => 413u16,
             .Storage { .. } => 500u16,
         }
     }
@@ -67,6 +71,19 @@ priv fn format_rx_rows(rows: sql.Rows) -> str {
     std.text.from_utf8_lossy(out.view_of())
 }
 
+priv fn format_rx_rows_neutral(rows: sql.Rows) -> str {
+    if rows.items.len() == 0u64 { return "" }
+    let out = std.bytes.Bytes.with_capacity(64u64)
+    for i in 0u64..rows.items.len() {
+        if i > 0u64 { out.push_byte(44u8) } // ','
+        let r = rows.items[i]
+        let em = val_str(r, 0u64)
+        let cnt = val_i64(r, 1u64)
+        out.push_str("${em}:${cnt}:?")
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
 priv fn format_msg_line(
     id: i64,
     ch_id: i64,
@@ -91,7 +108,9 @@ pub service SnackStore {
     fn list_messages(ch_id: u64, slug: str, before_id: u64, limit: u64) -> str
     fn list_messages_window(user_id: u64, ch_id: u64, slug: str, before_id: u64, after_id: u64, around_id: u64, open_unread: bool, limit: u64) -> str
     fn list_thread(ch_id: u64, parent_id: u64) -> str
+    fn list_thread_for_user(user_id: u64, ch_id: u64, parent_id: u64) -> str
     fn list_overview() -> str
+    fn list_overview_for_user(user_id: u64) -> str
     fn add_message(ch_id: u64, nonce: str, author: str, text: str) -> str fails { SnackErr }
     fn edit_message(ch_id: u64, msg_id: u64, text: str) -> str fails { SnackErr }
     fn toggle_react(ch_id: u64, msg_id: u64, emoji: str) -> str fails { SnackErr }
@@ -129,14 +148,16 @@ priv fn do_add_message(ch_id: u64, nonce: str, author: str, text: str) -> str ne
     let clean_author_raw = clean_wire_field(author)
     let final_author = if clean_author_raw.is_empty() { "You" } else { clean_author_raw }
     let now_s: i64 = std.sys.Clock.wall().ns / 1_000_000_000i64
+    let tl = format_epoch_hm(now_s)
 
     let rows = try {
         run_returning_rows(
             .Auto,
-            "INSERT INTO messages(channel_id, author, time_label, created_at, edited, replies, saved, nonce, text) VALUES(?, ?, 'now', ?, 0, 0, 0, ?, ?) RETURNING id",
+            "INSERT INTO messages(channel_id, author_id, is_bot, author, time_label, created_at, edited, replies, saved, nonce, text) VALUES(?, 0, 0, ?, ?, ?, 0, 0, 0, ?, ?) RETURNING id",
             [
                 sql.int(ch_id.to_i64()),
                 sql.text(final_author),
+                sql.text(tl),
                 sql.int(now_s),
                 sql.text(clean_nonce),
                 sql.text(stored_text),
@@ -150,78 +171,150 @@ priv fn do_add_message(ch_id: u64, nonce: str, author: str, text: str) -> str ne
         fail SnackErr.Storage { reason: "Insert returned no id" }
     }
     let mid = val_i64(rows.items[0u64], 0u64)
-    format_msg_line(mid, ch_id.to_i64(), final_author, "now", "", 0i64, 0i64, clean_nonce, stored_text)
+    index_search_terms(.Auto, 0i64, mid, final_author, stored_text)
+    format_msg_line(mid, ch_id.to_i64(), final_author, tl, "", 0i64, 0i64, clean_nonce, stored_text)
 }
 
-priv fn do_toggle_react(ch_id: u64, msg_id: u64, raw_emoji: str) -> str needs { sql.Db } fails { SnackErr } {
+pub fn do_toggle_react_for_user(user_id: u64, ch_id: u64, msg_id: u64, raw_emoji: str) -> (str, str) needs { sql.Db, std.sys.Clock } fails { SnackErr } {
+    if !can_access_channel(user_id, ch_id) {
+        fail SnackErr.Forbidden { reason: "Access denied to this channel" }
+    }
     let emoji = clean_emoji(raw_emoji)
     let em = if emoji.is_empty() { "👍" } else { emoji }
+    if em.len() > 32u64 {
+        fail SnackErr.BadInput { reason: "Invalid emoji" }
+    }
+    let now_s: i64 = std.sys.Clock.wall().ns / 1_000_000_000i64
 
-    let res: Option<str> = try {
-        sql.tx_write(|mut tx: sql.Tx| -> Option<str> {
+    let res: Option<(str, str)> = try {
+        sql.tx_write(|mut tx: sql.Tx| -> Option<(str, str)> {
             let scope = sql.TxScope.In(tx.id())
             let chk = run_query_rows(
                 scope,
-                "SELECT 1 FROM messages WHERE id = ? AND channel_id = ?",
+                "SELECT COALESCE(mm.deleted, 0) FROM messages m LEFT JOIN message_meta mm ON mm.message_id = m.id WHERE m.id = ? AND m.channel_id = ?",
                 [sql.int(msg_id.to_i64()), sql.int(ch_id.to_i64())],
-                STMT_CHECK_MSG,
+                0u64,
             )?
             if chk.items.len() == 0u64 { return .None }
+            if val_i64(chk.items[0u64], 0u64) != 0i64 { return .None }
 
+            let mine_rows = run_query_rows(
+                scope,
+                "SELECT 1 FROM user_reactions WHERE message_id = ? AND user_id = ? AND emoji = ? LIMIT 1",
+                [sql.int(msg_id.to_i64()), sql.int(user_id.to_i64()), sql.text(em.clone())],
+                0u64,
+            )?
+            let had_mine = mine_rows.items.len() > 0u64
             let cur = run_query_rows(
                 scope,
-                "SELECT count, mine FROM reactions WHERE message_id = ? AND emoji = ?",
-                [sql.int(msg_id.to_i64()), sql.text(em)],
-                STMT_GET_RX_ONE,
+                "SELECT count FROM reactions WHERE message_id = ? AND emoji = ?",
+                [sql.int(msg_id.to_i64()), sql.text(em.clone())],
+                0u64,
             )?
-            if cur.items.len() == 0u64 {
+            let cur_cnt = if cur.items.len() > 0u64 { val_i64(cur.items[0u64], 0u64) } else { 0i64 }
+
+            if had_mine {
                 let _ = sql.Db.run(
                     scope,
                     .Exec,
-                    "INSERT INTO reactions(message_id, emoji, count, mine) VALUES(?, ?, 1, 1)",
-                    [sql.int(msg_id.to_i64()), sql.text(em)],
-                    STMT_INSERT_RX,
+                    "DELETE FROM user_reactions WHERE message_id = ? AND user_id = ? AND emoji = ?",
+                    [sql.int(msg_id.to_i64()), sql.int(user_id.to_i64()), sql.text(em.clone())],
+                    0u64,
                 )?
-            } else {
-                let cnt = val_i64(cur.items[0u64], 0u64)
-                let mine = val_i64(cur.items[0u64], 1u64)
-                if mine != 0i64 {
-                    if cnt > 1i64 {
-                        let _ = sql.Db.run(
-                            scope,
-                            .Exec,
-                            "UPDATE reactions SET count = ?, mine = 0 WHERE message_id = ? AND emoji = ?",
-                            [sql.int(cnt - 1i64), sql.int(msg_id.to_i64()), sql.text(em)],
-                            STMT_UPDATE_RX_ONE,
-                        )?
-                    } else {
-                        let _ = sql.Db.run(
-                            scope,
-                            .Exec,
-                            "DELETE FROM reactions WHERE message_id = ? AND emoji = ?",
-                            [sql.int(msg_id.to_i64()), sql.text(em)],
-                            STMT_DELETE_RX_ONE,
-                        )?
-                    }
+                if cur_cnt > 1i64 {
+                    let _ = sql.Db.run(
+                        scope,
+                        .Exec,
+                        "UPDATE reactions SET count = ?, mine = 0 WHERE message_id = ? AND emoji = ?",
+                        [sql.int(cur_cnt - 1i64), sql.int(msg_id.to_i64()), sql.text(em.clone())],
+                        0u64,
+                    )?
                 } else {
                     let _ = sql.Db.run(
                         scope,
                         .Exec,
-                        "UPDATE reactions SET count = ?, mine = 1 WHERE message_id = ? AND emoji = ?",
-                        [sql.int(cnt + 1i64), sql.int(msg_id.to_i64()), sql.text(em)],
-                        STMT_UPDATE_RX_ONE,
+                        "DELETE FROM reactions WHERE message_id = ? AND emoji = ?",
+                        [sql.int(msg_id.to_i64()), sql.text(em.clone())],
+                        0u64,
+                    )?
+                }
+            } else {
+                let _ = sql.Db.run(
+                    scope,
+                    .Exec,
+                    "INSERT OR IGNORE INTO user_reactions(message_id, user_id, emoji, created_at) VALUES(?, ?, ?, ?)",
+                    [sql.int(msg_id.to_i64()), sql.int(user_id.to_i64()), sql.text(em.clone()), sql.int(now_s)],
+                    0u64,
+                )?
+                if cur.items.len() == 0u64 {
+                    let _ = sql.Db.run(
+                        scope,
+                        .Exec,
+                        "INSERT INTO reactions(message_id, emoji, count, mine) VALUES(?, ?, 1, 0)",
+                        [sql.int(msg_id.to_i64()), sql.text(em.clone())],
+                        0u64,
+                    )?
+                } else {
+                    let _ = sql.Db.run(
+                        scope,
+                        .Exec,
+                        "UPDATE reactions SET count = ?, mine = 0 WHERE message_id = ? AND emoji = ?",
+                        [sql.int(cur_cnt + 1i64), sql.int(msg_id.to_i64()), sql.text(em.clone())],
+                        0u64,
                     )?
                 }
             }
 
             let all_rx = run_query_rows(
                 scope,
-                "SELECT emoji, count, mine FROM reactions WHERE message_id = ? ORDER BY emoji",
-                [sql.int(msg_id.to_i64())],
-                STMT_LIST_RX_ONE,
+                "SELECT r.emoji, r.count, CASE WHEN ur.user_id IS NOT NULL THEN 1 ELSE 0 END FROM reactions r LEFT JOIN user_reactions ur ON ur.message_id = r.message_id AND ur.emoji = r.emoji AND ur.user_id = ? WHERE r.message_id = ? ORDER BY r.emoji",
+                [sql.int(user_id.to_i64()), sql.int(msg_id.to_i64())],
+                0u64,
             )?
-            let rx_str = format_rx_rows(all_rx)
-            .Some("react\t${ch_id}\t${msg_id}\t${rx_str}")
+            let caller_line = "react\t${ch_id}\t${msg_id}\t${format_rx_rows(all_rx.clone())}"
+            let bcast_line = "react\t${ch_id}\t${msg_id}\t${format_rx_rows_neutral(all_rx)}"
+            .Some((caller_line, bcast_line))
+        })?
+    } catch {
+        e => fail map_sql_err(e),
+    }
+    res ?? fail SnackErr.NotFound { reason: "Message not found" }
+}
+
+priv fn do_toggle_react(ch_id: u64, msg_id: u64, raw_emoji: str) -> str needs { sql.Db, std.sys.Clock } fails { SnackErr } {
+    let (caller_line, _) = do_toggle_react_for_user(1u64, ch_id, msg_id, raw_emoji)?
+    caller_line
+}
+
+pub fn do_toggle_save_for_user(user_id: u64, ch_id: u64, msg_id: u64) -> str needs { sql.Db, std.sys.Clock } fails { SnackErr } {
+    if !can_access_channel(user_id, ch_id) {
+        fail SnackErr.Forbidden { reason: "Access denied to this channel" }
+    }
+    let now_s: i64 = std.sys.Clock.wall().ns / 1_000_000_000i64
+    let res: Option<str> = try {
+        sql.tx_write(|mut tx: sql.Tx| -> Option<str> {
+            let scope = sql.TxScope.In(tx.id())
+            let chk = run_query_rows(
+                scope,
+                "SELECT COALESCE(mm.deleted, 0) FROM messages m LEFT JOIN message_meta mm ON mm.message_id = m.id WHERE m.id = ? AND m.channel_id = ?",
+                [sql.int(msg_id.to_i64()), sql.int(ch_id.to_i64())],
+                0u64,
+            )?
+            if chk.items.len() == 0u64 { return .None }
+            if val_i64(chk.items[0u64], 0u64) != 0i64 { return .None }
+            let cur = run_query_rows(
+                scope,
+                "SELECT 1 FROM user_saves WHERE user_id = ? AND message_id = ? LIMIT 1",
+                [sql.int(user_id.to_i64()), sql.int(msg_id.to_i64())],
+                0u64,
+            )?
+            if cur.items.len() > 0u64 {
+                let _ = sql.Db.run(scope, .Exec, "DELETE FROM user_saves WHERE user_id = ? AND message_id = ?", [sql.int(user_id.to_i64()), sql.int(msg_id.to_i64())], 0u64)?
+                .Some("save\t${ch_id}\t${msg_id}\t0")
+            } else {
+                let _ = sql.Db.run(scope, .Exec, "INSERT OR IGNORE INTO user_saves(user_id, message_id, created_at) VALUES(?, ?, ?)", [sql.int(user_id.to_i64()), sql.int(msg_id.to_i64()), sql.int(now_s)], 0u64)?
+                .Some("save\t${ch_id}\t${msg_id}\t1")
+            }
         })?
     } catch {
         e => fail map_sql_err(e),
@@ -277,6 +370,7 @@ priv struct RawMsgRow {
     author_id: i64
     author: str
     time_label: str
+    created_at: i64
     replies: i64
     saved: i64
     nonce: str
@@ -301,7 +395,7 @@ priv fn do_list_messages_window(
     let uid = if raw_user_id == 0u64 { 1u64 } else { raw_user_id }
     let limit = if raw_limit == 0u64 { 25u64 } else if raw_limit > 100u64 { 100u64 } else { raw_limit }
     let slug = clean_wire_field(raw_slug).trim().clone()
-    let base_select = "SELECT m.id, m.channel_id, m.author, m.time_label, m.replies, m.saved, m.nonce, m.text, m.edited, CASE WHEN p.message_id IS NOT NULL THEN 1 ELSE 0 END, COALESCE(mm.deleted, 0), COALESCE(mm.broadcast_root_id, 0), COALESCE(mm.broadcast_preview, ''), m.author_id FROM messages m LEFT JOIN pins p ON p.channel_id = m.channel_id AND p.message_id = m.id LEFT JOIN message_meta mm ON mm.message_id = m.id"
+    let base_select = "SELECT m.id, m.channel_id, COALESCE(NULLIF(u.display_name, ''), m.author), m.time_label, m.replies, CASE WHEN us.message_id IS NOT NULL THEN 1 ELSE 0 END, m.nonce, m.text, m.edited, CASE WHEN p.message_id IS NOT NULL THEN 1 ELSE 0 END, COALESCE(mm.deleted, 0), COALESCE(mm.broadcast_root_id, 0), COALESCE(mm.broadcast_preview, ''), m.author_id, m.created_at FROM messages m LEFT JOIN users u ON u.id = m.author_id AND m.is_bot = 0 LEFT JOIN user_saves us ON us.user_id = ? AND us.message_id = m.id LEFT JOIN pins p ON p.channel_id = m.channel_id AND p.message_id = m.id LEFT JOIN message_meta mm ON mm.message_id = m.id"
 
     let res = try {
         let ch_id = raw_ch_id
@@ -318,6 +412,9 @@ priv fn do_list_messages_window(
             ch_id = val_i64(r_slug.items[0u64], 0u64).to_u64()
         }
         if ch_id == 0u64 { ch_id = 1u64 }
+        if !can_access_channel(uid, ch_id) {
+            return "notfound\t${if !slug.is_empty() { slug } else { "${ch_id}" }}\n"
+        }
 
         let eff_around = around_id
         let from_start = false
@@ -347,7 +444,7 @@ priv fn do_list_messages_window(
             let b_rows = run_query_rows(
                 .Auto,
                 "${base_select} WHERE m.channel_id = ? AND m.id <= ? ORDER BY m.id DESC LIMIT ?",
-                [sql.int(ch_id.to_i64()), sql.int(eff_around.to_i64()), sql.int((before_lim + 1u64).to_i64())],
+                [sql.int(uid.to_i64()), sql.int(ch_id.to_i64()), sql.int(eff_around.to_i64()), sql.int((before_lim + 1u64).to_i64())],
                 0u64,
             )?
             has_more = b_rows.items.len() > before_lim
@@ -357,7 +454,7 @@ priv fn do_list_messages_window(
                 bi -= 1u64
                 let r = b_rows.items[bi]
                 ordered.push(RawMsgRow {
-                    id: val_i64(r, 0u64), ch_id: val_i64(r, 1u64), author_id: val_i64(r, 13u64), author: val_str(r, 2u64), time_label: val_str(r, 3u64),
+                    id: val_i64(r, 0u64), ch_id: val_i64(r, 1u64), author_id: val_i64(r, 13u64), author: val_str(r, 2u64), time_label: val_str(r, 3u64), created_at: val_i64(r, 14u64),
                     replies: val_i64(r, 4u64), saved: val_i64(r, 5u64), nonce: val_str(r, 6u64), text: val_str(r, 7u64),
                     edited: val_i64(r, 8u64), pinned: val_i64(r, 9u64), deleted: val_i64(r, 10u64),
                     bcast_root: val_i64(r, 11u64), bcast_prev: val_str(r, 12u64),
@@ -368,7 +465,7 @@ priv fn do_list_messages_window(
             let a_rows = run_query_rows(
                 .Auto,
                 "${base_select} WHERE m.channel_id = ? AND m.id > ? ORDER BY m.id ASC LIMIT ?",
-                [sql.int(ch_id.to_i64()), sql.int(eff_around.to_i64()), sql.int((after_lim + 1u64).to_i64())],
+                [sql.int(uid.to_i64()), sql.int(ch_id.to_i64()), sql.int(eff_around.to_i64()), sql.int((after_lim + 1u64).to_i64())],
                 0u64,
             )?
             has_newer = a_rows.items.len() > after_lim
@@ -376,7 +473,7 @@ priv fn do_list_messages_window(
             for ai in 0u64..take_a {
                 let r = a_rows.items[ai]
                 ordered.push(RawMsgRow {
-                    id: val_i64(r, 0u64), ch_id: val_i64(r, 1u64), author_id: val_i64(r, 13u64), author: val_str(r, 2u64), time_label: val_str(r, 3u64),
+                    id: val_i64(r, 0u64), ch_id: val_i64(r, 1u64), author_id: val_i64(r, 13u64), author: val_str(r, 2u64), time_label: val_str(r, 3u64), created_at: val_i64(r, 14u64),
                     replies: val_i64(r, 4u64), saved: val_i64(r, 5u64), nonce: val_str(r, 6u64), text: val_str(r, 7u64),
                     edited: val_i64(r, 8u64), pinned: val_i64(r, 9u64), deleted: val_i64(r, 10u64),
                     bcast_root: val_i64(r, 11u64), bcast_prev: val_str(r, 12u64),
@@ -386,7 +483,7 @@ priv fn do_list_messages_window(
             let a_rows = run_query_rows(
                 .Auto,
                 "${base_select} WHERE m.channel_id = ? AND m.id > ? ORDER BY m.id ASC LIMIT ?",
-                [sql.int(ch_id.to_i64()), sql.int(after_id.to_i64()), sql.int((limit + 1u64).to_i64())],
+                [sql.int(uid.to_i64()), sql.int(ch_id.to_i64()), sql.int(after_id.to_i64()), sql.int((limit + 1u64).to_i64())],
                 0u64,
             )?
             has_newer = a_rows.items.len() > limit
@@ -394,7 +491,7 @@ priv fn do_list_messages_window(
             for ai in 0u64..take_a {
                 let r = a_rows.items[ai]
                 ordered.push(RawMsgRow {
-                    id: val_i64(r, 0u64), ch_id: val_i64(r, 1u64), author_id: val_i64(r, 13u64), author: val_str(r, 2u64), time_label: val_str(r, 3u64),
+                    id: val_i64(r, 0u64), ch_id: val_i64(r, 1u64), author_id: val_i64(r, 13u64), author: val_str(r, 2u64), time_label: val_str(r, 3u64), created_at: val_i64(r, 14u64),
                     replies: val_i64(r, 4u64), saved: val_i64(r, 5u64), nonce: val_str(r, 6u64), text: val_str(r, 7u64),
                     edited: val_i64(r, 8u64), pinned: val_i64(r, 9u64), deleted: val_i64(r, 10u64),
                     bcast_root: val_i64(r, 11u64), bcast_prev: val_str(r, 12u64),
@@ -404,7 +501,7 @@ priv fn do_list_messages_window(
             let msg_rows = run_query_rows(
                 .Auto,
                 "${base_select} WHERE m.channel_id = ? AND m.id < ? ORDER BY m.id DESC LIMIT ?",
-                [sql.int(ch_id.to_i64()), sql.int(before_id.to_i64()), sql.int((limit + 1u64).to_i64())],
+                [sql.int(uid.to_i64()), sql.int(ch_id.to_i64()), sql.int(before_id.to_i64()), sql.int((limit + 1u64).to_i64())],
                 0u64,
             )?
             has_more = msg_rows.items.len() > limit
@@ -414,7 +511,7 @@ priv fn do_list_messages_window(
                 idx -= 1u64
                 let r = msg_rows.items[idx]
                 ordered.push(RawMsgRow {
-                    id: val_i64(r, 0u64), ch_id: val_i64(r, 1u64), author_id: val_i64(r, 13u64), author: val_str(r, 2u64), time_label: val_str(r, 3u64),
+                    id: val_i64(r, 0u64), ch_id: val_i64(r, 1u64), author_id: val_i64(r, 13u64), author: val_str(r, 2u64), time_label: val_str(r, 3u64), created_at: val_i64(r, 14u64),
                     replies: val_i64(r, 4u64), saved: val_i64(r, 5u64), nonce: val_str(r, 6u64), text: val_str(r, 7u64),
                     edited: val_i64(r, 8u64), pinned: val_i64(r, 9u64), deleted: val_i64(r, 10u64),
                     bcast_root: val_i64(r, 11u64), bcast_prev: val_str(r, 12u64),
@@ -424,7 +521,7 @@ priv fn do_list_messages_window(
             let msg_rows = run_query_rows(
                 .Auto,
                 "${base_select} WHERE m.channel_id = ? ORDER BY m.id DESC LIMIT ?",
-                [sql.int(ch_id.to_i64()), sql.int((limit + 1u64).to_i64())],
+                [sql.int(uid.to_i64()), sql.int(ch_id.to_i64()), sql.int((limit + 1u64).to_i64())],
                 0u64,
             )?
             has_more = msg_rows.items.len() > limit
@@ -434,7 +531,7 @@ priv fn do_list_messages_window(
                 idx -= 1u64
                 let r = msg_rows.items[idx]
                 ordered.push(RawMsgRow {
-                    id: val_i64(r, 0u64), ch_id: val_i64(r, 1u64), author_id: val_i64(r, 13u64), author: val_str(r, 2u64), time_label: val_str(r, 3u64),
+                    id: val_i64(r, 0u64), ch_id: val_i64(r, 1u64), author_id: val_i64(r, 13u64), author: val_str(r, 2u64), time_label: val_str(r, 3u64), created_at: val_i64(r, 14u64),
                     replies: val_i64(r, 4u64), saved: val_i64(r, 5u64), nonce: val_str(r, 6u64), text: val_str(r, 7u64),
                     edited: val_i64(r, 8u64), pinned: val_i64(r, 9u64), deleted: val_i64(r, 10u64),
                     bcast_root: val_i64(r, 11u64), bcast_prev: val_str(r, 12u64),
@@ -451,9 +548,9 @@ priv fn do_list_messages_window(
         if take_n > 0u64 {
             let rx_rows = run_query_rows(
                 .Auto,
-                "SELECT message_id, emoji, count, mine FROM reactions WHERE message_id >= ? AND message_id <= ? ORDER BY message_id, emoji",
-                [sql.int(oldest_id), sql.int(newest_id)],
-                STMT_RX_RANGE,
+                "SELECT r.message_id, r.emoji, r.count, CASE WHEN ur.user_id IS NOT NULL THEN 1 ELSE 0 END FROM reactions r JOIN messages m ON m.id = r.message_id LEFT JOIN user_reactions ur ON ur.message_id = r.message_id AND ur.emoji = r.emoji AND ur.user_id = ? WHERE m.channel_id = ? AND r.message_id >= ? AND r.message_id <= ? ORDER BY r.message_id, r.emoji",
+                [sql.int(uid.to_i64()), sql.int(ch_id.to_i64()), sql.int(oldest_id), sql.int(newest_id)],
+                0u64,
             )?
             let cur_mid: i64 = -1i64
             let acc = std.bytes.Bytes.with_capacity(64u64)
@@ -480,8 +577,8 @@ priv fn do_list_messages_window(
 
             let att_rows = run_query_rows(
                 .Auto,
-                "SELECT a.message_id, a.blob_hash, a.filename, a.alt, COALESCE(b.width, 0), COALESCE(b.height, 0) FROM message_attachments a LEFT JOIN blobs b ON b.hash = a.blob_hash WHERE a.message_id >= ? AND a.message_id <= ? ORDER BY a.message_id, a.pos ASC",
-                [sql.int(oldest_id), sql.int(newest_id)],
+                "SELECT a.message_id, a.blob_hash, a.filename, a.alt, COALESCE(b.width, 0), COALESCE(b.height, 0) FROM message_attachments a JOIN messages m ON m.id = a.message_id LEFT JOIN blobs b ON b.hash = a.blob_hash WHERE m.channel_id = ? AND a.message_id >= ? AND a.message_id <= ? ORDER BY a.message_id, a.pos ASC",
+                [sql.int(ch_id.to_i64()), sql.int(oldest_id), sql.int(newest_id)],
                 0u64,
             )?
             let cur_aid: i64 = -1i64
@@ -518,18 +615,19 @@ priv fn do_list_messages_window(
             let mid = r.id
             let rx_wire = rx_map.get_cloned(mid) ?? ""
             let att_wire = att_map.get_cloned(mid) ?? ""
+            let tl = resolve_time_label(r.time_label, r.created_at)
             let base_line = format_msg_line(
                 mid,
                 r.ch_id,
-                r.author.clone(),
-                r.time_label.clone(),
+                r.author,
+                tl,
                 rx_wire,
                 r.replies,
                 r.saved,
-                r.nonce.clone(),
-                r.text.clone(),
+                r.nonce,
+                r.text,
             )
-            let bp = clean_wire_field(r.bcast_prev.clone())
+            let bp = clean_wire_field(r.bcast_prev)
             body.push_str("${base_line}\t${r.edited}\t${r.pinned}\t${r.deleted}\t${r.bcast_root}\t${bp}\t${att_wire}\t${r.author_id}\n")
         }
         std.text.from_utf8_lossy(body.view_of())
@@ -537,6 +635,151 @@ priv fn do_list_messages_window(
     match move res {
         .Ok(s) => s,
         .Err(_) => "meta\t1\t0\t0\t0\t0\n",
+    }
+}
+
+priv fn do_list_overview_for_user(raw_user_id: u64) -> str needs { sql.Db } {
+    let uid = if raw_user_id == 0u64 { 1u64 } else { raw_user_id }
+    let res = try {
+        let body = std.bytes.Bytes.with_capacity(8192u64)
+        // 1. Rich messages (threads, saved by this user, reacted, mentions, or this user's private DMs)
+        let rows = run_query_rows(
+            .Auto,
+            "SELECT m.id, m.channel_id, COALESCE(NULLIF(u.display_name, ''), m.author), m.time_label, m.replies, CASE WHEN us.message_id IS NOT NULL THEN 1 ELSE 0 END, m.nonce, m.text, m.edited, CASE WHEN p.message_id IS NOT NULL THEN 1 ELSE 0 END, COALESCE(mm.deleted, 0), COALESCE(mm.broadcast_root_id, 0), COALESCE(mm.broadcast_preview, ''), c.slug, c.name, c.kind, m.author_id, m.created_at FROM messages m JOIN channels c ON c.id = m.channel_id LEFT JOIN users u ON u.id = m.author_id AND m.is_bot = 0 LEFT JOIN user_saves us ON us.user_id = ? AND us.message_id = m.id LEFT JOIN pins p ON p.channel_id = m.channel_id AND p.message_id = m.id LEFT JOIN message_meta mm ON mm.message_id = m.id WHERE COALESCE(mm.deleted, 0) = 0 AND (c.kind != 'dm' OR EXISTS (SELECT 1 FROM dm_participants dp WHERE dp.channel_id = c.id AND dp.user_id = ?)) AND (us.message_id IS NOT NULL OR m.replies > 0 OR EXISTS (SELECT 1 FROM reactions r WHERE r.message_id = m.id) OR m.text LIKE '%@%' OR c.kind = 'dm') ORDER BY m.id DESC LIMIT 45",
+            [sql.int(uid.to_i64()), sql.int(uid.to_i64())],
+            0u64,
+        )?
+        let rx_map: std.Map<i64, str> = std.Map.new<i64, str>()
+        let idx = rows.items.len()
+        while idx > 0u64 {
+            idx -= 1u64
+            let r = rows.items[idx]
+            let mid = val_i64(r, 0u64)
+            let rx_rows = run_query_rows(
+                .Auto,
+                "SELECT r.emoji, r.count, CASE WHEN ur.user_id IS NOT NULL THEN 1 ELSE 0 END FROM reactions r LEFT JOIN user_reactions ur ON ur.message_id = r.message_id AND ur.emoji = r.emoji AND ur.user_id = ? WHERE r.message_id = ? ORDER BY r.emoji",
+                [sql.int(uid.to_i64()), sql.int(mid)],
+                0u64,
+            )?
+            let rx_wire = format_rx_rows(rx_rows)
+            rx_map.insert(mid, rx_wire.clone())
+            let att_wire = format_attachments_wire(mid)
+            let tl = resolve_time_label(val_str(r, 3u64), val_i64(r, 17u64))
+            let base_line = format_msg_line(
+                mid,
+                val_i64(r, 1u64),
+                val_str(r, 2u64),
+                tl,
+                rx_wire,
+                val_i64(r, 4u64),
+                val_i64(r, 5u64),
+                val_str(r, 6u64),
+                val_str(r, 7u64),
+            )
+            let ed = val_i64(r, 8u64)
+            let pn = val_i64(r, 9u64)
+            let dl = val_i64(r, 10u64)
+            let br = val_i64(r, 11u64)
+            let bp = clean_wire_field(val_str(r, 12u64))
+            let aid = val_i64(r, 16u64)
+            body.push_str("${base_line}\t${ed}\t${pn}\t${dl}\t${br}\t${bp}\t${att_wire}\t${aid}\n")
+        }
+
+        // 2. Replies for recent threaded parent messages accessible to this user
+        let rep_rows = run_query_rows(
+            .Auto,
+            "SELECT rp.channel_id, rp.parent_id, rp.id, COALESCE(NULLIF(u.display_name, ''), rp.author), rp.time_label, m.replies, rp.text, rp.author_id, rp.edited, rp.deleted, rp.created_at FROM replies rp JOIN messages m ON m.id = rp.parent_id JOIN channels c ON c.id = rp.channel_id LEFT JOIN users u ON u.id = rp.author_id WHERE m.replies > 0 AND (c.kind != 'dm' OR EXISTS (SELECT 1 FROM dm_participants dp WHERE dp.channel_id = c.id AND dp.user_id = ?)) AND rp.parent_id IN (SELECT m2.id FROM messages m2 JOIN channels c2 ON c2.id = m2.channel_id WHERE m2.replies > 0 AND (c2.kind != 'dm' OR EXISTS (SELECT 1 FROM dm_participants dp2 WHERE dp2.channel_id = c2.id AND dp2.user_id = ?)) ORDER BY m2.id DESC LIMIT 25) ORDER BY rp.parent_id ASC, rp.id ASC",
+            [sql.int(uid.to_i64()), sql.int(uid.to_i64())],
+            0u64,
+        )?
+        for i in 0u64..rep_rows.items.len() {
+            let r = rep_rows.items[i]
+            let txt = clean_wire_field(val_str(r, 6u64))
+            let tl = resolve_time_label(val_str(r, 4u64), val_i64(r, 10u64))
+            body.push_str("reply\t${val_i64(r, 0u64)}\t${val_i64(r, 1u64)}\t${val_i64(r, 2u64)}\t${val_str(r, 3u64)}\t${tl}\t${val_i64(r, 5u64)}\t${txt}\t${val_i64(r, 7u64)}\t${val_i64(r, 8u64)}\t${val_i64(r, 9u64)}\n")
+        }
+
+        // 3. Latest message preview strictly for THIS user's private DMs
+        let dm_rows = run_query_rows(
+            .Auto,
+            "SELECT c.id, COALESCE((SELECT COALESCE(NULLIF(u2.display_name, ''), m2.author) FROM messages m2 LEFT JOIN users u2 ON u2.id = m2.author_id AND m2.is_bot = 0 LEFT JOIN message_meta mm2 ON mm2.message_id = m2.id WHERE m2.channel_id = c.id AND COALESCE(mm2.deleted, 0) = 0 ORDER BY m2.id DESC LIMIT 1), ''), COALESCE((SELECT m2.time_label FROM messages m2 LEFT JOIN message_meta mm2 ON mm2.message_id = m2.id WHERE m2.channel_id = c.id AND COALESCE(mm2.deleted, 0) = 0 ORDER BY m2.id DESC LIMIT 1), ''), COALESCE((SELECT m2.text FROM messages m2 LEFT JOIN message_meta mm2 ON mm2.message_id = m2.id WHERE m2.channel_id = c.id AND COALESCE(mm2.deleted, 0) = 0 ORDER BY m2.id DESC LIMIT 1), ''), COALESCE((SELECT m2.created_at FROM messages m2 LEFT JOIN message_meta mm2 ON mm2.message_id = m2.id WHERE m2.channel_id = c.id AND COALESCE(mm2.deleted, 0) = 0 ORDER BY m2.id DESC LIMIT 1), 0) FROM channels c JOIN dm_participants dp ON dp.channel_id = c.id WHERE c.kind = 'dm' AND dp.user_id = ? ORDER BY c.id",
+            [sql.int(uid.to_i64())],
+            0u64,
+        )?
+        for i in 0u64..dm_rows.items.len() {
+            let r = dm_rows.items[i]
+            let txt = clean_wire_field(val_str(r, 3u64))
+            let tl = if val_str(r, 2u64).is_empty() && val_i64(r, 4u64) == 0i64 { "" } else { resolve_time_label(val_str(r, 2u64), val_i64(r, 4u64)) }
+            body.push_str("dm_last\t${val_i64(r, 0u64)}\t${val_str(r, 1u64)}\t${tl}\t${txt}\n")
+        }
+
+        // 4. Structured Activity notifications (scoped to accessible channels & user's DMs)
+        for i in 0u64..rows.items.len() {
+            let r = rows.items[i]
+            let mid = val_i64(r, 0u64)
+            let cid = val_i64(r, 1u64)
+            let author = val_str(r, 2u64)
+            let tl = resolve_time_label(val_str(r, 3u64), val_i64(r, 17u64))
+            let reps = val_i64(r, 4u64)
+            let txt = clean_wire_field(val_str(r, 7u64))
+            let rx_wire = rx_map.get_cloned(mid) ?? ""
+            let slug = val_str(r, 13u64)
+            let cname = val_str(r, 14u64)
+            let ckind = val_str(r, 15u64)
+            if ckind == "dm" {
+                body.push_str("activity\tdm\t${mid}\t${cid}\t${slug}\t${cname}\t${author}\t${tl}\tDirect message\t${txt}\t0\tDM\n")
+            } else if reps > 0i64 {
+                let pill = "💬 ${reps}"
+                body.push_str("activity\tthread\t${mid}\t${cid}\t${slug}\t${cname}\t${author}\t${tl}\tThread in #${cname}\t${txt}\t${mid}\t${pill}\n")
+            } else if txt.contains("@") {
+                body.push_str("activity\tmention\t${mid}\t${cid}\t${slug}\t${cname}\t${author}\t${tl}\tMentioned in #${cname}\t${txt}\t0\t@\n")
+            } else if !rx_wire.is_empty() {
+                let first_tok = rx_wire.split(",")[0u64]
+                let fp = first_tok.split(":")
+                let em = if fp.len() >= 1u64 { fp[0u64] } else { "👍" }
+                let cnt = if fp.len() >= 2u64 { fp[1u64] } else { "1" }
+                body.push_str("activity\treaction\t${mid}\t${cid}\t${slug}\t${cname}\t${author}\t${tl}\tReacted ${em} to:\t${txt}\t0\t${em} ${cnt}\n")
+            }
+        }
+
+        std.text.from_utf8_lossy(body.view_of())
+    }
+    match move res {
+        .Ok(s) => s,
+        .Err(_) => "",
+    }
+}
+
+priv fn do_list_thread_for_user(raw_user_id: u64, ch_id: u64, parent_id: u64) -> str needs { sql.Db } {
+    let uid = if raw_user_id == 0u64 { 1u64 } else { raw_user_id }
+    if !can_access_channel(uid, ch_id) { return "" }
+    let res = try {
+        let rows = run_query_rows(
+            .Auto,
+            "SELECT rp.id, rp.channel_id, rp.parent_id, COALESCE(NULLIF(u.display_name, ''), rp.author), rp.time_label, rp.text, rp.author_id, rp.edited, rp.deleted, rp.created_at FROM replies rp LEFT JOIN users u ON u.id = rp.author_id WHERE rp.channel_id = ? AND rp.parent_id = ? ORDER BY rp.id",
+            [sql.int(ch_id.to_i64()), sql.int(parent_id.to_i64())],
+            0u64,
+        )?
+        let total = rows.items.len()
+        let body = std.bytes.Bytes.with_capacity(512u64)
+        for i in 0u64..total {
+            let r = rows.items[i]
+            let rid = val_i64(r, 0u64)
+            let cid = val_i64(r, 1u64)
+            let pid = val_i64(r, 2u64)
+            let author = val_str(r, 3u64)
+            let tl = resolve_time_label(val_str(r, 4u64), val_i64(r, 9u64))
+            let text = clean_wire_field(val_str(r, 5u64))
+            let aid = val_i64(r, 6u64)
+            let ed = val_i64(r, 7u64)
+            let dl = val_i64(r, 8u64)
+            body.push_str("reply\t${cid}\t${pid}\t${rid}\t${author}\t${tl}\t${total}\t${text}\t${aid}\t${ed}\t${dl}\n")
+        }
+        std.text.from_utf8_lossy(body.view_of())
+    }
+    match move res {
+        .Ok(s) => s,
+        .Err(_) => "",
     }
 }
 
@@ -554,8 +797,8 @@ pub layer SnackStore.Sqlite(seed_users: u64): SnackStore needs { sql.Db, std.sys
             ensure_user_channels(uid)?
             let rows = run_query_rows(
                 .Auto,
-                "SELECT c.id, c.slug, c.kind, c.name, c.topic, c.unread, c.presence, cr.last_read_id, COALESCE(cr.marked_unread, 0), (SELECT COUNT(*) FROM pins p WHERE p.channel_id = c.id), (SELECT COUNT(*) FROM messages m LEFT JOIN message_meta mm ON mm.message_id = m.id WHERE m.channel_id = c.id AND COALESCE(mm.deleted, 0) = 0 AND m.id > COALESCE(cr.last_read_id, 0) AND cr.last_read_id IS NOT NULL), COALESCE((SELECT MAX(m.id) FROM messages m WHERE m.channel_id = c.id), 0) FROM user_channels uc JOIN channels c ON c.id = uc.channel_id LEFT JOIN channel_reads cr ON cr.channel_id = c.id AND cr.user_id = ? WHERE uc.user_id = ? ORDER BY c.id",
-                [sql.int(uid.to_i64()), sql.int(uid.to_i64())],
+                "SELECT c.id, c.slug, c.kind, c.name, c.topic, c.unread, c.presence, cr.last_read_id, COALESCE(cr.marked_unread, 0), (SELECT COUNT(*) FROM pins p WHERE p.channel_id = c.id), (SELECT COUNT(*) FROM messages m LEFT JOIN message_meta mm ON mm.message_id = m.id WHERE m.channel_id = c.id AND COALESCE(mm.deleted, 0) = 0 AND m.id > COALESCE(cr.last_read_id, 0) AND cr.last_read_id IS NOT NULL), COALESCE((SELECT MAX(m.id) FROM messages m WHERE m.channel_id = c.id), 0) FROM user_channels uc JOIN channels c ON c.id = uc.channel_id LEFT JOIN channel_reads cr ON cr.channel_id = c.id AND cr.user_id = ? WHERE uc.user_id = ? AND (c.kind != 'dm' OR EXISTS (SELECT 1 FROM dm_participants dp WHERE dp.channel_id = c.id AND dp.user_id = ?)) ORDER BY c.id",
+                [sql.int(uid.to_i64()), sql.int(uid.to_i64()), sql.int(uid.to_i64())],
                 0u64,
             )?
             let body = std.bytes.Bytes.with_capacity(4096u64)
@@ -568,6 +811,20 @@ pub layer SnackStore.Sqlite(seed_users: u64): SnackStore needs { sql.Db, std.sys
                 let topic = val_str(r, 4u64)
                 let seed_unread = val_i64(r, 5u64)
                 let presence = val_str(r, 6u64)
+                if kind == "dm" {
+                    let peer = run_query_rows(
+                        .Auto,
+                        "SELECT u.display_name, u.title, u.presence FROM dm_participants dp JOIN users u ON u.id = dp.user_id WHERE dp.channel_id = ? AND dp.user_id != ? LIMIT 1",
+                        [sql.int(id), sql.int(uid.to_i64())],
+                        0u64,
+                    )?
+                    if peer.items.len() > 0u64 {
+                        name = val_str(peer.items[0u64], 0u64)
+                        let pt = val_str(peer.items[0u64], 1u64)
+                        if !pt.is_empty() { topic = pt }
+                        presence = val_str(peer.items[0u64], 2u64)
+                    }
+                }
                 let has_read_row = !(r.vals[7u64] is .Null)
                 let marked_unread = val_i64(r, 8u64)
                 let pin_cnt = val_i64(r, 9u64)
@@ -616,9 +873,9 @@ pub layer SnackStore.Sqlite(seed_users: u64): SnackStore needs { sql.Db, std.sys
             ensure_user_channels(uid)?
             let rows = run_query_rows(
                 .Auto,
-                "SELECT channel_id FROM user_channels WHERE user_id = ? ORDER BY channel_id",
-                [sql.int(uid.to_i64())],
-                STMT_LIST_USER_CH_IDS,
+                "SELECT uc.channel_id FROM user_channels uc JOIN channels c ON c.id = uc.channel_id WHERE uc.user_id = ? AND (c.kind != 'dm' OR EXISTS (SELECT 1 FROM dm_participants dp WHERE dp.channel_id = c.id AND dp.user_id = ?)) ORDER BY uc.channel_id",
+                [sql.int(uid.to_i64()), sql.int(uid.to_i64())],
+                0u64,
             )?
             let ids: Vec<u64> = Vec.with_capacity<u64>(rows.items.len())
             for i in 0u64..rows.items.len() {
@@ -651,131 +908,19 @@ pub layer SnackStore.Sqlite(seed_users: u64): SnackStore needs { sql.Db, std.sys
     }
 
     fn list_overview() -> str {
-        let res = try {
-            let body = std.bytes.Bytes.with_capacity(8192u64)
-            // 1. Rich messages (threads, saved, reacted, mentions) with reactions + attachments
-            let rows = run_query_rows(
-                .Auto,
-                "SELECT m.id, m.channel_id, m.author, m.time_label, m.replies, m.saved, m.nonce, m.text, m.edited, CASE WHEN p.message_id IS NOT NULL THEN 1 ELSE 0 END, COALESCE(mm.deleted, 0), COALESCE(mm.broadcast_root_id, 0), COALESCE(mm.broadcast_preview, ''), COALESCE((SELECT GROUP_CONCAT(r.emoji || ':' || r.count || ':' || r.mine, ',') FROM reactions r WHERE r.message_id = m.id), ''), c.slug, c.name, c.kind, m.author_id FROM messages m JOIN channels c ON c.id = m.channel_id LEFT JOIN pins p ON p.channel_id = m.channel_id AND p.message_id = m.id LEFT JOIN message_meta mm ON mm.message_id = m.id WHERE COALESCE(mm.deleted, 0) = 0 AND (m.saved = 1 OR m.replies > 0 OR EXISTS (SELECT 1 FROM reactions r WHERE r.message_id = m.id) OR m.text LIKE '%@%' OR c.kind = 'dm') ORDER BY m.id DESC LIMIT 45",
-                [],
-                0u64,
-            )?
-            let idx = rows.items.len()
-            while idx > 0u64 {
-                idx -= 1u64
-                let r = rows.items[idx]
-                let mid = val_i64(r, 0u64)
-                let rx_wire = val_str(r, 13u64)
-                let att_wire = format_attachments_wire(mid)
-                let base_line = format_msg_line(
-                    mid,
-                    val_i64(r, 1u64),
-                    val_str(r, 2u64),
-                    val_str(r, 3u64),
-                    rx_wire,
-                    val_i64(r, 4u64),
-                    val_i64(r, 5u64),
-                    val_str(r, 6u64),
-                    val_str(r, 7u64),
-                )
-                let ed = val_i64(r, 8u64)
-                let pn = val_i64(r, 9u64)
-                let dl = val_i64(r, 10u64)
-                let br = val_i64(r, 11u64)
-                let bp = clean_wire_field(val_str(r, 12u64))
-                let aid = val_i64(r, 17u64)
-                body.push_str("${base_line}\t${ed}\t${pn}\t${dl}\t${br}\t${bp}\t${att_wire}\t${aid}\n")
-            }
+        do_list_overview_for_user(1u64)
+    }
 
-            // 2. Replies for all recent threaded parent messages (powers Snack inline Threads view)
-            let rep_rows = run_query_rows(
-                .Auto,
-                "SELECT rp.channel_id, rp.parent_id, rp.id, rp.author, rp.time_label, m.replies, rp.text FROM replies rp JOIN messages m ON m.id = rp.parent_id WHERE m.replies > 0 AND rp.parent_id IN (SELECT id FROM messages WHERE replies > 0 ORDER BY id DESC LIMIT 25) ORDER BY rp.parent_id ASC, rp.id ASC",
-                [],
-                0u64,
-            )?
-            for i in 0u64..rep_rows.items.len() {
-                let r = rep_rows.items[i]
-                let txt = clean_wire_field(val_str(r, 6u64))
-                body.push_str("reply\t${val_i64(r, 0u64)}\t${val_i64(r, 1u64)}\t${val_i64(r, 2u64)}\t${val_str(r, 3u64)}\t${val_str(r, 4u64)}\t${val_i64(r, 5u64)}\t${txt}\n")
-            }
-
-            // 3. Latest message preview for each DM channel (powers Snack split DMs list)
-            let dm_rows = run_query_rows(
-                .Auto,
-                "SELECT c.id, COALESCE((SELECT m2.author FROM messages m2 LEFT JOIN message_meta mm2 ON mm2.message_id = m2.id WHERE m2.channel_id = c.id AND COALESCE(mm2.deleted, 0) = 0 ORDER BY m2.id DESC LIMIT 1), ''), COALESCE((SELECT m2.time_label FROM messages m2 LEFT JOIN message_meta mm2 ON mm2.message_id = m2.id WHERE m2.channel_id = c.id AND COALESCE(mm2.deleted, 0) = 0 ORDER BY m2.id DESC LIMIT 1), ''), COALESCE((SELECT m2.text FROM messages m2 LEFT JOIN message_meta mm2 ON mm2.message_id = m2.id WHERE m2.channel_id = c.id AND COALESCE(mm2.deleted, 0) = 0 ORDER BY m2.id DESC LIMIT 1), '') FROM channels c WHERE c.kind = 'dm' ORDER BY c.id",
-                [],
-                0u64,
-            )?
-            for i in 0u64..dm_rows.items.len() {
-                let r = dm_rows.items[i]
-                let txt = clean_wire_field(val_str(r, 3u64))
-                body.push_str("dm_last\t${val_i64(r, 0u64)}\t${val_str(r, 1u64)}\t${val_str(r, 2u64)}\t${txt}\n")
-            }
-
-            // 4. Structured Activity notifications (threads, reactions, mentions, DMs)
-            for i in 0u64..rows.items.len() {
-                let r = rows.items[i]
-                let mid = val_i64(r, 0u64)
-                let cid = val_i64(r, 1u64)
-                let author = val_str(r, 2u64)
-                let tl = val_str(r, 3u64)
-                let reps = val_i64(r, 4u64)
-                let txt = clean_wire_field(val_str(r, 7u64))
-                let rx_wire = val_str(r, 13u64)
-                let slug = val_str(r, 14u64)
-                let cname = val_str(r, 15u64)
-                let ckind = val_str(r, 16u64)
-                if ckind == "dm" {
-                    body.push_str("activity\tdm\t${mid}\t${cid}\t${slug}\t${cname}\t${author}\t${tl}\tDirect message\t${txt}\t0\tDM\n")
-                } else if reps > 0i64 {
-                    let pill = "💬 ${reps}"
-                    body.push_str("activity\tthread\t${mid}\t${cid}\t${slug}\t${cname}\t${author}\t${tl}\tThread in #${cname}\t${txt}\t${mid}\t${pill}\n")
-                } else if txt.contains("@") {
-                    body.push_str("activity\tmention\t${mid}\t${cid}\t${slug}\t${cname}\t${author}\t${tl}\tMentioned in #${cname}\t${txt}\t0\t@\n")
-                } else if !rx_wire.is_empty() {
-                    let first_tok = rx_wire.split(",")[0u64]
-                    let fp = first_tok.split(":")
-                    let em = if fp.len() >= 1u64 { fp[0u64] } else { "👍" }
-                    let cnt = if fp.len() >= 2u64 { fp[1u64] } else { "1" }
-                    body.push_str("activity\treaction\t${mid}\t${cid}\t${slug}\t${cname}\t${author}\t${tl}\tReacted ${em} to:\t${txt}\t0\t${em} ${cnt}\n")
-                }
-            }
-
-            std.text.from_utf8_lossy(body.view_of())
-        }
-        match move res {
-            .Ok(s) => s,
-            .Err(_) => "",
-        }
+    fn list_overview_for_user(raw_user_id: u64) -> str {
+        do_list_overview_for_user(raw_user_id)
     }
 
     fn list_thread(ch_id: u64, parent_id: u64) -> str {
-        let res = try {
-            let rows = run_query_rows(
-                .Auto,
-                "SELECT id, channel_id, parent_id, author, time_label, text FROM replies WHERE channel_id = ? AND parent_id = ? ORDER BY id",
-                [sql.int(ch_id.to_i64()), sql.int(parent_id.to_i64())],
-                STMT_LIST_THREAD,
-            )?
-            let total = rows.items.len()
-            let body = std.bytes.Bytes.with_capacity(512u64)
-            for i in 0u64..total {
-                let r = rows.items[i]
-                let rid = val_i64(r, 0u64)
-                let cid = val_i64(r, 1u64)
-                let pid = val_i64(r, 2u64)
-                let author = val_str(r, 3u64)
-                let tl = val_str(r, 4u64)
-                let text = clean_wire_field(val_str(r, 5u64))
-                body.push_str("reply\t${cid}\t${pid}\t${rid}\t${author}\t${tl}\t${total}\t${text}\n")
-            }
-            std.text.from_utf8_lossy(body.view_of())
-        }
-        match move res {
-            .Ok(s) => s,
-            .Err(_) => "",
-        }
+        do_list_thread_for_user(1u64, ch_id, parent_id)
+    }
+
+    fn list_thread_for_user(raw_user_id: u64, ch_id: u64, parent_id: u64) -> str {
+        do_list_thread_for_user(raw_user_id, ch_id, parent_id)
     }
 
     fn add_message(ch_id: u64, nonce: str, author: str, text: str) -> str fails { SnackErr } {
@@ -809,21 +954,7 @@ pub layer SnackStore.Sqlite(seed_users: u64): SnackStore needs { sql.Db, std.sys
     }
 
     fn toggle_save(ch_id: u64, msg_id: u64) -> str fails { SnackErr } {
-        let rows = try {
-            run_returning_rows(
-                .Auto,
-                "UPDATE messages SET saved = 1 - saved WHERE id = ? AND channel_id = ? RETURNING saved",
-                [sql.int(msg_id.to_i64()), sql.int(ch_id.to_i64())],
-                STMT_TOGGLE_SAVE,
-            )?
-        } catch {
-            e => fail map_sql_err(e),
-        }
-        if rows.items.len() == 0u64 {
-            fail SnackErr.NotFound { reason: "Message not found" }
-        }
-        let s = if val_i64(rows.items[0u64], 0u64) != 0i64 { "1" } else { "0" }
-        "save\t${ch_id}\t${msg_id}\t${s}"
+        do_toggle_save_for_user(1u64, ch_id, msg_id)?
     }
 
     fn add_reply(ch_id: u64, parent_id: u64, author: str, text: str) -> str fails { SnackErr } {
@@ -834,6 +965,7 @@ pub layer SnackStore.Sqlite(seed_users: u64): SnackStore needs { sql.Db, std.sys
         let clean_author_raw = clean_wire_field(author)
         let final_author = if clean_author_raw.is_empty() { "You" } else { clean_author_raw }
         let now_s: i64 = std.sys.Clock.wall().ns / 1_000_000_000i64
+        let tl = format_epoch_hm(now_s)
 
         let res: Option<str> = try {
             sql.tx_write(|mut tx: sql.Tx| -> Option<str> {
@@ -848,11 +980,12 @@ pub layer SnackStore.Sqlite(seed_users: u64): SnackStore needs { sql.Db, std.sys
                 let total = val_i64(upd.items[0u64], 0u64)
                 let ins = run_returning_rows(
                     scope,
-                    "INSERT INTO replies(channel_id, parent_id, author, time_label, created_at, text) VALUES(?, ?, ?, 'now', ?, ?) RETURNING id",
+                    "INSERT INTO replies(channel_id, parent_id, author_id, author, time_label, created_at, edited, deleted, text) VALUES(?, ?, 0, ?, ?, ?, 0, 0, ?) RETURNING id",
                     [
                         sql.int(ch_id.to_i64()),
                         sql.int(parent_id.to_i64()),
                         sql.text(final_author),
+                        sql.text(tl),
                         sql.int(now_s),
                         sql.text(stored_text),
                     ],
@@ -860,8 +993,9 @@ pub layer SnackStore.Sqlite(seed_users: u64): SnackStore needs { sql.Db, std.sys
                 )?
                 if ins.items.len() == 0u64 { return .None }
                 let rid = val_i64(ins.items[0u64], 0u64)
+                index_search_terms(scope, 1i64, rid, final_author, stored_text)
                 let wire_text = clean_wire_field(stored_text)
-                .Some("reply\t${ch_id}\t${parent_id}\t${rid}\t${final_author}\tnow\t${total}\t${wire_text}")
+                .Some("reply\t${ch_id}\t${parent_id}\t${rid}\t${final_author}\t${tl}\t${total}\t${wire_text}\t0\t0\t0")
             })?
         } catch {
             e => fail map_sql_err(e),

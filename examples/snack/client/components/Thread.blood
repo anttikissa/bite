@@ -10,6 +10,11 @@ pub fn view_thread(a: SnackApp, parent_id: u64, mut cx: bite.Cx) -> bite.View {
     let ch_name = match ch { .Some(c) => c.name.clone(), .None => "general" }
     let pres = user_presence_of(a, mut cx, root.author)
 
+    let editing_rid = a.editing_reply.get(mut cx)
+    let edit_rtxt = a.edit_reply_text.get(mut cx)
+    let me_logged = a.me_logged_in.get(mut cx)
+    let me_id = a.me_id.get(mut cx)
+
     bite.html"""
     <aside class="Thread" aria-label="Thread">
       <header class="head">
@@ -42,12 +47,46 @@ pub fn view_thread(a: SnackApp, parent_id: u64, mut cx: bite.Cx) -> bite.View {
           ${bite.each_view(reply_ids, |rid| {
               let .Some(rp) = a.replies.get(mut cx, rid) else { return bite.none() }
               let rpres = user_presence_of(a, mut cx, rp.author)
+              let can_edit_r = !rp.deleted && (rid >= DEMO_REPLY_BASE || (me_logged && rp.author_id != 0u64 && rp.author_id == me_id))
+              let is_editing_r = editing_rid == rid
               bite.html"""
               <div class="entry">
                 ${view_avatar(rp.author, "sm", rpres, true, mut cx)}
                 <div class="content">
-                  <div class="meta"><strong>${rp.author}</strong><span>${rp.time}</span></div>
-                  <div class="rich">${bite.raw_html(render_snack_markdown(rp.text))}</div>
+                  <div class="meta">
+                    <strong>${rp.author}</strong>
+                    <span>${rp.time}</span>
+                    ${if rp.edited && !rp.deleted { bite.html"<span class='edited'>(edited)</span>" } else { bite.none() }}
+                    ${if can_edit_r && !is_editing_r {
+                        bite.html"""
+                        <span class="actions">
+                          <button type="button" class="act" aria-label="Edit reply" on:click=${cx.on(Msg.StartEditReply { id: rid })}>Edit</button>
+                          <button type="button" class="act danger" aria-label="Delete reply" on:click=${cx.on(Msg.DeleteReply { id: rid })}>Delete</button>
+                        </span>
+                        """
+                    } else { bite.none() }}
+                  </div>
+                  ${if is_editing_r {
+                      bite.html"""
+                      <div class="editor">
+                        <textarea
+                          class="input"
+                          rows="2"
+                          on:input=${cx.on(Msg.EditReplyInput)}
+                          on:compositionend=${cx.on(Msg.EditReplyInput)}
+                          on:keydown=${cx.on(Msg.EditReplyKeyDown)}
+                        >${edit_rtxt}</textarea>
+                        <div class="controls">
+                          <button type="button" class="btn" on:click=${cx.on(Msg.CancelEditReply)}>Cancel</button>
+                          <button type="button" class="btn primary" on:click=${cx.on(Msg.SaveEditReply)}>Save</button>
+                        </div>
+                      </div>
+                      """
+                  } else if rp.deleted {
+                      bite.html"<p class='tombstone'>Reply deleted</p>"
+                  } else {
+                      bite.html"<div class='rich'>${bite.raw_html(render_snack_markdown(rp.text))}</div>"
+                  }}
                 </div>
               </div>
               """

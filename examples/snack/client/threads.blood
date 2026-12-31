@@ -127,9 +127,12 @@ pub fn SnackApp.on_send_reply(mut a: SnackApp, mut cx: bite.Cx) {
             id: next_rid,
             channel: DEMO_CH_ID,
             parent_id: pid,
+            author_id: a.me_id.peek(),
             author: author.clone(),
             time: "now",
             text: txt,
+            edited: false,
+            deleted: false,
         })
         if a.messages.peek(pid) is .Some(m) {
             let m2 = ChatMsg {
@@ -161,6 +164,80 @@ pub fn SnackApp.on_reply_res(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) {
             a.show_toast(mut cx, err)
         }
     }
+}
+
+pub fn SnackApp.on_start_edit_reply(mut a: SnackApp, mut cx: bite.Cx, id: u64) {
+    if a.replies.peek(id) is .Some(rp) {
+        let is_demo = id >= DEMO_REPLY_BASE
+        let can_edit = !rp.deleted && (is_demo || (a.me_logged_in.peek() && rp.author_id != 0u64 && rp.author_id == a.me_id.peek()))
+        if !can_edit { return }
+        a.editing_reply.set(mut cx, id)
+        a.edit_reply_text.set(mut cx, rp.text.clone())
+    }
+}
+
+pub fn SnackApp.on_edit_reply_input(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) {
+    let next_txt = match ev {
+        .Input { text, composing, .. } => { if composing { return }; text.clone() }
+        .CompositionEnd { text, .. } => text.clone(),
+        _ => return,
+    }
+    a.edit_reply_text.set(mut cx, next_txt)
+}
+
+pub fn SnackApp.on_edit_reply_key_down(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) {
+    if ev is .Key { key, mods, composing } {
+        if composing { return }
+        if bite.str_eq(key, "Escape") {
+            cx.prevent_default()
+            a.editing_reply.set(mut cx, 0u64)
+            a.edit_reply_text.set(mut cx, "")
+            return
+        }
+        if bite.str_eq(key, "Enter") && (mods & bite.MOD_SHIFT) == 0u8 {
+            cx.prevent_default()
+            a.on_save_edit_reply(mut cx)
+        }
+    }
+}
+
+pub fn SnackApp.on_save_edit_reply(mut a: SnackApp, mut cx: bite.Cx) {
+    let rid = a.editing_reply.peek()
+    if rid == 0u64 { return }
+    let txt = a.edit_reply_text.peek().trim().clone()
+    if txt.is_empty() {
+        a.show_toast(mut cx, "Reply cannot be empty")
+        return
+    }
+    let .Some(rp) = a.replies.peek(rid) else { return }
+    a.editing_reply.set(mut cx, 0u64)
+    a.edit_reply_text.set(mut cx, "")
+    if rid >= DEMO_REPLY_BASE {
+        let r2 = Reply {
+            id: rp.id, channel: rp.channel, parent_id: rp.parent_id, author_id: rp.author_id,
+            author: rp.author.clone(), time: rp.time.clone(), text: txt, edited: true, deleted: false,
+        }
+        a.replies.put_grouped_sorted(mut cx, rid, rp.parent_id, move r2)
+        return
+    }
+    let _ = cx.fetch(bite.METHOD_PUT, "/api/snack/replies/${rid}", "${rp.channel}\t${rp.parent_id}\t${escape_wire_text(txt)}", cx.on(Msg.MutRes))
+}
+
+pub fn SnackApp.on_delete_reply(mut a: SnackApp, mut cx: bite.Cx, id: u64) {
+    let .Some(rp) = a.replies.peek(id) else { return }
+    if a.editing_reply.peek() == id {
+        a.editing_reply.set(mut cx, 0u64)
+        a.edit_reply_text.set(mut cx, "")
+    }
+    if id >= DEMO_REPLY_BASE {
+        let r2 = Reply {
+            id: rp.id, channel: rp.channel, parent_id: rp.parent_id, author_id: rp.author_id,
+            author: rp.author.clone(), time: rp.time.clone(), text: "", edited: false, deleted: true,
+        }
+        a.replies.put_grouped_sorted(mut cx, id, rp.parent_id, move r2)
+        return
+    }
+    let _ = cx.fetch(bite.METHOD_DELETE, "/api/snack/replies/${id}?channel=${rp.channel}&parent=${rp.parent_id}", "", cx.on(Msg.MutRes))
 }
 
 pub fn SnackApp.on_expand_inline_thread(mut a: SnackApp, mut cx: bite.Cx, id: u64) {

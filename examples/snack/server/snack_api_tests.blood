@@ -168,7 +168,7 @@ test "Snack v2 backend: Argon2id auth, pairing codes, SHA-256 blobs, rich edit, 
         assert e2.contains("${hash2}|b.jpg|second")
         let pin_line = set_pin(1u64, mid, uid, true)?
         assert pin_line == "pin\t1\t${mid}\t1"
-        assert list_channel_pins(1u64).contains("pin_item\t${mid}\t")
+        assert list_channel_pins(uid, 1u64)?.contains("pin_item\t${mid}\t")
 
         // 5. Thread reply with also_to_channel=true broadcasts into main timeline
         let (rep_line, bcast_opt) = add_reply_rich(uid, 1u64, mid, "Alice Test", "Broadcasted thread answer", true)?
@@ -191,17 +191,17 @@ test "Snack v2 backend: Argon2id auth, pairing codes, SHA-256 blobs, rich edit, 
         assert rev3 == 3u64 && txt3 == "Hey Hello world"
         assert list_drafts(uid).contains("Hey Hello world")
 
-        // 8. Real full-text search across messages & replies (with from:/in:#/has:image operators) + SSE replay + bot reply
-        let hits = search_messages("Broadcasted thread", 0u64, 10u64)
+        // 8. Real indexed full-text search across messages & replies (with from:/in:#/has:image operators) + SSE replay + bot reply
+        let hits = search_messages(uid, "Broadcasted thread", 0u64, 10u64)
         assert hits.contains("Broadcasted thread answer")
-        let op_hits = search_messages("from:Alice in:#general Broadcasted", 0u64, 10u64)
+        let op_hits = search_messages(uid, "from:Alice in:#general Broadcasted", 0u64, 10u64)
         assert op_hits.contains("Broadcasted thread answer")
-        let miss_hits = search_messages("from:nobody_xyz in:#general Broadcasted", 0u64, 10u64)
+        let miss_hits = search_messages(uid, "from:nobody_xyz in:#general Broadcasted", 0u64, 10u64)
         assert !miss_hits.contains("Broadcasted thread answer")
         let bot = ex_snack.server.workers.bot_state_new()
         ex_snack.server.workers.reply_to_user_message(bot, blobs, 1u64, "Alice Test", "Can you draw a chart?")
         let _ = bot.into_inner()
-        let img_hits = search_messages("from:bitebot has:image", 0u64, 10u64)
+        let img_hits = search_messages(uid, "from:bitebot has:image", 0u64, 10u64)
         assert img_hits.contains("BiteBot")
         let chg = list_changes_since(0u64, uid, 50u64)
         assert chg.contains("BiteBot") && chg.contains("chart-0.png")
@@ -443,5 +443,199 @@ test "Snack enforces message ownership across HTTP routes and protects user mess
         )
         assert r_alice_del.status == 200u16
         assert r_alice_del.body_text()?.contains("delete\t2\t${mid}")
+    }
+}
+
+test "Snack production hardening: private DMs, per-user reactions & saves, CSRF, auth, reply edits, nonce dedup, and search" {
+    let cfg = bite.server.Config { app_name: "Snack" }
+    let metrics = metrics_new(1000u64)
+    defer std.sync.Shared.release_mutex_with<MetricsState>(move metrics, { move _m => () })
+    provide {
+        std.sys.Host,
+        sql.sqlite.Memory,
+        http.SseHub.Memory(http.SseHubConfig { max_pending_per_conn: 1024u64, max_topics: 1024u64, max_topics_per_conn: 64u64 }),
+        SnackStore.Sqlite(2u64),
+        ex_snack.routes.api.channels.Channels.Live,
+        ex_snack.routes.api.messages.Messages.Live,
+        ex_snack.routes.api.threads.Thread.Live,
+        ex_snack.routes.api.SnackApi.Live,
+        SnackAppRoutes(0u64, 0u64, 0u64, 2u64, "/tmp/bite-snack-prod-test", "https://snack.example.test", metrics),
+        bite.server.DevWatch.Live(cfg.clone()),
+        bite.server.BiteExchange(cfg),
+    } {
+        let srv = http.TestServer.new()?
+
+        // 1. Weak passwords (< 8 chars) rejected; strong registration sets Secure cookie on HTTPS origin
+        let r_weak = srv.call(
+            http.TestReq.post("/api/snack/auth/register")
+                .body_text("{\"username\":\"alice_p\",\"display_name\":\"Alice Prod\",\"password\":\"short\"}"),
+        )
+        assert r_weak.status == 400u16
+
+        let r_reg_a = srv.call(
+            http.TestReq.post("/api/snack/auth/register")
+                .body_text("{\"username\":\"alice_p\",\"display_name\":\"Alice Prod\",\"password\":\"correct-horse-99\"}"),
+        )
+        assert r_reg_a.status == 200u16
+        let set_c = r_reg_a.header("set-cookie") ?? ""
+        assert set_c.contains("HttpOnly") && set_c.contains("Secure")
+        let tok_a = json_get_str(r_reg_a.body_text()?, "token")
+        let (_, _, _, tok_b) = register_password_account("bob_p", "Bob Prod", "battery-staple-88")?
+        let (_, _, _, tok_e) = register_password_account("eve_p", "Eve Prod", "outsider-pass-77")?
+
+        // 2. Unauthenticated callers cannot mutate user 1, channels, pins, or spoof via /simulate
+        assert srv.call(http.TestReq.put("/api/snack/me/profile").body_text("{\"display_name\":\"Hacked\"}")).status == 401u16
+        assert srv.call(http.TestReq.put("/api/snack/me/password").body_text("{\"current_password\":\"\",\"new_password\":\"hijacked-pass\"}")).status == 401u16
+        assert srv.call(http.TestReq.post("/api/snack/channels").body_text("{\"name\":\"evil\",\"topic\":\"\"}")).status == 401u16
+        assert srv.call(http.TestReq.put("/api/snack/channels/1").body_text("{\"name\":\"hacked\",\"topic\":\"\"}")).status == 401u16
+        assert srv.call(http.TestReq.post("/api/snack/pairing-codes").body_text("{}")).status == 401u16
+        assert srv.call(http.TestReq.put("/api/snack/messages/60/pin?channel=1")).status == 401u16
+        assert srv.call(http.TestReq.post("/api/snack/simulate").body_text("msg\t1\tBiteBot\tFake")).status == 403u16
+
+        // 3. Cross-user ?user=<id> leak is blocked
+        assert srv.call(http.TestReq.get("/api/snack/channels?user=3").header("Authorization", "Bearer ${tok_e}")).status == 403u16
+        assert srv.call(http.TestReq.get("/api/snack/messages?channel=1&user=3").header("Authorization", "Bearer ${tok_e}")).status == 403u16
+
+        // 4. CSRF check blocks cross-site cookie mutations while allowing same-origin and Bearer
+        let r_csrf = srv.call(
+            http.TestReq.post("/api/snack/channels")
+                .header("Cookie", "s=${tok_a}")
+                .header("Sec-Fetch-Site", "cross-site")
+                .body_text("{\"name\":\"csrf-ch\",\"topic\":\"\"}"),
+        )
+        assert r_csrf.status == 403u16
+        let r_csrf_org = srv.call(
+            http.TestReq.post("/api/snack/channels")
+                .header("Cookie", "s=${tok_a}")
+                .header("Origin", "https://evil.attacker")
+                .body_text("{\"name\":\"csrf-ch\",\"topic\":\"\"}"),
+        )
+        assert r_csrf_org.status == 403u16
+
+        // 5. Display name impersonation blocked; legitimate rename reflects on existing messages
+        assert srv.call(
+            http.TestReq.put("/api/snack/me/profile")
+                .header("Authorization", "Bearer ${tok_a}")
+                .body_text("{\"display_name\":\"BiteBot\",\"title\":\"\"}"),
+        ).status == 400u16
+        assert srv.call(
+            http.TestReq.put("/api/snack/me/profile")
+                .header("Authorization", "Bearer ${tok_a}")
+                .body_text("{\"display_name\":\"Bob Prod\",\"title\":\"\"}"),
+        ).status == 400u16
+
+        // 6. Private DM isolation between Alice and Bob; Eve cannot read, post, search, or list members/pins
+        let r_dm = srv.call(
+            http.TestReq.post("/api/snack/dm")
+                .header("Authorization", "Bearer ${tok_a}")
+                .body_text("{\"user\":\"bob_p\"}"),
+        )
+        assert r_dm.status == 200u16
+        let dm_line = r_dm.body_text()?
+        let dm_id = ex_snack.common.parse_u64_default(dm_line.split("\t")[1u64], 0u64)
+        assert dm_id > 7u64
+
+        // Bob sees Alice's name on his DM channel list; Eve does not see the DM at all
+        let bob_chs = srv.call(http.TestReq.get("/api/snack/channels").header("Authorization", "Bearer ${tok_b}")).body_text()?
+        assert bob_chs.contains("ch\t${dm_id}\t") && bob_chs.contains("\tdm\tAlice Prod\t")
+        let eve_chs = srv.call(http.TestReq.get("/api/snack/channels").header("Authorization", "Bearer ${tok_e}")).body_text()?
+        assert !eve_chs.contains("ch\t${dm_id}\t")
+
+        // Alice sends a private DM -> real HH:MM timestamp (not "now") & nonce deduplication
+        let r_dm_msg = srv.call(
+            http.TestReq.post("/api/snack/messages")
+                .header("Authorization", "Bearer ${tok_a}")
+                .body_text("${dm_id}\tdm-n1\tAlice Prod\tConfidential acquisition numbers xylophone99"),
+        )
+        assert r_dm_msg.status == 200u16
+        let dm_msg_line = r_dm_msg.body_text()?
+        let dm_mp = dm_msg_line.trim().split("\t")
+        let dm_mid = ex_snack.common.parse_u64_default(dm_mp[1u64], 0u64)
+        assert dm_mp[4u64] != "now" && dm_mp[4u64].contains(":")
+
+        // Duplicate nonce returns identical message ID without creating a second message
+        let r_dm_dup = srv.call(
+            http.TestReq.post("/api/snack/messages")
+                .header("Authorization", "Bearer ${tok_a}")
+                .body_text("${dm_id}\tdm-n1\tAlice Prod\tConfidential acquisition numbers xylophone99"),
+        )
+        assert r_dm_dup.status == 200u16
+        assert ex_snack.common.parse_u64_default(r_dm_dup.body_text()?.split("\t")[1u64], 0u64) == dm_mid
+
+        // Bob can read and search the DM; Eve is blocked on every DM route and gets zero leaks in search/overview/changes
+        assert srv.call(http.TestReq.get("/api/snack/messages?channel=${dm_id}").header("Authorization", "Bearer ${tok_b}")).body_text()?.contains("xylophone99")
+        assert srv.call(http.TestReq.get("/api/snack/search?q=xylophone99").header("Authorization", "Bearer ${tok_b}")).body_text()?.contains("xylophone99")
+        assert srv.call(http.TestReq.get("/api/snack/messages?channel=${dm_id}").header("Authorization", "Bearer ${tok_e}")).status == 403u16
+        assert srv.call(http.TestReq.post("/api/snack/messages").header("Authorization", "Bearer ${tok_e}").body_text("${dm_id}\tn2\tEve\tIntrude")).status == 403u16
+        assert srv.call(http.TestReq.get("/api/snack/channels/${dm_id}/members").header("Authorization", "Bearer ${tok_e}")).status == 403u16
+        assert srv.call(http.TestReq.get("/api/snack/channels/${dm_id}/pins").header("Authorization", "Bearer ${tok_e}")).status == 403u16
+        assert !srv.call(http.TestReq.get("/api/snack/search?q=xylophone99").header("Authorization", "Bearer ${tok_e}")).body_text()?.contains("xylophone99")
+        assert !srv.call(http.TestReq.get("/api/snack/overview").header("Authorization", "Bearer ${tok_e}")).body_text()?.contains("xylophone99")
+        assert !srv.call(http.TestReq.get("/api/snack/changes?since=0").header("Authorization", "Bearer ${tok_e}")).body_text()?.contains("xylophone99")
+
+        // DM members list contains strictly Alice and Bob (2 rows)
+        let dm_members = srv.call(http.TestReq.get("/api/snack/channels/${dm_id}/members").header("Authorization", "Bearer ${tok_a}")).body_text()?
+        assert dm_members.contains("Alice Prod") && dm_members.contains("Bob Prod") && !dm_members.contains("Eve Prod")
+
+        // 7. Per-user reactions and per-user Later saves are isolated between Alice and Bob
+        let r_pub = srv.call(
+            http.TestReq.post("/api/snack/messages")
+                .header("Authorization", "Bearer ${tok_a}")
+                .body_text("1\tpub-1\tAlice Prod\tPublic release notes quartz77"),
+        )
+        let pub_mid = ex_snack.common.parse_u64_default(r_pub.body_text()?.split("\t")[1u64], 0u64)
+
+        let rx_a = srv.call(http.TestReq.post("/api/snack/react").header("Authorization", "Bearer ${tok_a}").body_text("1\t${pub_mid}\t🚀"))
+        assert rx_a.status == 200u16 && rx_a.body_text()?.contains("🚀:1:1")
+        // Bob sees count=1, mine=0; reacting makes count=2, mine=1; unreacting leaves Alice's reaction intact!
+        let bob_feed1 = srv.call(http.TestReq.get("/api/snack/messages?channel=1&around=${pub_mid}&limit=5").header("Authorization", "Bearer ${tok_b}")).body_text()?
+        assert bob_feed1.contains("🚀:1:0")
+        let rx_b1 = srv.call(http.TestReq.post("/api/snack/react").header("Authorization", "Bearer ${tok_b}").body_text("1\t${pub_mid}\t🚀"))
+        assert rx_b1.body_text()?.contains("🚀:2:1")
+        let rx_b2 = srv.call(http.TestReq.post("/api/snack/react").header("Authorization", "Bearer ${tok_b}").body_text("1\t${pub_mid}\t🚀"))
+        assert rx_b2.body_text()?.contains("🚀:1:0")
+        let alice_feed1 = srv.call(http.TestReq.get("/api/snack/messages?channel=1&around=${pub_mid}&limit=5").header("Authorization", "Bearer ${tok_a}")).body_text()?
+        assert alice_feed1.contains("🚀:1:1")
+
+        // Alice bookmarks pub_mid -> saved=1 for Alice, saved=0 for Bob
+        let sv_a = srv.call(http.TestReq.post("/api/snack/save").header("Authorization", "Bearer ${tok_a}").body_text("1\t${pub_mid}"))
+        assert sv_a.status == 200u16 && sv_a.body_text()?.contains("save\t1\t${pub_mid}\t1")
+        let alice_ov = srv.call(http.TestReq.get("/api/snack/overview").header("Authorization", "Bearer ${tok_a}")).body_text()?
+        let bob_ov = srv.call(http.TestReq.get("/api/snack/overview").header("Authorization", "Bearer ${tok_b}")).body_text()?
+        assert alice_ov.contains("msg\t${pub_mid}\t1\tAlice Prod\t") && alice_ov.contains("\t1\tpub-1\t")
+        assert bob_ov.contains("\t0\tpub-1\t")
+
+        // 8. Thread reply edit & delete ownership
+        let r_rep = srv.call(
+            http.TestReq.post("/api/snack/reply")
+                .header("Authorization", "Bearer ${tok_a}")
+                .body_text("1\t${pub_mid}\tAlice Prod\tInitial reply garnet44\t0"),
+        )
+        assert r_rep.status == 200u16
+        let rep_id = ex_snack.common.parse_u64_default(r_rep.body_text()?.split("\t")[3u64], 0u64)
+        assert rep_id > 0u64
+        // Bob cannot edit or delete Alice's reply
+        assert srv.call(http.TestReq.put("/api/snack/replies/${rep_id}").header("Authorization", "Bearer ${tok_b}").body_text("1\t${pub_mid}\tHijacked")).status == 403u16
+        assert srv.call(http.TestReq.delete("/api/snack/replies/${rep_id}?channel=1&parent=${pub_mid}").header("Authorization", "Bearer ${tok_b}")).status == 403u16
+        // Alice edits and deletes her own reply
+        let r_rep_ed = srv.call(http.TestReq.put("/api/snack/replies/${rep_id}").header("Authorization", "Bearer ${tok_a}").body_text("1\t${pub_mid}\tUpdated reply garnet55"))
+        assert r_rep_ed.status == 200u16 && r_rep_ed.body_text()?.contains("reply_edit\t1\t${pub_mid}\t${rep_id}\tUpdated reply garnet55")
+        let r_rep_del = srv.call(http.TestReq.delete("/api/snack/replies/${rep_id}?channel=1&parent=${pub_mid}").header("Authorization", "Bearer ${tok_a}"))
+        assert r_rep_del.status == 200u16 && r_rep_del.body_text()?.contains("reply_delete\t1\t${pub_mid}\t${rep_id}")
+        assert srv.call(http.TestReq.put("/api/snack/replies/${rep_id}").header("Authorization", "Bearer ${tok_a}").body_text("1\t${pub_mid}\tResurrect")).status == 400u16
+
+        // 9. Password change revokes other active sessions for that account
+        let (_, _, _, tok_a2) = login_password_account("alice_p", "correct-horse-99")?
+        let r_pw = srv.call(
+            http.TestReq.put("/api/snack/me/password")
+                .header("Authorization", "Bearer ${tok_a}")
+                .body_text("{\"current_password\":\"correct-horse-99\",\"new_password\":\"rotated-secret-42\"}"),
+        )
+        assert r_pw.status == 200u16
+        // Current session tok_a stays logged in; second session tok_a2 is revoked
+        let me_a1 = srv.call(http.TestReq.get("/api/snack/me").header("Authorization", "Bearer ${tok_a}")).body_text()?
+        let me_a2 = srv.call(http.TestReq.get("/api/snack/me").header("Authorization", "Bearer ${tok_a2}")).body_text()?
+        assert me_a1.contains("\"logged_in\":true")
+        assert me_a2.contains("\"logged_in\":false")
     }
 }

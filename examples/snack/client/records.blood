@@ -305,9 +305,10 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
     if bite.str_eq(tag, "react") && p.len() >= 4u64 {
         let mid = ex_snack.common.parse_u64_default(p[2u64], 0u64)
         if a.messages.peek(mid) is .Some(m0) {
+            let next_rx = parse_reactions_merging(p[3u64], m0.reactions.clone())
             let m1 = ChatMsg {
                 id: m0.id, channel: m0.channel, author_id: m0.author_id, author: m0.author.clone(), time: m0.time.clone(),
-                reactions: parse_reactions(p[3u64]), replies: m0.replies, saved: m0.saved,
+                reactions: move next_rx, replies: m0.replies, saved: m0.saved,
                 nonce: m0.nonce.clone(), pending: m0.pending, text: m0.text.clone(),
                 edited: m0.edited, pinned: m0.pinned, deleted: m0.deleted,
                 broadcast_root_id: m0.broadcast_root_id, broadcast_preview: m0.broadcast_preview.clone(),
@@ -342,9 +343,12 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
         }
         let rid = ex_snack.common.parse_u64_default(p[3u64], 0u64)
         let total = ex_snack.common.parse_u64_default(p[6u64], 1u64).to_u32()
+        let raid = if p.len() >= 9u64 { ex_snack.common.parse_u64_default(p[8u64], 0u64) } else { 0u64 }
+        let red = p.len() >= 10u64 && p[9u64] == "1"
+        let rdel = p.len() >= 11u64 && p[10u64] == "1"
         let rep = Reply {
-            id: rid, channel: cid, parent_id: pid, author: p[4u64].clone(),
-            time: p[5u64].clone(), text: unescape_wire_text(p[7u64]),
+            id: rid, channel: cid, parent_id: pid, author_id: raid, author: p[4u64].clone(),
+            time: p[5u64].clone(), text: unescape_wire_text(p[7u64]), edited: red, deleted: rdel,
         }
         a.replies.put_grouped_sorted(mut cx, rid, pid, move rep)
         if a.messages.peek(pid) is .Some(m0) {
@@ -357,6 +361,34 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
                 attachments: m0.attachments.clone(),
             }
             a.messages.put_grouped_sorted(mut cx, pid, m0.channel, move m1)
+        }
+        return true
+    }
+
+    if bite.str_eq(tag, "reply_edit") && p.len() >= 5u64 {
+        let pid = ex_snack.common.parse_u64_default(p[2u64], 0u64)
+        let rid = ex_snack.common.parse_u64_default(p[3u64], 0u64)
+        if a.replies.peek(rid) is .Some(r0) {
+            let r1 = Reply {
+                id: r0.id, channel: r0.channel, parent_id: pid, author_id: r0.author_id,
+                author: r0.author.clone(), time: r0.time.clone(),
+                text: unescape_wire_text(p[4u64]), edited: true, deleted: false,
+            }
+            a.replies.put_grouped_sorted(mut cx, rid, pid, move r1)
+        }
+        return true
+    }
+
+    if bite.str_eq(tag, "reply_delete") && p.len() >= 4u64 {
+        let pid = ex_snack.common.parse_u64_default(p[2u64], 0u64)
+        let rid = ex_snack.common.parse_u64_default(p[3u64], 0u64)
+        if a.replies.peek(rid) is .Some(r0) {
+            let r1 = Reply {
+                id: r0.id, channel: r0.channel, parent_id: pid, author_id: r0.author_id,
+                author: r0.author.clone(), time: r0.time.clone(),
+                text: "", edited: false, deleted: true,
+            }
+            a.replies.put_grouped_sorted(mut cx, rid, pid, move r1)
         }
         return true
     }
