@@ -7,6 +7,7 @@ Loose ideas and experiments for the future. Not a roadmap or commitment. Concret
 - **Port real web apps to Bite.** Move existing everyday web apps onto Bite to test routing, forms, auth, mobile behavior, and long-term maintenance under real use rather than demo apps.
 - **Classic synthesizer gallery.** Build more classic synthesizers alongside Bite-106 and collect them into a playable gallery.
   - Notes from comparing `blood-web`: Bite's `[app.wasm.<name>]` plus a small app-owned `worklet.js` and `bridge.js` is cleaner and more flexible than baking an audio worklet protocol into the framework. Keeping it in the app lets each synth define its own DSP exports, wire custom Web Audio nodes (such as an `AnalyserNode` oscilloscope), support Web MIDI, and set iOS playback audio sessions without changing Bite.
+- **Shared-instrument synth sessions and recording.** Sync two players through an invite link or one-time code so both play the same synthesizer (keys, patch changes, and slider moves). Support two audio modes: each device plays sound locally, or one designated device outputs audio (for example, a laptop or iPad on speakers controlled from a phone). Add recording of both note/parameter events and audio, plus save and playback.
 
 ## Benchmarks and comparisons
 
