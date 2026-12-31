@@ -315,13 +315,12 @@ layer SigmaRoutes(
         }
         if meta.route_id == STATS {
             let now_ms = std.sys.Clock.now() / 1_000_000u64
-            let cur_bots = std.sync.Shared.with_mutex(bots, { count => count })
             let rem_secs = if reset_secs > 0u64 {
                 let last_r = std.sync.Shared.with_mutex(state, { st => st.last_reset_ms })
                 let elapsed = if now_ms >= last_r { (now_ms - last_r) / 1000u64 } else { 0u64 }
                 if reset_secs > elapsed { reset_secs - elapsed } else { 0u64 }
             } else { 0u64 }
-            let snap = metrics_snapshot(metrics, now_ms, cur_bots, rem_secs)
+            let snap = metrics_snapshot(metrics, now_ms, rem_secs)
             let resp = http.Response.json(200u16, snap).with_header("Cache-Control", "no-store")
             metrics_record_io(metrics, req_bytes, resp.body.as_bytes().len() + 64u64)
             return .Reply(move resp)

@@ -206,7 +206,7 @@ export function connect(root,send,signal,scene,onActor) {
     set('conns',String(s.active_conns)+' active');
     set('bytes',fmtBytes(s.bytes_in+s.bytes_out));
     set('rate',fmtBytes(s.bytes_per_sec)+'/s');
-    set('activity',s.bots+' bots · '+s.changes_per_sec+'/s');
+    set('activity',s.changes_per_sec+' edits/s');
     set('reset',fmtReset(s.reset_in_secs));
   }
   async function pollStats() {
