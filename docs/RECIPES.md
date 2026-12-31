@@ -89,6 +89,76 @@ Bite keeps `host/bite.js` lean with a single binary `OP_JS` opcode and zero WASM
 - **Declarative DOM ref lifecycle:** `<canvas ${a.canvas.attach("my.canvas", cfg, cx.on(Msg.CanvasEv))}>` binds the `DomRef`, calls `bridge["my.canvas"]({ el, data, signal, emit, fail, wasm })` after mount, and automatically runs its returned cleanup function on config change, unmount, bulk clear, or HMR.
 - **Zero-JS optional Web APIs (`pkg/bite/web.blood` + lazy `host/bite-web.js`):** `bite.storage_get`/`storage_set`, `bite.idb_get`/`idb_set`, `bite.geo_current`/`geo_watch`, `r.observe_resize`, `r.observe_intersect`, `cx.dom_call`, binary `bite.CanvasCmds` (`cx.canvas_draw`), and low-latency `bite.audio_start` / `bite.audio_param` (`AudioWorklet` + optional freestanding Blood DSP `.wasm`). Minimal apps never download `bite-web.js`.
 
+### Run Blood in a Web Worker
+
+Add a `compute` package to your workspace. Set `entry: "compute.root"` and `ffi: Ffi { symbols: ["twice"] }` in its `package.blood`. Put this code in `compute/main.blood`:
+
+```blood
+namespace compute
+@export("twice") pub fn twice(x: u32) -> u32 { x * 2u32 }
+pub fn root(x: u32) -> u32 { twice(x) }
+```
+
+Build the worker code separately. In [AppRoutes](reference/server-routes.md), register `GET /wasm/compute.wasm`. Check any required permissions before you call `bite.server.serve_file_response(req, "dist/compute.wasm", "application/wasm", "no-store", true)`.
+
+```sh
+blood build compute.root --emit cdylib --target wasm32-unknown-unknown -o dist/compute.wasm
+bite --check-wasm dist/compute.wasm
+```
+
+In a Blood handler, call `cx.js("compute", [3u8, 5u8, 7u8], cx.on(Msg.Response))`. Keep the request ID so you can cancel with `cx.abort(id)`.
+
+`client/bridge.js` starts the workers on demand. Copy the input before transferring it because `data` can point into the app's WASM memory.
+
+```js
+export function compute({ data, signal }) {
+  const workers = [];
+  return new Promise((resolve, reject) => {
+    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    const start = url => {
+      const worker = new Worker(url);
+      workers.push(worker);
+      worker.onerror = event => reject(event.message || `Cannot run ${url}`);
+      return worker;
+    };
+    const first = start("/client/compute.js");
+    const last = start("/client/sum.js");
+    const { port1, port2 } = new MessageChannel();
+    const bytes = data.slice();
+    first.onmessage = event => reject(event.data);
+    last.onmessage = event => resolve(event.data);
+    first.postMessage({ bytes, port: port1 }, [bytes.buffer, port1]);
+    last.postMessage(port2, [port2]);
+  }).finally(() => workers.forEach(worker => worker.terminate()));
+}
+```
+
+`client/compute.js` calls the Blood export `twice(u32) -> u32` and sends the result directly to the second worker.
+
+```js
+onmessage = async ({ data: { bytes, port } }) => {
+  try {
+    const { instance } = await WebAssembly.instantiateStreaming(fetch("/wasm/compute.wasm"));
+    const result = bytes.map(instance.exports.twice);
+    port.postMessage(result, [result.buffer]);
+  } catch (error) {
+    postMessage(error.message);
+  }
+};
+```
+
+`client/sum.js` sends one byte back to Blood. The handler receives `30` in `Event.Js` with kind `.Done`, or an error message with kind `.Error`.
+
+```js
+onmessage = ({ data: port }) => {
+  port.onmessage = ({ data }) => postMessage(Uint8Array.of(data.reduce((a, b) => a + b)));
+};
+```
+
+For a stream, call `emit(bytes)` for each result and return a cleanup function instead of a promise for one result. Bite calls the function on cancellation or `fail(error)`. Use `DomRef.attach` to stop the stream when its element disappears.
+
+For an AudioWorklet, see the [app bridge](../examples/kr106/client/bridge.js) and [processor](../examples/kr106/client/worklet.js). They exchange messages through the audio node's port.
+
 ## 9. Cached Derived Computations (`bite.Memo<T>`)
 
 Allocate `summary: cs.memo<Summary>()` on `App` (a small copyable ID, zero closures on `App`, full HMR compatibility) and evaluate with `get` or `get_key`:

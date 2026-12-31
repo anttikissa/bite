@@ -728,7 +728,9 @@ export async function mountModule(url, rootEl, opts = {}) {
       if (kind !== ASYNC_JS_DATA) state.aborts.delete(reqId);
       const bytes = toBytes(payload);
       queueMicrotask(() => {
-        if (!signal.aborted) deliverAsync(reqId, kind, 0, bytes);
+        if (signal.aborted) return;
+        if (kind === ASYNC_JS_ERROR) ac.abort();
+        deliverAsync(reqId, kind, 0, bytes);
       });
     };
     const fail = err => reply(ASYNC_JS_ERROR, String(err?.message || err));
