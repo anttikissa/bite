@@ -1,8 +1,8 @@
-# Editing, Markdown & OT
+# Editing & OT
 
-Pure-Blood text editing utilities for browser DOM caret translation (UTF-16 <-> UTF-8), inline Markdown toggles/HTML, and Operational Transformation (`OtOp`) for real-time collaborative editing.
+Pure-Blood text editing utilities for browser DOM caret translation (UTF-16 <-> UTF-8) and Operational Transformation (`OtOp`) for real-time collaborative editing.
 
-> **Why these live in `pkg/bite`:** Browser `<input>` and `<textarea>` selection offsets use UTF-16 code units, while Blood `str` uses UTF-8 bytes. Keeping UTF-16 splicing, inline Markdown formatting, and OT in `pkg/bite` lets both the WASM client and native server share one exact implementation with zero JS dependencies.
+> **Why these live in `pkg/bite`:** Browser `<input>` and `<textarea>` selection offsets use UTF-16 code units, while Blood `str` uses UTF-8 bytes. Keeping UTF-16 splicing and OT in `pkg/bite` lets both the WASM client and native server share one exact implementation with zero JS dependencies.
 
 ## UTF-16 / UTF-8 text editing
 
@@ -24,30 +24,6 @@ pub fn apply_utf16_splice(s: str, at_u16: u32, del_u16: u32, ins: str) -> str
 
 - `diff_utf16_edit` computes a minimal reversible `EditOp` for undo/redo stacks.
 - `apply_utf16_splice` applies a UTF-16 splice directly to a UTF-8 `str` (handling multi-byte characters and surrogate-pair emoji safely).
-
-## Inline Markdown editing & rendering
-
-```blood
-pub const STYLE_BOLD: u8 = 1u8
-pub const STYLE_ITALIC: u8 = 2u8
-pub const STYLE_STRIKE: u8 = 4u8
-pub const STYLE_CODE: u8 = 8u8
-
-pub struct InlineEditResult {
-    pub text: str
-    pub sel_start_u16: u32
-    pub sel_end_u16: u32
-}
-
-pub fn toggle_inline_style(doc: str, raw_start_u16: u32, raw_end_u16: u32, bit: u8) -> InlineEditResult
-pub fn toggle_slack_inline_style(doc: str, raw_start_u16: u32, raw_end_u16: u32, bit: u8) -> InlineEditResult
-pub fn render_markdown_inline_html(line: str) -> str
-pub fn render_slack_inline_html(line: str) -> str
-```
-
-- `toggle_inline_style` wraps or unwraps `**bold**`, `*italic*`, `~~strike~~`, or `` `code` `` around a UTF-16 selection and returns the remapped selection offsets.
-- `toggle_slack_inline_style` / `render_slack_inline_html` use Slack-compatible mrkdwn (`*bold*`, `_italic_`, `~strike~`, `` `code` ``).
-- For complete multi-block documents (headings, lists, fenced code, tables), see `bite.render_markdown_doc`.
 
 ## Operational Transformation (`OtOp`)
 
@@ -72,4 +48,4 @@ pub fn ot_decode(wire: str) -> Option<OtOp>
 
 ## Related
 
-- `Cx`, `DomRef`, `bite.render_markdown_doc`, `bite.raw_html`
+- `Cx`, `DomRef`, `bite.raw_html`

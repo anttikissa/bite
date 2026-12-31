@@ -17,9 +17,13 @@ pub struct WasmTarget {
     pub build_out: str
 }
 
+pub struct CssWatch {
+    pub dir: str
+    pub href: str
+}
+
 pub struct Config {
     pub prod: bool = false
-    pub showcase: bool = false
     pub port: u16 = 4177u16
     pub max_conns: u64 = DEFAULT_MAX_CONNS
     pub root: str = "."
@@ -29,6 +33,8 @@ pub struct Config {
     pub index_html: str = ""
     pub styles_css: str = ""
     pub wasm_targets: Vec<WasmTarget> = []
+    pub css_watches: Vec<CssWatch> = []
+    pub shared_watch_dirs: Vec<str> = []
     pub proxies: Vec<ProxyRule> = []
     pub processes: Vec<ProcessSpec> = []
     pub enable_tick: bool = false

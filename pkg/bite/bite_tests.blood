@@ -677,37 +677,6 @@ test "selector O(1) wake, store swap/modify/clear, and OP_CLEAR_SLOT" {
     assert saw_clear && !saw_remove
 }
 
-test "markdown inline style toggling merges adjacent spans and never crosses tags" {
-    // 1. Overlapping bold + italic: bold "foo bar", then italic "bar baz" -> never **foo *bar** baz*
-    let r1 = toggle_inline_style("foo bar baz", 0u32, 7u32, STYLE_BOLD)
-    assert r1.text == "**foo bar** baz"
-    // Select "bar baz" inside "**foo bar** baz" (offsets 6..15 cover "bar** baz")
-    let r2 = toggle_inline_style(r1.text, 6u32, 15u32, STYLE_ITALIC)
-    // Canonical nesting: **foo *bar*** *baz* (properly nested, zero crossed markers!)
-    let html2 = render_markdown_inline_html(r2.text)
-    assert html2 == "<strong>foo <em>bar</em></strong><em> baz</em>" || html2 == "<strong>foo <em>bar</em></strong> <em>baz</em>"
-    assert !html2.contains("<strong>foo <em>bar</strong>")
-
-    // 2. Adjacent bold spans merge into one clean **foobar**
-    let r3 = toggle_inline_style("**foo**bar", 7u32, 10u32, STYLE_BOLD)
-    assert r3.text == "**foobar**"
-    assert render_markdown_inline_html(r3.text) == "<strong>foobar</strong>"
-
-    // 3. Toggling bold off on the middle of a bold phrase splits cleanly
-    let r4 = toggle_inline_style("**one two three**", 6u32, 9u32, STYLE_BOLD)
-    assert r4.text == "**one **two** three**" || r4.text == "**one** two **three**"
-    let html4 = render_markdown_inline_html(r4.text)
-    assert html4.contains("<strong>one") && html4.contains("three</strong>")
-}
-
-test "inline edits map UTF-16 endpoints across blank lines and escape link text" {
-    let edit = toggle_inline_style("🙂a\n\nb!", 6u32, 2u32, STYLE_BOLD)
-    assert edit.text == "🙂**a**\n\n**b**!"
-    assert edit.sel_start_u16 == 4u32 && edit.sel_end_u16 == 12u32
-    let html = render_markdown_inline_html("[a&b](/x?y=1&z=2) `<x>`")
-    assert html == "<a href=\"/x?y=1&amp;z=2\">a&amp;b</a> <code>&lt;x&gt;</code>"
-}
-
 test "ot text transform satisfies TP1 convergence with emoji and wire roundtrip" {
     let base = "Hello 😀 world"
     // Client A inserts "!" after "Hello", Client B replaces "world" with "Bite"
@@ -752,7 +721,7 @@ test "sse sync state deduplicates replay and popover flips inside viewport" {
     assert !st.on_event(10u64)
     assert !st.on_event(5u64)
     assert st.on_event(11u64)
-    assert st.resume_url("/api/snack/events") == "/api/snack/events?since=11"
+    assert st.resume_url("/api/events") == "/api/events?since=11"
     assert st.on_disconnect() == 1000u32
     assert st.on_disconnect() == 2000u32
     st.on_open()
@@ -930,7 +899,7 @@ priv fn count_op_bytes(ops: [u8], target: u8) -> u32 {
             OP_CLEAR_SLOT | OP_HOLE_CLEAR | OP_PARK => 2u32
             OP_DEF_TPL | OP_HOLE_FLAG | OP_HOLE_REF => 3u32
             OP_MOVE_INST | OP_HOLE_TEXT | OP_HOLE_RAW_HTML | OP_JS => 4u32
-            OP_HOLE_EVENT | OP_HOLE_BEH => 5u32
+            OP_HOLE_EVENT => 5u32
             OP_MOUNT_PORTAL => 6u32
             OP_MOUNT_INST => 7u32
             _ => break
@@ -1175,7 +1144,7 @@ test "commands like focus run after flush so newly mounted refs exist" {
             OP_CLEAR_SLOT | OP_HOLE_CLEAR | OP_PARK => 2u32
             OP_DEF_TPL | OP_HOLE_FLAG | OP_HOLE_REF => 3u32
             OP_MOVE_INST | OP_HOLE_TEXT | OP_HOLE_RAW_HTML => 4u32
-            OP_HOLE_EVENT | OP_HOLE_BEH => 5u32
+            OP_HOLE_EVENT => 5u32
             OP_MOUNT_PORTAL => 6u32
             OP_MOUNT_INST => 7u32
             _ => break
@@ -1183,22 +1152,6 @@ test "commands like focus run after flush so newly mounted refs exist" {
         for _ in 0..fields { let _ = read_var_u32(ops, mut p) }
     }
     assert ref_pos > 0u64 && focus_pos > ref_pos
-}
-
-test "slack mrkdwn uses *bold* and _italic_ and cleanly toggles mixed selections" {
-    assert render_slack_inline_html("hello *world* and _stuff_ ~old~ `x`")
-        == "hello <strong>world</strong> and <em>stuff</em> <del>old</del> <code>x</code>"
-    // Identifiers with underscores stay literal
-    assert render_slack_inline_html("raised max_conns and user_channels_idx")
-        == "raised max_conns and user_channels_idx"
-    // Exact screenshot case: select "rld* and _stu" in "hello *world* and _stuff_" and press Cmd+I
-    let r1 = toggle_slack_inline_style("hello *world* and _stuff_", 9u32, 22u32, STYLE_ITALIC)
-    assert r1.text == "hello *wo_rld_*_ and stuff_"
-    assert render_slack_inline_html(r1.text) == "hello <strong>wo<em>rld</em></strong><em> and stuff</em>"
-    // Pressing Cmd+I again on the returned selection removes italic cleanly
-    let r2 = toggle_slack_inline_style(r1.text, r1.sel_start_u16, r1.sel_end_u16, STYLE_ITALIC)
-    assert r2.text == "hello *world* and stu_ff_"
-    assert render_slack_inline_html(r2.text) == "hello <strong>world</strong> and stu<em>ff</em>"
 }
 
 @derive(Copy, Eq, bind.Pack, Schema)
@@ -1742,21 +1695,4 @@ test "route transitions set FLAG_VIEW_TRANSITION, emit OP_TRANSITION first, and 
     let strs2 = bytes_to_str(rt.ops.strs.view_of())
     assert strs2.starts_with("fade")
     assert strs2.ends_with("/done")
-}
-
-test "markdown escaping handles clean runs and blocks protocol-relative or control URLs" {
-    let safe = render_markdown_inline_html("See [docs](/guide) and [site](https://bite.kissa.dev) & <tag> \"q\"")
-    assert safe.contains("<a href=\"/guide\">docs</a>")
-    assert safe.contains("<a href=\"https://bite.kissa.dev\" target=\"_blank\" rel=\"noopener noreferrer\">site</a>")
-    assert safe.contains("&amp; &lt;tag&gt; &quot;q&quot;")
-
-    let proto_rel = render_markdown_inline_html("[phish](//evil.com/x)")
-    assert !proto_rel.contains("<a href")
-    assert proto_rel.contains("[phish](//evil.com/x)")
-
-    let slash_bs = render_markdown_inline_html("[phish](/\\evil.com)")
-    assert !slash_bs.contains("<a href")
-
-    let ctrl = render_markdown_inline_html("[bad](https://ok.test\nfoo)")
-    assert !ctrl.contains("<a href")
 }

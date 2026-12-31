@@ -70,13 +70,12 @@ test "supervisor starts, restarts exited worker, and stops cleanly" {
 test "BiteExchange registers proxy rules alongside SPA fallback without route conflict" {
     let cfg = Config {
         prod: false,
-        showcase: true,
         port: 4177u16,
         max_conns: DEFAULT_MAX_CONNS,
         root: ".",
         app_name: "Bite",
         bite_js_fallback: "host/bite.js",
-        proxies: [ProxyRule { prefix: "/api/snack", upstream: "http://127.0.0.1:4178" }],
+        proxies: [ProxyRule { prefix: "/api/chat", upstream: "http://127.0.0.1:4178" }],
     }
     provide {
         std.sys.Host,
@@ -130,7 +129,6 @@ test "auto-detects client/bridge.js in index and SPA fallback and serves safe /c
         std.sys.Fs.write("${root}/client/secret.txt", std.bytes.of_str("nope\n"))?
         let cfg = Config {
             prod: false,
-            showcase: false,
             port: 4177u16,
             root: root.clone(),
             app_name: "BridgeDemo",
@@ -196,7 +194,7 @@ test "a compressed copy older than its rebuilt file is not served" {
 test "dev saves queue only affected client and server builds once" {
     provide { std.sys.Host } {
         let cfg = Config {
-            showcase: true,
+            shared_watch_dirs: ["pkg/bite"],
             wasm_targets: [
                 WasmTarget { entry: "chat.client", dir: "examples/chat", route: "/chat", file: "chat.wasm", build_out: "chat.wasm" },
                 WasmTarget { entry: "chat2.client", dir: "examples/chat2", route: "/chat2", file: "chat2.wasm", build_out: "chat2.wasm" },
@@ -248,7 +246,6 @@ test "prod mode caches static assets and CSS in memory, returns ETag and 304, an
 
         let cfg = Config {
             prod: true,
-            showcase: false,
             port: 4177u16,
             root: root.clone(),
             app_name: "CacheDemo",
@@ -300,7 +297,7 @@ test "prod mode caches static assets and CSS in memory, returns ETag and 304, an
 test "render_page escapes values, fills them once, and keeps other page kinds inert" {
     let cfg = Config { public_origin: "https://example.com" }
     let page = PublicPage { path: "/a", title: "<b>\"Tom\" & 'Jo'</b>", description: "{{page.title}}" }
-    let html = render_page("<h1>{{page.title}}</h1><!--page:app--><p>{{page.description}}</p><!--/page:app--><!--page:home--><i>x</i><!--/page:home-->{{page.url}}{{page.unknown}}", page, cfg)
+    let html = render_page("<h1>{{page.title}}</h1><!--page:app--><p>{{page.description}}</p><!--/page:app--><!--page:home--><i>x</i><!--/page:home-->{{page.url}}{{page.image}}{{page.unknown}}", page, cfg)
     assert html == "<h1>&lt;b&gt;&quot;Tom&quot; &amp; &#39;Jo&#39;&lt;/b&gt;</h1><p>{{page.title}}</p><template data-page=\"home\"><i>x</i></template>https://example.com/a"
 }
 
@@ -337,6 +334,7 @@ test "default page fills in page details and preloads the same address that it m
             let srv = http.TestServer.new()?
             let html = srv.get("/").body_text()?
             assert html.contains("<title>Demo &amp; more</title>")
+            assert !html.contains("og:image")
             assert html.contains("href=\"/app.wasm?v=42\"") && html.contains("mountModule(\"/app.wasm?v=42\"")
             assert srv.get("/nope").status == 404u16
             // Without a public address there is no sitemap to offer.
@@ -417,14 +415,17 @@ test "serve_page serves full SSR html and missing_html without index template" {
     }
 }
 
-test "favicon.ico serves host/favicon.ico and redirects to /logo.png when only logo exists" {
+test "favicon.ico serves root favicon.ico and redirects to /logo.png when only logo exists" {
     provide { std.sys.Host } {
-        let cfg_repo = Config { root: ".", prod: true }
+        let dir_ico = "/tmp/hal-91-nul-favicon-direct"
+        let _ = try { std.sys.Fs.make_dir_all(dir_ico)?; true } catch { std.sys.IoError { .. } => false }
+        let _ = try { std.sys.Fs.write("${dir_ico}/favicon.ico", std.bytes.of_str("ico"))?; true } catch { std.sys.IoError { .. } => false }
+        let cfg_ico = Config { root: dir_ico, prod: true }
         provide {
             http.SseHub.Memory(http.SseHubConfig { max_pending_per_conn: 1024u64, max_topics: 1024u64, max_topics_per_conn: 64u64 }),
             AppRoutes.Empty,
-            DevWatch.Live(cfg_repo.clone()),
-            BiteExchange(cfg_repo),
+            DevWatch.Live(cfg_ico.clone()),
+            BiteExchange(cfg_ico),
         } {
             let srv = http.TestServer.new()?
             let r = srv.get("/favicon.ico")
@@ -434,8 +435,9 @@ test "favicon.ico serves host/favicon.ico and redirects to /logo.png when only l
             assert r.body.len() > 0u64
         }
 
-        let dir = "/tmp/hal-91-net-favicon-fallback"
+        let dir = "/tmp/hal-91-nul-favicon-fallback"
         let _ = try { std.sys.Fs.make_dir_all(dir)?; true } catch { std.sys.IoError { .. } => false }
+        let _ = try std.sys.Fs.remove("${dir}/favicon.ico")
         let _ = try { std.sys.Fs.write("${dir}/logo.png", std.bytes.of_str("png"))?; true } catch { std.sys.IoError { .. } => false }
         let cfg_fb = Config { root: dir, prod: true }
         provide {

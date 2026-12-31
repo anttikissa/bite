@@ -15,17 +15,39 @@ priv fn backend_source(dir: str, path: str) -> bool {
     path.starts_with("${dir}/server/") || path.starts_with("${dir}/routes/api/")
 }
 
+priv fn is_shared_change(dirs: [str], path: str) -> bool {
+    for d in dirs {
+        if path.starts_with("${d}/") || path == d { return true }
+    }
+    false
+}
+
 priv fn queue_changes(mut q: BuildQueue, cfg: Config, changes: Vec<str>) {
-    let shared = join_path(cfg.root, "pkg/bite/")
-    for t in effective_targets(cfg) {
+    let multi = !cfg.wasm_targets.is_empty()
+    let targets = effective_targets(cfg)
+    for ti in 0..targets.len() {
+        let t = targets[ti]
         for path in changes {
-            if !cfg.showcase || path.starts_with(shared) || (path.starts_with("${t.dir}/") && !backend_source(t.dir, path)) {
+            let hit = if !multi {
+                true
+            } else if is_shared_change(cfg.shared_watch_dirs, path) {
+                true
+            } else if path.starts_with("${t.dir}/") && !backend_source(t.dir, path) {
+                let nested = for tj in 0..targets.len() {
+                    if tj != ti && targets[tj].dir.len() > t.dir.len() && targets[tj].dir.starts_with("${t.dir}/") && path.starts_with("${targets[tj].dir}/") {
+                        break true
+                    }
+                } else { false }
+                !nested
+            } else {
+                false
+            }
+            if hit {
                 enqueue(mut q, BuildTarget { entry: t.entry.clone(), build_out: t.build_out.clone(), route: t.route.clone() })
                 break
             }
         }
     }
-    if !cfg.showcase { return }
     for p in cfg.processes {
         if p.dev_entry.is_empty() { continue }
         for path in changes {

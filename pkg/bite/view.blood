@@ -29,20 +29,6 @@ pub fn DomRef.attach_post(r: DomRef, name: str, data: [u8]) -> Hole {
     Hole.Attach { r, name: name.clone(), data: move copy, reply: .None }
 }
 
-/// Typed element behavior (compile-time checked, no string registry).
-@derive(Copy, Eq)
-pub struct Behavior { pub kind: u16, pub arg: u64 }
-
-pub const BEH_SCROLL_ANCHOR: u16 = 1u16
-pub const BEH_DRAG_ITEM: u16 = 2u16
-pub const BEH_FLIP: u16 = 3u16
-pub const BEH_EDITOR_CARET: u16 = 4u16
-
-pub fn ux_scroll_anchor() -> Behavior { Behavior { kind: BEH_SCROLL_ANCHOR, arg: 0u64 } }
-pub fn ux_drag(id: u64) -> Behavior { Behavior { kind: BEH_DRAG_ITEM, arg: id } }
-pub fn ux_flip(ms: u64) -> Behavior { Behavior { kind: BEH_FLIP, arg: ms } }
-pub fn ux_editor_caret() -> Behavior { Behavior { kind: BEH_EDITOR_CARET, arg: 0u64 } }
-
 /// Geometry measurement returned on the second beat of a synchronous measure query.
 @derive(Copy, Eq)
 pub struct Rect {
@@ -158,7 +144,6 @@ pub enum Hole {
     On { h: Handler }
     Ref { r: DomRef }
     Attach { r: DomRef, name: str, data: Vec<u8>, reply: Option<Handler> }
-    Beh { b: Behavior }
     BoundaryMark { cell: u32 }
     ContextScope { cell: u32, bytes: Vec<u8> }
     Suspend
@@ -216,7 +201,6 @@ pub fn same_hole_val(a: Hole, b: Hole) -> bool {
         .Flag { on } => if b is .Flag { on: bon } { on == bon } else { false }
         .RawHtml { html } => if b is .RawHtml { html: bh } { str_eq(html, bh) } else { false }
         .Ref { r } => if b is .Ref { r: br } { r.id == br.id } else { false }
-        .Beh { b: ab } => if b is .Beh { b: bb } { ab.kind == bb.kind && ab.arg == bb.arg } else { false }
         .BoundaryMark { cell } => if b is .BoundaryMark { cell: bc } { cell == bc } else { false }
         .ContextScope { cell, bytes } => if b is .ContextScope { cell: bc, bytes: bb } { cell == bc && bytes_eq(bytes, bb) } else { false }
         .Suspend => b is .Suspend
@@ -341,7 +325,6 @@ impl IntoHole for i64 { fn push(x: Self, mut b: Builder) { b.parent_holes.push(H
 impl IntoHole for bool { fn push(x: Self, mut b: Builder) { b.parent_holes.push(Hole.Flag { on: x }) } }
 impl IntoHole for Handler { fn push(x: Self, mut b: Builder) { b.parent_holes.push(Hole.On { h: x.clone() }) } }
 impl IntoHole for DomRef { fn push(x: Self, mut b: Builder) { b.parent_holes.push(Hole.Ref { r: x }) } }
-impl IntoHole for Behavior { fn push(x: Self, mut b: Builder) { b.parent_holes.push(Hole.Beh { b: x }) } }
 impl IntoHole for View { fn push(x: Self, mut b: Builder) { b.push_view(x) } }
 impl IntoHole for ViewList { fn push(x: Self, mut b: Builder) { b.push_view_list(x) } }
 impl IntoHole for Hole { fn push(x: Self, mut b: Builder) { b.parent_holes.push(x.clone()) } }

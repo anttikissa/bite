@@ -48,7 +48,6 @@ pub enum Event {
 - `cx.splice_value(r, at_u16, del_u16, ins)` — splices input/textarea text without breaking browser undo.
 - `cx.set_scroll(r, top_px, left_px)` — sets scroll offsets directly (no `scrollIntoView`).
 - `cx.query_rect(id, r)` / `cx.query_caret_rect(id, r)` / `cx.query_viewport(id)` / `cx.query_target_rect(id)` — schedules a layout measurement delivered back as `Event.Measure { rects }`.
-- `cx.animate(r, kind, ms)` — triggers a host animation helper.
 
 ### Network, timers & JS bridge
 - `cx.fetch(method, url, body, on_res)` — HTTP request (`0=GET`, `1=POST`, `2=PUT`, `3=DELETE`); returns `req_id`.
@@ -58,7 +57,7 @@ pub enum Event {
 - `cx.timer(ms, on_fire)` — schedules a one-shot timer; returns `req_id`.
 - `cx.abort(req_id)` — cancels an active fetch, stream, SSE, timer, or JS request.
 - `cx.js(name, data, reply)` / `cx.js_at(r, name, data, reply)` / `cx.post_js(r, name, data)` — invokes a custom JS bridge adapter in `host/bite-web.js` or `bridge.js`.
-- `cx.post_parent(tag, payload)` — posts a message to an enclosing iframe parent.
+- `cx.post_parent(tag, payload)` — invokes the embedding host's `opts.onParentMessage(tag, payload)` callback.
 
 ## Example
 

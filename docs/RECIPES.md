@@ -21,18 +21,7 @@ Use PascalCase **only** for components (`.Avatar`, `.Message`, `.Composer`) and 
 
 When `bite.server` builds or serves `/styles.css`, it traces the reachable module graph starting from `client/main.blood` (across `client/`, `routes/`, and `common/`) and concatenates only the `.css` files colocated next to reachable `.blood` modules. Unused components add zero bytes to `/styles.css`. In dev mode, editing any component `.css` hot-reloads styles immediately without reloading WASM state.
 
-## 2. Canonical Inline Markdown (`bite.toggle_inline_style`, `bite.render_markdown_inline_html`)
-
-Avoid naive string wrapping (`**` + selection + `**`) which produces crossed or fragmented tags like `**foo *bar** baz*`. Use `bite.toggle_inline_style(text, sel_start_u16, sel_end_u16, style_bit)`:
-
-- Parses inline Markdown into per-character style bitmasks (`STYLE_BOLD`, `STYLE_ITALIC`, `STYLE_STRIKE`, `STYLE_CODE`).
-- Toggles the requested bit across the UTF-16 selection.
-- Coalesces adjacent runs with identical style masks.
-- Re-emits canonical, properly nested Markdown and updates the UTF-16 selection.
-
-Render safely with `bite.render_markdown_inline_html(text)` which guarantees properly nested HTML tags (`<strong>`, `<em>`, `<del>`, `<code>`, safe links) with no unclosed or crossed elements.
-
-## 3. Real-Time Multiplayer Text OT (`bite.ot_*`)
+## 2. Real-Time Multiplayer Text OT (`bite.ot_*`)
 
 Bite ships pure-Blood text Operational Transform (`OtOp`, `ot_diff`, `ot_apply`, `ot_compose`, `ot_transform`, `ot_encode`, `ot_decode`) usable on both client WASM and native server:
 
@@ -41,7 +30,7 @@ Bite ships pure-Blood text Operational Transform (`OtOp`, `ot_diff`, `ot_apply`,
 3. Server applies the transformed op to the canonical draft, increments `rev`, persists, and broadcasts `draft_op(rev, client_id, transformed_op)` over SSE.
 4. Peer clients transform their in-flight/buffered ops against the incoming server op and splice their textarea while preserving caret position.
 
-## 4. SSE Connect / Disconnect / Sync / Replay (`bite.SseSyncState`)
+## 3. SSE Connect / Disconnect / Sync / Replay (`bite.SseSyncState`)
 
 Every real-time Bite server maintains an append-only `changes(seq INTEGER PRIMARY KEY AUTOINCREMENT, kind, channel_id, payload)` table:
 
@@ -50,7 +39,7 @@ Every real-time Bite server maintains an append-only `changes(seq INTEGER PRIMAR
 - Short-lived clients and external agents poll `GET /api/<app>/changes?since=<seq>` until `more == false`, storing the new cursor only after applying the page.
 - On disconnect, `bite.SseSyncState` backs off exponentially (`1s -> 2s -> 4s -> 8s -> 15s` cap) and resets to `0` on a healthy frame.
 
-## 5. Viewport-Aware Popovers & Tooltips (`bite.compute_popover_pos`)
+## 4. Viewport-Aware Popovers & Tooltips (`bite.compute_popover_pos`)
 
 Never pin popovers to a fixed screen corner or rely on native `title` tooltips for interactive menus:
 

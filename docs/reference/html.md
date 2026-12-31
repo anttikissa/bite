@@ -26,7 +26,7 @@ You can place any of these directly inside `${...}`:
 - `str`, `i64`, `u64`, `u32`, `bool`
 - `View` (nested `bite.html` fragment) and `ViewList` (from `bite.each_view`)
 - `Handler` (from `cx.on(...)` inside `on:*=`)
-- `DomRef` and `Behavior` (inside an opening tag)
+- `DomRef` (inside an opening tag)
 - `Hole` (`bite.empty()`, `bite.raw_html(...)`, `bite.child(...)`, `bite.each(...)`, `bite.index(...)`, `bite.repeat(...)`, `bite.portal(...)`, `DomRef.attach(...)`)
 
 ## Directives
@@ -40,7 +40,7 @@ You can place any of these directly inside `${...}`:
 | `prop:checked=${on}` | `bool` | Sets live `.checked` property on checkboxes/radios (and `checked` attribute in SSR). |
 | `prop:disabled=${on}` | `bool` | Sets `.disabled` property (and `disabled` attribute in SSR). |
 | `on:click=${h}` | `Handler` | Registers delegated event listener (`click`, `input`, `change`, `keydown`, `submit`, `pointerdown`, `scroll`, etc.). |
-| `${dom_ref}` / `${beh}` | `DomRef`, `Behavior`, `DomRef.attach(...)` | Attaches an element reference, built-in behavior, or JS bridge observer. |
+| `${dom_ref}` | `DomRef`, `DomRef.attach(...)` | Attaches an element reference or JS bridge observer. |
 
 ## Example
 
@@ -58,7 +58,7 @@ bite.html"""
 
 - **No partial attribute interpolations:** Write `href=${"/users/${id}"}`, never `href="/users/${id}"`.
 - **Boolean ARIA attributes:** Passing `bool` to `aria-expanded=${open}` toggles attribute presence (`aria-expanded` present vs absent). When ARIA requires the literal string `"true"` or `"false"`, pass `aria-expanded=${if open { "true" } else { "false" }}`.
-- **Only pass trusted HTML to `bite.raw_html`:** Never pass unsanitized user text to `bite.raw_html`; use `render_markdown_inline_html` or `render_markdown_doc` for user Markdown.
+- **Only pass trusted HTML to `bite.raw_html`:** Never pass unsanitized user text to `bite.raw_html`; sanitize or escape user content first.
 - **Returning `none()` vs `empty()`:** Use `bite.none()` where a `View` is expected (for example, an `if/else` returning `bite.html"..."`). Use `bite.empty()` where a `Hole` is expected (such as optional attributes or `bite.child` / `bite.portal` branches).
 
 ## Related

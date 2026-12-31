@@ -1,10 +1,10 @@
-# DomRef, Behavior & Rect
+# DomRef & Rect
 
-`DomRef` binds an opaque handle to a real DOM element for post-flush commands, layout measurements, and declarative JS bridge attachments. `Behavior` attaches built-in browser micro-interactions directly in `bite.html`.
+`DomRef` binds an opaque handle to a real DOM element for post-flush commands, layout measurements, and declarative JS bridge attachments.
 
 > **Compared to React, Solid, and Svelte:**
 > - `DomRef` corresponds to [React `useRef`](https://react.dev/reference/react/useRef) / Solid `ref`, remaining serializable via `bind.Pack` so refs survive HMR.
-> - `Behavior` corresponds to [Svelte `use:` actions](https://svelte.dev/docs/svelte/use) and [Solid `use:` directives](https://docs.solidjs.com/reference/jsx-attributes/use).
+> - `DomRef.attach` corresponds to [Svelte `use:` actions](https://svelte.dev/docs/svelte/use) and [Solid `use:` directives](https://docs.solidjs.com/reference/jsx-attributes/use).
 
 ## Type signature
 
@@ -14,14 +14,6 @@ pub struct DomRef { pub id: u32 }
 
 pub fn DomRef.attach(r: DomRef, name: str, data: [u8], reply: Handler) -> Hole
 pub fn DomRef.attach_post(r: DomRef, name: str, data: [u8]) -> Hole
-
-@derive(Copy, Eq)
-pub struct Behavior { pub kind: u16, pub arg: u64 }
-
-pub fn ux_scroll_anchor() -> Behavior
-pub fn ux_drag(id: u64) -> Behavior
-pub fn ux_flip(ms: u64) -> Behavior
-pub fn ux_editor_caret() -> Behavior
 
 @derive(Copy, Eq)
 pub struct Rect {
@@ -41,13 +33,6 @@ pub fn compute_popover_pos(
 ) -> PopoverPos
 ```
 
-## Built-in behaviors
-
-- `ux_scroll_anchor()` — keeps a chat or log scroll container pinned to the bottom while at bottom, and never moves scroll once the user scrolls up.
-- `ux_drag(id)` — marks an element draggable with item key `id`.
-- `ux_flip(ms)` — applies a smooth FLIP transform animation (`ms` duration) when the element moves.
-- `ux_editor_caret()` — enables synchronized caret tracking for editors.
-
 ## Declarative bridge attachments (`DomRef.attach`)
 
 `r.attach("my.adapter", bytes, reply_handler)` binds `r` to the element and runs the named adapter when the element mounts or its `data` changes. When the element unmounts or its hole clears, `host/bite.js` aborts the request ID and runs the adapter's cleanup automatically. Use `r.attach_post` when no reply callback is needed.
@@ -55,8 +40,8 @@ pub fn compute_popover_pos(
 ## Example
 
 ```blood
-// Bind a ref, FLIP animation, and ResizeObserver directly in bite.html:
-<div class="Card" ${a.card_ref.observe_resize(cx.on(Msg.Resized))} ${bite.ux_flip(180u64)}>
+// Bind a ref and ResizeObserver directly in bite.html:
+<div class="Card" ${a.card_ref.observe_resize(cx.on(Msg.Resized))}>
   ...
 </div>
 
@@ -66,7 +51,7 @@ let pos = bite.compute_popover_pos(ar.x, ar.y, ar.w, ar.h, 240.0f32, 180.0f32, v
 
 ## SSR behavior
 
-`DomRef`, `DomRef.attach`, and `Behavior` holes are automatically omitted during `bite.render_html` and `bite.render_app`.
+`DomRef` and `DomRef.attach` holes are automatically omitted during `bite.render_html` and `bite.render_app`.
 
 ## Related
 

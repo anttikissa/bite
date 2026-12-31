@@ -49,10 +49,13 @@ async function launchInteractive() {
   if (!root || handle || launching) return;
   launching = true;
   const wasmUrl = root.dataset.wasm;
-  const baseWasmUrl = (wasmUrl || "").split("?")[0];
+  const qIdx = (wasmUrl || "").indexOf("?");
+  const baseWasmUrl = qIdx >= 0 ? wasmUrl.slice(0, qIdx) : (wasmUrl || "");
+  const verQuery = qIdx >= 0 ? wasmUrl.slice(qIdx) : "";
   const mountPath = root.dataset.mount || "/";
   const cssFile = root.dataset.style || "";
   const fullbleed = root.dataset.fullbleed === "1";
+  const viewportLock = root.dataset.app === "kanban" || root.dataset.app === "editor";
   const launchBtn = root.querySelector("[data-launch-app]");
   const errBox = document.getElementById("launch-err");
 
@@ -71,13 +74,18 @@ async function launchInteractive() {
   const t0 = performance.now();
 
   try {
+    const bridgePromise =
+      root.dataset.app === "kr106" ? import(`/juno-106/bridge.js${verQuery}`) :
+      root.dataset.app === "snack" ? import(`/snack/bridge.js${verQuery}`) :
+      undefined;
     const [{ mountModule, connectHmr }, bridge] = await Promise.all([
-      import("/bite.js"),
-      root.dataset.app === "kr106" ? import("/juno-106/bridge.js") : undefined,
+      import(`/bite.js${verQuery}`),
+      bridgePromise,
       ensureAppStyle(cssFile),
     ]);
 
     if (fullbleed) document.documentElement.classList.add("app-fullbleed");
+    if (viewportLock) document.documentElement.classList.add("app-viewport");
 
     const nextHandle = await mountModule(wasmUrl, root, {
       bridge,
@@ -147,7 +155,7 @@ async function launchInteractive() {
     }
   } catch (err) {
     launching = false;
-    document.documentElement.classList.remove("app-fullbleed");
+    document.documentElement.classList.remove("app-fullbleed", "app-viewport");
     setStat("SSR ready");
     if (launchBtn) {
       launchBtn.disabled = false;

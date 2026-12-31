@@ -1,8 +1,6 @@
-/// Bite CLI (`bite dev`, `bite build`, `bite serve`, `--check-wasm`) and workspace showcase runner.
-/// App-agnostic: delegates HTTP/SSE/HMR/worker hosting to `pkg/bite.server`.
-/// For full-stack one-project apps (`client/` + `server/`), builds both targets and runs the app's
-/// own server binary identically in dev and prod. In showcase mode, supervises `snack-server` as a
-/// managed child process and proxies `/api/snack` to it.
+/// Bite showcase server (`bite.kissa.dev`, `bite_server.main` -> `dist/bite-server`).
+/// Composes `bite.server.serve` with native Bite SSR pages, showcase asset routes,
+/// supervised backend servers (`snack-server`, `auth-server`, `sigma-server`), and dev HMR.
 namespace bite_server
 
 priv fn showcase_targets(root: str) -> Vec<bite.server.WasmTarget> {
@@ -116,7 +114,7 @@ priv fn showcase_targets(root: str) -> Vec<bite.server.WasmTarget> {
             route: "/wasm/examples/kr106.wasm",
             file: bite.server.join_path(root, "dist/examples/kr106.wasm"),
             entry: "ex_kr106.root",
-            dir: bite.server.join_path(root, "examples/kr106"),
+            dir: bite.server.join_path(root, "examples/kr106/client"),
             build_out: bite.server.join_path(root, "dist/examples/kr106.wasm"),
         },
         bite.server.WasmTarget {
@@ -127,6 +125,47 @@ priv fn showcase_targets(root: str) -> Vec<bite.server.WasmTarget> {
             build_out: bite.server.join_path(root, "dist/examples/kr106-engine.wasm"),
         },
     ]
+}
+
+priv fn showcase_css_watches(root: str) -> Vec<bite.server.CssWatch> {
+    [
+        bite.server.CssWatch { dir: bite.server.join_path(root, "server/site"), href: "/styles/" },
+        bite.server.CssWatch { dir: bite.server.join_path(root, "examples/editor"), href: "/styles/Editor.css" },
+        bite.server.CssWatch { dir: bite.server.join_path(root, "examples/kr106"), href: "/juno-106/Synth.css" },
+        bite.server.CssWatch { dir: bite.server.join_path(root, "examples/snack"), href: "/styles/Snack.css" },
+        bite.server.CssWatch { dir: bite.server.join_path(root, "examples/auth"), href: "/styles/Auth.css" },
+        bite.server.CssWatch { dir: bite.server.join_path(root, "examples/todo"), href: "/styles/Todo.css" },
+        bite.server.CssWatch { dir: bite.server.join_path(root, "examples/kanban_stats"), href: "/styles/KanbanStats.css" },
+        bite.server.CssWatch { dir: bite.server.join_path(root, "examples/kanban"), href: "/styles/Kanban.css" },
+        bite.server.CssWatch { dir: bite.server.join_path(root, "examples/bench"), href: "/styles/Bench.css" },
+        bite.server.CssWatch { dir: bite.server.join_path(root, "examples/orderbook"), href: "/styles/Orderbook.css" },
+        bite.server.CssWatch { dir: bite.server.join_path(root, "examples/outline"), href: "/styles/Outline.css" },
+        bite.server.CssWatch { dir: bite.server.join_path(root, "examples/sheet"), href: "/styles/Sheet.css" },
+        bite.server.CssWatch { dir: bite.server.join_path(root, "examples/datagrid"), href: "/styles/DataGrid.css" },
+        bite.server.CssWatch { dir: bite.server.join_path(root, "examples/collab"), href: "/styles/Collab.css" },
+        bite.server.CssWatch { dir: bite.server.join_path(root, "examples/apilab"), href: "/styles/ApiLab.css" },
+        bite.server.CssWatch { dir: bite.server.join_path(root, "examples/logs"), href: "/styles/Logs.css" },
+        bite.server.CssWatch { dir: bite.server.join_path(root, "examples/monitor"), href: "/styles/Monitor.css" },
+    ]
+}
+
+priv fn showcase_css_example_spec(file: str) -> (str, str) {
+    if file == "Editor.css" { ("editor", "Editor.blood") }
+    else if file == "Snack.css" { ("snack", "client/main.blood") }
+    else if file == "Auth.css" { ("auth", "client/main.blood") }
+    else if file == "Todo.css" { ("todo", "client/main.blood") }
+    else if file == "Kanban.css" { ("kanban", "client/main.blood") }
+    else if file == "Bench.css" { ("bench", "client/main.blood") }
+    else if file == "KanbanStats.css" { ("kanban_stats", "client/main.blood") }
+    else if file == "Orderbook.css" { ("orderbook", "client/main.blood") }
+    else if file == "Outline.css" { ("outline", "client/main.blood") }
+    else if file == "Sheet.css" { ("sheet", "client/main.blood") }
+    else if file == "DataGrid.css" { ("datagrid", "client/main.blood") }
+    else if file == "Collab.css" { ("collab", "client/main.blood") }
+    else if file == "ApiLab.css" { ("apilab", "client/main.blood") }
+    else if file == "Logs.css" { ("logs", "client/main.blood") }
+    else if file == "Monitor.css" { ("monitor", "client/main.blood") }
+    else { ("", "") }
 }
 
 priv fn read_repo_file(root: str, rel: str, fallback: str) -> str needs { std.sys.Fs } {
@@ -148,7 +187,7 @@ priv fn read_version(root: str) -> str needs { std.sys.Fs } {
 priv fn build_showcase_pages(root: str, build_id: str) -> (Vec<bite.server.PublicPage>, str) needs { std.sys.Fs } {
     let version = read_version(root)
     let apps = showcase_apps()
-    let home_md = read_repo_file(root, "host/home.md", "")
+    let home_md = read_repo_file(root, "server/site/home.md", "")
     let learn = learn_docs()
     let refs = reference_docs()
 
@@ -158,6 +197,7 @@ priv fn build_showcase_pages(root: str, build_id: str) -> (Vec<bite.server.Publi
             title: "Bite — Squeeze every last drop of performance out of your web app",
             description: "Solid-style reactive DOM framework and native SSR for Blood WebAssembly. Write your UI, browser compute, and real-time server in one language.",
             kind: "home",
+            image: "/logo.png",
             markdown: home_md,
             html: render_landing_page(version, apps),
         },
@@ -170,6 +210,7 @@ priv fn build_showcase_pages(root: str, build_id: str) -> (Vec<bite.server.Publi
             title: "${entry.title} — Bite",
             description: entry.description.clone(),
             kind: "doc",
+            image: "/logo.png",
             markdown: md.clone(),
             html: render_doc_page(DocPageSpec {
                 version: version.clone(),
@@ -187,6 +228,7 @@ priv fn build_showcase_pages(root: str, build_id: str) -> (Vec<bite.server.Publi
             title: "${entry.title} — Bite Reference",
             description: entry.description.clone(),
             kind: "doc",
+            image: "/logo.png",
             markdown: md.clone(),
             html: render_doc_page(DocPageSpec {
                 version: version.clone(),
@@ -205,6 +247,7 @@ priv fn build_showcase_pages(root: str, build_id: str) -> (Vec<bite.server.Publi
                 title: "${app.name} — Bite",
                 description: app.description.clone(),
                 kind: "app",
+                image: "/logo.png",
                 index: app.index,
                 markdown: "${app.description}\n\n- [Source code](${REPO_URL}/blob/main/${app.src})",
             })
@@ -220,6 +263,7 @@ priv fn build_showcase_pages(root: str, build_id: str) -> (Vec<bite.server.Publi
             title: "${app.name} — Bite",
             description: app.description.clone(),
             kind: "app",
+            image: "/logo.png",
             aliases: app.aliases.clone(),
             subpaths: app.subpaths,
             index: app.index,
@@ -234,27 +278,93 @@ priv fn build_showcase_pages(root: str, build_id: str) -> (Vec<bite.server.Publi
 priv const SYNTH_JS: u32 = 1001u32
 priv const SYNTH_WORKLET: u32 = 1002u32
 priv const SYNTH_CSS: u32 = 1003u32
+priv const SNACK_BRIDGE_JS: u32 = 1004u32
+priv const SHOWCASE_JS: u32 = 1005u32
+priv const SHOWCASE_LOGO: u32 = 1006u32
+priv const SHOWCASE_FAVICON: u32 = 1007u32
+priv const SHOWCASE_STYLE: u32 = 1008u32
+priv const SHOWCASE_WASM: u32 = 1009u32
 
-/// Handles legacy `/?ex=...` query redirects on the server so `/` needs zero JavaScript.
+/// Serves all showcase-specific assets, example bundles, bridges, and legacy `/?ex=...` redirects.
 priv layer ShowcaseRoutes(root: str, prod: bool): bite.server.AppRoutes needs { std.sys.Fs } {
+    let assets: std.sync.Shared<std.sync.Mutex<Vec<bite.server.CachedAsset>>> = bite.server.asset_cache_new()
+
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/juno-106/bridge.js", SYNTH_JS)?
         b.add(.Get, "/juno-106/worklet.js", SYNTH_WORKLET)?
         b.add(.Get, "/juno-106/Synth.css", SYNTH_CSS)?
+        b.add(.Get, "/snack/bridge.js", SNACK_BRIDGE_JS)?
+        b.add(.Get, "/showcase.js", SHOWCASE_JS)?
+        b.add(.Get, "/logo.png", SHOWCASE_LOGO)?
+        b.add(.Get, "/favicon.ico", SHOWCASE_FAVICON)?
+        b.add(.Get, "/styles/{file}", SHOWCASE_STYLE)?
+        b.add(.Get, "/wasm/examples/{file}", SHOWCASE_WASM)?
     }
+
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
-        if meta.route_id == SYNTH_JS || meta.route_id == SYNTH_WORKLET {
-            let file = if meta.route_id == SYNTH_JS { "bridge.js" } else { "worklet.js" }
+        let rid = meta.route_id
+        let cc = if prod { "public, max-age=300" } else { "no-store" }
+
+        if rid == SYNTH_JS || rid == SYNTH_WORKLET {
+            let file = if rid == SYNTH_JS { "bridge.js" } else { "worklet.js" }
             let path = bite.server.join_path(root, "examples/kr106/client/${file}")
-            return .Reply(bite.server.serve_file_response(req, path, "text/javascript; charset=utf-8", if prod { "public" } else { "no-cache" }, false))
+            return .Reply(bite.server.serve_cached_file(assets, prod, req, path, "text/javascript; charset=utf-8", cc, false))
         }
-        if meta.route_id == SYNTH_CSS {
+        if rid == SYNTH_CSS {
             let dir = bite.server.join_path(root, "examples/kr106")
-            let (css, _) = bite.server.bundle_component_css(dir, "client/main.blood")
-            return .Reply(http.Response {
-                status: 200u16, content_type: "text/css; charset=utf-8",
-                headers: if prod { "" } else { "Cache-Control: no-cache\r\n" }, body: http.Body.Bytes(std.bytes.of_str(css)),
-            })
+            if bite.server.serve_cached_css_bundle(assets, prod, req, dir, "client/main.blood") is .Some(resp) {
+                return .Reply(move resp)
+            }
+            return .Reply(http.Response.text(404u16, "Not found"))
+        }
+        if rid == SNACK_BRIDGE_JS {
+            let path = bite.server.join_path(root, "examples/snack/client/bridge.js")
+            return .Reply(bite.server.serve_cached_file(assets, prod, req, path, "text/javascript; charset=utf-8", cc, false))
+        }
+        if rid == SHOWCASE_JS {
+            let path = bite.server.join_path(root, "server/site/showcase.js")
+            return .Reply(bite.server.serve_cached_file(assets, prod, req, path, "text/javascript; charset=utf-8", cc, false))
+        }
+        if rid == SHOWCASE_LOGO {
+            let path = bite.server.join_path(root, "server/site/logo.png")
+            let img_cc = if prod { "public, max-age=3600" } else { "no-store" }
+            return .Reply(bite.server.serve_cached_file(assets, prod, req, path, "image/png", img_cc, false))
+        }
+        if rid == SHOWCASE_FAVICON {
+            let path = bite.server.join_path(root, "server/site/favicon.ico")
+            let img_cc = if prod { "public, max-age=3600" } else { "no-store" }
+            return .Reply(bite.server.serve_cached_file(assets, prod, req, path, "image/x-icon", img_cc, false))
+        }
+        if rid == SHOWCASE_STYLE {
+            let file = req.param(0u64) ?? ""
+            if !bite.server.is_safe_leaf(file, ".css") {
+                return .Reply(http.Response.text(404u16, "Not found"))
+            }
+            let (ex_dir, entry_rel) = showcase_css_example_spec(file)
+            if !ex_dir.is_empty() {
+                let ex_root = bite.server.join_path(root, "examples/${ex_dir}")
+                if bite.server.serve_cached_css_bundle(assets, prod, req, ex_root, entry_rel) is .Some(resp) {
+                    return .Reply(move resp)
+                }
+            }
+            let site_base = bite.server.join_path(root, "server/site")
+            let site_p = bite.server.join_path(site_base, file)
+            if !bite.server.is_contained_file(site_base, site_p) {
+                return .Reply(http.Response.text(404u16, "Not found"))
+            }
+            return .Reply(bite.server.serve_cached_file(assets, prod, req, site_p, "text/css; charset=utf-8", cc, false))
+        }
+        if rid == SHOWCASE_WASM {
+            let file = req.param(0u64) ?? ""
+            if !bite.server.is_safe_leaf(file, ".wasm") {
+                return .Reply(http.Response.text(404u16, "Not found"))
+            }
+            let base = bite.server.join_path(root, "dist/examples")
+            let p = bite.server.join_path(base, file)
+            if !bite.server.is_contained_file(base, p) {
+                return .Reply(http.Response.text(404u16, "Not found"))
+            }
+            return .Reply(bite.server.serve_cached_file(assets, prod, req, p, "application/wasm", cc, true))
         }
         let q = std.text.from_utf8_lossy(req.query())
         if legacy_ex_redirect(q) is .Some(dest) {
@@ -269,54 +379,22 @@ priv layer ShowcaseRoutes(root: str, prod: bool): bite.server.AppRoutes needs { 
     fn on_close(_meta: http.RequestMeta, _reason: http.StreamCloseReason) {}
 }
 
-priv fn scan_server_mtimes(layout: bite.server.AppLayout) -> Vec<(str, i64)> needs { std.sys.Fs } {
-    let out: Vec<(str, i64)> = []
-    if bite.server.dir_exists(layout.server_dir) {
-        let s = bite.server.scan_dir_mtimes(layout.server_dir, ".blood")
-        for i in 0..s.len() { out.push((s[i].0.clone(), s[i].1)) }
-    }
-    if bite.server.dir_exists(layout.common_dir) {
-        let s = bite.server.scan_dir_mtimes(layout.common_dir, ".blood")
-        for i in 0..s.len() { out.push((s[i].0.clone(), s[i].1)) }
-    }
-    let api_dir = bite.server.join_path(layout.routes_dir, "api")
-    if bite.server.dir_exists(api_dir) {
-        let s = bite.server.scan_dir_mtimes(api_dir, ".blood")
-        for i in 0..s.len() { out.push((s[i].0.clone(), s[i].1)) }
-    }
-    out
-}
-
-priv fn has_mtime_changes(prev: Vec<(str, i64)>, next: Vec<(str, i64)>) -> bool {
-    if prev.len() != next.len() { return true }
-    for i in 0..next.len() {
-        match bite.server.find_mtime(prev, next[i].0) {
-            .Some(mt) => if mt != next[i].1 { return true }
-            .None => return true,
-        }
-    }
-    false
-}
-
-priv fn build_server_args(
-    prod: bool,
+priv fn build_snack_args(
     port: u16,
     max_conns: u64,
     db_path: str,
     seed_users: u64,
     bot_ms: u64,
     root: str,
-    no_watch_wasm: bool,
+    prod: bool,
 ) -> Vec<str> {
     let args: Vec<str> = [
-        if prod { "--prod" } else { "--dev" },
+        "--prod",
         "--port", "${port}",
         "--max-conns", "${max_conns}",
         "--root", root.clone(),
+        "--no-watch-wasm",
     ]
-    if no_watch_wasm {
-        args.push("--no-watch-wasm")
-    }
     if !db_path.is_empty() {
         args.push("--db")
         args.push(db_path.clone())
@@ -329,212 +407,28 @@ priv fn build_server_args(
         args.push("--bot-ms")
         args.push("${bot_ms}")
     }
+    if prod {
+        args.push("--public-origin")
+        args.push(PUBLIC_ORIGIN.clone())
+    }
     args
-}
-
-priv fn stop_child(move child: std.sys.IoChild) needs { std.sys.Process } {
-    let pid = child.pid()
-    if pid > 0u32 {
-        let _ = try std.sys.Process.kill(pid.to_u64(), bite.server.SIGTERM_NUM)
-        let exited = try { child.wait_within(2000000000u64)? } catch { std.sys.IoError { .. } => .None }
-        if exited is .Some(_) {
-            let _ = try child.wait()
-            return
-        }
-    }
-    child.abort()
-}
-
-priv fn spawn_app_server(bin_path: str, args: Vec<str>, root: str) -> Result<std.sys.IoChild, str> needs { std.sys.Process } {
-    let cmd = std.sys.Command {
-        program: bin_path.clone(),
-        args: args.clone(),
-        cwd: root.clone(),
-        stdout: .Inherit,
-        stderr: .Inherit,
-        timeout_ns: 0u64,
-    }
-    let opts = std.sys.SpawnOptions {
-        stdin: .Null,
-        stdout: .Inherit,
-        stderr: .Inherit,
-        own_group: true,
-        reset_sigpipe: true,
-        detached: false,
-    }
-    try {
-        .Ok { value: std.sys.spawn_io(cmd, opts)? }
-    } catch {
-        err => .Err { error: std.text.show(err) },
-    }
-}
-
-/// Runs a full-stack one-project Bite app in dev mode:
-/// builds client WASM + native server, runs the app server (which handles HTTP, client HMR,
-/// and supervised workers), and automatically rebuilds & restarts the server when `server/`,
-/// `routes/api/`, or `common/` change.
-priv fn run_fullstack_dev(
-    root: str,
-    layout: bite.server.AppLayout,
-    port: u16,
-    max_conns: u64,
-    db_path: str,
-    seed_users: u64,
-    bot_ms: u64,
-) -> u8 needs { std.sys.Host } {
-    let out_wasm = bite.server.join_path(root, ".bite/app.wasm")
-    let out_bin = bite.server.join_path(root, ".bite/server")
-
-    std.sys.Stdio.eprintln("bite dev: building ${layout.client_entry} -> ${out_wasm}")
-    match bite.server.run_wasm_build(root, layout.client_entry, out_wasm, false) {
-        .Ok { .. } => {}
-        .Err { error } => {
-            std.sys.Stdio.eprintln("bite dev: client build failed:\n${error}")
-            return 1u8
-        }
-    }
-    std.sys.Stdio.eprintln("bite dev: building ${layout.server_entry} -> ${out_bin}")
-    match bite.server.run_native_build(root, layout.server_entry, out_bin, false) {
-        .Ok { .. } => {}
-        .Err { error } => {
-            std.sys.Stdio.eprintln("bite dev: server build failed:\n${error}")
-            return 1u8
-        }
-    }
-
-    let srv_args = build_server_args(false, port, max_conns, db_path, seed_users, bot_ms, root, false)
-    let child_opt: Option<std.sys.IoChild> = match spawn_app_server(out_bin, srv_args, root) {
-        .Ok { value } => .Some(move value),
-        .Err { error } => {
-            std.sys.Stdio.eprintln("bite dev: failed to start server: ${error}")
-            return 1u8
-        }
-    }
-    let signals = try {
-        std.sys.Signals.open([.Int, .Term])?
-    } catch {
-        err => {
-            match move child_opt {
-                .Some(c) => stop_child(move c)
-                .None => {}
-            }
-            std.sys.Stdio.eprintln("bite dev: failed to open signal handler: ${std.text.show(err)}")
-            return 1u8
-        }
-    }
-    defer signals.close() ?? ()
-
-    let prev_mtimes = scan_server_mtimes(layout)
-    loop {
-        let sig = try { std.sys.Signals.try_recv(signals)? } catch { std.sys.IoError { .. } => .None }
-        if sig is .Some(_) {
-            match move child_opt {
-                .Some(c) => stop_child(move c)
-                .None => {}
-            }
-            return 0u8
-        }
-
-        let next_mtimes = scan_server_mtimes(layout)
-        if has_mtime_changes(prev_mtimes, next_mtimes) {
-            prev_mtimes = next_mtimes.clone()
-            std.sys.Stdio.eprintln("[bite dev] server source changed; rebuilding ${layout.server_entry}...")
-            let stage_bin = bite.server.join_path(root, ".bite/server.next")
-            match bite.server.run_native_build(root, layout.server_entry, stage_bin.clone(), false) {
-                .Ok { .. } => {
-                    let old_child = std.mem.replace(mut child_opt, .None)
-                    match move old_child {
-                        .Some(c) => stop_child(move c)
-                        .None => {}
-                    }
-                    let _ = try std.sys.Fs.rename(stage_bin, out_bin)
-                    match spawn_app_server(out_bin, srv_args, root) {
-                        .Ok { value } => {
-                            let prev_none = std.mem.replace(mut child_opt, .Some(move value))
-                            match move prev_none { .Some(c) => stop_child(move c), .None => {} }
-                        }
-                        .Err { error } => {
-                            std.sys.Stdio.eprintln("[bite dev] failed to restart server: ${error}")
-                        }
-                    }
-                }
-                .Err { error } => {
-                    std.sys.Stdio.eprintln("[bite dev] server rebuild failed (keeping current server running):\n${error}")
-                }
-            }
-        }
-        std.sys.Clock.sleep(std.time.millis(200))
-    }
-}
-
-priv fn run_fullstack_serve(
-    root: str,
-    port: u16,
-    max_conns: u64,
-    db_path: str,
-    seed_users: u64,
-    bot_ms: u64,
-) -> u8 needs { std.sys.Host } {
-    let bin = bite.server.join_path(root, "dist/server")
-    if !bite.server.file_exists(bin) {
-        std.sys.Stdio.eprintln("bite serve: ${bin} not found (run `bite build` first)")
-        return 1u8
-    }
-    let srv_args = build_server_args(true, port, max_conns, db_path, seed_users, bot_ms, root, true)
-    let child = match spawn_app_server(bin, srv_args, root) {
-        .Ok { value } => move value,
-        .Err { error } => {
-            std.sys.Stdio.eprintln("bite serve: failed to launch server: ${error}")
-            return 1u8
-        }
-    }
-    let signals = try {
-        std.sys.Signals.open([.Int, .Term])?
-    } catch {
-        err => {
-            stop_child(move child)
-            std.sys.Stdio.eprintln("bite serve: signal handler failed: ${std.text.show(err)}")
-            return 1u8
-        }
-    }
-    defer signals.close() ?? ()
-    loop {
-        let sig = try { std.sys.Signals.try_recv(signals)? } catch { std.sys.IoError { .. } => .None }
-        if sig is .Some(_) {
-            stop_child(move child)
-            return 0u8
-        }
-        let exited = try { child.try_wait()? } catch { std.sys.IoError { .. } => .None }
-        if exited is .Some(_) {
-            let _ = try child.wait()
-            return 0u8
-        }
-        std.sys.Clock.sleep(std.time.millis(100))
-    }
 }
 
 priv fn print_usage() needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("Usage:")
-    std.sys.Stdio.eprintln("  bite dev [--port 4177] [--max-conns 32768] [--db PATH] [--bot-ms MS] [--root DIR] [--proxy /api=http://127.0.0.1:8080]")
-    std.sys.Stdio.eprintln("  bite build [--root DIR]")
-    std.sys.Stdio.eprintln("  bite serve [--port 4177] [--max-conns 32768] [--db PATH] [--bot-ms MS] [--root DIR] [--proxy /api=http://127.0.0.1:8080]")
-    std.sys.Stdio.eprintln("  bite --check-wasm FILE.wasm...")
-    std.sys.Stdio.eprintln("  bite-server [--prod] [--port 4177] [--max-conns 32768] [--db PATH] [--seed-users N] [--bot-ms MS] [--root DIR]")
+    std.sys.Stdio.eprintln("  bite-server [dev|serve|--prod] [--port 4177] [--max-conns 32768] [--db PATH] [--seed-users N] [--bot-ms MS] [--root DIR]")
 }
 
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let args = std.os.args()
         let prod = false
-        let do_build = false
         let port: u16 = 4177u16
         let max_conns: u64 = bite.server.DEFAULT_MAX_CONNS
         let db_path: str = ""
         let seed_users: u64 = 1u64
         let bot_ms: u64 = 0u64
         let root: str = "."
-        let check_wasm = false
-        let wasm_paths: Vec<str> = []
         let proxies: Vec<bite.server.ProxyRule> = []
 
         let i: u64 = 0u64
@@ -544,8 +438,6 @@ pub fn main() -> u8 {
                 prod = false
             } else if a == "serve" || a == "--prod" {
                 prod = true
-            } else if a == "build" {
-                do_build = true
             } else if a == "--port" && i + 1u64 < args.len() {
                 i += 1u64
                 port = bite.server.parse_u64_default(args[i], 4177u64).to_u16()
@@ -570,14 +462,10 @@ pub fn main() -> u8 {
                 match bite.server.parse_proxy_rule(args[i]) {
                     .Some(r) => proxies.push(move r),
                     .None => {
-                        std.sys.Stdio.eprintln("bite: invalid --proxy '${args[i]}' (expected /prefix=http://host:port)")
+                        std.sys.Stdio.eprintln("bite-server: invalid --proxy '${args[i]}' (expected /prefix=http://host:port)")
                         return 2u8
                     },
                 }
-            } else if a == "--check-wasm" {
-                check_wasm = true
-            } else if check_wasm {
-                wasm_paths.push(a.clone())
             } else if a == "-h" || a == "--help" {
                 print_usage()
                 return 0u8
@@ -585,106 +473,12 @@ pub fn main() -> u8 {
             i += 1u64
         }
 
-        if check_wasm {
-            return bite.server.check_wasm_files(wasm_paths)
-        }
-
-        let showcase = bite.server.file_exists(bite.server.join_path(root, "host/showcase.js"))
-            && bite.server.file_exists(bite.server.join_path(root, "examples/todo/package.blood"))
-
-        if !showcase {
-            let layout = bite.server.detect_app_layout(root)
-            if do_build {
-                if layout.client_entry.is_empty() {
-                    std.sys.Stdio.eprintln("bite build: no package.blood found in '${root}'")
-                    return 1u8
-                }
-                let out_wasm = bite.server.join_path(root, "dist/app.wasm")
-                std.sys.Stdio.eprintln("bite build: ${layout.client_entry} -> ${out_wasm}")
-                match bite.server.run_wasm_build(root, layout.client_entry, out_wasm, true) {
-                    .Ok { .. } => std.sys.Stdio.eprintln("bite build: client ok (zero WASM imports verified)"),
-                    .Err { error } => {
-                        std.sys.Stdio.eprintln("bite build failed (client):\n${error}")
-                        return 1u8
-                    }
-                }
-                if layout.has_server {
-                    let out_bin = bite.server.join_path(root, "dist/server")
-                    std.sys.Stdio.eprintln("bite build: ${layout.server_entry} -> ${out_bin}")
-                    match bite.server.run_native_build(root, layout.server_entry, out_bin, true) {
-                        .Ok { .. } => std.sys.Stdio.eprintln("bite build: server ok"),
-                        .Err { error } => {
-                            std.sys.Stdio.eprintln("bite build failed (server):\n${error}")
-                            return 1u8
-                        }
-                    }
-                }
-                return 0u8
-            }
-
-            if layout.has_server {
-                if prod {
-                    return run_fullstack_serve(root, port, max_conns, db_path, seed_users, bot_ms)
-                }
-                return run_fullstack_dev(root, layout, port, max_conns, db_path, seed_users, bot_ms)
-            }
-
-            if !prod {
-                if layout.client_entry.is_empty() {
-                    std.sys.Stdio.eprintln("bite dev: no package.blood found in '${root}'")
-                    return 1u8
-                }
-                std.sys.Stdio.eprintln("bite dev: building ${layout.client_entry} -> .bite/app.wasm ...")
-                let t0 = std.sys.Clock.now()
-                match bite.server.run_wasm_build(root, layout.client_entry, bite.server.join_path(root, ".bite/app.wasm"), false) {
-                    .Ok { .. } => {
-                        let ms = (std.sys.Clock.now() - t0) / 1000000u64
-                        std.sys.Stdio.eprintln("bite dev: ready in ${ms} ms")
-                    }
-                    .Err { error } => {
-                        std.sys.Stdio.eprintln("bite dev: initial build failed (watching for fixes):\n${error}")
-                    }
-                }
-            }
-
-            let cfg = bite.server.Config {
-                prod,
-                showcase: false,
-                port,
-                max_conns,
-                root: root.clone(),
-                app_name: layout.name.clone(),
-                client_entry: layout.client_entry.clone(),
-                bite_js_fallback: bite.server.default_bite_js_fallback(),
-                proxies: proxies.clone(),
-            }
-            return try {
-                bite.server.serve_static(move cfg)?
-                0u8
-            } catch {
-                std.sys.IoError { kind, .. } => {
-                    std.sys.Stdio.eprintln("bite: io error (${std.text.show(kind)})")
-                    1u8
-                },
-                _ => {
-                    std.sys.Stdio.eprintln("bite: server failed to start")
-                    1u8
-                },
-            }
-        }
-
-        // Showcase mode: supervises `dist/examples/snack-server` via `bite.server.Supervisor`
-        // and routes `/api/snack/*` to it through `http.Outcome.Pipe`.
         let snack_port: u16 = if port < 65535u16 { port + 1u16 } else { port - 1u16 }
         let snack_bin = bite.server.join_path(root, "dist/examples/snack-server")
         let resolved_db = if db_path.is_empty() { bite.server.join_path(root, ".bite/snack.db") } else { db_path.clone() }
         let processes: Vec<bite.server.ProcessSpec> = []
         if bite.server.file_exists(snack_bin) {
-            let s_args = build_server_args(true, snack_port, max_conns, resolved_db, seed_users, bot_ms, bite.server.join_path(root, "examples/snack"), true)
-            if prod {
-                s_args.push("--public-origin")
-                s_args.push(PUBLIC_ORIGIN.clone())
-            }
+            let s_args = build_snack_args(snack_port, max_conns, resolved_db, seed_users, bot_ms, bite.server.join_path(root, "examples/snack"), prod)
             processes.push(bite.server.ProcessSpec {
                 name: "snack-api",
                 program: snack_bin,
@@ -779,13 +573,14 @@ pub fn main() -> u8 {
         let (pages, missing_html) = build_showcase_pages(root, build_id)
         let cfg = bite.server.Config {
             prod,
-            showcase: true,
             port,
             max_conns,
             root: root.clone(),
             app_name: "Bite",
             bite_js_fallback: bite.server.default_bite_js_fallback(),
             wasm_targets: showcase_targets(root),
+            css_watches: showcase_css_watches(root),
+            shared_watch_dirs: [bite.server.join_path(root, "pkg/bite")],
             proxies: proxies.clone(),
             processes: move processes,
             enable_tick: true,
@@ -806,11 +601,11 @@ pub fn main() -> u8 {
             0u8
         } catch {
             std.sys.IoError { kind, .. } => {
-                std.sys.Stdio.eprintln("bite: io error (${std.text.show(kind)})")
+                std.sys.Stdio.eprintln("bite-server: io error (${std.text.show(kind)})")
                 1u8
             },
             _ => {
-                std.sys.Stdio.eprintln("bite: server failed to start")
+                std.sys.Stdio.eprintln("bite-server: failed to start")
                 1u8
             },
         }
@@ -822,13 +617,14 @@ test "Showcase BiteExchange serves full Bite SSR site, docs, tap-to-launch apps,
         let (pages, missing_html) = build_showcase_pages(".", "7")
         let cfg = bite.server.Config {
             prod: false,
-            showcase: true,
             port: 4177u16,
             max_conns: bite.server.DEFAULT_MAX_CONNS,
             root: ".",
             app_name: "Bite",
             bite_js_fallback: "host/bite.js",
             wasm_targets: showcase_targets("."),
+            css_watches: showcase_css_watches("."),
+            shared_watch_dirs: ["pkg/bite"],
             pages,
             missing_html,
             public_origin: PUBLIC_ORIGIN,
@@ -883,6 +679,15 @@ test "Showcase BiteExchange serves full Bite SSR site, docs, tap-to-launch apps,
             assert recipes_html.contains("<h1")
             assert !recipes_html.contains("<script")
 
+            // Showcase assets, bridges, and bundled example CSS all resolve through ShowcaseRoutes.
+            assert srv.get("/showcase.js").body_text()?.contains("/snack/bridge.js")
+            assert srv.get("/snack/bridge.js").body_text()?.contains("snack.feed.watch")
+            assert srv.get("/logo.png").status == 200u16
+            assert srv.get("/favicon.ico").status == 200u16
+            assert srv.get("/styles/Landing.css").status == 200u16
+            assert srv.get("/styles/Editor.css").body_text()?.contains(".Editor")
+            assert srv.get("/styles/Snack.css").body_text()?.contains(".Snack")
+
             // Interactive app pages: rich Bite SSR overview + API reference pills + tap-to-launch WASM.
             let synth = srv.get("/juno-106").body_text()?
             assert synth.contains("Bite 106") && synth.contains("/wasm/examples/kr106.wasm")
@@ -923,6 +728,8 @@ test "Showcase BiteExchange serves full Bite SSR site, docs, tap-to-launch apps,
             assert srv.get("/404").status == 404u16
             assert srv.get("/todo/nope").status == 404u16
             assert srv.get("/api/missing").status == 404u16
+            assert srv.get("/wasm/missing.wasm").status == 404u16
+            assert srv.get("/styles/missing.css").status == 404u16
             assert srv.get("/auth/login").status == 200u16
             assert srv.get("/robots.txt").body_text()?.contains("Sitemap: https://bite.kissa.dev/sitemap.xml")
             let map = srv.get("/sitemap.xml").body_text()?

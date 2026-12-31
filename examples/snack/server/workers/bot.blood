@@ -161,7 +161,7 @@ priv fn pick_recent_message_id(ch_id: u64, offset: u64) -> u64 needs { sql.Db } 
 
 priv fn run_one_swarm_action(
     seq: u64,
-    metrics: std.sync.Shared<std.sync.Mutex<bite.server.MetricsState>>,
+    metrics: std.sync.Shared<std.sync.Mutex<ex_snack.server.MetricsState>>,
     blobs_dir: str,
 ) needs { sql.Db, std.sys.Fs, std.sys.Clock, http.SseHub } {
     let h = swarm_hash(seq.wrapping_mul(0x517cc1b727220a95u64).wrapping_add(1337u64))
@@ -181,7 +181,7 @@ priv fn run_one_swarm_action(
             }
         }
         if (try ex_snack.server.post_message_rich(ch_id, "", author, text, att_wire)).ok() is .Some((_, line)) {
-            bite.server.metrics_record_sse(metrics, line.len() + 12u64, true)
+            ex_snack.server.metrics_record_sse(metrics, line.len() + 12u64, true)
         }
         return
     }
@@ -194,7 +194,7 @@ priv fn run_one_swarm_action(
         let mid = pick_recent_message_id(ch_id, off)
         if mid > 0u64 {
             if (try ex_snack.server.add_bot_reaction(ch_id, mid, em)).ok() is .Some(line) {
-                bite.server.metrics_record_sse(metrics, line.len() + 12u64, true)
+                ex_snack.server.metrics_record_sse(metrics, line.len() + 12u64, true)
             }
         }
         return
@@ -207,7 +207,7 @@ priv fn run_one_swarm_action(
         if mid > 0u64 {
             let next_txt = "${swarm_short_msg(seq)}${swarm_edit_suffix(seq)}"
             if (try ex_snack.server.edit_message_rich(ch_id, mid, next_txt, "", false)).ok() is .Some(eline) {
-                bite.server.metrics_record_sse(metrics, eline.len() + 12u64, true)
+                ex_snack.server.metrics_record_sse(metrics, eline.len() + 12u64, true)
             }
         }
         return
@@ -220,7 +220,7 @@ priv fn run_one_swarm_action(
         if mid > 0u64 {
             let reply_txt = swarm_reply_line(seq)
             if (try ex_snack.server.add_reply_rich(1u64, ch_id, mid, author, reply_txt, false)).ok() is .Some((rline, _)) {
-                bite.server.metrics_record_sse(metrics, rline.len() + 12u64, true)
+                ex_snack.server.metrics_record_sse(metrics, rline.len() + 12u64, true)
             }
         }
         return
@@ -229,13 +229,13 @@ priv fn run_one_swarm_action(
     // Typing indicator (lightweight SSE-only pulse)
     let frame_str = "typing\t${ch_id}\t${author}\t1"
     let _ = http.SseHub.publish(ex_snack.server.sse_topic(ch_id), http.SseFrame.data(frame_str.clone()))
-    bite.server.metrics_record_sse(metrics, frame_str.len() + 12u64, true)
+    ex_snack.server.metrics_record_sse(metrics, frame_str.len() + 12u64, true)
 }
 
 /// Drives the 100-bot MMO swarm (~`bot_count` changes/sec) and periodic hourly workspace reset.
 pub fn tick_swarm(
     st: std.sync.Mutex<SwarmState>,
-    metrics: std.sync.Shared<std.sync.Mutex<bite.server.MetricsState>>,
+    metrics: std.sync.Shared<std.sync.Mutex<ex_snack.server.MetricsState>>,
     blobs_dir: str,
     now_ms: u64,
     bot_count: u64,

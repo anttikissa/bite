@@ -1,0 +1,44 @@
+namespace ex_editor
+
+test "markdown inline style toggling merges adjacent spans and never crosses tags" {
+    let r1 = toggle_inline_style("foo bar baz", 0u32, 7u32, STYLE_BOLD)
+    assert r1.text == "**foo bar** baz"
+    let r2 = toggle_inline_style(r1.text, 6u32, 15u32, STYLE_ITALIC)
+    let html2 = render_markdown_inline_html(r2.text)
+    assert html2 == "<strong>foo <em>bar</em></strong><em> baz</em>" || html2 == "<strong>foo <em>bar</em></strong> <em>baz</em>"
+    assert !html2.contains("<strong>foo <em>bar</strong>")
+
+    let r3 = toggle_inline_style("**foo**bar", 7u32, 10u32, STYLE_BOLD)
+    assert r3.text == "**foobar**"
+    assert render_markdown_inline_html(r3.text) == "<strong>foobar</strong>"
+
+    let r4 = toggle_inline_style("**one two three**", 6u32, 9u32, STYLE_BOLD)
+    assert r4.text == "**one **two** three**" || r4.text == "**one** two **three**"
+    let html4 = render_markdown_inline_html(r4.text)
+    assert html4.contains("<strong>one") && html4.contains("three</strong>")
+}
+
+test "inline edits map UTF-16 endpoints across blank lines and escape link text" {
+    let edit = toggle_inline_style("🙂a\n\nb!", 6u32, 2u32, STYLE_BOLD)
+    assert edit.text == "🙂**a**\n\n**b**!"
+    assert edit.sel_start_u16 == 4u32 && edit.sel_end_u16 == 12u32
+    let html = render_markdown_inline_html("[a&b](/x?y=1&z=2) `<x>`")
+    assert html == "<a href=\"/x?y=1&amp;z=2\">a&amp;b</a> <code>&lt;x&gt;</code>"
+}
+
+test "markdown escaping handles clean runs and blocks protocol-relative or control URLs" {
+    let safe = render_markdown_inline_html("See [docs](/guide) and [site](https://bite.kissa.dev) & <tag> \"q\"")
+    assert safe.contains("<a href=\"/guide\">docs</a>")
+    assert safe.contains("<a href=\"https://bite.kissa.dev\" target=\"_blank\" rel=\"noopener noreferrer\">site</a>")
+    assert safe.contains("&amp; &lt;tag&gt; &quot;q&quot;")
+
+    let proto_rel = render_markdown_inline_html("[phish](//evil.com/x)")
+    assert !proto_rel.contains("<a href")
+    assert proto_rel.contains("[phish](//evil.com/x)")
+
+    let slash_bs = render_markdown_inline_html("[phish](/\\evil.com)")
+    assert !slash_bs.contains("<a href")
+
+    let ctrl = render_markdown_inline_html("[bad](https://ok.test\nfoo)")
+    assert !ctrl.contains("<a href")
+}

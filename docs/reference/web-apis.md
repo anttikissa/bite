@@ -1,6 +1,6 @@
 # Browser APIs (bite-web)
 
-Typed Blood wrappers in `pkg/bite/web.blood` for browser platform APIs executed by `host/bite-web.js`: localStorage, IndexedDB, Geolocation, ResizeObserver, IntersectionObserver, Feed scroll watch, batched Canvas 2D drawing, and Web Audio worklets.
+Typed Blood wrappers in `pkg/bite/web.blood` for browser platform APIs executed by `host/bite-web.js`: localStorage, IndexedDB, Geolocation, ResizeObserver, IntersectionObserver, batched Canvas 2D drawing, and Web Audio worklets.
 
 > **Why a binary protocol?** Bite WASM modules have zero WASM imports. Every call encodes a compact binary payload via `cx.js` / `DomRef.attach`, so your Blood code stays pure, portable, and testable without JS glue.
 
@@ -29,10 +29,6 @@ pub fn decode_resize(data: [u8]) -> Option<ResizeInfo>
 pub struct IntersectInfo { pub intersecting: bool, pub ratio: f32 }
 pub fn DomRef.observe_intersect(r: DomRef, root_margin: str, reply: Handler) -> Hole
 pub fn decode_intersect(data: [u8]) -> Option<IntersectInfo>
-
-pub struct FeedWatchInfo { ... }
-pub fn DomRef.observe_feed(r: DomRef, reply: Handler) -> Hole
-pub fn decode_feed_watch(data: [u8]) -> Option<FeedWatchInfo>
 
 pub fn Cx.dom_call(mut cx: Cx, r: DomRef, method: str, arg: str)
 ```

@@ -281,3 +281,28 @@ test "snack components/ route seeds interactive demos and keeps demo actions loc
     assert app.thread_parent.peek() == 0u64
     assert app.active_tab.peek() == TAB_COMPONENTS
 }
+
+test "slack mrkdwn uses *bold* and _italic_ and cleanly toggles mixed selections" {
+    assert render_slack_inline_html("hello *world* and _stuff_ ~old~ `x`")
+        == "hello <strong>world</strong> and <em>stuff</em> <del>old</del> <code>x</code>"
+    assert render_slack_inline_html("raised max_conns and user_channels_idx")
+        == "raised max_conns and user_channels_idx"
+    let r1 = toggle_slack_inline_style("hello *world* and _stuff_", 9u32, 22u32, STYLE_ITALIC)
+    assert r1.text == "hello *wo_rld_*_ and stuff_"
+    assert render_slack_inline_html(r1.text) == "hello <strong>wo<em>rld</em></strong><em> and stuff</em>"
+    let r2 = toggle_slack_inline_style(r1.text, r1.sel_start_u16, r1.sel_end_u16, STYLE_ITALIC)
+    assert r2.text == "hello *world* and stu_ff_"
+    assert render_slack_inline_html(r2.text) == "hello <strong>world</strong> and stu<em>ff</em>"
+}
+
+test "decode_feed_watch parses 18-byte Snack bridge payloads" {
+    let b = std.bytes.Bytes.with_capacity(18u64)
+    b.push_byte(FEED_EV_PROGRESS)
+    b.push_byte(1u8 | 2u8 | 4u8)
+    b.push_u64_le(42u64)
+    b.push_u32_le(std.f32.to_bits(12.5f32))
+    b.push_u32_le(std.f32.to_bits(320.0f32))
+    let .Some(info) = decode_feed_watch(b.view_of()) else { assert false; return }
+    assert info.kind == FEED_EV_PROGRESS && info.at_bottom && info.deliberate && info.forward
+    assert info.msg_id == 42u64 && info.dist_px == 12.5f32 && info.scroll_top == 320.0f32
+}

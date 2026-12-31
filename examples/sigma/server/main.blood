@@ -117,7 +117,7 @@ priv fn maybe_snapshot(state: std.sync.Shared<std.sync.Mutex<ServerState>>) need
 
 priv fn reset_sigma_state(
     state: std.sync.Shared<std.sync.Mutex<ServerState>>,
-    metrics: std.sync.Shared<std.sync.Mutex<bite.server.MetricsState>>,
+    metrics: std.sync.Shared<std.sync.Mutex<MetricsState>>,
     now_ms: u64,
 ) needs { sql.Db, http.SseHub, std.sys.Stdio } {
     let next_epoch = std.sync.Shared.with_mutex(state, { st => st.epoch + 1u64 })
@@ -137,7 +137,7 @@ priv fn reset_sigma_state(
                 st.layers = ex_sigma.poster()
             })
             let payload = std.json.encode(ResetEvent { reset: true, epoch: next_epoch, rev: 0i64 })
-            bite.server.metrics_record_sse(metrics, payload.len() + 8u64, false)
+            metrics_record_sse(metrics, payload.len() + 8u64, false)
             let _ = http.SseHub.publish("sigma", http.SseFrame.data(move payload))
             std.sys.Stdio.eprintln("[sigma] reset to clean studio state (epoch ${next_epoch})")
         }
@@ -150,7 +150,7 @@ priv fn reset_sigma_state(
 priv fn submit(
     req: http.Request,
     state: std.sync.Shared<std.sync.Mutex<ServerState>>,
-    metrics: std.sync.Shared<std.sync.Mutex<bite.server.MetricsState>>,
+    metrics: std.sync.Shared<std.sync.Mutex<MetricsState>>,
 ) -> http.Response needs { sql.Db, http.SseHub } fails { sql.Error, std.json.Bad } {
     let form = std.json.decode<Submission>(std.text.from_utf8_lossy(req.body_bytes()))?
     let (head_rev, oldest_rev) = std.sync.Shared.with_mutex(state, { st => (st.rev, st.oldest_rev) })
@@ -179,7 +179,7 @@ priv fn submit(
         st.rev = row.rev
     })
     let sse_json = std.json.encode(accepted)
-    bite.server.metrics_record_sse(metrics, sse_json.len() + 8u64, true)
+    metrics_record_sse(metrics, sse_json.len() + 8u64, true)
     let _ = http.SseHub.publish("sigma", http.SseFrame.data(move sse_json))
     let _ = try maybe_snapshot(state)
     records.push(move accepted)
@@ -190,7 +190,7 @@ priv fn api(
     rid: u32,
     req: http.Request,
     state: std.sync.Shared<std.sync.Mutex<ServerState>>,
-    metrics: std.sync.Shared<std.sync.Mutex<bite.server.MetricsState>>,
+    metrics: std.sync.Shared<std.sync.Mutex<MetricsState>>,
 ) -> http.Response needs { sql.Db, http.SseHub } fails { sql.Error, std.json.Bad } {
     if rid == SUBMIT { return submit(req, state, metrics)? }
     let .Some(base) = (try std.num.parse_i64(req.param(0u64) ?? "")).ok() else { return http.Response.text(400u16, "Invalid revision.") }
@@ -217,10 +217,6 @@ priv fn resolve_asset_path(root: str, name: str) -> str needs { std.sys.Fs } {
         if bite.server.file_exists(dist_js) { return dist_js }
         let host_js = bite.server.join_path(root, "../../host/bite.js")
         if bite.server.file_exists(host_js) { return host_js }
-    }
-    if bite.server.is_safe_leaf(name, ".css") {
-        let host_css = bite.server.join_path(root, "../../host/styles/${name}")
-        if bite.server.file_exists(host_css) { return host_css }
     }
     direct
 }
@@ -277,7 +273,7 @@ layer SigmaRoutes(
     prod: bool,
     bots: std.sync.Shared<std.sync.Mutex<u64>>,
     state: std.sync.Shared<std.sync.Mutex<ServerState>>,
-    metrics: std.sync.Shared<std.sync.Mutex<bite.server.MetricsState>>,
+    metrics: std.sync.Shared<std.sync.Mutex<MetricsState>>,
     reset_secs: u64,
 ): bite.server.AppRoutes needs { sql.Db, http.SseHub, std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
@@ -297,13 +293,13 @@ layer SigmaRoutes(
         let req_bytes = req.body_bytes().len() + req.path().len() + 64u64
         if meta.route_id == SIGMA_REDIRECT {
             let resp = http.Response.text(302u16, "").with_header("Location", "/sigma/")
-            bite.server.metrics_record_io(metrics, req_bytes, 64u64)
+            metrics_record_io(metrics, req_bytes, 64u64)
             return .Reply(move resp)
         }
         if meta.route_id == SIGMA_INDEX {
             let html = std.bytes.of_str(render_sigma_page())
             let hlen = html.len()
-            bite.server.metrics_record_io(metrics, req_bytes, hlen)
+            metrics_record_io(metrics, req_bytes, hlen)
             return .Reply(http.Response {
                 status: 200u16,
                 content_type: "text/html; charset=utf-8",
@@ -313,7 +309,7 @@ layer SigmaRoutes(
         }
         if meta.route_id == ASSET || meta.route_id == SIGMA_ASSET {
             let resp = asset(root, req, prod)
-            bite.server.metrics_record_io(metrics, req_bytes, resp.body.as_bytes().len() + 64u64)
+            metrics_record_io(metrics, req_bytes, resp.body.as_bytes().len() + 64u64)
             return .Reply(move resp)
         }
         if meta.route_id == STATE {
@@ -321,7 +317,7 @@ layer SigmaRoutes(
                 StateSnapshot { epoch: st.epoch, rev: st.rev, layers: st.layers.clone() }
             })
             let resp = http.Response.json(200u16, snap).with_header("Cache-Control", "no-store")
-            bite.server.metrics_record_io(metrics, req_bytes, resp.body.as_bytes().len() + 64u64)
+            metrics_record_io(metrics, req_bytes, resp.body.as_bytes().len() + 64u64)
             return .Reply(move resp)
         }
         if meta.route_id == STATS {
@@ -332,9 +328,9 @@ layer SigmaRoutes(
                 let elapsed = if now_ms >= last_r { (now_ms - last_r) / 1000u64 } else { 0u64 }
                 if reset_secs > elapsed { reset_secs - elapsed } else { 0u64 }
             } else { 0u64 }
-            let snap = bite.server.metrics_snapshot(metrics, now_ms, cur_bots, rem_secs)
+            let snap = metrics_snapshot(metrics, now_ms, cur_bots, rem_secs)
             let resp = http.Response.json(200u16, snap).with_header("Cache-Control", "no-store")
-            bite.server.metrics_record_io(metrics, req_bytes, resp.body.as_bytes().len() + 64u64)
+            metrics_record_io(metrics, req_bytes, resp.body.as_bytes().len() + 64u64)
             return .Reply(move resp)
         }
         if meta.route_id == BOTS || meta.route_id == SET_BOTS {
@@ -347,13 +343,13 @@ layer SigmaRoutes(
             }
             let current = std.sync.Shared.with_mutex(bots, { count => count })
             let resp = http.Response.json(200u16, BotCount { count: current }).with_header("Cache-Control", "no-store")
-            bite.server.metrics_record_io(metrics, req_bytes, resp.body.as_bytes().len() + 64u64)
+            metrics_record_io(metrics, req_bytes, resp.body.as_bytes().len() + 64u64)
             return .Reply(move resp)
         }
         if meta.route_id == EVENTS {
             if !http.SseHub.subscribe(meta.conn_id, "sigma") { return .Reply(http.Response.text(503u16, "Cannot subscribe.")) }
-            bite.server.metrics_conn_open(metrics, meta.conn_id)
-            bite.server.metrics_record_io(metrics, req_bytes, 64u64)
+            metrics_conn_open(metrics, meta.conn_id)
+            metrics_record_io(metrics, req_bytes, 64u64)
             return .Sse { head: http.ResponseHead {} }
         }
         let res = try { api(meta.route_id, req, state, metrics)? } catch {
@@ -363,7 +359,7 @@ layer SigmaRoutes(
                 http.Response.text(500u16, "Database error.")
             }
         }
-        bite.server.metrics_record_io(metrics, req_bytes, res.body.as_bytes().len() + 64u64)
+        metrics_record_io(metrics, req_bytes, res.body.as_bytes().len() + 64u64)
         .Reply(res.with_header("Cache-Control", "no-store"))
     }
     fn pull(_meta: http.RequestMeta, _flight: http.FlightId, mut _out: std.bytes.Bytes) -> http.PullStep { .Done }
@@ -382,7 +378,7 @@ layer SigmaRoutes(
         }
     }
     fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) {
-        bite.server.metrics_conn_close(metrics, meta.conn_id)
+        metrics_conn_close(metrics, meta.conn_id)
     }
 }
 
@@ -412,8 +408,8 @@ pub fn main() -> u8 {
         let bots = std.sync.Shared.new_mutex<u64>(initial_bots)
         defer std.sync.Shared.release_mutex_with<u64>(move bots, { move _count => () })
         let now_ms = std.sys.Clock.now() / 1_000_000u64
-        let metrics = bite.server.metrics_new(now_ms)
-        defer std.sync.Shared.release_mutex_with<bite.server.MetricsState>(move metrics, { move _m => () })
+        let metrics = metrics_new(now_ms)
+        defer std.sync.Shared.release_mutex_with<MetricsState>(move metrics, { move _m => () })
         try {
             provide {
                 sql.sqlite.Open(db, sql.sqlite.OpenOptions { trusted: true }),

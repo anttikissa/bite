@@ -45,7 +45,7 @@ pub layer SnackAppRoutes(
     seed_users: u64,
     blobs_dir: str,
     public_origin: str,
-    metrics: std.sync.Shared<std.sync.Mutex<bite.server.MetricsState>>,
+    metrics: std.sync.Shared<std.sync.Mutex<MetricsState>>,
 ): bite.server.AppRoutes needs {
     std.sys.Clock,
     std.sys.Fs,
@@ -74,22 +74,22 @@ pub layer SnackAppRoutes(
         let rid = meta.route_id
         let req_bytes = req.body_bytes().len() + req.path().len() + 64u64
         if rid == ROUTE_SNACK_SSE {
-            bite.server.metrics_conn_open(metrics, meta.conn_id)
-            bite.server.metrics_record_io(metrics, req_bytes, 64u64)
+            metrics_conn_open(metrics, meta.conn_id)
+            metrics_record_io(metrics, req_bytes, 64u64)
             return handle_sse_events_v2(meta, req)
         }
         if rid == R_STATS {
             let now_ms = std.sys.Clock.now() / 1_000_000u64
             let rem = ex_snack.server.workers.swarm_reset_remaining_secs(swarm_state, now_ms, reset_secs)
-            let snap = bite.server.metrics_snapshot(metrics, now_ms, swarm_bots, rem)
+            let snap = metrics_snapshot(metrics, now_ms, swarm_bots, rem)
             let resp = http.Response.json(200u16, snap).with_header("Cache-Control", "no-store")
-            bite.server.metrics_record_io(metrics, req_bytes, resp.body.as_bytes().len() + 64u64)
+            metrics_record_io(metrics, req_bytes, resp.body.as_bytes().len() + 64u64)
             return http.Outcome.Reply(move resp)
         }
         if rid == bite.server.ROUTE_APP_BASE || (rid >= R_LLMS_TXT && rid <= R_CHANGES) {
             let out = handle_v2_route(rid, req, blobs_dir, public_origin, limiter)
             if out is .Reply(resp) {
-                bite.server.metrics_record_io(metrics, req_bytes, resp.body.as_bytes().len() + 64u64)
+                metrics_record_io(metrics, req_bytes, resp.body.as_bytes().len() + 64u64)
             }
             return move out
         }
@@ -170,7 +170,7 @@ pub layer SnackAppRoutes(
                 let _ = try hdrs.set("Cache-Control", "no-store")
                 return http.Outcome.Pull { head: http.ResponseHead { status: 200u16, headers: move hdrs }, flight: fid }
             }
-            bite.server.metrics_record_io(metrics, req_bytes, res.body.as_bytes().len() + 64u64)
+            metrics_record_io(metrics, req_bytes, res.body.as_bytes().len() + 64u64)
             return http.Outcome.Reply(move res)
         }
         http.Outcome.Reply(http.Response.text(404u16, "Not found"))
@@ -229,7 +229,7 @@ pub layer SnackAppRoutes(
     }
 
     fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) {
-        bite.server.metrics_conn_close(metrics, meta.conn_id)
+        metrics_conn_close(metrics, meta.conn_id)
     }
 }
 
@@ -250,8 +250,8 @@ priv fn serve_snack_with_db(
         max_topics_per_conn: 64u64,
     }
     let now_ms = std.sys.Clock.now() / 1_000_000u64
-    let metrics = bite.server.metrics_new(now_ms)
-    defer std.sync.Shared.release_mutex_with<bite.server.MetricsState>(move metrics, { move _m => () })
+    let metrics = metrics_new(now_ms)
+    defer std.sync.Shared.release_mutex_with<MetricsState>(move metrics, { move _m => () })
     provide {
         http.SseHub.Memory(sse_cfg),
         SnackStore.Sqlite(seed_users),
@@ -325,7 +325,6 @@ pub fn main() -> u8 {
         let blobs_dir = bite.server.join_path(root, ".bite/blobs")
         let cfg = bite.server.Config {
             prod,
-            showcase: false,
             port,
             public_origin,
             max_conns,

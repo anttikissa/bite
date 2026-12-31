@@ -1009,7 +1009,7 @@ pub fn render_search_excerpt(text: str, query: str) -> str {
     } else {
         single
     }
-    let rendered = highlight_mentions_html(bite.render_slack_inline_html(clipped))
+    let rendered = highlight_mentions_html(render_slack_inline_html(clipped))
     highlight_terms_in_html(rendered, extract_search_terms(query))
 }
 
@@ -1034,12 +1034,12 @@ pub fn render_snack_markdown(src: str) -> str {
             continue
         }
         if line.starts_with("> ") {
-            let inner = highlight_mentions_html(bite.render_slack_inline_html(line[2u64..]))
+            let inner = highlight_mentions_html(render_slack_inline_html(line[2u64..]))
             out.push_str("<blockquote>${inner}</blockquote>")
         } else if line.trim().is_empty() {
             out.push_str("<br>")
         } else {
-            let inner = highlight_mentions_html(bite.render_slack_inline_html(line))
+            let inner = highlight_mentions_html(render_slack_inline_html(line))
             out.push_str("<p>${inner}</p>")
         }
     }
@@ -1400,7 +1400,7 @@ priv fn SnackApp.handle_feed_scroll_key(mut a: SnackApp, key: str, prevent: bool
         a.clear_tooltip(mut cx)
         a.at_bottom = false
         a.show_jump.set(mut cx, a.has_newer.peek() || a.last_scroll_height > a.last_client_height + 140.0f32)
-        cx.dom_call(a.feed_ref, "scrollToTop", arg)
+        feed_call(mut cx, a.feed_ref, "scrollToTop", arg)
         if a.feed_top < 320.0f32 && a.has_more.peek() && !a.loading_older.peek() && a.oldest_id > 0u64 {
             a.trigger_load_older(mut cx)
         }
@@ -1414,8 +1414,8 @@ priv fn SnackApp.handle_feed_scroll_key(mut a: SnackApp, key: str, prevent: bool
         } else {
             a.at_bottom = true
             a.show_jump.set(mut cx, false)
-            cx.dom_call(a.feed_ref, "setFeedForward", "1")
-            cx.dom_call(a.feed_ref, "scrollToBottom", arg)
+            feed_call(mut cx, a.feed_ref, "setFeedForward", "1")
+            feed_call(mut cx, a.feed_ref, "scrollToBottom", arg)
             if a.newest_id > 0u64 {
                 a.advance_read_to(mut cx, a.newest_id, true, true)
             }
@@ -1427,13 +1427,13 @@ priv fn SnackApp.handle_feed_scroll_key(mut a: SnackApp, key: str, prevent: bool
         if prevent { cx.prevent_default() }
         a.clear_tooltip(mut cx)
         a.at_bottom = false
-        cx.dom_call(a.feed_ref, "scrollByPage", "-1")
+        feed_call(mut cx, a.feed_ref, "scrollByPage", "-1")
         return true
     }
     if bite.str_eq(key, "PageDown") {
         if prevent { cx.prevent_default() }
         a.clear_tooltip(mut cx)
-        cx.dom_call(a.feed_ref, "scrollByPage", "1")
+        feed_call(mut cx, a.feed_ref, "scrollByPage", "1")
         return true
     }
     false
@@ -1605,7 +1605,7 @@ priv fn SnackApp.load_channel_in_tab(mut a: SnackApp, mut cx: bite.Cx, ch_id: u6
     a.unread_below.set(mut cx, 0u32)
     a.divider_drawn.set(mut cx, false)
     a.divider_fading.set(mut cx, false)
-    cx.dom_call(a.feed_ref, "setFeedForward", "0")
+    feed_call(mut cx, a.feed_ref, "setFeedForward", "0")
 
     if ch_id > 0u64 {
         a.active_ch.set(mut cx, ch_id)
@@ -2098,7 +2098,7 @@ priv fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, i
                             a.has_more.set(mut cx, true)
                         }
                     }
-                    cx.dom_call(a.feed_ref, "scrollToBottom", "smooth")
+                    feed_call(mut cx, a.feed_ref, "scrollToBottom", "smooth")
                 }
             } else if !is_mine {
                 if a.channels.peek(cid) is .Some(c0) {
@@ -2386,10 +2386,10 @@ priv fn SnackApp.update_autocomplete(mut a: SnackApp, mut cx: bite.Cx, text: str
 }
 
 priv fn style_bit_for(kind: u8) -> u8 {
-    if kind == 0u8 { bite.STYLE_BOLD }
-    else if kind == 1u8 { bite.STYLE_ITALIC }
-    else if kind == 2u8 { bite.STYLE_STRIKE }
-    else { bite.STYLE_CODE }
+    if kind == 0u8 { STYLE_BOLD }
+    else if kind == 1u8 { STYLE_ITALIC }
+    else if kind == 2u8 { STYLE_STRIKE }
+    else { STYLE_CODE }
 }
 
 priv fn SnackApp.upload_staged_files(mut a: SnackApp, mut cx: bite.Cx, raw_lines: str, target: u8, insert_at: u16) {
@@ -2918,20 +2918,20 @@ impl bite.Ui<Node> for SnackApp {
                                 a.feed_opening = false
                                 a.at_bottom = true
                                 a.show_jump.set(mut cx, false)
-                                cx.dom_call(a.feed_ref, "setFeedForward", "1")
-                                cx.dom_call(a.feed_ref, "scrollToBottom", "smooth")
+                                feed_call(mut cx, a.feed_ref, "setFeedForward", "1")
+                                feed_call(mut cx, a.feed_ref, "scrollToBottom", "smooth")
                                 if a.newest_id > 0u64 {
                                     a.advance_read_to(mut cx, a.newest_id, true, true)
                                 }
                             } else if mode == 3u8 {
                                 a.feed_opening = false
                                 a.at_bottom = false
-                                cx.dom_call(a.feed_ref, "scrollToChild", ".UnreadLine > .line|64|smooth")
+                                feed_call(mut cx, a.feed_ref, "scrollToChild", ".UnreadLine > .line|64|smooth")
                             } else if a.channel_has_divider.peek() {
                                 a.feed_opening = false
                                 a.at_bottom = false
-                                cx.dom_call(a.feed_ref, "setFeedForward", "0")
-                                cx.dom_call(a.feed_ref, "scrollToChild", ".UnreadLine > .line|64|auto")
+                                feed_call(mut cx, a.feed_ref, "setFeedForward", "0")
+                                feed_call(mut cx, a.feed_ref, "scrollToChild", ".UnreadLine > .line|64|auto")
                             } else {
                                 cx.query_rect(Q_SCROLL_BOTTOM, a.feed_ref)
                             }
@@ -3082,8 +3082,8 @@ impl bite.Ui<Node> for SnackApp {
             }
             .FeedWatch => {
                 if ev is .Js { kind: .Data, data, .. } {
-                    if bite.decode_feed_watch(data) is .Some(info) {
-                        if info.kind == bite.FEED_EV_PROGRESS {
+                    if decode_feed_watch(data) is .Some(info) {
+                        if info.kind == FEED_EV_PROGRESS {
                             a.at_bottom = !a.has_newer.peek() && info.at_bottom
                             a.show_jump.set(mut cx, a.has_newer.peek() || info.dist_px > 140.0f32)
                             if info.msg_id > 0u64 {
@@ -3092,21 +3092,21 @@ impl bite.Ui<Node> for SnackApp {
                             if info.at_bottom && !a.has_newer.peek() {
                                 a.schedule_bottom_settle(mut cx)
                             }
-                        } else if info.kind == bite.FEED_EV_STOP {
+                        } else if info.kind == FEED_EV_STOP {
                             if a.settle_timer != 0u32 && !info.at_bottom {
                                 cx.abort(a.settle_timer)
                                 a.settle_timer = 0u32
                             }
-                        } else if info.kind == bite.FEED_EV_TOUCH_START {
+                        } else if info.kind == FEED_EV_TOUCH_START {
                             a.touch_active = true
                             if a.settle_timer != 0u32 { cx.abort(a.settle_timer); a.settle_timer = 0u32 }
-                        } else if info.kind == bite.FEED_EV_TOUCH_END {
+                        } else if info.kind == FEED_EV_TOUCH_END {
                             a.touch_active = false
                             a.at_bottom = !a.has_newer.peek() && info.at_bottom
                             if info.at_bottom && !a.has_newer.peek() {
                                 a.schedule_bottom_settle(mut cx)
                             }
-                        } else if info.kind == bite.FEED_EV_INTERACT {
+                        } else if info.kind == FEED_EV_INTERACT {
                             if info.msg_id > 0u64 {
                                 a.advance_read_to(mut cx, info.msg_id, info.deliberate, false)
                             }
@@ -3116,7 +3116,7 @@ impl bite.Ui<Node> for SnackApp {
             }
             .FeedResize => {
                 if a.at_bottom && !a.has_newer.peek() && !a.feed_opening {
-                    cx.dom_call(a.feed_ref, "scrollToBottom", "auto")
+                    feed_call(mut cx, a.feed_ref, "scrollToBottom", "auto")
                 }
             }
             .JumpBottom => {
@@ -3135,8 +3135,8 @@ impl bite.Ui<Node> for SnackApp {
                 } else {
                     a.at_bottom = true
                     a.show_jump.set(mut cx, false)
-                    cx.dom_call(a.feed_ref, "setFeedForward", "1")
-                    cx.dom_call(a.feed_ref, "scrollToBottom", "smooth")
+                    feed_call(mut cx, a.feed_ref, "setFeedForward", "1")
+                    feed_call(mut cx, a.feed_ref, "scrollToBottom", "smooth")
                     if a.newest_id > 0u64 {
                         a.advance_read_to(mut cx, a.newest_id, true, true)
                     }
@@ -3152,7 +3152,7 @@ impl bite.Ui<Node> for SnackApp {
                 let div_id = a.channel_divider_id.peek()
                 let in_window = !a.has_more.peek() || (a.oldest_id > 0u64 && a.oldest_id <= div_id)
                 if in_window {
-                    cx.dom_call(a.feed_ref, "scrollToChild", ".UnreadLine > .line|64|smooth")
+                    feed_call(mut cx, a.feed_ref, "scrollToChild", ".UnreadLine > .line|64|smooth")
                 } else {
                     a.clear_on_feed_res = true
                     a.pending_open_scroll = 3u8
@@ -3352,7 +3352,7 @@ impl bite.Ui<Node> for SnackApp {
             }
             .ComposerFormat { kind } => {
                 let prev = a.draft.peek()
-                let res = bite.toggle_slack_inline_style(prev, a.draft_sel_start, a.draft_sel_end, style_bit_for(kind))
+                let res = toggle_slack_inline_style(prev, a.draft_sel_start, a.draft_sel_end, style_bit_for(kind))
                 if !bite.str_eq(prev, res.text) {
                     let op = bite.diff_utf16_edit(prev, res.text, a.draft_sel_start, res.sel_end_u16)
                     a.draft_undo.push(move op)
@@ -3725,7 +3725,7 @@ impl bite.Ui<Node> for SnackApp {
                 a.cancel_unread_timers(mut cx)
                 a.read_want_id = 0u64
                 a.read_want_ch = 0u64
-                cx.dom_call(a.feed_ref, "setFeedForward", "0")
+                feed_call(mut cx, a.feed_ref, "setFeedForward", "0")
                 a.channel_divider_id.set(mut cx, lr)
                 a.channel_has_divider.set(mut cx, true)
                 a.divider_fading.set(mut cx, false)
@@ -3765,7 +3765,7 @@ impl bite.Ui<Node> for SnackApp {
                 let ch = a.active_ch.peek()
                 let slug = match a.channels.peek(ch) { .Some(c) => c.slug.clone(), .None => "c7k9m2x" }
                 let link = "${a.ch_href(slug, 0u64)}#msg-${id}"
-                cx.post_parent("copy", link.clone())
+                copy_to_clipboard(mut cx, link.clone())
                 a.show_toast(mut cx, "Copied link: ${link}")
             }
             .StartEditMsg { id } => {
@@ -3845,7 +3845,7 @@ impl bite.Ui<Node> for SnackApp {
             }
             .EditFormat { kind } => {
                 let prev = a.edit_text.peek()
-                let res = bite.toggle_slack_inline_style(prev, a.edit_sel_start, a.edit_sel_end, style_bit_for(kind))
+                let res = toggle_slack_inline_style(prev, a.edit_sel_start, a.edit_sel_end, style_bit_for(kind))
                 if !bite.str_eq(prev, res.text) {
                     let op = bite.diff_utf16_edit(prev, res.text, a.edit_sel_start, res.sel_end_u16)
                     a.edit_undo.push(move op)
@@ -4085,22 +4085,22 @@ impl bite.Ui<Node> for SnackApp {
                     if !cmd && !alt && !shift {
                         if bite.str_eq(key, "PageUp") {
                             cx.prevent_default()
-                            cx.dom_call(a.thread_scroll_ref, "scrollByPage", "-1")
+                            feed_call(mut cx, a.thread_scroll_ref, "scrollByPage", "-1")
                             return
                         }
                         if bite.str_eq(key, "PageDown") {
                             cx.prevent_default()
-                            cx.dom_call(a.thread_scroll_ref, "scrollByPage", "1")
+                            feed_call(mut cx, a.thread_scroll_ref, "scrollByPage", "1")
                             return
                         }
                         if bite.str_eq(key, "Home") || bite.str_eq(key, "End") {
                             let method = if bite.str_eq(key, "Home") { "scrollToTop" } else { "scrollToBottom" }
                             if a.reply_draft.peek().is_empty() {
                                 cx.prevent_default()
-                                cx.dom_call(a.thread_scroll_ref, method, "smooth")
+                                feed_call(mut cx, a.thread_scroll_ref, method, "smooth")
                                 return
                             } else if a.is_mac {
-                                cx.dom_call(a.thread_scroll_ref, method, "smooth|unless-input-overflows")
+                                feed_call(mut cx, a.thread_scroll_ref, method, "smooth|unless-input-overflows")
                                 return
                             }
                         }
@@ -4718,7 +4718,7 @@ impl bite.Ui<Node> for SnackApp {
             .CopyPairingCode => {
                 let code = a.pairing_code.peek()
                 if !code.is_empty() {
-                    cx.post_parent("copy", code.clone())
+                    copy_to_clipboard(mut cx, code.clone())
                     a.show_toast(mut cx, "Copied pairing code ${code}")
                 }
             }

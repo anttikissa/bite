@@ -59,4 +59,4 @@ let docs_page = bite.server.PublicPage {
 
 ## Related
 
-- `Config`, `bite.render_html`, `bite.render_app`, `bite.render_markdown_doc`, `AppRoutes`
+- `Config`, `bite.render_html`, `bite.render_app`, `AppRoutes`

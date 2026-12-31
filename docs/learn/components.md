@@ -44,7 +44,7 @@ impl bite.Ui<Node> for TodoApp {
 | `style:prop=${val}` | Set or remove one CSS property | `style:width=${"${pct}%"}` |
 | `prop:name=${val}` | Set live DOM property (`value`, `checked`, `disabled`) | `prop:value=${draft}` |
 | `on:event=${handler}` | Delegated browser event listener | `on:click=${cx.on(Msg.Save)}` |
-| `${dom_ref}` | Bind a `DomRef` or `Behavior` on an element | `<input ${a.input_ref}>` |
+| `${dom_ref}` | Bind a `DomRef` or `DomRef.attach(...)` on an element | `<input ${a.input_ref}>` |
 | `${bite.raw_html(s)}` | Insert trusted pre-sanitized HTML | `${bite.raw_html(rendered)}` |
 
 > **Important:** Interpolate the entire attribute value (`href=${"/item/${id}"}`), never part of a quoted string (`href="/item/${id}"`). Both `host/bite.js` and `bite.render_html` reject partial attribute interpolations.

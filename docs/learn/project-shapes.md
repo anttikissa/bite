@@ -52,7 +52,7 @@ mysite/
   site/
     Document.blood       # Shared <!doctype html> Bite view
     Landing.blood        # Pure SSR homepage rendered with bite.render_html
-    DocPage.blood        # Markdown docs rendered with bite.render_markdown_doc
+    DocPage.blood        # Documentation pages rendered with bite.render_html
   main.blood             # Registers PublicPage entries with .html and calls bite.server.serve
 ```
 

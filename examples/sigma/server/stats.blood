@@ -1,5 +1,5 @@
 /// Live server process telemetry (RSS memory, CPU%, active connections, bytes transferred).
-namespace bite.server
+namespace ex_sigma.server
 
 @derive(std.Json)
 pub struct ServerStatsSnapshot {
@@ -86,12 +86,6 @@ pub fn metrics_record_sse(m: std.sync.Shared<std.sync.Mutex<MetricsState>>, fram
     })
 }
 
-pub fn metrics_record_change(m: std.sync.Shared<std.sync.Mutex<MetricsState>>, count: u64) {
-    std.sync.Shared.with_mutex(m, { mut st =>
-        st.changes += count
-    })
-}
-
 priv fn read_proc_rss_kb() -> u64 needs { std.sys.Fs } {
     let text = try {
         std.text.from_utf8_lossy(std.sys.Fs.read("/proc/self/status")?.view_of())
@@ -122,7 +116,6 @@ priv fn read_proc_cpu_ticks() -> u64 needs { std.sys.Fs } {
     } catch {
         std.sys.IoError { .. } => return 0u64
     }
-    // Find last ')' closing the process comm name
     let close_idx = 0u64
     for i in 0u64..text.len() {
         if text.byte(i) == 41u8 { close_idx = i }
@@ -130,10 +123,9 @@ priv fn read_proc_cpu_ticks() -> u64 needs { std.sys.Fs } {
     if close_idx == 0u64 || close_idx + 2u64 >= text.len() { return 0u64 }
     let tail = text[(close_idx + 2u64)..].clone()
     let parts = tail.split(" ")
-    // Token 11 = utime (field 14), Token 12 = stime (field 15) in 100 Hz jiffies
     if parts.len() <= 12u64 { return 0u64 }
-    let ut = parse_u64_default(parts[11u64], 0u64)
-    let st = parse_u64_default(parts[12u64], 0u64)
+    let ut = bite.server.parse_u64_default(parts[11u64], 0u64)
+    let st = bite.server.parse_u64_default(parts[12u64], 0u64)
     ut + st
 }
 
@@ -156,7 +148,6 @@ pub fn metrics_snapshot(
             if st.last_sample_ms > 0u64 && now_ms > st.last_sample_ms {
                 let dt_ms = now_ms - st.last_sample_ms
                 if ticks >= st.last_cpu_ticks {
-                    // ticks are 1/100 s -> delta_ticks * 10 ms CPU time; cpu_tenths = (cpu_ms * 1000) / dt_ms = delta_ticks * 10000 / dt_ms
                     let dticks = ticks - st.last_cpu_ticks
                     st.cpu_tenths = (dticks * 10000u64) / dt_ms
                 }

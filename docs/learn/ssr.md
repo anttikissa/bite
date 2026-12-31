@@ -30,7 +30,7 @@ let view = bite.html"""
 let html = bite.render_html(view)?
 ```
 
-`bite.render_html` runs the exact same directive semantics as `host/bite.js` (`class:`, `style:`, `prop:checked`, `prop:disabled`, `prop:value` on `<input>`, `<textarea>`, and `<select>`), escapes all text and attributes, omits `on:*` / `DomRef` / `Behavior`, and emits zero hydration markers.
+`bite.render_html` runs the exact same directive semantics as `host/bite.js` (`class:`, `style:`, `prop:checked`, `prop:disabled`, `prop:value` on `<input>`, `<textarea>`, and `<select>`), escapes all text and attributes, omits `on:*` / `DomRef`, and emits zero hydration markers.
 
 ## Rendering stateful apps with `bite.render_app`
 
@@ -42,10 +42,6 @@ let html = bite.render_app<MyApp, Node>(app, Node.Root, "/board")?
 ```
 
 `bite.render_app` mounts the app synchronously inside a native `Runtime`, resolves all child owners and boundaries, and serializes the resulting tree to clean HTML. It never runs boot messages or browser commands.
-
-## Rendering Markdown documents with `bite.render_markdown_doc`
-
-For guides, changelogs, and documentation sites (including `bite.kissa.dev` itself), `bite.render_markdown_doc` and `bite.render_markdown_doc_linked` convert Markdown directly into safe semantic HTML plus an extracted table of contents (`MarkdownHeading`), with link rewriting and zero raw HTML pass-through.
 
 ## Serving SSR pages with `bite.server`
 

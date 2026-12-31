@@ -1,0 +1,314 @@
+/// Inline Markdown for the editor and HTML preview. Parsing records the
+/// style and source position of visible characters. Both outputs use the
+/// same transitions between styles; only the editor remaps DOM selections.
+namespace ex_editor
+
+pub const STYLE_BOLD: u8 = 1u8
+pub const STYLE_ITALIC: u8 = 2u8
+pub const STYLE_STRIKE: u8 = 4u8
+pub const STYLE_CODE: u8 = 8u8
+
+@derive(Eq)
+pub struct InlineEditResult {
+    pub text: str
+    pub sel_start_u16: u32
+    pub sel_end_u16: u32
+}
+
+@derive(Copy)
+priv struct StyledChar {
+    at: u64
+    pos: u32
+    first: u8
+    mask: u8
+}
+
+priv fn StyledChar.width(c: StyledChar) -> u32 {
+    if c.first >= 0xf0u8 { 2u32 } else { 1u32 }
+}
+
+priv fn scalar_bytes(b: u8) -> u64 {
+    if b < 0x80u8 { 1u64 } else if b < 0xe0u8 { 2u64 } else if b < 0xf0u8 { 3u64 } else { 4u64 }
+}
+
+/// Try longer delimiters first. An active style can always close; an opener
+/// needs a matching marker before the newline. A triple star may close in
+/// separate steps, so a later double star suffices. Inside code, only a
+/// backtick has special meaning.
+priv fn inline_marker(line: str, i: u64, end: u64, mask: u8) -> (u8, u64) {
+    let b = line.byte(i)
+    if b == 96u8 {
+        if mask & STYLE_CODE != 0u8 || std.text.find_byte_in(line, i + 1u64, end, b) < end {
+            return (STYLE_CODE, 1u64)
+        }
+    } else if mask & STYLE_CODE == 0u8 && (b == 42u8 || b == 126u8) {
+        let rest = line[i..end]
+        if rest.starts_with("***") {
+            let both = STYLE_BOLD | STYLE_ITALIC
+            if mask & both == both || (mask & both == 0u8 && rest[3u64..rest.len()].contains("**")) {
+                return (both, 3u64)
+            }
+        }
+        if rest.starts_with("**") && (mask & STYLE_BOLD != 0u8 || rest[2u64..rest.len()].contains("**")) {
+            return (STYLE_BOLD, 2u64)
+        }
+        if rest.starts_with("~~") && (mask & STYLE_STRIKE != 0u8 || rest[2u64..rest.len()].contains("~~")) {
+            return (STYLE_STRIKE, 2u64)
+        }
+        if b == 42u8 && (mask & STYLE_ITALIC != 0u8 || std.text.find_byte_in(line, i + 1u64, end, b) < end) {
+            return (STYLE_ITALIC, 1u64)
+        }
+    }
+    (0u8, 0u64)
+}
+
+/// Keep a byte offset into the source instead of allocating one string per
+/// scalar. The parallel UTF-16 position counts delimiters as well: the DOM
+/// selects the Markdown source, even though only visible text gets styled.
+priv fn parse_inline_chars(line: str) -> Vec<StyledChar> {
+    let chars: Vec<StyledChar> = []
+    let i = 0u64
+    let pos = 0u32
+    let mask = 0u8
+    let end = std.text.find_byte_in(line, i, line.len(), 10u8)
+    while i < line.len() {
+        let (bits, count) = inline_marker(line, i, end, mask)
+        if count > 0u64 {
+            mask = mask ^ bits
+            i += count
+            pos += count.to_u32()
+        } else {
+            let c = StyledChar { at: i, pos, first: line.byte(i), mask }
+            chars.push(c)
+            pos += c.width()
+            i += scalar_bytes(c.first)
+            if c.first == 10u8 { end = std.text.find_byte_in(line, i, line.len(), 10u8) }
+        }
+    }
+    chars
+}
+
+/// Styles nest in strike, bold, italic, code order. Dropping an outer style
+/// also closes its inner styles, which reopen if the next run still needs
+/// them. Leave the shared outer prefix alone to merge adjacent equal runs.
+priv fn change_style(mut out: std.bytes.Bytes, current: u8, target: u8, html: bool) {
+    let dropped = current & (255u8 - target)
+    let keep = if dropped & STYLE_STRIKE != 0u8 { 0u8 }
+        else if dropped & STYLE_BOLD != 0u8 { current & STYLE_STRIKE }
+        else if dropped & STYLE_ITALIC != 0u8 { current & (STYLE_STRIKE | STYLE_BOLD) }
+        else { current & target }
+    let close = current ^ keep
+    let open = target ^ keep
+    if close & STYLE_CODE != 0u8 { out.push_str(if html { "</code>" } else { "`" }) }
+    if close & STYLE_ITALIC != 0u8 { out.push_str(if html { "</em>" } else { "*" }) }
+    if close & STYLE_BOLD != 0u8 { out.push_str(if html { "</strong>" } else { "**" }) }
+    if close & STYLE_STRIKE != 0u8 { out.push_str(if html { "</del>" } else { "~~" }) }
+    if open & STYLE_STRIKE != 0u8 { out.push_str(if html { "<del>" } else { "~~" }) }
+    if open & STYLE_BOLD != 0u8 { out.push_str(if html { "<strong>" } else { "**" }) }
+    if open & STYLE_ITALIC != 0u8 { out.push_str(if html { "<em>" } else { "*" }) }
+    if open & STYLE_CODE != 0u8 { out.push_str(if html { "<code>" } else { "`" }) }
+}
+
+priv fn is_word_byte(b: u8) -> bool {
+    (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 95u8 || b >= 128u8
+}
+
+/// A caret selects the word touching it; between words it inserts a selected
+/// placeholder. An explicit range selects only overlapping visible scalars,
+/// so a selection consisting entirely of delimiters leaves the line intact.
+priv fn toggle_line(line: str, start: u32, end: u32, bit: u8) -> InlineEditResult {
+    let chars = parse_inline_chars(line)
+    let first = chars.len()
+    let last = 0u64
+    for i in 0..chars.len() {
+        let c = chars[i]
+        if start == end {
+            if c.pos <= start && start <= c.pos + c.width() && is_word_byte(c.first) {
+                first = i
+                last = i + 1u64
+                while first > 0u64 && is_word_byte(chars[first - 1u64].first) { first -= 1u64 }
+                while last < chars.len() && is_word_byte(chars[last].first) { last += 1u64 }
+                break
+            }
+        } else if c.pos + c.width() > start && c.pos < end {
+            first = std.num.min(first, i)
+            last = i + 1u64
+        }
+    }
+    if first >= last {
+        if start != end { return InlineEditResult { text: line.clone(), sel_start_u16: start, sel_end_u16: end } }
+        let token = match bit {
+            1u8 => "**"
+            2u8 => "*"
+            4u8 => "~~"
+            _ => "`"
+        }
+        let pos = start + token.len().to_u32()
+        return InlineEditResult {
+            text: bite.apply_utf16_splice(line, start, 0u32, "${token}text${token}")
+            sel_start_u16: pos
+            sel_end_u16: pos + 4u32
+        }
+    }
+
+    // Whitespace between styled words should not force the toggle on. A
+    // whitespace-only selection takes its current style from the first scalar.
+    let remove = chars[first].mask & bit != 0u8
+    for i in first..last {
+        let c = chars[i]
+        if c.first == 32u8 || c.first == 9u8 { continue }
+        remove = c.mask & bit != 0u8
+        if !remove { break }
+    }
+    let out = std.bytes.Bytes.with_capacity(line.len() + 8u64)
+    let mask = 0u8
+    let pos = 0u32
+    let sel_start_u16 = 0u32
+    let sel_end_u16 = 0u32
+    for i in 0..chars.len() {
+        let c = chars[i]
+        let target = if i < first || i >= last { c.mask }
+            else if remove { c.mask & (255u8 - bit) } else { c.mask | bit }
+        if target != mask {
+            let before = out.len()
+            change_style(mut out, mask, target, false)
+            pos += (out.len() - before).to_u32()
+            mask = target
+        }
+        if i == first { sel_start_u16 = pos }
+        out.push_str(line[c.at..(c.at + scalar_bytes(c.first))])
+        pos += c.width()
+        if i + 1u64 == last { sel_end_u16 = pos }
+    }
+    change_style(mut out, mask, 0u8, false)
+    InlineEditResult { text: out.into_str_lossy(), sel_start_u16, sel_end_u16 }
+}
+
+/// Apply formatting independently to each selected line. Track input and
+/// output positions separately so inserted markers shift later selections
+/// without rescanning the rebuilt document. Copy the untouched prefix and
+/// suffix directly and leave empty lines between ranges unchanged.
+pub fn toggle_inline_style(doc: str, raw_start_u16: u32, raw_end_u16: u32, bit: u8) -> InlineEditResult {
+    let len = bite.utf16_len(doc)
+    let start = std.num.min(len, std.num.min(raw_start_u16, raw_end_u16))
+    let end = std.num.min(len, std.num.max(raw_start_u16, raw_end_u16))
+    let at = bite.utf16_to_utf8(doc, start)
+    while at > 0u64 && doc.byte(at - 1u64) != 10u8 { at -= 1u64 }
+    let out = str.with_capacity(doc.len() + 16u64)
+    out.push(doc[0u64..at])
+    let source = bite.utf16_len(out)
+    let dest = source
+    let sel_start_u16 = start
+    let sel_end_u16 = start
+    let found = false
+    loop {
+        let nl = std.text.find_byte_in(doc, at, doc.len(), 10u8)
+        let line = doc[at..nl]
+        let limit = source + bite.utf16_len(line)
+        if start == end || (limit > start && source < end && !line.is_empty()) {
+            let a = std.num.max(start, source) - source
+            let b = std.num.min(end, limit) - source
+            let edit = toggle_line(line.clone(), a, b, bit)
+            if !found { sel_start_u16 = dest + edit.sel_start_u16; found = true }
+            sel_end_u16 = dest + edit.sel_end_u16
+            out.push(edit.text)
+            dest += bite.utf16_len(edit.text)
+        } else {
+            out.push(line)
+            dest += limit - source
+        }
+        if limit >= end || nl == doc.len() {
+            out.push(doc[nl..doc.len()])
+            break
+        }
+        out.push("\n")
+        source = limit + 1u32
+        dest += 1u32
+        at = nl + 1u64
+    }
+    InlineEditResult { text: move out, sel_start_u16, sel_end_u16 }
+}
+
+priv fn push_html_escaped(mut out: std.bytes.Bytes, s: str) {
+    let n = s.len()
+    let start: u64 = 0u64
+    for i in 0..n {
+        let b = s.byte(i)
+        let esc = if b == 38u8 { "&amp;" }
+            else if b == 60u8 { "&lt;" }
+            else if b == 62u8 { "&gt;" }
+            else if b == 34u8 { "&quot;" }
+            else { "" }
+        if !esc.is_empty() {
+            if i > start { out.push_str(s[start..i]) }
+            out.push_str(esc)
+            start = i + 1u64
+        }
+    }
+    if start < n { out.push_str(s[start..n]) }
+}
+
+priv fn is_safe_url(u: str) -> bool {
+    if u.is_empty() { return false }
+    for i in 0..u.len() {
+        if u.byte(i) <= 32u8 { return false }
+    }
+    if u.starts_with("https://") || u.starts_with("http://") { return true }
+    u.starts_with("/") && !u.starts_with("//") && !u.starts_with("/\\")
+}
+
+/// Collect the visible text of each style run before recognizing links: a
+/// link may span adjacent equal styles, but not a style boundary. Code is
+/// literal, so it only needs HTML escaping. Close the final run explicitly.
+pub fn render_markdown_inline_html(line: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(line.len() + 32u64)
+    let run = str.with_capacity(line.len())
+    let mask = 0u8
+    for c in parse_inline_chars(line) {
+        if c.mask != mask {
+            render_run(mut out, run, mask, c.mask)
+            run = ""
+            mask = c.mask
+        }
+        run.push(line[c.at..(c.at + scalar_bytes(c.first))])
+    }
+    render_run(mut out, run, mask, 0u8)
+    out.into_str_lossy()
+}
+
+priv fn render_run(mut out: std.bytes.Bytes, run: str, mask: u8, target: u8) {
+    if mask & STYLE_CODE != 0u8 { push_html_escaped(mut out, run) }
+    else { render_links_and_text(mut out, run) }
+    change_style(mut out, mask, target, true)
+}
+
+/// Recognize a complete [label](url) only when its destination is allowed.
+/// Keep everything else as ordinary escaped text. Escape both the link label
+/// and the quoted attribute, including the quotes in an otherwise valid URL.
+priv fn render_links_and_text(mut out: std.bytes.Bytes, s: str) {
+    let n = s.len()
+    let start = 0u64
+    let i = 0u64
+    while i < n {
+        let open = std.text.find_byte_in(s, i, n, 91u8)
+        if open == n { break }
+        i = open + 1u64
+        let close = std.text.find_byte_in(s, i, n, 93u8)
+        if close + 1u64 >= n { break }
+        if s.byte(close + 1u64) != 40u8 { continue }
+        let end = std.text.find_byte_in(s, close + 2u64, n, 41u8)
+        if end == n { break }
+        let url = s[(close + 2u64)..end]
+        if !is_safe_url(url) { continue }
+        push_html_escaped(mut out, s[start..open])
+        out.push_str("<a href=\"")
+        push_html_escaped(mut out, url)
+        if url.starts_with("http") { out.push_str("\" target=\"_blank\" rel=\"noopener noreferrer") }
+        out.push_str("\">")
+        push_html_escaped(mut out, s[i..close])
+        out.push_str("</a>")
+        i = end + 1u64
+        start = i
+    }
+    push_html_escaped(mut out, s[start..n])
+}

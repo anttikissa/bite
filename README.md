@@ -1,5 +1,5 @@
 <p align="left">
-  <img src="host/logo.png" alt="Bite logo" width="112" height="112">
+  <img src="server/site/logo.png" alt="Bite logo" width="112" height="112">
 </p>
 
 # Bite

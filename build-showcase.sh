@@ -21,10 +21,12 @@ fi
 ./build.sh "$@"
 
 step "Checking Bite and all examples"
-blood check pkg/bite/ pkg/bite.server/ server/ examples/todo/ examples/kanban/ examples/editor/ examples/snack/ examples/auth/ examples/bench/ examples/kanban_stats/ examples/orderbook/ examples/outline/ examples/sheet/ examples/datagrid/ examples/collab/ examples/apilab/ examples/logs/ examples/monitor/ examples/sigma/ examples/kr106/ examples/kr106/engine/
+blood check pkg/bite/ pkg/bite.server/ cli/ server/ examples/todo/ examples/kanban/ examples/editor/ examples/snack/ examples/auth/ examples/bench/ examples/kanban_stats/ examples/orderbook/ examples/outline/ examples/sheet/ examples/datagrid/ examples/collab/ examples/apilab/ examples/logs/ examples/monitor/ examples/sigma/ examples/kr106/ examples/kr106/engine/
 step "Linting Bite and all examples"
 blood lint
 
+step "Building Bite showcase server"
+blood build bite_server.main --lto full -o dist/bite-server
 step "Building Snack server"
 blood build ex_snack.server.main --lto full -o dist/examples/snack-server
 step "Building Auth server"
@@ -72,14 +74,14 @@ for pair in $TARGETS; do
   fi
   # Enforce zero WASM imports (freestanding WASM invariant) using pure Blood tool.
   step "Checking imports in $out"
-  ./dist/bite-server --check-wasm "$out"
+  ./dist/bite --check-wasm "$out"
   ALL_FILES="$ALL_FILES $out"
 done
 
 step "Packaging Sigma"
 mkdir -p dist/examples/sigma
 cp dist/bite.js dist/examples/sigma.wasm examples/sigma/index.html examples/sigma/assets/* \
-   examples/sigma/client/*.js examples/sigma/client/*.css host/styles/tokens.css host/styles/base.css host/styles/Button.css dist/examples/sigma/
+   examples/sigma/client/*.js examples/sigma/client/*.css dist/examples/sigma/
 
 if command -v brotli >/dev/null 2>&1; then
   for f in $ALL_FILES; do

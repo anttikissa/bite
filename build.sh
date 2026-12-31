@@ -24,8 +24,8 @@ if [ "${1:-}" = "--unminified" ]; then
   UNMINIFIED=1
 fi
 
-step "Building Bite server"
-blood build bite_server.main --lto full -o dist/bite-server
+step "Building Bite CLI"
+blood build bite_cli.main --lto full -o dist/bite
 
 # Prod ships pre-minified host/bite.min.js (zero JS runtime required for users; bun refreshes it when host/bite.js changes).
 if [ "$UNMINIFIED" -eq 1 ]; then

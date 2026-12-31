@@ -625,7 +625,7 @@ export async function mountModule(url, rootEl, opts = {}) {
         init.body = file;
         init.headers = {
           "Content-Type": file.type || "application/octet-stream",
-          "X-Filename": encodeURIComponent(file.name || "image.png"),
+          "X-Filename": encodeURIComponent(file.name || "upload"),
         };
       } else {
         init.body = body;
@@ -658,22 +658,6 @@ export async function mountModule(url, rootEl, opts = {}) {
       }
     }).catch((err) => {
       finish(ASYNC_ERROR, 0, err?.message || err);
-    });
-  }
-
-  function runAnimation(el, kind, ms) {
-    if (!el?.animate || reducedMotion()) return;
-    let frames;
-    if (kind === 1) frames = [{ opacity: 0, transform: "translateY(4px)" }, { opacity: 1, transform: "translateY(0)" }];
-    else if (kind === 2) frames = [{ transform: "scale(0.985)" }, { transform: "scale(1)" }];
-    else if (kind === 3) frames = [{ backgroundColor: "rgba(90, 136, 234, 0.28)" }, { backgroundColor: "transparent" }];
-    else if (kind === 4 || kind === 5) {
-      const from = kind === 4 ? "translateX(36px)" : "translateX(-36px)";
-      frames = [{ opacity: 0.72, transform: from }, { opacity: 1, transform: "translateX(0)" }];
-    } else return;
-    el.animate(frames, {
-      duration: Math.max(60, Math.min(1200, ms || 240)),
-      easing: "cubic-bezier(0.2, 0.8, 0.2, 1)",
     });
   }
 
@@ -1322,20 +1306,17 @@ export async function mountModule(url, rootEl, opts = {}) {
           }
           break;
         }
-        case 11: // OP_HOLE_REF
-        case 12: { // OP_HOLE_BEH
+        case 11: { // OP_HOLE_REF
           if (stamp) flushMount();
           const instId = u(), slot = u(), id = u();
-          const behavior = op === 12 ? `${id}:${u()}:${u()}` : null;
           const inst = insts[instId];
           if (!inst) break;
           if (inst.tpl.slotKinds[slot] !== SK_EL) {
-            fail(`${behavior ? "Behavior" : "DomRef"} requires an element hole inside an opening tag`);
+            fail("DomRef requires an element hole inside an opening tag");
           }
           const el = getSlotNode(inst, slot);
           if (!el) break;
-          if (behavior) el.dataset.biteBeh = behavior;
-          else bindRefSlot(inst, slot, id, el);
+          bindRefSlot(inst, slot, id, el);
           break;
         }
         case 13: { // OP_FOCUS
@@ -1416,15 +1397,8 @@ export async function mountModule(url, rootEl, opts = {}) {
           }, ms));
           break;
         }
-        case 22: { // OP_ANIMATE
-          flushMount();
-          const refId = u(), kind = bytes[p++], ms = u();
-          runAnimation(state.refs.get(refId), kind, ms);
-          break;
-        }
         case 23: { // OP_POST_PARENT
           const tag = str(), payload = str();
-          if (tag === "copy") navigator.clipboard?.writeText?.(payload).catch(() => {});
           opts.onParentMessage?.(tag, payload);
           break;
         }
@@ -1584,7 +1558,7 @@ export async function mountModule(url, rootEl, opts = {}) {
       if (!f) continue;
       const tok = String(state.uploadSeq++);
       state.pendingUploads.set(tok, f);
-      const safeName = String(f.name || "image.png").replace(/[\r\n|]/g, "_");
+      const safeName = String(f.name || "upload").replace(/[\r\n|]/g, "_");
       const safeMime = String(f.type || "application/octet-stream").replace(/[\r\n|]/g, "");
       lines.push(`file:${tok}|${safeName}|${safeMime}|${f.size || 0}`);
     }
