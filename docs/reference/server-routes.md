@@ -75,7 +75,7 @@ fn access(app_url: str, req: http.Request) -> bite.server.AppAccess {
 ## `ProxyRule` & `ProcessSpec`
 
 - `ProxyRule` forwards requests matching `prefix` and `prefix/*` to `upstream` using Blood's `http.PipeLane`.
-- `ProcessSpec` supervises sibling native binaries with crash backoff and reverse-order clean shutdown (`SIGINT`/`SIGTERM`).
+- `ProcessSpec` supervises sibling native binaries with crash backoff and reverse-order clean shutdown (`SIGINT`/`SIGTERM`). On macOS and Linux, the processes also stop if the supervising server crashes or is killed by force. Each process then has `stop_timeout_ms` to exit after `SIGTERM`.
 
 ## `check_same_origin`
 

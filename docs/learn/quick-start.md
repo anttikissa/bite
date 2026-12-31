@@ -20,7 +20,7 @@ Every Bite app is a normal [Blood package](https://blood-lang.org):
 ```sh
 blood new counter
 cd counter
-blood pkg add github:anttikissa/bite@v0.0.29.1 --path pkg/bite
+blood pkg add github:anttikissa/bite@v0.0.29.2 --path pkg/bite
 ```
 
 Open `package.blood` and expose Bite's WASM exports with `ffi`:

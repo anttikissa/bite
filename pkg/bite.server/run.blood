@@ -376,9 +376,9 @@ priv fn run_project_prod(
         }
         let now_ms = std.sys.Clock.now() / 1_000_000u64
         supervisor_tick(worker_sup, now_ms)
-        let exited = try { srv_child.try_wait()? } catch { std.sys.IoError { .. } => .None }
+        let exited = try { srv_child.child.try_wait()? } catch { std.sys.IoError { .. } => .None }
         if exited is .Some(status) {
-            let _ = try srv_child.wait()
+            reap_child(move srv_child)
             supervisor_stop_all(worker_sup)
             return match status {
                 .Code { code } => code,

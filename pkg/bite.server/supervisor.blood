@@ -28,7 +28,7 @@ pub struct ProcessSpec {
 
 priv struct ManagedProcess {
     spec: ProcessSpec
-    child: Option<std.sys.IoChild>
+    child: Option<GuardedChild>
     started_ms: u64
     next_start_ms: u64
     backoff_ms: u64
@@ -91,7 +91,65 @@ priv fn clone_spec(s: ProcessSpec) -> ProcessSpec {
     }
 }
 
-priv fn spawn_spec(spec: ProcessSpec) -> Result<std.sys.IoChild, str> needs { std.sys.Process } {
+/// Waits until Bite's end of the stdin pipe closes, which happens however Bite dies.
+/// Then stops process `$1`: SIGTERM first, SIGKILL to its group after `$2` tenths of a second.
+priv const GUARD_SCRIPT: str = "read -r _; kill -TERM \"$1\" 2>/dev/null || exit 0; i=0; while [ \"$$i\" -lt \"$2\" ]; do kill -0 \"$1\" 2>/dev/null || exit 0; sleep 0.1; i=$$((i+1)); done; kill -KILL -- \"-$1\" 2>/dev/null"
+
+/// A child process and the guard that stops it if Bite is killed or crashes.
+priv struct GuardedChild {
+    child: std.sys.IoChild
+    guard: Option<std.sys.IoChild>
+}
+
+priv fn spawn_guard(pid: u32, stop_timeout_ms: u64) -> Option<std.sys.IoChild> needs { std.sys.Process, std.sys.Stdio } {
+    if std.os.target() is .Windows { return .None }
+    let cmd = std.sys.Command {
+        program: "/bin/sh",
+        args: ["-c", GUARD_SCRIPT, "bite-guard", "${pid}", "${stop_timeout_ms / 100u64}"],
+        cwd: "/",
+        stdout: .Null,
+        stderr: .Null,
+        timeout_ns: 0u64,
+    }
+    let opts = std.sys.SpawnOptions {
+        stdin: .Pipe,
+        stdout: .Null,
+        stderr: .Null,
+        own_group: true,
+        reset_sigpipe: true,
+        detached: false,
+    }
+    try {
+        .Some(std.sys.spawn_io(cmd, opts)?)
+    } catch {
+        err => {
+            std.sys.Stdio.eprintln("bite: process ${pid} will keep running if Bite is killed: ${std.text.show(err)}")
+            .None
+        }
+    }
+}
+
+priv fn drop_guard(move guard: Option<std.sys.IoChild>) needs { std.sys.Process } {
+    match move guard {
+        .Some(g) => g.abort()
+        .None => {}
+    }
+}
+
+/// Reaps a child that has exited and ends its guard.
+priv fn reap_child(move c: GuardedChild) needs { std.sys.Process } {
+    let GuardedChild { child, guard } = move c
+    drop_guard(move guard)
+    let _ = try child.wait()
+}
+
+priv fn abort_child(move c: GuardedChild) needs { std.sys.Process } {
+    let GuardedChild { child, guard } = move c
+    drop_guard(move guard)
+    child.abort()
+}
+
+priv fn spawn_spec(spec: ProcessSpec) -> Result<GuardedChild, str> needs { std.sys.Process, std.sys.Stdio } {
     let cmd = std.sys.Command {
         program: spec.program.clone(),
         args: spec.args.clone(),
@@ -110,13 +168,17 @@ priv fn spawn_spec(spec: ProcessSpec) -> Result<std.sys.IoChild, str> needs { st
         detached: false,
     }
     try {
-        .Ok { value: std.sys.spawn_io(cmd, opts)? }
+        let child = std.sys.spawn_io(cmd, opts)?
+        let guard = spawn_guard(child.pid(), spec.stop_timeout_ms)
+        .Ok { value: GuardedChild { child: move child, guard: move guard } }
     } catch {
         err => .Err { error: std.text.show(err) },
     }
 }
 
-priv fn stop_child_gracefully(move child: std.sys.IoChild, timeout_ms: u64) needs { std.sys.Process } {
+priv fn stop_child_gracefully(move c: GuardedChild, timeout_ms: u64) needs { std.sys.Process } {
+    let GuardedChild { child, guard } = move c
+    defer drop_guard(move guard)
     let pid = child.pid()
     if pid > 0u32 {
         let _ = try std.sys.Process.kill(pid.to_u64(), SIGTERM_NUM)
@@ -152,10 +214,10 @@ pub fn supervisor_new(specs: Vec<ProcessSpec>) -> Supervisor {
     }
 }
 
-priv fn set_child(mut slot: Option<std.sys.IoChild>, move next: Option<std.sys.IoChild>) needs { std.sys.Process } {
+priv fn set_child(mut slot: Option<GuardedChild>, move next: Option<GuardedChild>) needs { std.sys.Process } {
     let prev = std.mem.replace(mut slot, move next)
     match move prev {
-        .Some(c) => c.abort()
+        .Some(c) => abort_child(move c)
         .None => {}
     }
 }
@@ -168,7 +230,7 @@ pub fn supervisor_start_all(sup: Supervisor, now_ms: u64) needs { std.sys.Proces
             if list[i].child is .Some(_) { continue }
             match spawn_spec(list[i].spec) {
                 .Ok { value } => {
-                    let pid = value.pid()
+                    let pid = value.child.pid()
                     std.sys.Stdio.eprintln("[worker:${list[i].spec.name}] started (pid ${pid})")
                     set_child(mut list[i].child, .Some(move value))
                     list[i].started_ms = now_ms
@@ -188,7 +250,7 @@ pub fn restart_worker(sup: Supervisor, name: str, now_ms: u64) needs { std.sys.P
         for i in 0u64..list.len() {
             if list[i].spec.name != name { continue }
             if list[i].child is .Some(c) {
-                let _ = try std.sys.Process.kill(c.pid().to_u64(), SIGTERM_NUM)
+                let _ = try std.sys.Process.kill(c.child.pid().to_u64(), SIGTERM_NUM)
                 list[i].restart_at = now_ms + list[i].spec.stop_timeout_ms
             } else {
                 list[i].next_start_ms = now_ms
@@ -214,7 +276,7 @@ pub fn supervisor_replace_process(sup: Supervisor, name: str, next_spec: Process
             list[i].last_exit = .None
             match spawn_spec(list[i].spec) {
                 .Ok { value } => {
-                    let pid = value.pid()
+                    let pid = value.child.pid()
                     std.sys.Stdio.eprintln("[worker:${name}] restarted (pid ${pid})")
                     set_child(mut list[i].child, .Some(move value))
                     list[i].started_ms = now_ms
@@ -260,9 +322,9 @@ pub fn supervisor_add_process(sup: Supervisor, spec: ProcessSpec, now_ms: u64) n
     let cloned = clone_spec(spec)
     let base_bo = cloned.restart_backoff_ms
     let name = cloned.name.clone()
-    let child_opt: Option<std.sys.IoChild> = match spawn_spec(cloned) {
+    let child_opt: Option<GuardedChild> = match spawn_spec(cloned) {
         .Ok { value } => {
-            let pid = value.pid()
+            let pid = value.child.pid()
             std.sys.Stdio.eprintln("[worker:${name}] started (pid ${pid})")
             .Some(move value)
         }
@@ -295,10 +357,10 @@ pub fn supervisor_tick(sup: Supervisor, now_ms: u64) needs { std.sys.Process, st
             match move taken {
                 .Some(mut_c) => {
                     let c = move mut_c
-                    let st = try { c.try_wait()? } catch { std.sys.IoError { .. } => .None }
+                    let st = try { c.child.try_wait()? } catch { std.sys.IoError { .. } => .None }
                     match st {
                         .Some(code) => {
-                            let _ = try c.wait()
+                            reap_child(move c)
                             list[i].last_exit = .Some(code)
                             if list[i].restart_at != 0u64 {
                                 list[i].restart_at = 0u64
@@ -319,7 +381,7 @@ pub fn supervisor_tick(sup: Supervisor, now_ms: u64) needs { std.sys.Process, st
                         }
                         .None => {
                             if list[i].restart_at != 0u64 && now_ms >= list[i].restart_at {
-                                c.abort()
+                                abort_child(move c)
                                 list[i].restart_at = 0u64
                                 list[i].next_start_ms = now_ms
                                 list[i].restarts += 1u64
@@ -333,7 +395,7 @@ pub fn supervisor_tick(sup: Supervisor, now_ms: u64) needs { std.sys.Process, st
                     if list[i].next_start_ms > 0u64 && now_ms >= list[i].next_start_ms {
                         match spawn_spec(list[i].spec) {
                             .Ok { value } => {
-                                let pid = value.pid()
+                                let pid = value.child.pid()
                                 std.sys.Stdio.eprintln("[worker:${list[i].spec.name}] restarted (pid ${pid}, restart #${list[i].restarts})")
                                 set_child(mut list[i].child, .Some(move value))
                                 list[i].started_ms = now_ms
@@ -380,7 +442,7 @@ pub fn supervisor_close(move sup: Supervisor) needs { std.sys.Process, std.sys.S
     std.sync.Shared.release_mutex_with<Vec<ManagedProcess>>(move sup.inner, { move list =>
         for item in move list {
             match move item.child {
-                .Some(c) => c.abort()
+                .Some(c) => abort_child(move c)
                 .None => {}
             }
         }
@@ -397,7 +459,7 @@ pub fn supervisor_running_pid(sup: Supervisor, idx: u64) -> u32 {
     std.sync.Shared.with_mutex(sup.inner, { list =>
         if idx < list.len() {
             match list[idx].child {
-                .Some(c) => c.pid(),
+                .Some(c) => c.child.pid(),
                 .None => 0u32,
             }
         } else {
@@ -413,7 +475,7 @@ priv fn supervisor_wait_exit(sup: Supervisor, idx: u64, timeout_ns: u64) -> bool
         match move taken {
             .Some(mut_c) => {
                 let c = move mut_c
-                let exited = try { c.wait_within(timeout_ns)? } catch { std.sys.IoError { .. } => .None }
+                let exited = try { c.child.wait_within(timeout_ns)? } catch { std.sys.IoError { .. } => .None }
                 set_child(mut list[idx].child, .Some(move c))
                 exited is .Some(_)
             }
