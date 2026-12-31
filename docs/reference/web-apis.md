@@ -2,7 +2,7 @@
 
 Typed Blood wrappers in `pkg/bite/web.blood` for browser platform APIs executed by `host/bite-web.js`: localStorage, IndexedDB, Geolocation, ResizeObserver, IntersectionObserver, and batched Canvas 2D drawing.
 
-> **Why a binary protocol?** Bite WASM modules have zero WASM imports. Every call encodes a compact binary payload via `cx.js` / `DomRef.attach`, so your Blood code stays pure, portable, and testable without JS glue.
+> **Why a binary protocol?** Every call encodes a compact binary payload via `cx.js` / `DomRef.attach`, so your Blood code stays pure, portable, and testable without JS glue.
 
 ## Storage & IndexedDB
 

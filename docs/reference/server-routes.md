@@ -89,7 +89,7 @@ if !bite.server.check_same_origin(req) {
 
 ## `check_wasm_bytes`
 
-Parses a compiled `.wasm` binary directly in Blood and verifies that it declares **zero imports**. Used automatically by `bite build` and `bite --check-wasm`.
+Parses a compiled `.wasm` binary directly in Blood and verifies that it declares no imports. Used automatically by `bite build` and `bite --check-wasm`.
 
 ## Related
 

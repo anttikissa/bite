@@ -10,7 +10,7 @@ Full browser and server benchmark data for Bite `v0.0.28.11` on Blood `0.0.28` (
 
 ## Test environment
 
-- **Bite / Blood:** Bite `v0.0.28.11`, Blood `0.0.28`, fully optimized builds: WASM with `--opt z --lto full` and `wasm-opt -Oz`, servers with `--opt 3 --lto full`. Zero WASM imports, pre-minified `host/bite.min.js`.
+- **Bite / Blood:** Bite `v0.0.28.11`, Blood `0.0.28`, fully optimized builds: WASM with `--opt z --lto full` and `wasm-opt -Oz`, servers with `--opt 3 --lto full`. Pre-minified `host/bite.min.js`.
 - **Browser frameworks:** `vanillajs-lite` (`1.000x` baseline), Solid 2 (`solid-js 2.0.6`, `@solidjs/web 2.0.6`, official `solid-next` keyed implementation), React `19.3.1` (`react-hooks` keyed implementation).
 - **Browsers:** macOS Google Chrome `159.0.8154.113` and Linux Chromium `158.0.8127.36` (5 runs per test, median reported; keyed DOM identity checks passed on all four targets). The Mac ran other work during the test, with a load average of about 5 on 10 CPUs.
 - **Server machine:** Hetzner Cloud CAX21 (4 vCPU ARM64 Ampere Neoverse-N1, 8 GB RAM, Linux), single-core server process comparing Blood `0.0.28` (`pkg/http` + `sql.sqlite`) against Bun `1.4.4` (`Bun.serve` + `bun:sqlite`).

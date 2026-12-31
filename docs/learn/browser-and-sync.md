@@ -1,6 +1,6 @@
 # Browser APIs, Editing & Sync
 
-Because Bite WASM modules have **zero WASM imports**, your Blood code never touches JS globals directly. Instead, `Cx` and `DomRef` queue typed binary commands executed by `host/bite.js` and `host/bite-web.js`.
+Your Blood code never touches JS globals directly. Instead, `Cx` and `DomRef` queue typed binary commands executed by `host/bite.js` and `host/bite-web.js`.
 
 > **Compared to React, Solid, and Svelte:**
 > - `DomRef` corresponds to React `useRef` or Solid `ref`, except commands like `cx.focus(r)`, `cx.set_scroll(r, ...)`, and `cx.query_rect(...)` run automatically **after** Bite finishes updating the DOM.

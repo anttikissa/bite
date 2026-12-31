@@ -190,7 +190,7 @@ Run the exact same commands:
 
 ```sh
 bite dev    # builds WASM, server, and workers; hot-reloads UI; restarts changed processes
-bite build  # builds dist/apps/app.wasm (zero imports), dist/server, and dist/workers/* (--full for full LTO)
+bite build  # builds dist/apps/app.wasm, dist/server, and dist/workers/* (--full for full LTO)
 bite serve  # runs the server and workers in production
 ```
 

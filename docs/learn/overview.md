@@ -4,7 +4,7 @@
 
 Bite is a web framework for [Blood](https://blood-lang.org). You write your user interface, browser compute, HTTP server, and background workers in one language.
 
-For interactive apps, Bite compiles your Blood UI to a freestanding WebAssembly module with zero imports. State lives in fine-grained reactive primitives such as `Signal<T>`, `Collection<T>`, and `Memo<T>`. When data changes, Bite updates only the exact DOM bindings that read that data. There is no virtual DOM and no full-tree diffing.
+For interactive apps, Bite compiles your Blood UI to a WebAssembly module. State lives in fine-grained reactive primitives such as `Signal<T>`, `Collection<T>`, and `Memo<T>`. When data changes, Bite updates only the exact DOM bindings that read that data. There is no virtual DOM and no full-tree diffing.
 
 Every Bite project is wired explicitly in `bite.toml` with no implicit folder rules. Declare your optional HTTP `server`, independent `workers`, app `[settings]`, and one or more browser apps (`[app]` or `[apps.<name>]`). Bite traces imports from each entry to watch files and bundle colocated component CSS, and gates multi-app routes in server code with `AppRoutes.access`.
 

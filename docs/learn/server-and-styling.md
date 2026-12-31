@@ -93,7 +93,6 @@ layer MyRoutes: bite.server.AppRoutes needs { sql.Db, http.SseHub } {
 - **Live HMR (`/__hmr`)** in dev driven by entry-based tracing over `.blood` and `.css` files.
 - **SSR `PublicPage` routing**, `robots.txt`, `sitemap.xml`, `/llms.txt`, `Accept: text/markdown`, and real 404 pages.
 - **Reverse proxies (`ProxyRule`)** and **sibling process supervision (`ProcessSpec`)** with crash backoff and reverse-order clean shutdown.
-- **Zero-import WASM verification (`check_wasm_bytes`)** so freestanding builds never pull in WASI or JS imports.
 
 ## Next steps
 

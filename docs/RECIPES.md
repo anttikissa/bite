@@ -73,7 +73,7 @@ a.errored.show(mut cx, guarded, { err, mut cx =>
 
 ## 8. Zero-Bundler JS / Web API Interop & DOM Ref Lifecycle
 
-Bite keeps `host/bite.js` lean with a single binary `OP_JS` opcode and zero WASM imports:
+Bite keeps `host/bite.js` lean with a single binary `OP_JS` opcode:
 
 - **Bring a piece of JS:** declare `js = "client/bridge.js"` in `bite.toml` (`bite.server` serves it at `<url>/app.js` and passes `{ bridge }` into `mountModule`). List helper scripts such as Web Workers or `AudioWorklet` processors in `files = [...]` so Bite serves them at `<url>/<filename>`.
 - **Declarative DOM ref lifecycle:** `<canvas ${a.canvas.attach("my.canvas", cfg, cx.on(Msg.CanvasEv))}>` binds the `DomRef`, calls `bridge["my.canvas"]({ el, data, signal, emit, fail, wasm })` after mount, and automatically runs its returned cleanup function on config change, unmount, bulk clear, or HMR.
@@ -103,7 +103,7 @@ dir = "compute"
 optimize = "speed"
 ```
 
-`bite dev` and `bite build` compile `compute.root`, check that it has zero WASM imports, and serve it at `/compute.wasm` alongside `/compute.js` and `/sum.js`. If the app lives behind a non-root `url`, gate it with `AppRoutes.access`.
+`bite dev` and `bite build` compile `compute.root` and serve it at `/compute.wasm` alongside `/compute.js` and `/sum.js`. If the app lives behind a non-root `url`, gate it with `AppRoutes.access`.
 
 In a Blood handler, call `cx.js("compute", [3u8, 5u8, 7u8], cx.on(Msg.Response))`. Keep the request ID so you can cancel with `cx.abort(id)`.
 
