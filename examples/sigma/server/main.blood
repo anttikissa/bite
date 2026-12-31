@@ -233,13 +233,14 @@ priv fn asset(root: str, req: http.Request, prod: bool) -> http.Response needs {
     bite.server.serve_file_response(req, resolve_asset_path(root, name), mime, if prod { "public" } else { "no-store" }, allow_br)
 }
 
-priv fn render_sigma_page() -> str {
+/// `asset_base` ends with `/` and points at the folder that holds the page's files.
+priv fn render_sigma_page(asset_base: str) -> str {
     let styles: Vec<str> = [
         "tokens.css", "base.css", "Button.css", "Workspace.css", "Header.css",
         "Stage.css", "Layers.css", "Row.css", "Activity.css", "Inspector.css",
         "ServerStats.css",
     ]
-    let links = bite.each_view(styles, { href => bite.html"<link rel=\"stylesheet\" href=${href}>" })
+    let links = bite.each_view(styles, { href => bite.html"<link rel=\"stylesheet\" href=${"${asset_base}${href}"}>" })
     let v = bite.html"""
 <!doctype html>
 <html lang="en" data-surface="dark">
@@ -249,8 +250,8 @@ priv fn render_sigma_page() -> str {
   <title>Sigma — Bite design editor</title>
   <meta name="description" content="Multiplayer vector and UI design studio with Auto Layout, Light/Dark variables, Alt redlines, SVG/PNG export, and live bots.">
   <link rel="canonical" href="https://bite.kissa.dev/sigma/">
-  <link rel="preload" href="inter.ttf" as="font" crossorigin>
-  <link rel="preload" href="fraunces.ttf" as="font" crossorigin>
+  <link rel="preload" href=${"${asset_base}inter.ttf"} as="font" crossorigin>
+  <link rel="preload" href=${"${asset_base}fraunces.ttf"} as="font" crossorigin>
   ${links}
 </head>
 <body>
@@ -261,7 +262,7 @@ priv fn render_sigma_page() -> str {
       <p><a href="/">All Bite apps</a> · <a href="/docs">Documentation</a></p>
     </main>
   </div>
-  <script type="module" src="./boot.js"></script>
+  <script type="module" src=${"${asset_base}boot.js"}></script>
 </body>
 </html>
 """
@@ -275,6 +276,7 @@ layer SigmaRoutes(
     state: std.sync.Shared<std.sync.Mutex<ServerState>>,
     metrics: std.sync.Shared<std.sync.Mutex<MetricsState>>,
     reset_secs: u64,
+    asset_base: str,
 ): bite.server.AppRoutes needs { sql.Db, http.SseHub, std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Post, "/api/sigma", SUBMIT)?
@@ -297,7 +299,7 @@ layer SigmaRoutes(
             return .Reply(move resp)
         }
         if meta.route_id == SIGMA_INDEX {
-            let html = std.bytes.of_str(render_sigma_page())
+            let html = std.bytes.of_str(render_sigma_page(asset_base))
             let hlen = html.len()
             metrics_record_io(metrics, req_bytes, hlen)
             return .Reply(http.Response {
@@ -389,6 +391,7 @@ pub fn main() -> u8 {
         let cfg = bite.server.Config { app_name: "Sigma", client_entry: "ex_sigma.root", watch_wasm: false, enable_tick: true }
         cfg.prod = args.contains("--prod")
         let db = ""
+        let asset_base = "./"
         let initial_bots = 100u64
         let reset_secs = 3600u64
         let i = 0u64
@@ -396,6 +399,7 @@ pub fn main() -> u8 {
             let value = args[i + 1u64]
             if args[i] == "--root" { cfg.root = value.clone() }
             else if args[i] == "--db" { db = value.clone() }
+            else if args[i] == "--asset-base" { asset_base = value.clone() }
             else if args[i] == "--port" { cfg.port = bite.server.parse_u64_default(value, 4177u64).to_u16() }
             else if args[i] == "--bots" { initial_bots = bite.server.parse_u64_default(value, 100u64) }
             else if args[i] == "--reset-secs" { reset_secs = bite.server.parse_u64_default(value, 3600u64) }
@@ -423,7 +427,7 @@ pub fn main() -> u8 {
                 let initial_state = load_server_state(now_ms)?
                 let state = std.sync.Shared.new_mutex<ServerState>(move initial_state)
                 defer std.sync.Shared.release_mutex_with<ServerState>(move state, { move _s => () })
-                provide { SigmaRoutes(cfg.root.clone(), cfg.prod, bots, state, metrics, reset_secs) } {
+                provide { SigmaRoutes(cfg.root.clone(), cfg.prod, bots, state, metrics, reset_secs, asset_base) } {
                     bite.server.serve(move cfg)?
                 }
             }
