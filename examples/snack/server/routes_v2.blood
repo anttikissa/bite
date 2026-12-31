@@ -222,6 +222,7 @@ pub fn handle_v2_route(
     rid: u32,
     req: http.Request,
     blobs_dir: str,
+    public_origin: str,
     limiter: std.sync.Mutex<Vec<RateBucket>>,
 ) -> http.Outcome needs {
     sql.Db,
@@ -230,7 +231,7 @@ pub fn handle_v2_route(
     std.sys.Random,
     http.SseHub,
 } {
-    let origin = req_origin(req)
+    let origin = if public_origin.is_empty() { req_origin(req) } else { public_origin.clone() }
     let auth = resolve_request_auth(req)
     let now_s: i64 = std.sys.Clock.wall().ns / 1_000_000_000i64
     let rl_key = "u:${auth.user_id}"
@@ -240,16 +241,14 @@ pub fn handle_v2_route(
         return http.Outcome.Reply(
             http.Response.text(200u16, render_llms_txt(origin))
                 .with_content_type("text/markdown; charset=utf-8")
-                .with_header("Link", "</snack/llms.txt>; rel=\"service-doc\"")
-                .with_header("Cache-Control", "no-store"),
+                .with_header("Link", "</snack/llms.txt>; rel=\"service-doc\""),
         )
     }
     if rid == R_API_MD {
         return http.Outcome.Reply(
             http.Response.text(200u16, render_api_md(origin))
                 .with_content_type("text/markdown; charset=utf-8")
-                .with_header("Link", "</snack/llms.txt>; rel=\"service-doc\"")
-                .with_header("Cache-Control", "no-store"),
+                .with_header("Link", "</snack/llms.txt>; rel=\"service-doc\""),
         )
     }
 

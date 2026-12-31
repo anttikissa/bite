@@ -236,7 +236,7 @@ priv const SYNTH_WORKLET: u32 = 1002u32
 priv const SYNTH_CSS: u32 = 1003u32
 
 /// Handles legacy `/?ex=...` query redirects on the server so `/` needs zero JavaScript.
-priv layer ShowcaseRoutes(root: str): bite.server.AppRoutes needs { std.sys.Fs } {
+priv layer ShowcaseRoutes(root: str, prod: bool): bite.server.AppRoutes needs { std.sys.Fs } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/juno-106/bridge.js", SYNTH_JS)?
         b.add(.Get, "/juno-106/worklet.js", SYNTH_WORKLET)?
@@ -246,14 +246,14 @@ priv layer ShowcaseRoutes(root: str): bite.server.AppRoutes needs { std.sys.Fs }
         if meta.route_id == SYNTH_JS || meta.route_id == SYNTH_WORKLET {
             let file = if meta.route_id == SYNTH_JS { "bridge.js" } else { "worklet.js" }
             let path = bite.server.join_path(root, "examples/kr106/client/${file}")
-            return .Reply(bite.server.serve_file_response(req, path, "text/javascript; charset=utf-8", "no-cache", false))
+            return .Reply(bite.server.serve_file_response(req, path, "text/javascript; charset=utf-8", if prod { "public" } else { "no-cache" }, false))
         }
         if meta.route_id == SYNTH_CSS {
             let dir = bite.server.join_path(root, "examples/kr106")
             let (css, _) = bite.server.bundle_component_css(dir, "client/main.blood")
             return .Reply(http.Response {
                 status: 200u16, content_type: "text/css; charset=utf-8",
-                headers: "Cache-Control: no-cache\r\n", body: http.Body.Bytes(std.bytes.of_str(css)),
+                headers: if prod { "" } else { "Cache-Control: no-cache\r\n" }, body: http.Body.Bytes(std.bytes.of_str(css)),
             })
         }
         let q = std.text.from_utf8_lossy(req.query())
@@ -681,6 +681,10 @@ pub fn main() -> u8 {
         let processes: Vec<bite.server.ProcessSpec> = []
         if bite.server.file_exists(snack_bin) {
             let s_args = build_server_args(true, snack_port, max_conns, resolved_db, seed_users, bot_ms, bite.server.join_path(root, "examples/snack"), true)
+            if prod {
+                s_args.push("--public-origin")
+                s_args.push(PUBLIC_ORIGIN.clone())
+            }
             processes.push(bite.server.ProcessSpec {
                 name: "snack-api",
                 program: snack_bin,
@@ -747,6 +751,7 @@ pub fn main() -> u8 {
                 "--root", bite.server.join_path(root, "examples/sigma"),
                 "--db", sigma_db,
             ]
+            if prod { sig_args.push("--prod") }
             processes.push(bite.server.ProcessSpec {
                 name: "sigma-api",
                 program: sigma_bin,
@@ -795,7 +800,7 @@ pub fn main() -> u8 {
             max_topics_per_conn: 64u64,
         }
         try {
-            provide { http.SseHub.Memory(sse_cfg), ShowcaseRoutes(root) } {
+            provide { http.SseHub.Memory(sse_cfg), ShowcaseRoutes(root, prod) } {
                 bite.server.serve(move cfg)?
             }
             0u8
@@ -831,7 +836,7 @@ test "Showcase BiteExchange serves full Bite SSR site, docs, tap-to-launch apps,
         }
         provide {
             http.SseHub.Memory(http.SseHubConfig { max_pending_per_conn: 1024u64, max_topics: 1024u64, max_topics_per_conn: 64u64 }),
-            ShowcaseRoutes("."),
+            ShowcaseRoutes(".", false),
             bite.server.DevWatch.Live(cfg.clone()),
             bite.server.BiteExchange(cfg),
         } {

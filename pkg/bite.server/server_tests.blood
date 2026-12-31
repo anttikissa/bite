@@ -363,6 +363,7 @@ test "serve_page serves full SSR html and missing_html without index template" {
     provide { std.sys.Host } {
         let cfg = Config {
             root: "/tmp/hal-91-neo-ssr-page-test",
+            prod: true,
             public_origin: "https://example.test",
             pages: [
                 PublicPage {
@@ -393,15 +394,24 @@ test "serve_page serves full SSR html and missing_html without index template" {
             assert r_html.status == 200u16
             assert (r_html.header("content-type") ?? "") == "text/html; charset=utf-8"
             assert (r_html.header("vary") ?? "") == "Accept"
+            assert r_html.header("cache-control") is .None
             assert r_html.body_text()? == "<!doctype html><html><body><article>Full docs</article></body></html>"
 
             let r_md = srv.call(http.TestReq.get("/docs").header("Accept", "text/markdown, text/html;q=0.5"))
             assert r_md.status == 200u16
             assert (r_md.header("content-type") ?? "") == "text/markdown; charset=utf-8"
+            assert r_md.header("cache-control") is .None
+            assert (r_md.header("vary") ?? "") == "Accept"
             assert r_md.body_text()? == "# Documentation\n\nBody text\n"
+            for path in ["/", "/robots.txt", "/sitemap.xml", "/llms.txt"] {
+                let r = srv.get(path)
+                assert r.status == 200u16
+                assert r.header("cache-control") is .None
+            }
 
             let r_404 = srv.get("/missing-page")
             assert r_404.status == 404u16
+            assert (r_404.header("cache-control") ?? "") == "no-store"
             assert r_404.body_text()? == "<!doctype html><html><body><h1>404 SSR</h1></body></html>"
         }
     }

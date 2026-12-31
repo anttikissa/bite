@@ -225,7 +225,7 @@ priv fn resolve_asset_path(root: str, name: str) -> str needs { std.sys.Fs } {
     direct
 }
 
-priv fn asset(root: str, req: http.Request) -> http.Response needs { std.sys.Fs } {
+priv fn asset(root: str, req: http.Request, prod: bool) -> http.Response needs { std.sys.Fs } {
     let name = req.param(0u64) ?? ""
     let mime = if bite.server.is_safe_leaf(name, ".js") { "text/javascript" }
         else if bite.server.is_safe_leaf(name, ".css") { "text/css" }
@@ -234,7 +234,7 @@ priv fn asset(root: str, req: http.Request) -> http.Response needs { std.sys.Fs 
         else if name == "sigma.wasm" { "application/wasm" }
         else { return http.Response.text(404u16, "Not found.") }
     let allow_br = name == "sigma.wasm" || name == "bite.js"
-    bite.server.serve_file_response(req, resolve_asset_path(root, name), mime, "no-store", allow_br)
+    bite.server.serve_file_response(req, resolve_asset_path(root, name), mime, if prod { "public" } else { "no-store" }, allow_br)
 }
 
 priv fn render_sigma_page() -> str {
@@ -274,6 +274,7 @@ priv fn render_sigma_page() -> str {
 
 layer SigmaRoutes(
     root: str,
+    prod: bool,
     bots: std.sync.Shared<std.sync.Mutex<u64>>,
     state: std.sync.Shared<std.sync.Mutex<ServerState>>,
     metrics: std.sync.Shared<std.sync.Mutex<bite.server.MetricsState>>,
@@ -306,12 +307,12 @@ layer SigmaRoutes(
             return .Reply(http.Response {
                 status: 200u16,
                 content_type: "text/html; charset=utf-8",
-                headers: "Cache-Control: no-store\r\n",
+                headers: if prod { "Vary: Accept\r\n" } else { "Vary: Accept\r\nCache-Control: no-store\r\n" },
                 body: http.Body.Bytes(move html),
             })
         }
         if meta.route_id == ASSET || meta.route_id == SIGMA_ASSET {
-            let resp = asset(root, req)
+            let resp = asset(root, req, prod)
             bite.server.metrics_record_io(metrics, req_bytes, resp.body.as_bytes().len() + 64u64)
             return .Reply(move resp)
         }
@@ -390,6 +391,7 @@ pub fn main() -> u8 {
         let args = std.os.args()
         if args.len() == 2u64 && args[0u64] == "--worker" { return worker(bite.server.parse_u64_default(args[1u64], 4177u64).to_u16()) }
         let cfg = bite.server.Config { app_name: "Sigma", client_entry: "ex_sigma.root", watch_wasm: false, enable_tick: true }
+        cfg.prod = args.contains("--prod")
         let db = ""
         let initial_bots = 100u64
         let reset_secs = 3600u64
@@ -425,7 +427,7 @@ pub fn main() -> u8 {
                 let initial_state = load_server_state(now_ms)?
                 let state = std.sync.Shared.new_mutex<ServerState>(move initial_state)
                 defer std.sync.Shared.release_mutex_with<ServerState>(move state, { move _s => () })
-                provide { SigmaRoutes(cfg.root.clone(), bots, state, metrics, reset_secs) } {
+                provide { SigmaRoutes(cfg.root.clone(), cfg.prod, bots, state, metrics, reset_secs) } {
                     bite.server.serve(move cfg)?
                 }
             }

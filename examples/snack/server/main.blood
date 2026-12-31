@@ -44,6 +44,7 @@ pub layer SnackAppRoutes(
     reset_secs: u64,
     seed_users: u64,
     blobs_dir: str,
+    public_origin: str,
     metrics: std.sync.Shared<std.sync.Mutex<bite.server.MetricsState>>,
 ): bite.server.AppRoutes needs {
     std.sys.Clock,
@@ -86,7 +87,7 @@ pub layer SnackAppRoutes(
             return http.Outcome.Reply(move resp)
         }
         if rid == bite.server.ROUTE_APP_BASE || (rid >= R_LLMS_TXT && rid <= R_CHANGES) {
-            let out = handle_v2_route(rid, req, blobs_dir, limiter)
+            let out = handle_v2_route(rid, req, blobs_dir, public_origin, limiter)
             if out is .Reply(resp) {
                 bite.server.metrics_record_io(metrics, req_bytes, resp.body.as_bytes().len() + 64u64)
             }
@@ -258,7 +259,7 @@ priv fn serve_snack_with_db(
         ex_snack.routes.api.messages.Messages.Live,
         ex_snack.routes.api.threads.Thread.Live,
         ex_snack.routes.api.SnackApi.Live,
-        SnackAppRoutes(bot_interval_ms, swarm_bots, reset_secs, seed_users, blobs_dir, metrics),
+        SnackAppRoutes(bot_interval_ms, swarm_bots, reset_secs, seed_users, blobs_dir, cfg.public_origin.clone(), metrics),
     } {
         bite.server.serve(move cfg)?
     }
@@ -276,6 +277,7 @@ pub fn main() -> u8 {
         let swarm_bots: u64 = 100u64
         let reset_secs: u64 = 3600u64
         let root: str = "."
+        let public_origin = ""
         let watch_wasm = true
 
         let i: u64 = 0u64
@@ -287,6 +289,9 @@ pub fn main() -> u8 {
                 prod = false
             } else if a == "--no-watch-wasm" {
                 watch_wasm = false
+            } else if a == "--public-origin" && i + 1u64 < args.len() {
+                i += 1u64
+                public_origin = args[i].clone()
             } else if a == "--port" && i + 1u64 < args.len() {
                 i += 1u64
                 port = ex_snack.common.parse_u64_default(args[i], 4177u64).to_u16()
@@ -322,6 +327,7 @@ pub fn main() -> u8 {
             prod,
             showcase: false,
             port,
+            public_origin,
             max_conns,
             root: root.clone(),
             app_name: "Snack",

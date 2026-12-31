@@ -171,17 +171,17 @@ priv fn sitemap_xml(cfg: Config) -> str {
     std.text.from_utf8_lossy(out.view_of())
 }
 
-priv fn page_reply(status: u16, content_type: str, extra_headers: str, text: str) -> http.Response {
+priv fn page_reply(prod: bool, status: u16, content_type: str, extra_headers: str, text: str) -> http.Response {
     http.Response {
         status,
         content_type: content_type.clone(),
-        headers: "Cache-Control: no-store\r\n${extra_headers}",
+        headers: if prod && status == 200u16 { extra_headers.clone() } else { "Cache-Control: no-store\r\n${extra_headers}" },
         body: http.Body.Bytes(std.bytes.of_str(text)),
     }
 }
 
-priv fn markdown_reply(status: u16, page: PublicPage, cfg: Config) -> http.Response {
-    page_reply(status, "text/markdown; charset=utf-8", "Vary: Accept\r\n", page_markdown(page, cfg))
+priv fn markdown_reply(prod: bool, status: u16, page: PublicPage, cfg: Config) -> http.Response {
+    page_reply(prod, status, "text/markdown; charset=utf-8", "Vary: Accept\r\n", page_markdown(page, cfg))
 }
 
 /// The page listed at exactly this address, ignoring aliases and subpaths. A proxied server
@@ -203,8 +203,8 @@ priv fn page_at(pages: [PublicPage], path: str) -> Option<PublicPage> {
 
 /// Serves a dynamically rendered Bite SSR document with matching Markdown negotiation and `Vary: Accept`.
 pub fn html_page_response(status: u16, page: PublicPage, cfg: Config, req: http.Request) -> http.Response {
-    if wants_markdown(req) { return markdown_reply(status, page, cfg) }
-    page_reply(status, "text/html; charset=utf-8", "Vary: Accept\r\n", page.html)
+    if wants_markdown(req) { return markdown_reply(false, status, page, cfg) }
+    page_reply(false, status, "text/html; charset=utf-8", "Vary: Accept\r\n", page.html)
 }
 
 /// Answers a page request from `cfg.pages`. Uses `page.html` directly when set,
@@ -216,30 +216,30 @@ priv fn serve_page(
     path: str
 ) -> http.Response needs { std.sys.Fs } {
     if !cfg.public_origin.is_empty() {
-        if path == "/robots.txt" { return page_reply(200u16, "text/plain; charset=utf-8", "", robots_txt(cfg)) }
-        if path == "/sitemap.xml" { return page_reply(200u16, "application/xml; charset=utf-8", "", sitemap_xml(cfg)) }
+        if path == "/robots.txt" { return page_reply(cfg.prod, 200u16, "text/plain; charset=utf-8", "", robots_txt(cfg)) }
+        if path == "/sitemap.xml" { return page_reply(cfg.prod, 200u16, "application/xml; charset=utf-8", "", sitemap_xml(cfg)) }
     }
     if path == "/llms.txt" && find_page_index(cfg.pages, "/") is .Some(home_i) {
-        return markdown_reply(200u16, cfg.pages[home_i], cfg)
+        return markdown_reply(cfg.prod, 200u16, cfg.pages[home_i], cfg)
     }
     match find_page_index(cfg.pages, path) {
         .Some(idx) => {
             let page = cfg.pages[idx]
-            if wants_markdown(req) { return markdown_reply(200u16, page, cfg) }
+            if wants_markdown(req) { return markdown_reply(cfg.prod, 200u16, page, cfg) }
             if !page.html.is_empty() {
-                return page_reply(200u16, "text/html; charset=utf-8", "Vary: Accept\r\n", page.html)
+                return page_reply(cfg.prod, 200u16, "text/html; charset=utf-8", "Vary: Accept\r\n", page.html)
             }
             let tpl = page_template(prod_cache, cfg)
-            page_reply(200u16, "text/html; charset=utf-8", "Vary: Accept\r\n", render_page(tpl, page, cfg))
+            page_reply(cfg.prod, 200u16, "text/html; charset=utf-8", "Vary: Accept\r\n", render_page(tpl, page, cfg))
         }
         .None => {
             let mp = missing_page()
-            if wants_markdown(req) { return markdown_reply(404u16, mp, cfg) }
+            if wants_markdown(req) { return markdown_reply(cfg.prod, 404u16, mp, cfg) }
             if !cfg.missing_html.is_empty() {
-                return page_reply(404u16, "text/html; charset=utf-8", "Vary: Accept\r\n", cfg.missing_html)
+                return page_reply(cfg.prod, 404u16, "text/html; charset=utf-8", "Vary: Accept\r\n", cfg.missing_html)
             }
             let tpl = page_template(prod_cache, cfg)
-            page_reply(404u16, "text/html; charset=utf-8", "Vary: Accept\r\n", render_page(tpl, mp, cfg))
+            page_reply(cfg.prod, 404u16, "text/html; charset=utf-8", "Vary: Accept\r\n", render_page(tpl, mp, cfg))
         }
     }
 }

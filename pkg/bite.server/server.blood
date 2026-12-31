@@ -411,7 +411,7 @@ priv fn serve_cached_default_html(
         })
         if hit is .Some((raw, etag)) {
             let empty_br: Vec<u8> = []
-            return build_asset_response(req, move raw, move empty_br, AssetMeta { etag, content_type: "text/html; charset=utf-8", cache_control: "no-store", extra_headers: extra_headers.clone() }, false)
+            return build_asset_response(req, move raw, move empty_br, AssetMeta { etag, content_type: "text/html; charset=utf-8", cache_control: if cfg.prod { "public" } else { "no-store" }, extra_headers: extra_headers.clone() }, false)
         }
     }
     let (css_bundle, _) = bundle_component_css(cfg.root, "client/main.blood")
@@ -424,7 +424,7 @@ priv fn serve_cached_default_html(
         cache_insert(cache, key, raw, [], etag)
     }
     let empty_br2: Vec<u8> = []
-    build_asset_response(req, move raw, move empty_br2, AssetMeta { etag, content_type: "text/html; charset=utf-8", cache_control: "no-store", extra_headers: extra_headers.clone() }, false)
+    build_asset_response(req, move raw, move empty_br2, AssetMeta { etag, content_type: "text/html; charset=utf-8", cache_control: if cfg.prod { "public" } else { "no-store" }, extra_headers: extra_headers.clone() }, false)
 }
 
 /// Returns the unfilled page HTML: the author's `index.html`, or Bite's default page.
@@ -911,7 +911,7 @@ pub layer BiteExchange(cfg: Config): http.Exchange needs {
             }
             let html_path = resolve_index_html(cfg)
             if !html_path.is_empty() {
-                return http.Outcome.Reply(serve_cached_file(prod_cache, cfg.prod, req, html_path, "text/html; charset=utf-8", "no-store", false))
+                return http.Outcome.Reply(serve_cached_file(prod_cache, cfg.prod, req, html_path, "text/html; charset=utf-8", if cfg.prod { "public" } else { "no-store" }, false))
             }
             return http.Outcome.Reply(serve_cached_default_html(
                 prod_cache,
@@ -986,7 +986,7 @@ pub layer BiteExchange(cfg: Config): http.Exchange needs {
                 let rule = cfg.proxies[idx]
                 let path_s = std.text.from_utf8_lossy(req.path())
                 if wants_markdown(req) && page_at_index(cfg.pages, path_s) is .Some(pi) {
-                    return http.Outcome.Reply(markdown_reply(200u16, cfg.pages[pi], cfg))
+                    return http.Outcome.Reply(markdown_reply(cfg.prod, 200u16, cfg.pages[pi], cfg))
                 }
                 let q_s = std.text.from_utf8_lossy(req.query())
                 let target_url = if q_s.is_empty() {
@@ -1026,7 +1026,7 @@ pub layer BiteExchange(cfg: Config): http.Exchange needs {
             }
             let html_path = resolve_index_html(cfg)
             if !html_path.is_empty() {
-                return http.Outcome.Reply(serve_cached_file(prod_cache, cfg.prod, req, html_path, "text/html; charset=utf-8", "no-store", false))
+                return http.Outcome.Reply(serve_cached_file(prod_cache, cfg.prod, req, html_path, "text/html; charset=utf-8", if cfg.prod { "public" } else { "no-store" }, false))
             }
             return http.Outcome.Reply(serve_cached_default_html(prod_cache, cfg, req, ""))
         }
