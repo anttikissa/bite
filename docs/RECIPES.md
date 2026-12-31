@@ -146,7 +146,7 @@ onmessage = ({ data: port }) => {
 
 For a stream, call `emit(bytes)` for each result and return a cleanup function instead of a promise for one result. Bite calls the function on cancellation or `fail(error)`. Use `DomRef.attach` to stop the stream when its element disappears.
 
-For an AudioWorklet, see the [app bridge](../examples/kr106/client/bridge.js) and [processor](../examples/kr106/client/worklet.js). They exchange messages through the audio node's port.
+For an AudioWorklet, see the [app bridge](../examples/bite-106/client/bridge.js) and [processor](../examples/bite-106/client/worklet.js). They exchange messages through the audio node's port.
 
 ## 9. Cached Derived Computations (`bite.Memo<T>`)
 

@@ -1,0 +1,46 @@
+// Reduces the volume of both channels together before a peak reaches the output.
+namespace ex_bite106_engine
+
+priv const AHEAD: u64 = 64
+priv const CEILING: f32 = 0.93
+
+// Looks 64 samples ahead, so the volume is already down when a peak arrives.
+// Both channels share one gain, which keeps the stereo image still.
+@derive(Copy)
+pub struct Limiter {
+    left: [f32; 64] = [0.0; 64]
+    right: [f32; 64] = [0.0; 64]
+    gains: [f32; 64] = [1.0; 64]
+    at: u64 = 0
+    held: f32 = 1.0
+    wait: u32 = 0u32
+    release: f32
+}
+
+pub fn Limiter.new(sr: f32) -> Limiter {
+    Limiter { release: 1.0 - std.f32.exp(-1.0 / (0.15 * sr)) }
+}
+
+@inline(always)
+pub fn Limiter.step(mut l: Limiter, left: f32, right: f32) -> (f32, f32) {
+    let peak = std.f32.max(std.f32.abs(left), std.f32.abs(right))
+    let want = if peak > CEILING { CEILING / peak } else { 1.0 }
+    if want <= l.held {
+        l.held = want
+        l.wait = 64u32
+    } else if l.wait > 0u32 {
+        l.wait -= 1u32
+    } else {
+        l.held += (1.0 - l.held) * l.release
+    }
+    let at = l.at
+    l.gains[at] = l.held
+    l.at = (at + 1) % AHEAD
+    let total: f32 = 0.0
+    for i in 0..64 { total += l.gains[i] }
+    let gain = total / 64.0
+    let out = (l.left[at] * gain, l.right[at] * gain)
+    l.left[at] = left
+    l.right[at] = right
+    out
+}
