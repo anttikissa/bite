@@ -1468,3 +1468,91 @@ test "route transitions set FLAG_VIEW_TRANSITION, emit OP_TRANSITION first, and 
     assert strs2.starts_with("fade")
     assert strs2.ends_with("/done")
 }
+
+@derive(Copy, Eq, bind.Pack, Schema)
+priv enum TGlobalAttachNode { Root }
+
+@derive(Copy, Eq, bind.Pack, Schema)
+priv enum TGlobalAttachMsg { Ev }
+
+priv struct TGlobalAttachApp {
+    active: Cell<bool>
+    tick: Cell<u32>
+    last: str
+    count: u32
+}
+
+impl Ui<TGlobalAttachNode> for TGlobalAttachApp {
+    fn view(a: Self, _n: TGlobalAttachNode, mut cx: Cx) -> View {
+        let on = a.active.get(mut cx)
+        let t = a.tick.get(mut cx)
+        let h1 = if on { attach("midi", [1u8], cx.on(TGlobalAttachMsg.Ev)) } else { empty() }
+        let h2 = if on { attach_post("online", "watch") } else { empty() }
+        html"<main data-t=${t} ${h1}>${h2}</main>"
+    }
+
+    fn on(mut a: Self, _n: TGlobalAttachNode, msg: [u8], ev: Event, mut _cx: Cx) {
+        if unpack<TGlobalAttachMsg>(msg) is .Some(.Ev) {
+            if ev is .Js { kind: .Data, data, .. } {
+                a.count += 1u32
+                a.last = bytes_to_str(data)
+            }
+        }
+    }
+}
+
+test "Store.seed and Store.seed_grouped populate stores without Cx" {
+    let cs = Cells.new()
+    let items: Store<str> = cs.store()
+    items.seed(2u64, "two")
+    items.seed(1u64, "one")
+    items.seed(2u64, "two-updated")
+    assert items.peek_ids() == [2u64, 1u64]
+    assert items.peek(1u64) == .Some("one")
+    assert items.peek(2u64) == .Some("two-updated")
+
+    let cards: Store<str> = cs.store()
+    cards.seed_grouped(10u64, 1u64, "a")
+    cards.seed_grouped(11u64, 1u64, "b")
+    cards.seed_grouped(10u64, 1u64, "a2")
+    assert cards.peek_group_ids(1u64) == [10u64, 11u64]
+    assert cards.peek(10u64) == .Some("a2")
+    cards.seed_grouped(10u64, 2u64, "a3")
+    assert cards.peek_group_ids(1u64) == [11u64]
+    assert cards.peek_group_ids(2u64) == [10u64]
+    assert cards.peek(10u64) == .Some("a3")
+}
+
+test "bite.attach and bite.attach_post run lifecycle without a DomRef" {
+    let cs = Cells.new()
+    let app = TGlobalAttachApp { active: cs.cell(true), tick: cs.cell(0u32), last: "", count: 0u32 }
+    let rt = Runtime.new()
+    let _ = rt.mount_root<TGlobalAttachApp, TGlobalAttachNode>(app, TGlobalAttachNode.Root)
+    assert count_op_bytes(rt.ops.ops.view_of(), OP_HOLE_REF) == 0u32
+    assert count_op_bytes(rt.ops.ops.view_of(), OP_JS) == 2u32
+
+    // Unrelated rerender keeps both live attachments untouched.
+    rt.ops.clear()
+    let cx0 = Cx.new(0u32, 1u32, move rt.locals)
+    app.tick.set(mut cx0, 1u32)
+    rt.locals = move cx0.locals
+    rt.wake(cx0.writes)
+    rt.flush<TGlobalAttachApp, TGlobalAttachNode>(app)
+    assert count_op_bytes(rt.ops.ops.view_of(), OP_JS) == 0u32
+    assert count_op_bytes(rt.ops.ops.view_of(), OP_ABORT) == 0u32
+
+    // Streaming data reaches the handler and keeps the subscription alive.
+    rt.fire_async<TGlobalAttachApp, TGlobalAttachNode>(mut app, 1u32, ASYNC_JS_DATA, 0u32, "note-on")
+    assert app.count == 1u32 && app.last == "note-on"
+    rt.fire_async<TGlobalAttachApp, TGlobalAttachNode>(mut app, 1u32, ASYNC_JS_DATA, 0u32, "note-off")
+    assert app.count == 2u32 && app.last == "note-off"
+
+    // Clearing both holes aborts both request IDs.
+    rt.ops.clear()
+    let cx1 = Cx.new(0u32, 1u32, move rt.locals)
+    app.active.set(mut cx1, false)
+    rt.locals = move cx1.locals
+    rt.wake(cx1.writes)
+    rt.flush<TGlobalAttachApp, TGlobalAttachNode>(app)
+    assert count_op_bytes(rt.ops.ops.view_of(), OP_ABORT) == 2u32
+}

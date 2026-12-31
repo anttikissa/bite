@@ -27,7 +27,7 @@ You can place any of these directly inside `${...}`:
 - `View` (nested `bite.html` fragment) and `ViewList` (from `bite.each_view`)
 - `Handler` (from `cx.on(...)` inside `on:*=`)
 - `DomRef` (inside an opening tag)
-- `Hole` (`bite.empty()`, `bite.raw_html(...)`, `bite.child(...)`, `bite.each(...)`, `bite.portal(...)`, `DomRef.attach(...)`)
+- `Hole` (`bite.empty()`, `bite.raw_html(...)`, `bite.child(...)`, `bite.each(...)`, `bite.portal(...)`, `DomRef.attach(...)`, `bite.attach(...)`)
 
 ## Directives
 
@@ -40,7 +40,7 @@ You can place any of these directly inside `${...}`:
 | `prop:checked=${on}` | `bool` | Sets live `.checked` property on checkboxes/radios (and `checked` attribute in SSR). |
 | `prop:disabled=${on}` | `bool` | Sets `.disabled` property (and `disabled` attribute in SSR). |
 | `on:click=${h}` | `Handler` | Registers delegated event listener (`click`, `input`, `change`, `keydown`, `submit`, `pointerdown`, `scroll`, etc.). |
-| `${dom_ref}` | `DomRef`, `DomRef.attach(...)` | Attaches an element reference or JS bridge observer. |
+| `${dom_ref}` | `DomRef`, `DomRef.attach(...)`, `bite.attach(...)` | Attaches an element reference or JS bridge observer. |
 
 ## Example
 

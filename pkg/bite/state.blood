@@ -395,7 +395,7 @@ priv fn bsearch_u64(xs: [u64], key: u64) -> u64 {
 /// Append increasing IDs directly. Otherwise use the lower bound for both
 /// columns, replacing a matching value in place. Only a new row changes display
 /// order; callers notify group readers separately before notifying the row.
-priv fn Store.write_row<T>(mut s: Store<T>, mut cx: Cx, id: u64, move row: T) {
+priv fn Store.write_row_raw<T>(mut s: Store<T>, id: u64, move row: T) -> bool {
     let n = s.keys.len()
     if n == 0u64 || id > s.keys[n - 1u64] {
         s.keys.push(id)
@@ -404,13 +404,19 @@ priv fn Store.write_row<T>(mut s: Store<T>, mut cx: Cx, id: u64, move row: T) {
         let pos = bsearch_u64(s.keys, id)
         if s.keys[pos] == id {
             s.values[pos] = move row
-            return
+            return false
         }
         let _ = try s.keys.insert_copy(pos, id)
         let _ = try s.values.insert(pos, move row)
     }
     s.order.push(id)
-    cx.wrote(Dep { cell: s.cell, key: ORDER_KEY })
+    true
+}
+
+priv fn Store.write_row<T>(mut s: Store<T>, mut cx: Cx, id: u64, move row: T) {
+    if s.write_row_raw(id, move row) {
+        cx.wrote(Dep { cell: s.cell, key: ORDER_KEY })
+    }
 }
 
 priv fn Store.find_row_group<T>(s: Store<T>, id: u64) -> Option<u64> {
@@ -478,6 +484,22 @@ pub fn Store.peek_ids<T>(s: Store<T>) -> Vec<u64> {
 pub fn Store.len<T>(s: Store<T>, mut cx: Cx) -> u64 {
     cx.read(Dep { cell: s.cell, key: ORDER_KEY })
     s.order.len()
+}
+
+/// Inserts or updates a row without reactive notifications, for initial setup in `App.new`.
+pub fn Store.seed<T>(mut s: Store<T>, id: u64, move row: T) {
+    let _ = s.write_row_raw(id, move row)
+}
+
+/// Inserts or updates a grouped row without reactive notifications, for initial setup in `App.new`.
+pub fn Store.seed_grouped<T>(mut s: Store<T>, id: u64, group: u64, move row: T) {
+    let _ = s.write_row_raw(id, move row)
+    if s.find_row_group(id) is .Some(old) {
+        if old == group { return }
+        s.remove_from_group(old, id)
+    }
+    s.insert_group(group, id, false, 0u64)
+    s.set_row_group(id, group)
 }
 
 pub fn Store.put<T>(mut s: Store<T>, mut cx: Cx, id: u64, move row: T) {
