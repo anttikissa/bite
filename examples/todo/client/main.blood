@@ -38,8 +38,8 @@ pub struct TodoSummary {
 @derive(bind.Pack, bite.Schema)
 pub struct TodoApp {
     pub items: bite.Store<TodoItem>
-    pub draft: bite.Cell<str>
-    pub filter: bite.Cell<Filter>
+    pub draft: bite.Signal<str>
+    pub filter: bite.Signal<Filter>
     pub summary: bite.Memo<TodoSummary>
     pub next_id: u64
     pub input_ref: bite.DomRef
@@ -54,12 +54,12 @@ priv fn matches_filter(done: bool, f: Filter) -> bool {
 }
 
 priv fn TodoApp.new() -> TodoApp {
-    let cs = bite.Cells.new()
-    let items: bite.Store<TodoItem> = cs.store()
-    let draft = cs.cell("")
-    let filter = cs.cell(Filter.All)
-    let summary: bite.Memo<TodoSummary> = cs.memo()
-    let input_ref = cs.dom_ref()
+    let ids = bite.Ids.new()
+    let items: bite.Store<TodoItem> = ids.store()
+    let draft = ids.signal("")
+    let filter = ids.signal(Filter.All)
+    let summary: bite.Memo<TodoSummary> = ids.memo()
+    let input_ref = ids.dom_ref()
     items.seed(1u64, TodoItem { text: "Compile Bite app to zero-import WASM", done: true })
     items.seed(2u64, TodoItem { text: "Patch only changed holes with flat contiguous views", done: false })
     items.seed(3u64, TodoItem { text: "Add, filter, and hot-reload tasks cleanly", done: false })
@@ -102,7 +102,7 @@ impl bite.Ui<Node> for TodoApp {
                       bite.html"<div class='empty'>${empty_msg}</div>"
                   } else { bite.none() }}
                   <ul class="list">
-                    ${bite.each(sum.visible, { id => id }, { id => Node.Row { id } })}
+                    ${bite.for_each(sum.visible, { id => id }, { id => Node.Row { id } })}
                   </ul>
                   ${foot}
                 </section>
@@ -123,7 +123,7 @@ impl bite.Ui<Node> for TodoApp {
             }
             .Submit => {
                 cx.prevent_default()
-                let cleaned = a.draft.peek().trim()
+                let cleaned = a.draft.untrack().trim()
                 if !cleaned.is_empty() {
                     let id = a.next_id
                     a.next_id += 1u64
@@ -133,29 +133,29 @@ impl bite.Ui<Node> for TodoApp {
                 }
             }
             .Toggle { id } => {
-                if a.items.peek(id) is .Some(it) {
+                if a.items.untrack(id) is .Some(it) {
                     a.items.put(mut cx, id, TodoItem { text: it.text.clone(), done: !it.done })
                 }
             }
             .Delete { id } => a.items.remove(mut cx, id)
             .SetFilter { f } => a.filter.set(mut cx, f)
             .ToggleAll => {
-                let ids = a.items.peek_ids()
+                let ids = a.items.untrack_ids()
                 let all_done = true
                 for id in ids {
-                    if a.items.peek(id) is .Some(it) && !it.done { all_done = false }
+                    if a.items.untrack(id) is .Some(it) && !it.done { all_done = false }
                 }
                 let next = !all_done
                 for id in ids {
-                    if a.items.peek(id) is .Some(it) && it.done != next {
+                    if a.items.untrack(id) is .Some(it) && it.done != next {
                         a.items.put(mut cx, id, TodoItem { text: it.text.clone(), done: next })
                     }
                 }
             }
             .ClearDone => {
-                let ids = a.items.peek_ids()
+                let ids = a.items.untrack_ids()
                 for id in ids {
-                    if a.items.peek(id) is .Some(it) && it.done {
+                    if a.items.untrack(id) is .Some(it) && it.done {
                         a.items.remove(mut cx, id)
                     }
                 }

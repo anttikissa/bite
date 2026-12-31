@@ -8,7 +8,7 @@ Because Bite WASM modules have **zero WASM imports**, your Blood code never touc
 
 ## Element references (`DomRef`) and commands
 
-Allocate a `DomRef` from `Cells` and place `${a.input_ref}` inside an opening tag:
+Allocate a `DomRef` from `Ids` and place `${a.input_ref}` inside an opening tag:
 
 ```blood
 <input type="text" ${a.input_ref} prop:value=${draft} on:input=${cx.on(Msg.Draft)}>

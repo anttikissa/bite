@@ -29,18 +29,18 @@ priv struct TCard {
 @derive(bind.Pack, bite.Schema)
 priv struct TApp {
     pub cards: Store<TCard>
-    pub count: Cell<u64>
+    pub count: Signal<u64>
     pub async_state: Async<str>
     pub card_clicks: Local<u64>
     pub menu_open: Local<bool>
 }
 
 priv fn TApp.new() -> TApp {
-    let cs = Cells.new()
-    let cards: Store<TCard> = cs.store()
-    let count = cs.cell(0u64)
-    let card_clicks: Local<u64> = cs.local()
-    let menu_open: Local<bool> = cs.local()
+    let ids = Ids.new()
+    let cards: Store<TCard> = ids.store()
+    let count = ids.signal(0u64)
+    let card_clicks: Local<u64> = ids.local()
+    let menu_open: Local<bool> = ids.local()
     let cx = Cx.new(0u32, 0u32, LocalStore.new())
     cards.put_grouped(mut cx, 10u64, 0u64, TCard { title: "Alpha", col: 0u32 })
     cards.put_grouped(mut cx, 20u64, 2u64, TCard { title: "Beta", col: 2u32 })
@@ -70,7 +70,7 @@ impl Ui<TNode> for TApp {
                 let ids = a.cards.group_ids(mut cx, col.to_u64())
                 bite.html"""
                 <section class="col">
-                  ${bite.each(ids, { id => id }, { id => TNode.Card { id } })}
+                  ${bite.for_each(ids, { id => id }, { id => TNode.Card { id } })}
                 </section>
                 """
             }
@@ -106,7 +106,7 @@ impl Ui<TNode> for TApp {
         let .Some(m) = unpack<TMsg>(msg) else { return }
         match m {
             .MoveCard { id, to } => {
-                if a.cards.peek(id) is .Some(c) {
+                if a.cards.untrack(id) is .Some(c) {
                     a.cards.put_grouped(mut cx, id, to.to_u64(), TCard { title: c.title.clone(), col: to })
                 }
             }
@@ -306,8 +306,8 @@ test "recycle stability 1000 cycles" {
 }
 
 test "query auto-aborts on key switch, drops stale responses, and sanitizes on pack" {
-    let cs = Cells.new()
-    let q: Query<u32, str> = cs.query()
+    let ids = Ids.new()
+    let q: Query<u32, str> = ids.query()
     let cx = Cx.new(0u32, 1u32, LocalStore.new())
     let h = cx.on(TMsg.Bump)
 
@@ -376,8 +376,8 @@ test "line framer handles 1-byte split utf8 emoji chunks and drops stale req_id"
 }
 
 test "store put_grouped_sorted inserts in order and single row update avoids group wake" {
-    let cs = Cells.new()
-    let store: Store<TCard> = cs.store()
+    let ids = Ids.new()
+    let store: Store<TCard> = ids.store()
     let cx = Cx.new(0u32, 1u32, LocalStore.new())
     store.put_grouped_sorted(mut cx, 30u64, 1u64, TCard { title: "c", col: 1u32 })
     store.put_grouped_sorted(mut cx, 10u64, 1u64, TCard { title: "a", col: 1u32 })
@@ -436,7 +436,7 @@ impl Ui<TOrderNode> for TOrderApp {
         match node {
             .List => {
                 let ids = a.items.ids(mut cx)
-                html"<div>${each(ids, { id => id }, { id => TOrderNode.Item { id } })}</div>"
+                html"<div>${for_each(ids, { id => id }, { id => TOrderNode.Item { id } })}</div>"
             }
             .Item { id } => {
                 let kind = a.items.get(mut cx, id) ?? 0u8
@@ -448,8 +448,8 @@ impl Ui<TOrderNode> for TOrderApp {
 }
 
 test "owner root template swap mounts before next sibling, preserving list order" {
-    let cs = Cells.new()
-    let items: Store<u8> = cs.store()
+    let ids = Ids.new()
+    let items: Store<u8> = ids.store()
     let cx0 = Cx.new(0u32, 0u32, LocalStore.new())
     items.put(mut cx0, 1u64, 1u8)
     items.put(mut cx0, 2u64, 0u8)
@@ -498,7 +498,7 @@ priv enum TRouterMsg { Go { path: str }, OnNav }
 
 @derive(bind.Pack)
 priv struct TRouterApp {
-    last_nav: Cell<str>
+    last_nav: Signal<str>
 }
 
 impl Ui<TRouterNode> for TRouterApp {
@@ -539,15 +539,15 @@ test "router parses paths, params, wildcards, query strings, and wakes cx.url su
     assert Url.parse("/foo/").is("/foo")
     assert Url.parse("/foo").match_path("/bar") is .None
 
-    let cs = Cells.new()
-    let app = TRouterApp { last_nav: cs.cell("") }
+    let ids = Ids.new()
+    let app = TRouterApp { last_nav: ids.signal("") }
     let rt = Runtime.new()
     let _ = rt.mount_root<TRouterApp, TRouterNode>(app, TRouterNode.Root)
     let renders_before = rt.stat_renders
     rt.ops.clear()
     rt.navigate<TRouterApp, TRouterNode>(mut app, "/channels/2?thread=7", pack(TRouterMsg.OnNav))
     assert rt.url == "/channels/2?thread=7"
-    assert app.last_nav.peek() == "/channels/2?thread=7"
+    assert app.last_nav.untrack() == "/channels/2?thread=7"
     assert rt.stat_renders > renders_before
 }
 
@@ -560,7 +560,7 @@ priv struct TRow { label: str }
 @derive(bind.Pack)
 priv struct TSelApp {
     rows: Store<TRow>
-    sel: Selector
+    sel: Projection
 }
 
 impl Ui<TSelNode> for TSelApp {
@@ -568,7 +568,7 @@ impl Ui<TSelNode> for TSelApp {
         match node {
             .List => {
                 let ids = a.rows.ids(mut cx)
-                html"<tbody>${each(ids, { id => id }, { id => TSelNode.Row { id } })}</tbody>"
+                html"<tbody>${for_each(ids, { id => id }, { id => TSelNode.Row { id } })}</tbody>"
             }
             .Row { id } => {
                 let active = a.sel.is_selected(mut cx, id)
@@ -582,11 +582,11 @@ impl Ui<TSelNode> for TSelApp {
 }
 
 test "mixed keyed edits retain the right owners and move only the displaced row" {
-    let cs = Cells.new()
-    let rows: Store<TRow> = cs.store()
+    let ids = Ids.new()
+    let rows: Store<TRow> = ids.store()
     let cx = Cx.new(0u32, 0u32, LocalStore.new())
     for i in 1..13u64 { rows.put(mut cx, i, TRow { label: "r-${i}" }) }
-    let app = TSelApp { rows, sel: cs.selector() }
+    let app = TSelApp { rows, sel: ids.projection() }
     let rt = Runtime.new()
     let _ = rt.mount_root<TSelApp, TSelNode>(app, TSelNode.List)
     let root = rt.owners[0u64].root_inst.to_u64()
@@ -606,9 +606,9 @@ test "mixed keyed edits retain the right owners and move only the displaced row"
 }
 
 test "selector O(1) wake, store swap/modify/clear, and OP_CLEAR_SLOT" {
-    let cs = Cells.new()
-    let rows: Store<TRow> = cs.store()
-    let sel = cs.selector()
+    let ids = Ids.new()
+    let rows: Store<TRow> = ids.store()
+    let sel = ids.projection()
     let cx0 = Cx.new(0u32, 0u32, LocalStore.new())
     for i in 1..21u64 {
         rows.put(mut cx0, i, TRow { label: "r-${i}" })
@@ -756,12 +756,12 @@ priv enum TBoundMsg {
 priv struct TBoundApp {
     pub boundary: Boundary
     pub inner_boundary: Boundary
-    pub a: Cell<Async<str>>
-    pub b: Cell<Async<str>>
-    pub inner_src: Cell<Async<str>>
-    pub show_portal: Cell<bool>
-    pub attach_cfg: Cell<str>
-    pub show_attach: Cell<bool>
+    pub a: Signal<Async<str>>
+    pub b: Signal<Async<str>>
+    pub inner_src: Signal<Async<str>>
+    pub show_portal: Signal<bool>
+    pub attach_cfg: Signal<str>
+    pub show_attach: Signal<bool>
     pub canvas_ref: DomRef
     pub last_js_kind: u8
     pub last_js_data: str
@@ -769,17 +769,17 @@ priv struct TBoundApp {
 }
 
 priv fn TBoundApp.new() -> TBoundApp {
-    let cs = Cells.new()
+    let ids = Ids.new()
     TBoundApp {
-        boundary: cs.boundary()
-        inner_boundary: cs.boundary()
-        a: cs.cell(Async<str>.Pending)
-        b: cs.cell(Async<str>.Pending)
-        inner_src: cs.cell(Async<str>.Ready("ok"))
-        show_portal: cs.cell(false)
-        attach_cfg: cs.cell("v1")
-        show_attach: cs.cell(true)
-        canvas_ref: cs.dom_ref()
+        boundary: ids.boundary()
+        inner_boundary: ids.boundary()
+        a: ids.signal(Async<str>.Pending)
+        b: ids.signal(Async<str>.Pending)
+        inner_src: ids.signal(Async<str>.Ready("ok"))
+        show_portal: ids.signal(false)
+        attach_cfg: ids.signal("v1")
+        show_attach: ids.signal(true)
+        canvas_ref: ids.dom_ref()
         last_js_kind: 0u8
         last_js_data: ""
         js_count: 0u32
@@ -1091,7 +1091,7 @@ priv enum TFocusNode { Root }
 priv enum TFocusMsg { OpenModal }
 
 priv struct TFocusApp {
-    open: Cell<bool>
+    open: Signal<bool>
     input_ref: DomRef
 }
 
@@ -1113,8 +1113,8 @@ impl Ui<TFocusNode> for TFocusApp {
 }
 
 test "commands like focus run after flush so newly mounted refs exist" {
-    let c = Cells.new()
-    let app = TFocusApp { open: c.cell<bool>(false), input_ref: c.dom_ref() }
+    let ids = Ids.new()
+    let app = TFocusApp { open: ids.signal<bool>(false), input_ref: ids.dom_ref() }
     let rt = Runtime.new()
     let _ = rt.mount_root<TFocusApp, TFocusNode>(app, TFocusNode.Root)
 
@@ -1176,39 +1176,39 @@ priv enum TMemoMsg {
 
 @derive(bind.Pack, Schema)
 priv struct TMemoApp {
-    pub x: Cell<u64>
-    pub other: Cell<u64>
-    pub flag: Cell<bool>
-    pub a: Cell<u64>
-    pub b: Cell<u64>
+    pub x: Signal<u64>
+    pub other: Signal<u64>
+    pub flag: Signal<bool>
+    pub a: Signal<u64>
+    pub b: Signal<u64>
     pub rows: Store<u64>
     pub is_odd: Memo<bool>
     pub is_big: Memo<bool>
     pub both: Memo<bool>
     pub dyn_pick: Memo<u64>
     pub row_double: Memo<u64>
-    pub last_handler_odd: Cell<bool>
+    pub last_handler_odd: Signal<bool>
 }
 
 priv fn TMemoApp.new() -> TMemoApp {
-    let cs = Cells.new()
-    let rows: Store<u64> = cs.store()
+    let ids = Ids.new()
+    let rows: Store<u64> = ids.store()
     let cx = Cx.new(0u32, 0u32, LocalStore.new())
     rows.put(mut cx, 1u64, 10u64)
     rows.put(mut cx, 2u64, 20u64)
     TMemoApp {
-        x: cs.cell(1u64)
-        other: cs.cell(0u64)
-        flag: cs.cell(true)
-        a: cs.cell(100u64)
-        b: cs.cell(200u64)
+        x: ids.signal(1u64)
+        other: ids.signal(0u64)
+        flag: ids.signal(true)
+        a: ids.signal(100u64)
+        b: ids.signal(200u64)
         rows
-        is_odd: cs.memo()
-        is_big: cs.memo()
-        both: cs.memo()
-        dyn_pick: cs.memo()
-        row_double: cs.memo()
-        last_handler_odd: cs.cell(false)
+        is_odd: ids.memo()
+        is_big: ids.memo()
+        both: ids.memo()
+        dyn_pick: ids.memo()
+        row_double: ids.memo()
+        last_handler_odd: ids.signal(false)
     }
 }
 
@@ -1232,7 +1232,7 @@ impl Ui<TMemoNode> for TMemoApp {
                 <div data-odd=${odd} data-big=${big} data-other=${other}>
                   ${child(TMemoNode.Child)}
                   ${child(TMemoNode.DynReader)}
-                  ${each(ids, { id => id }, { id => TMemoNode.Row { id } })}
+                  ${for_each(ids, { id => id }, { id => TMemoNode.Row { id } })}
                 </div>
                 """
             }
@@ -1336,12 +1336,12 @@ test "memo caching, diamond equality cutoff, dynamic deps, read-after-write, key
     //    is_odd evaluated unchanged in handler, is_big still dirty so Root checks it; Child skips!
     let r3 = rt.stat_renders
     dispatch_memo(mut rt, mut app, root_id, TMemoMsg.SetXAndReadOdd { v: 13u64 })
-    assert app.last_handler_odd.peek()
+    assert app.last_handler_odd.untrack()
     assert rt.stat_renders == r3 + 1u64
 
     //    Now x=12 (even!) -> handler immediately observes false (never stale!), and Child updates to false!
     dispatch_memo(mut rt, mut app, root_id, TMemoMsg.SetXAndReadOdd { v: 12u64 })
-    assert !app.last_handler_odd.peek()
+    assert !app.last_handler_odd.untrack()
     assert same_hole_val(rt.insts[child_inst.to_u64()].holes[0u64], Hole.Flag { on: false })
 
     // 5. Dynamic conditional deps: flag=true reads `a` only -> writing `b` causes 0 renders and 0 computes.
@@ -1390,9 +1390,9 @@ test "memo caching, diamond equality cutoff, dynamic deps, read-after-write, key
 }
 
 test "memo re-entrant cycle returns cached value without infinite recursion" {
-    let cs = Cells.new()
-    let x = cs.cell(1u64)
-    let m: Memo<u64> = cs.memo()
+    let ids = Ids.new()
+    let x = ids.signal(1u64)
+    let m: Memo<u64> = ids.memo()
     let cx = Cx.new(0u32, 1u32, LocalStore.new())
     let v1 = m.get(mut cx, { mut cx => x.get(mut cx) + 10u64 })
     assert v1 == 11u64
@@ -1416,7 +1416,7 @@ priv enum TTransMsg {
 
 @derive(bind.Pack)
 priv struct TTransApp {
-    pub count: Cell<u32>
+    pub count: Signal<u32>
 }
 
 impl Ui<TTransNode> for TTransApp {
@@ -1430,7 +1430,7 @@ impl Ui<TTransNode> for TTransApp {
         let .Some(m) = unpack<TTransMsg>(msg) else { return }
         match m {
             .GoSlide { path } => {
-                a.count.set(mut cx, a.count.peek() + 1u32)
+                a.count.set(mut cx, a.count.untrack() + 1u32)
                 cx.navigate_transition(path, "slide-in")
             }
             .ReplaceFade { path } => {
@@ -1441,8 +1441,8 @@ impl Ui<TTransNode> for TTransApp {
 }
 
 test "route transitions set FLAG_VIEW_TRANSITION, emit OP_TRANSITION first, and navigate after flush" {
-    let cs = Cells.new()
-    let app = TTransApp { count: cs.cell(0u32) }
+    let ids = Ids.new()
+    let app = TTransApp { count: ids.signal(0u32) }
     let rt = Runtime.new()
     let root_id = rt.mount_root<TTransApp, TTransNode>(app, TTransNode.Root)
 
@@ -1476,8 +1476,8 @@ priv enum TGlobalAttachNode { Root }
 priv enum TGlobalAttachMsg { Ev }
 
 priv struct TGlobalAttachApp {
-    active: Cell<bool>
-    tick: Cell<u32>
+    active: Signal<bool>
+    tick: Signal<u32>
     last: str
     count: u32
 }
@@ -1502,30 +1502,30 @@ impl Ui<TGlobalAttachNode> for TGlobalAttachApp {
 }
 
 test "Store.seed and Store.seed_grouped populate stores without Cx" {
-    let cs = Cells.new()
-    let items: Store<str> = cs.store()
+    let ids = Ids.new()
+    let items: Store<str> = ids.store()
     items.seed(2u64, "two")
     items.seed(1u64, "one")
     items.seed(2u64, "two-updated")
-    assert items.peek_ids() == [2u64, 1u64]
-    assert items.peek(1u64) == .Some("one")
-    assert items.peek(2u64) == .Some("two-updated")
+    assert items.untrack_ids() == [2u64, 1u64]
+    assert items.untrack(1u64) == .Some("one")
+    assert items.untrack(2u64) == .Some("two-updated")
 
-    let cards: Store<str> = cs.store()
+    let cards: Store<str> = ids.store()
     cards.seed_grouped(10u64, 1u64, "a")
     cards.seed_grouped(11u64, 1u64, "b")
     cards.seed_grouped(10u64, 1u64, "a2")
-    assert cards.peek_group_ids(1u64) == [10u64, 11u64]
-    assert cards.peek(10u64) == .Some("a2")
+    assert cards.untrack_group_ids(1u64) == [10u64, 11u64]
+    assert cards.untrack(10u64) == .Some("a2")
     cards.seed_grouped(10u64, 2u64, "a3")
-    assert cards.peek_group_ids(1u64) == [11u64]
-    assert cards.peek_group_ids(2u64) == [10u64]
-    assert cards.peek(10u64) == .Some("a3")
+    assert cards.untrack_group_ids(1u64) == [11u64]
+    assert cards.untrack_group_ids(2u64) == [10u64]
+    assert cards.untrack(10u64) == .Some("a3")
 }
 
 test "bite.attach and bite.attach_post run lifecycle without a DomRef" {
-    let cs = Cells.new()
-    let app = TGlobalAttachApp { active: cs.cell(true), tick: cs.cell(0u32), last: "", count: 0u32 }
+    let ids = Ids.new()
+    let app = TGlobalAttachApp { active: ids.signal(true), tick: ids.signal(0u32), last: "", count: 0u32 }
     let rt = Runtime.new()
     let _ = rt.mount_root<TGlobalAttachApp, TGlobalAttachNode>(app, TGlobalAttachNode.Root)
     assert count_op_bytes(rt.ops.ops.view_of(), OP_HOLE_REF) == 0u32

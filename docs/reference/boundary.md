@@ -26,7 +26,7 @@ pub fn Boundary.reset(b: Boundary, mut cx: Cx)
 
 ## Methods
 
-- `b.show(mut cx, body, loading, failed)` — renders `body` when ready, parks `body` and shows `loading` while any descendant emits `bite.suspend()`, or disposes `body` and renders `failed(err, mut cx)` if any descendant emits `bite.failed(err)`.
+- `b.show(mut cx, body, loading, failed)` — renders `body` when ready, parks `body` and shows `loading` while any descendant emits `bite.suspend()`, or disposes `body` and renders `failed(err, mut cx)` if any descendant emits `bite.errored(err)`.
 - `b.is_pending(mut cx)` — reactively returns whether the boundary is currently waiting on a suspended descendant.
 - `b.error(mut cx)` — reactively returns the latched error message if in error state.
 - `b.reset(mut cx)` — clears a latched error state and remounts `body` (call from your Retry button handler).
@@ -66,4 +66,4 @@ In `bite.render_app`, boundaries settle synchronously: if a descendant suspends,
 
 ## Related
 
-- `Async<T>`, `Query<K, T>`, `Cells`, `bite.render_app`
+- `Async<T>`, `Query<K, T>`, `Ids`, `bite.render_app`

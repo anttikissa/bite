@@ -34,11 +34,11 @@ pub fn SnackApp.on_open_thread(mut a: SnackApp, mut cx: bite.Cx, id: u64) {
         a.route_depth = 2u8
         return
     }
-    let ch = match a.messages.peek(id) { .Some(m) => m.channel, .None => a.active_ch.peek() }
+    let ch = match a.messages.untrack(id) { .Some(m) => m.channel, .None => a.active_ch.untrack() }
     a.thread_parent.set(mut cx, id)
     a.reply_also_channel.set(mut cx, false)
     a.route_depth = 2u8
-    let slug = match a.channels.peek(ch) { .Some(c) => c.slug.clone(), .None => "c7k9m2x" }
+    let slug = match a.channels.untrack(ch) { .Some(c) => c.slug.clone(), .None => "c7k9m2x" }
     cx.navigate_transition(a.ch_href(slug, id), "slide-in")
     let rid = cx.stream_get("/api/snack/thread?channel=${ch}&parent=${id}", cx.on(Msg.ThreadRes))
     a.thread_framer.reset(rid)
@@ -46,12 +46,12 @@ pub fn SnackApp.on_open_thread(mut a: SnackApp, mut cx: bite.Cx, id: u64) {
 }
 
 pub fn SnackApp.on_close_thread(mut a: SnackApp, mut cx: bite.Cx) {
-    let was_demo = is_demo_msg(a.thread_parent.peek()) || a.active_tab.peek() == TAB_COMPONENTS
+    let was_demo = is_demo_msg(a.thread_parent.untrack()) || a.active_tab.untrack() == TAB_COMPONENTS
     a.thread_parent.set(mut cx, 0u64)
     a.route_depth = 1u8
     if was_demo { return }
-    let ch = a.active_ch.peek()
-    if a.channels.peek(ch) is .Some(c) {
+    let ch = a.active_ch.untrack()
+    if a.channels.untrack(ch) is .Some(c) {
         cx.navigate_transition(a.ch_href(c.slug, 0u64), "slide-out")
     }
 }
@@ -62,7 +62,7 @@ pub fn SnackApp.on_thread_res(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) 
             .Data => { for l in a.thread_framer.feed(req_id, data, false) { let _ = a.apply_record(mut cx, l, false) } }
             .Done => {
                 for l in a.thread_framer.feed(req_id, data, true) { let _ = a.apply_record(mut cx, l, false) }
-                let _ = a.thread_query.resolve(mut cx, req_id, a.thread_parent.peek())
+                let _ = a.thread_query.resolve(mut cx, req_id, a.thread_parent.untrack())
             }
             .Error => { let _ = a.thread_query.fail(mut cx, req_id, "Failed to load thread") }
         }
@@ -96,7 +96,7 @@ pub fn SnackApp.on_reply_key_down(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Eve
             }
             if bite.str_eq(key, "Home") || bite.str_eq(key, "End") {
                 let method = if bite.str_eq(key, "Home") { "scrollToTop" } else { "scrollToBottom" }
-                if a.reply_draft.peek().is_empty() {
+                if a.reply_draft.untrack().is_empty() {
                     cx.prevent_default()
                     feed_call(mut cx, a.thread_scroll_ref, method, "smooth")
                     return
@@ -114,10 +114,10 @@ pub fn SnackApp.on_reply_key_down(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Eve
 }
 
 pub fn SnackApp.on_send_reply(mut a: SnackApp, mut cx: bite.Cx) {
-    let txt = a.reply_draft.peek().trim().clone()
-    let pid = a.thread_parent.peek()
+    let txt = a.reply_draft.untrack().trim().clone()
+    let pid = a.thread_parent.untrack()
     if txt.is_empty() || pid == 0u64 { return }
-    let author = a.me_display_name.peek()
+    let author = a.me_display_name.untrack()
     a.reply_draft.set(mut cx, "")
     a.reply_also_channel.set(mut cx, false)
     if is_demo_msg(pid) {
@@ -127,14 +127,14 @@ pub fn SnackApp.on_send_reply(mut a: SnackApp, mut cx: bite.Cx) {
             id: next_rid,
             channel: DEMO_CH_ID,
             parent_id: pid,
-            author_id: a.me_id.peek(),
+            author_id: a.me_id.untrack(),
             author: author.clone(),
             time: "now",
             text: txt,
             edited: false,
             deleted: false,
         })
-        if a.messages.peek(pid) is .Some(m) {
+        if a.messages.untrack(pid) is .Some(m) {
             let m2 = ChatMsg {
                 id: m.id, channel: m.channel, author_id: m.author_id, author: m.author.clone(), time: m.time.clone(),
                 reactions: m.reactions.clone(), replies: m.replies + 1u32, saved: m.saved, nonce: m.nonce.clone(),
@@ -146,14 +146,14 @@ pub fn SnackApp.on_send_reply(mut a: SnackApp, mut cx: bite.Cx) {
         }
         return
     }
-    let ch = a.active_ch.peek()
-    let also = if a.reply_also_channel.peek() { "1" } else { "0" }
+    let ch = a.active_ch.untrack()
+    let also = if a.reply_also_channel.untrack() { "1" } else { "0" }
     let _ = cx.fetch_post("/api/snack/reply", "${ch}\t${pid}\t${author}\t${escape_wire_text(txt)}\t${also}", cx.on(Msg.ReplyRes))
 }
 
 pub fn SnackApp.on_reply_res(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) {
     if ev is .Net { kind: .Done, data, .. } {
-        if !a.me_logged_in.peek() {
+        if !a.me_logged_in.untrack() {
             let _ = cx.fetch_get("/api/snack/me", cx.on(Msg.MeRes))
         }
         let txt = bite.bytes_to_str(data)
@@ -167,9 +167,9 @@ pub fn SnackApp.on_reply_res(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) {
 }
 
 pub fn SnackApp.on_start_edit_reply(mut a: SnackApp, mut cx: bite.Cx, id: u64) {
-    if a.replies.peek(id) is .Some(rp) {
+    if a.replies.untrack(id) is .Some(rp) {
         let is_demo = id >= DEMO_REPLY_BASE
-        let can_edit = !rp.deleted && (is_demo || (a.me_logged_in.peek() && rp.author_id != 0u64 && rp.author_id == a.me_id.peek()))
+        let can_edit = !rp.deleted && (is_demo || (a.me_logged_in.untrack() && rp.author_id != 0u64 && rp.author_id == a.me_id.untrack()))
         if !can_edit { return }
         a.editing_reply.set(mut cx, id)
         a.edit_reply_text.set(mut cx, rp.text.clone())
@@ -202,14 +202,14 @@ pub fn SnackApp.on_edit_reply_key_down(mut a: SnackApp, mut cx: bite.Cx, ev: bit
 }
 
 pub fn SnackApp.on_save_edit_reply(mut a: SnackApp, mut cx: bite.Cx) {
-    let rid = a.editing_reply.peek()
+    let rid = a.editing_reply.untrack()
     if rid == 0u64 { return }
-    let txt = a.edit_reply_text.peek().trim().clone()
+    let txt = a.edit_reply_text.untrack().trim().clone()
     if txt.is_empty() {
         a.show_toast(mut cx, "Reply cannot be empty")
         return
     }
-    let .Some(rp) = a.replies.peek(rid) else { return }
+    let .Some(rp) = a.replies.untrack(rid) else { return }
     a.editing_reply.set(mut cx, 0u64)
     a.edit_reply_text.set(mut cx, "")
     if rid >= DEMO_REPLY_BASE {
@@ -224,8 +224,8 @@ pub fn SnackApp.on_save_edit_reply(mut a: SnackApp, mut cx: bite.Cx) {
 }
 
 pub fn SnackApp.on_delete_reply(mut a: SnackApp, mut cx: bite.Cx, id: u64) {
-    let .Some(rp) = a.replies.peek(id) else { return }
-    if a.editing_reply.peek() == id {
+    let .Some(rp) = a.replies.untrack(id) else { return }
+    if a.editing_reply.untrack() == id {
         a.editing_reply.set(mut cx, 0u64)
         a.edit_reply_text.set(mut cx, "")
     }
@@ -241,7 +241,7 @@ pub fn SnackApp.on_delete_reply(mut a: SnackApp, mut cx: bite.Cx, id: u64) {
 }
 
 pub fn SnackApp.on_expand_inline_thread(mut a: SnackApp, mut cx: bite.Cx, id: u64) {
-    let cur = a.expanded_threads.peek()
+    let cur = a.expanded_threads.untrack()
     if !vec_contains_u64(cur, id) {
         cur.push(id)
         a.expanded_threads.set(mut cx, move cur)
@@ -254,7 +254,7 @@ pub fn SnackApp.on_inline_reply_input(mut a: SnackApp, mut cx: bite.Cx, ev: bite
         .CompositionEnd { text, .. } => text.clone(),
         _ => return,
     }
-    let next = inline_draft_set(a.inline_reply_drafts.peek(), id, next_txt)
+    let next = inline_draft_set(a.inline_reply_drafts.untrack(), id, next_txt)
     a.inline_reply_drafts.set(mut cx, move next)
 }
 
@@ -268,7 +268,7 @@ pub fn SnackApp.on_inline_reply_key_down(mut a: SnackApp, mut cx: bite.Cx, ev: b
 }
 
 pub fn SnackApp.on_toggle_inline_also(mut a: SnackApp, mut cx: bite.Cx, id: u64) {
-    let cur = a.inline_reply_also.peek()
+    let cur = a.inline_reply_also.untrack()
     let next: Vec<u64> = []
     let removed = false
     for x in cur {
@@ -279,18 +279,18 @@ pub fn SnackApp.on_toggle_inline_also(mut a: SnackApp, mut cx: bite.Cx, id: u64)
 }
 
 pub fn SnackApp.on_send_inline_reply(mut a: SnackApp, mut cx: bite.Cx, id: u64) {
-    let txt = inline_draft_get(a.inline_reply_drafts.peek(), id).trim().clone()
+    let txt = inline_draft_get(a.inline_reply_drafts.untrack(), id).trim().clone()
     if txt.is_empty() || id == 0u64 { return }
-    let ch = match a.messages.peek(id) { .Some(m) => m.channel, .None => a.active_ch.peek() }
-    let author = a.me_display_name.peek()
-    let also = if vec_contains_u64(a.inline_reply_also.peek(), id) { "1" } else { "0" }
-    let cleared = inline_draft_set(a.inline_reply_drafts.peek(), id, "")
+    let ch = match a.messages.untrack(id) { .Some(m) => m.channel, .None => a.active_ch.untrack() }
+    let author = a.me_display_name.untrack()
+    let also = if vec_contains_u64(a.inline_reply_also.untrack(), id) { "1" } else { "0" }
+    let cleared = inline_draft_set(a.inline_reply_drafts.untrack(), id, "")
     a.inline_reply_drafts.set(mut cx, move cleared)
     let _ = cx.fetch_post("/api/snack/reply", "${ch}\t${id}\t${author}\t${escape_wire_text(txt)}\t${also}", cx.on(Msg.ReplyRes))
 }
 
 pub fn SnackApp.on_select_dm(mut a: SnackApp, mut cx: bite.Cx, id: u64) {
-    if a.channels.peek(id) is .Some(c) {
+    if a.channels.untrack(id) is .Some(c) {
         let href = a.href("/dms/${c.slug}")
         cx.navigate(href)
         a.load_channel_in_tab(mut cx, id, c.slug.clone(), TAB_DMS)

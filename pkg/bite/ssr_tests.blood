@@ -11,26 +11,26 @@ priv enum SsrNode {
 
 @derive(bind.Pack)
 priv struct SsrApp {
-    pub title: Cell<str>
+    pub title: Signal<str>
     pub items: Store<str>
-    pub picked: Cell<str>
+    pub picked: Signal<str>
     pub boundary: Boundary
-    pub suspend_child: Cell<bool>
-    pub fail_child: Cell<bool>
-    pub theme: Cell<str>
-    pub show_portal: Cell<bool>
+    pub suspend_child: Signal<bool>
+    pub fail_child: Signal<bool>
+    pub theme: Signal<str>
+    pub show_portal: Signal<bool>
 }
 
 priv fn SsrApp.new() -> SsrApp {
-    let cs = Cells.new()
-    let title = cs.cell("Hello <Bite> & \"Friends\"")
-    let items: Store<str> = cs.store()
-    let picked = cs.cell("two")
-    let boundary = cs.boundary()
-    let suspend_child = cs.cell(false)
-    let fail_child = cs.cell(false)
-    let theme = cs.cell("dark")
-    let show_portal = cs.cell(false)
+    let ids = Ids.new()
+    let title = ids.signal("Hello <Bite> & \"Friends\"")
+    let items: Store<str> = ids.store()
+    let picked = ids.signal("two")
+    let boundary = ids.boundary()
+    let suspend_child = ids.signal(false)
+    let fail_child = ids.signal(false)
+    let theme = ids.signal("dark")
+    let show_portal = ids.signal(false)
     let cx = Cx.new(0u32, 0u32, LocalStore.new())
     items.put(mut cx, 1u64, "First & Best")
     items.put(mut cx, 2u64, "Second <Row>")
@@ -60,7 +60,7 @@ impl Ui<SsrNode> for SsrApp {
                 bite.html"""
                 <article class="Card" data-path=${path}>
                   <h1>${heading}</h1>
-                  <ul>${bite.each(ids, { id => id }, { id => SsrNode.Row { id } })}</ul>
+                  <ul>${bite.for_each(ids, { id => id }, { id => SsrNode.Row { id } })}</ul>
                   <select prop:value=${picked}>
                     ${bite.child(SsrNode.Opt { val: 1u64 })}
                     ${bite.child(SsrNode.Opt { val: 2u64 })}
@@ -87,7 +87,7 @@ impl Ui<SsrNode> for SsrApp {
             }
             .Child => {
                 if a.fail_child.get(mut cx) {
-                    return bite.html"${bite.failed("boom")}"
+                    return bite.html"${bite.errored("boom")}"
                 }
                 if a.suspend_child.get(mut cx) {
                     return bite.html"${bite.suspend()}"
@@ -102,8 +102,8 @@ impl Ui<SsrNode> for SsrApp {
 }
 
 test "render_html escapes text, attributes, classes, styles, void and raw tags" {
-    let cs = Cells.new()
-    let r = cs.dom_ref()
+    let ids = Ids.new()
+    let r = ids.dom_ref()
     let cx = Cx.new(0u32, 1u32, LocalStore.new())
     let items: Vec<str> = ["a", "b"]
     let v = bite.html"""
@@ -113,7 +113,7 @@ test "render_html escapes text, attributes, classes, styles, void and raw tags" 
       <textarea prop:value=${"\nline1\n<tag>"}></textarea>
       <pre>${"\nfirst\nsecond"}</pre>
       <svg viewBox="0 0 10 10"><path d="M0 0L10 10"/></svg>
-      ${bite.each_view(items, |x| bite.html"<span>${x}</span>")}
+      ${bite.for_each_view(items, |x| bite.html"<span>${x}</span>")}
       ${bite.raw_html("<em>ok</em>")}
     </div>
     """

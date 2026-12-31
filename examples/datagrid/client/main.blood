@@ -27,16 +27,16 @@ pub struct GridQuery {
 @derive(bind.Pack, bite.Schema)
 pub struct DataGridApp {
     pub rows: bite.Store<Employee>
-    pub query: bite.Cell<str>
-    pub dept: bite.Cell<u32>
-    pub sort1: bite.Cell<u32>
-    pub desc1: bite.Cell<bool>
-    pub sort2: bite.Cell<u32>
-    pub desc2: bite.Cell<bool>
-    pub page: bite.Cell<u32>
-    pub data_ver: bite.Cell<u64>
+    pub query: bite.Signal<str>
+    pub dept: bite.Signal<u32>
+    pub sort1: bite.Signal<u32>
+    pub desc1: bite.Signal<bool>
+    pub sort2: bite.Signal<u32>
+    pub desc2: bite.Signal<bool>
+    pub page: bite.Signal<u32>
+    pub data_ver: bite.Signal<u64>
     pub filtered: bite.Memo<GridQuery>
-    pub status: bite.Cell<str>
+    pub status: bite.Signal<str>
     pub emps: Vec<Employee>
 }
 
@@ -54,20 +54,20 @@ priv fn last_page_of(total: u32) -> u32 {
 }
 
 priv fn DataGridApp.new() -> DataGridApp {
-    let cs = bite.Cells.new()
+    let ids = bite.Ids.new()
     let emps = generate_employees()
     DataGridApp {
-        rows: cs.store(),
-        query: cs.cell(""),
-        dept: cs.cell(0u32),
-        sort1: cs.cell(0u32),
-        desc1: cs.cell(false),
-        sort2: cs.cell(0u32),
-        desc2: cs.cell(false),
-        page: cs.cell(1u32),
-        data_ver: cs.cell(0u64),
-        filtered: cs.memo(),
-        status: cs.cell("Click a header to sort; previous column breaks ties"),
+        rows: ids.store(),
+        query: ids.signal(""),
+        dept: ids.signal(0u32),
+        sort1: ids.signal(0u32),
+        desc1: ids.signal(false),
+        sort2: ids.signal(0u32),
+        desc2: ids.signal(false),
+        page: ids.signal(1u32),
+        data_ver: ids.signal(0u64),
+        filtered: ids.memo(),
+        status: ids.signal("Click a header to sort; previous column breaks ties"),
         emps: move emps,
     }
 }
@@ -158,11 +158,11 @@ impl bite.Ui<Node> for DataGridApp {
                 a.page.set(mut cx, 1u32)
             }
             .Sort { col } => {
-                if a.sort1.peek() == col {
-                    a.desc1.set(mut cx, !a.desc1.peek())
+                if a.sort1.untrack() == col {
+                    a.desc1.set(mut cx, !a.desc1.untrack())
                 } else {
-                    a.sort2.set(mut cx, a.sort1.peek())
-                    a.desc2.set(mut cx, a.desc1.peek())
+                    a.sort2.set(mut cx, a.sort1.untrack())
+                    a.desc2.set(mut cx, a.desc1.untrack())
                     a.sort1.set(mut cx, col)
                     a.desc1.set(mut cx, false)
                 }
@@ -176,7 +176,7 @@ impl bite.Ui<Node> for DataGridApp {
                 if idx < a.emps.len() {
                     a.emps[idx].salary += 1000u32
                     a.rows.put(mut cx, id.to_u64(), a.emps[idx].clone())
-                    a.data_ver.set(mut cx, a.data_ver.peek() + 1u64)
+                    a.data_ver.set(mut cx, a.data_ver.untrack() + 1u64)
                     a.status.set(mut cx, "Raised employee #${id} salary by $1,000")
                 }
             }
@@ -188,7 +188,7 @@ impl bite.Ui<Node> for DataGridApp {
                         if next > 100u32 { next = 100u32 }
                         a.emps[idx].score = next
                         a.rows.put(mut cx, id.to_u64(), a.emps[idx].clone())
-                        a.data_ver.set(mut cx, a.data_ver.peek() + 1u64)
+                        a.data_ver.set(mut cx, a.data_ver.untrack() + 1u64)
                         a.status.set(mut cx, "Updated employee #${id} score to ${next}")
                     }
                 }
@@ -198,7 +198,7 @@ impl bite.Ui<Node> for DataGridApp {
                 if idx < a.emps.len() {
                     a.emps[idx].status = (a.emps[idx].status + 1u32) % 4u32
                     a.rows.put(mut cx, id.to_u64(), a.emps[idx].clone())
-                    a.data_ver.set(mut cx, a.data_ver.peek() + 1u64)
+                    a.data_ver.set(mut cx, a.data_ver.untrack() + 1u64)
                     a.status.set(mut cx, "Set employee #${id} to ${status_name(a.emps[idx].status)}")
                 }
             }

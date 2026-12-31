@@ -46,7 +46,7 @@ wait_for() { # URL TEXT
 # Loads the main pages, every asset they name, and each API.
 smoke() { # BASE_URL RELEASE
   local base="$1" id="$2" page html url
-  for page in / /docs /docs/reference/cell /todo /snack /bite-106 /auth /sigma/; do
+  for page in / /docs /docs/reference/signal /todo /snack /bite-106 /auth /sigma/; do
     html=$(curl -fsS --max-time 10 "$base$page") || { echo "failed page: $page" >&2; return 1; }
     grep -qF "/r/$id/" <<<"$html" || { echo "page without release assets: $page" >&2; return 1; }
     for url in $(grep -oE "/r/$id/[A-Za-z0-9._/-]+" <<<"$html" | sort -u); do

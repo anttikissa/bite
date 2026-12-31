@@ -10,7 +10,7 @@ A `Store<T>` maps `u64` record IDs to values of type `T`. Every read and write i
 
 ## Creating and reading a store
 
-Allocate a `Store<T>` from `Cells`:
+Allocate a `Store<T>` from `Ids`:
 
 ```blood
 @derive(Eq, bind.Pack, bite.Schema)
@@ -25,8 +25,8 @@ pub struct BoardApp {
 }
 
 priv fn BoardApp.new() -> BoardApp {
-    let cs = bite.Cells.new()
-    BoardApp { cards: cs.store() }
+    let ids = bite.Ids.new()
+    BoardApp { cards: ids.store() }
 }
 ```
 
@@ -36,7 +36,7 @@ Read the list of IDs in the parent owner and read each row inside its child owne
 // Parent owner subscribes ONLY to the ID list (inserts/deletes/reorders)
 .Root => {
     let ids = a.cards.ids(mut cx)
-    bite.html"<ul>${bite.each(ids, { id => id }, { id => Node.Row { id } })}</ul>"
+    bite.html"<ul>${bite.for_each(ids, { id => id }, { id => Node.Row { id } })}</ul>"
 }
 
 // Row owner subscribes ONLY to row `id`
@@ -58,7 +58,7 @@ Many apps group records by a parent key — kanban columns, chat channels, or fo
 - `Store.group_ids` subscribes an owner only to one group's ID list.
 - `Store.move_grouped` moves a row from one group to another (or reorders within the same group) in a single atomic operation.
 
-When a keyed child moves from one `bite.each` list to another during the same flush (for example, dragging a card from "Todo" to "Done"), Bite **adopts** the existing DOM node and its `Local<T>` state instead of destroying and recreating it.
+When a keyed child moves from one `bite.for_each` list to another during the same flush (for example, dragging a card from "Todo" to "Done"), Bite **adopts** the existing DOM node and its `Local<T>` state instead of destroying and recreating it.
 
 ## Updating rows in place
 

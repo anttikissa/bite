@@ -2,7 +2,7 @@
 /// - Single-writer `<textarea>` (DOM owns typing & IME; Blood syncs on non-composing `input` + `compositionend`)
 /// - Shared UTF-16 <-> UTF-8 offset conversion (emoji-safe) + Blood-owned inverse-edit undo/redo
 /// - Two-beat `Q_CARET_RECT` + `bite.portal("body", Node.SlashMenu)` caret-anchored slash menu
-/// - Incremental block-level live Markdown preview via `bite.Store` + `bite.each`
+/// - Incremental block-level live Markdown preview via `bite.Store` + `bite.for_each`
 namespace editor
 
 @derive(Eq, bind.Pack, bite.Schema)
@@ -36,19 +36,19 @@ pub enum Msg {
 
 @derive(bind.Pack, bite.Schema)
 pub struct EditorApp {
-    pub doc: bite.Cell<str>
+    pub doc: bite.Signal<str>
     pub blocks: bite.Store<Block>
     pub undo: Vec<bite.EditOp>
     pub redo: Vec<bite.EditOp>
     pub sel_start_u16: u32
     pub sel_end_u16: u32
-    pub slash_open: bite.Cell<bool>
+    pub slash_open: bite.Signal<bool>
     pub slash_at_u16: u32
-    pub slash_idx: bite.Cell<u32>
-    pub slash_x: bite.Cell<i64>
-    pub slash_y: bite.Cell<i64>
-    pub status: bite.Cell<str>
-    pub mob_preview: bite.Cell<bool>
+    pub slash_idx: bite.Signal<u32>
+    pub slash_x: bite.Signal<i64>
+    pub slash_y: bite.Signal<i64>
+    pub status: bite.Signal<str>
+    pub mob_preview: bite.Signal<bool>
     pub input_ref: bite.DomRef
 }
 
@@ -142,10 +142,10 @@ priv fn parse_blocks(doc: str) -> Vec<Block> {
 
 priv fn sync_blocks(mut blocks: bite.Store<Block>, mut cx: bite.Cx, doc: str) {
     let parsed = parse_blocks(doc)
-    let prev_ids = blocks.peek_ids()
+    let prev_ids = blocks.untrack_ids()
     for i in 0..parsed.len() {
         let id = (i + 1u64)
-        let same = match blocks.peek(id) {
+        let same = match blocks.untrack(id) {
             .Some(old) => old.kind == parsed[i].kind && old.text == parsed[i].text
             .None => false
         }
@@ -161,17 +161,17 @@ priv fn sync_blocks(mut blocks: bite.Store<Block>, mut cx: bite.Cx, doc: str) {
 }
 
 priv fn EditorApp.new() -> EditorApp {
-    let cs = bite.Cells.new()
+    let ids = bite.Ids.new()
     let initial = "# Bite Markdown Editor\n\nType `/` anywhere for a caret-anchored portal menu, or test multi-byte emoji: päivä 😀 x.\n\n## Verified contracts\n- Single-writer textarea with Chromium IME `compositionend` sync\n- Shared UTF-16 <-> UTF-8 offset conversion\n- Blood-owned inverse-edit Undo and Redo\n\n> Try Cmd/Ctrl+Z or the toolbar buttons above."
-    let doc = cs.cell(initial.clone())
-    let blocks: bite.Store<Block> = cs.store()
-    let slash_open = cs.cell(false)
-    let slash_idx = cs.cell(0u32)
-    let slash_x = cs.cell(24i64)
-    let slash_y = cs.cell(120i64)
-    let status = cs.cell("Ready · Type / for commands")
-    let mob_preview = cs.cell(false)
-    let input_ref = cs.dom_ref()
+    let doc = ids.signal(initial.clone())
+    let blocks: bite.Store<Block> = ids.store()
+    let slash_open = ids.signal(false)
+    let slash_idx = ids.signal(0u32)
+    let slash_x = ids.signal(24i64)
+    let slash_y = ids.signal(120i64)
+    let status = ids.signal("Ready · Type / for commands")
+    let mob_preview = ids.signal(false)
+    let input_ref = ids.dom_ref()
     let cx = bite.Cx.new(0u32, 0u32, bite.LocalStore.new())
     sync_blocks(mut blocks, mut cx, initial)
     EditorApp {
@@ -193,7 +193,7 @@ priv fn EditorApp.new() -> EditorApp {
 }
 
 priv fn apply_programmatic_splice(mut a: EditorApp, mut cx: bite.Cx, at_u16: u32, del_u16: u32, ins: str, sel_after: u32) {
-    let old_doc = a.doc.peek()
+    let old_doc = a.doc.untrack()
     let next_doc = bite.apply_utf16_splice(old_doc, at_u16, del_u16, ins)
     let op = bite.diff_utf16_edit(old_doc, next_doc, a.sel_start_u16, sel_after)
     a.undo.push(move op)
@@ -208,7 +208,7 @@ priv fn apply_programmatic_splice(mut a: EditorApp, mut cx: bite.Cx, at_u16: u32
 }
 
 priv fn apply_style_toggle(mut a: EditorApp, mut cx: bite.Cx, bit: u8) {
-    let old_doc = a.doc.peek()
+    let old_doc = a.doc.untrack()
     let res = toggle_inline_style(old_doc, a.sel_start_u16, a.sel_end_u16, bit)
     if res.text == old_doc { return }
     let op = bite.diff_utf16_edit(old_doc, res.text, a.sel_start_u16, res.sel_end_u16)
@@ -228,7 +228,7 @@ priv fn apply_style_toggle(mut a: EditorApp, mut cx: bite.Cx, bit: u8) {
 
 priv fn do_undo(mut a: EditorApp, mut cx: bite.Cx) {
     let .Some(op) = (try a.undo.pop()).ok() else { return }
-    let cur = a.doc.peek()
+    let cur = a.doc.untrack()
     let del_u16 = bite.utf16_len(op.ins)
     let restored = bite.apply_utf16_splice(cur, op.at_u16, del_u16, op.prev_text)
     a.doc.set(mut cx, restored.clone())
@@ -244,7 +244,7 @@ priv fn do_undo(mut a: EditorApp, mut cx: bite.Cx) {
 
 priv fn do_redo(mut a: EditorApp, mut cx: bite.Cx) {
     let .Some(op) = (try a.redo.pop()).ok() else { return }
-    let cur = a.doc.peek()
+    let cur = a.doc.untrack()
     let del_u16 = bite.utf16_len(op.prev_text)
     let reapplied = bite.apply_utf16_splice(cur, op.at_u16, del_u16, op.ins)
     a.doc.set(mut cx, reapplied.clone())
@@ -259,7 +259,7 @@ priv fn do_redo(mut a: EditorApp, mut cx: bite.Cx) {
 }
 
 priv fn sync_user_text(mut a: EditorApp, mut cx: bite.Cx, text: str, sel_start_u16: u32, sel_end_u16: u32, from_ime: bool) {
-    let old_doc = a.doc.peek()
+    let old_doc = a.doc.untrack()
     if text != old_doc {
         let op = bite.diff_utf16_edit(old_doc, text, a.sel_start_u16, sel_end_u16)
         let typed_slash = op.del_u16 == 0u32 && !op.ins.is_empty() && op.ins.byte(op.ins.len() - 1u64) == 47u8
@@ -274,7 +274,7 @@ priv fn sync_user_text(mut a: EditorApp, mut cx: bite.Cx, text: str, sel_start_u
             cx.query_caret_rect(1u32, a.input_ref)
             cx.query_viewport(2u32)
             a.status.set(mut cx, "Slash menu open (Arrow/Enter/Esc)")
-        } else if a.slash_open.peek() {
+        } else if a.slash_open.untrack() {
             a.slash_open.set(mut cx, false)
         }
         if from_ime {
@@ -291,9 +291,9 @@ impl bite.Ui<Node> for EditorApp {
     fn view(a: Self, node: Node, mut cx: bite.Cx) -> bite.View {
         match node {
             .Root => {
-                // Note: single-writer textarea uses initial rawtext only on first mount (`a.doc.peek()`),
+                // Note: single-writer textarea uses initial rawtext only on first mount (`a.doc.untrack()`),
                 // never a competing reactive `prop:value`! Programmatic edits go through `OP_SPLICE_VALUE`.
-                let initial_text = a.doc.peek()
+                let initial_text = a.doc.untrack()
                 let slash_open = a.slash_open.get(mut cx)
                 let mob_preview = a.mob_preview.get(mut cx)
                 let ids = a.blocks.ids(mut cx)
@@ -309,7 +309,7 @@ impl bite.Ui<Node> for EditorApp {
                               on:compositionend=${cx.on(Msg.CompEnd)}
                               on:keydown=${cx.on(Msg.Key)}>${initial_text}</textarea>
                     <article class="preview">
-                      ${bite.each(ids, { id => id }, { id => Node.PreviewBlock { id } })}
+                      ${bite.for_each(ids, { id => id }, { id => Node.PreviewBlock { id } })}
                     </article>
                   </div>
                   ${if slash_open {
@@ -468,21 +468,21 @@ impl bite.Ui<Node> for EditorApp {
                         apply_style_toggle(mut a, mut cx, STYLE_STRIKE)
                         return
                     }
-                    if a.slash_open.peek() {
+                    if a.slash_open.untrack() {
                         if key == "Escape" {
                             cx.prevent_default()
                             a.slash_open.set(mut cx, false)
                         } else if key == "ArrowDown" {
                             cx.prevent_default()
-                            let cur = a.slash_idx.peek()
+                            let cur = a.slash_idx.untrack()
                             a.slash_idx.set(mut cx, (cur + 1u32) % SLASH_COUNT)
                         } else if key == "ArrowUp" {
                             cx.prevent_default()
-                            let cur = a.slash_idx.peek()
+                            let cur = a.slash_idx.untrack()
                             a.slash_idx.set(mut cx, (cur + SLASH_COUNT - 1u32) % SLASH_COUNT)
                         } else if key == "Enter" {
                             cx.prevent_default()
-                            let idx = a.slash_idx.peek()
+                            let idx = a.slash_idx.untrack()
                             let snip = slash_snippet(idx)
                             let at = a.slash_at_u16
                             a.slash_open.set(mut cx, false)
@@ -504,7 +504,7 @@ impl bite.Ui<Node> for EditorApp {
             .Undo => do_undo(mut a, mut cx)
             .Redo => do_redo(mut a, mut cx)
             .ToggleMobilePane => {
-                let next = !a.mob_preview.peek()
+                let next = !a.mob_preview.untrack()
                 a.mob_preview.set(mut cx, next)
             }
             .PickSlash { idx } => {

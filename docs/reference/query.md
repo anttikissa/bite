@@ -56,4 +56,4 @@ let _ = a.channel_q.fetch_get(mut cx, ch_id, "/api/channels/${ch_id}", cx.on(Msg
 
 ## Related
 
-- `Async<T>`, `Boundary`, `LineFramer`, `Cx`, `Cells`
+- `Async<T>`, `Boundary`, `LineFramer`, `Cx`, `Ids`

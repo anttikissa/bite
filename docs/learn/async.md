@@ -9,7 +9,7 @@ Bite treats asynchronous loading, HTTP/SSE streaming, and error recovery as firs
 
 ## Stale-while-revalidate with `Query<K, T>`
 
-Allocate a `Query<K, T>` from `Cells`:
+Allocate a `Query<K, T>` from `Ids`:
 
 ```blood
 // Start a keyed GET request (cancels any earlier in-flight request automatically)
@@ -63,6 +63,6 @@ a.boundary.show(
 )
 ```
 
-While any descendant emits `bite.suspend()` (via `bite.await_view` on `Async.Pending`), `Boundary` **parks** the body DOM off-screen and shows the loading view until every descendant settles. If any descendant emits `bite.failed(msg)`, the boundary latches into error mode and renders the error view until `Boundary.reset` is called.
+While any descendant emits `bite.suspend()` (via `bite.await_view` on `Async.Pending`), `Boundary` **parks** the body DOM off-screen and shows the loading view until every descendant settles. If any descendant emits `bite.errored(msg)`, the boundary latches into error mode and renders the error view until `Boundary.reset` is called.
 
 When you want local fallback behavior without parking an enclosing boundary, use `bite.loading` instead.

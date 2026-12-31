@@ -16,7 +16,7 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
         a.newest_id = 0u64
         a.toast.set(mut cx, "Workspace reset to clean baseline")
         let _ = cx.fetch_get("/api/snack/channels", cx.on(Msg.ChannelsRes))
-        a.load_channel(mut cx, a.active_ch.peek(), "")
+        a.load_channel(mut cx, a.active_ch.untrack(), "")
         return true
     }
 
@@ -68,7 +68,7 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
 
     if bite.str_eq(tag, "ch_edit") && p.len() >= 7u64 {
         let id = snack.common.parse_u64_default(p[1u64], 0u64)
-        if a.channels.peek(id) is .Some(c0) {
+        if a.channels.untrack(id) is .Some(c0) {
             let c1 = Channel {
                 id, slug: p[2u64].clone(), kind: p[3u64].clone(), name: p[4u64].clone(),
                 topic: p[5u64].clone(), unread: c0.unread, presence: p[6u64].clone(),
@@ -101,7 +101,7 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
         } else {
             let old = snack.common.parse_u64_default(p[3u64], 0u64)
             let new_id = if p.len() >= 6u64 { snack.common.parse_u64_default(p[5u64], 0u64) } else { 0u64 }
-            if a.loading_newer.peek() {
+            if a.loading_newer.untrack() {
                 let has_n = p.len() >= 5u64 && p[4u64] == "1"
                 a.has_newer.set(mut cx, has_n)
                 if new_id > a.newest_id { a.newest_id = new_id }
@@ -120,10 +120,10 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
         let nonce = p[8u64].clone()
         // Remove optimistic placeholder with matching nonce
         if !nonce.is_empty() {
-            let cur_ids = a.messages.peek_group_ids(cid)
+            let cur_ids = a.messages.untrack_group_ids(cid)
             for existing_id in cur_ids {
                 if existing_id >= TEMP_ID_BASE {
-                    if a.messages.peek(existing_id) is .Some(em) {
+                    if a.messages.untrack(existing_id) is .Some(em) {
                         if bite.str_eq(em.nonce, nonce) {
                             a.messages.remove(mut cx, existing_id)
                         }
@@ -139,19 +139,19 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
         let bcast_prev = if p.len() >= 15u64 { p[14u64].clone() } else { "" }
         let atts = if p.len() >= 16u64 { parse_attachments(p[15u64]) } else { [] }
         let author_id = if p.len() >= 17u64 { snack.common.parse_u64_default(p[16u64], 0u64) } else { 0u64 }
-        let me_name = a.me_display_name.peek()
-        let is_mine = if a.me_logged_in.peek() && author_id != 0u64 {
-            author_id == a.me_id.peek()
+        let me_name = a.me_display_name.untrack()
+        let is_mine = if a.me_logged_in.untrack() && author_id != 0u64 {
+            author_id == a.me_id.untrack()
         } else {
             bite.str_eq(author, me_name) || bite.str_eq(author, "You")
         }
-        let is_new = a.messages.peek(id) is .None
-        let is_active = cid == a.active_ch.peek()
+        let is_new = a.messages.untrack(id) is .None
+        let is_active = cid == a.active_ch.untrack()
         // For live messages in non-active sidebar channels, only bump the channel unread badge
         // so browser WASM memory stays flat when 100 bots are active across many channels.
         if is_live && !is_active {
             if !is_mine && !deleted {
-                if a.channels.peek(cid) is .Some(c0) {
+                if a.channels.untrack(cid) is .Some(c0) {
                     let c1 = Channel {
                         id: c0.id, slug: c0.slug.clone(), kind: c0.kind.clone(), name: c0.name.clone(),
                         topic: c0.topic.clone(), unread: c0.unread + 1u32, presence: c0.presence.clone(),
@@ -164,9 +164,9 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
         }
         // When viewing an older window (90+ unreads), keep the live message out of the rendered
         // slice so there is no gap, while still updating the unread count badge.
-        if is_live && is_new && is_active && a.has_newer.peek() {
+        if is_live && is_new && is_active && a.has_newer.untrack() {
             if !is_mine && !deleted {
-                if a.channels.peek(cid) is .Some(c0) {
+                if a.channels.untrack(cid) is .Some(c0) {
                     let c1 = Channel {
                         id: c0.id, slug: c0.slug.clone(), kind: c0.kind.clone(), name: c0.name.clone(),
                         topic: c0.topic.clone(), unread: c0.unread + 1u32, presence: c0.presence.clone(),
@@ -191,13 +191,13 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
         if is_live && is_new && !deleted {
             if is_active {
                 if !is_mine {
-                    if a.channels.peek(cid) is .Some(c0) {
-                        if !a.channel_has_divider.peek() {
+                    if a.channels.untrack(cid) is .Some(c0) {
+                        if !a.channel_has_divider.untrack() {
                             a.channel_divider_id.set(mut cx, c0.last_read_id)
                             a.channel_has_divider.set(mut cx, true)
                             a.divider_drawn.set(mut cx, false)
                             a.divider_fading.set(mut cx, false)
-                        } else if a.divider_fading.peek() {
+                        } else if a.divider_fading.untrack() {
                             if a.fade_timer != 0u32 { cx.abort(a.fade_timer); a.fade_timer = 0u32 }
                             a.divider_fading.set(mut cx, false)
                         }
@@ -214,7 +214,7 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
                 }
                 if a.at_bottom {
                     // Keep the live DOM slice lean when pinned at the bottom for long sessions
-                    let gids = a.messages.peek_group_ids(cid)
+                    let gids = a.messages.untrack_group_ids(cid)
                     if gids.len() > 120u64 {
                         let drop_n = gids.len() - 100u64
                         for di in 0u64..drop_n {
@@ -228,7 +228,7 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
                     feed_call(mut cx, a.feed_ref, if is_mine { "scrollToBottom" } else { "followBottom" }, "smooth")
                 }
             } else if !is_mine {
-                if a.channels.peek(cid) is .Some(c0) {
+                if a.channels.untrack(cid) is .Some(c0) {
                     let c1 = Channel {
                         id: c0.id, slug: c0.slug.clone(), kind: c0.kind.clone(), name: c0.name.clone(),
                         topic: c0.topic.clone(), unread: c0.unread + 1u32, presence: c0.presence.clone(),
@@ -243,7 +243,7 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
 
     if bite.str_eq(tag, "edit") && p.len() >= 4u64 {
         let mid = snack.common.parse_u64_default(p[2u64], 0u64)
-        if a.messages.peek(mid) is .Some(m0) {
+        if a.messages.untrack(mid) is .Some(m0) {
             let next_atts = if p.len() >= 5u64 { parse_attachments(p[4u64]) } else { m0.attachments.clone() }
             let m1 = ChatMsg {
                 id: m0.id, channel: m0.channel, author_id: m0.author_id, author: m0.author.clone(), time: m0.time.clone(),
@@ -260,7 +260,7 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
 
     if bite.str_eq(tag, "delete") && p.len() >= 3u64 {
         let mid = snack.common.parse_u64_default(p[2u64], 0u64)
-        if a.messages.peek(mid) is .Some(m0) {
+        if a.messages.untrack(mid) is .Some(m0) {
             let m1 = ChatMsg {
                 id: m0.id, channel: m0.channel, author_id: m0.author_id, author: m0.author.clone(), time: m0.time.clone(),
                 reactions: [], replies: m0.replies, saved: false, nonce: m0.nonce.clone(),
@@ -276,7 +276,7 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
         let cid = snack.common.parse_u64_default(p[1u64], 0u64)
         let mid = snack.common.parse_u64_default(p[2u64], 0u64)
         let is_pin = p[3u64] == "1"
-        if a.messages.peek(mid) is .Some(m0) {
+        if a.messages.untrack(mid) is .Some(m0) {
             let changed = m0.pinned != is_pin
             let m1 = ChatMsg {
                 id: m0.id, channel: m0.channel, author_id: m0.author_id, author: m0.author.clone(), time: m0.time.clone(),
@@ -288,7 +288,7 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
             }
             a.messages.put_grouped_sorted(mut cx, mid, m0.channel, move m1)
             if changed {
-                if a.channels.peek(cid) is .Some(c0) {
+                if a.channels.untrack(cid) is .Some(c0) {
                     let next_pc = if is_pin { c0.pin_count + 1u32 } else if c0.pin_count > 0u32 { c0.pin_count - 1u32 } else { 0u32 }
                     let c1 = Channel {
                         id: c0.id, slug: c0.slug.clone(), kind: c0.kind.clone(), name: c0.name.clone(),
@@ -304,7 +304,7 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
 
     if bite.str_eq(tag, "react") && p.len() >= 4u64 {
         let mid = snack.common.parse_u64_default(p[2u64], 0u64)
-        if a.messages.peek(mid) is .Some(m0) {
+        if a.messages.untrack(mid) is .Some(m0) {
             let next_rx = parse_reactions_merging(p[3u64], m0.reactions.clone())
             let m1 = ChatMsg {
                 id: m0.id, channel: m0.channel, author_id: m0.author_id, author: m0.author.clone(), time: m0.time.clone(),
@@ -321,7 +321,7 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
 
     if bite.str_eq(tag, "save") && p.len() >= 4u64 {
         let mid = snack.common.parse_u64_default(p[2u64], 0u64)
-        if a.messages.peek(mid) is .Some(m0) {
+        if a.messages.untrack(mid) is .Some(m0) {
             let m1 = ChatMsg {
                 id: m0.id, channel: m0.channel, author_id: m0.author_id, author: m0.author.clone(), time: m0.time.clone(),
                 reactions: m0.reactions.clone(), replies: m0.replies, saved: p[3u64] == "1",
@@ -338,7 +338,7 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
     if bite.str_eq(tag, "reply") && p.len() >= 8u64 {
         let cid = snack.common.parse_u64_default(p[1u64], 1u64)
         let pid = snack.common.parse_u64_default(p[2u64], 0u64)
-        if is_live && cid != a.active_ch.peek() && pid != a.thread_parent.peek() {
+        if is_live && cid != a.active_ch.untrack() && pid != a.thread_parent.untrack() {
             return true
         }
         let rid = snack.common.parse_u64_default(p[3u64], 0u64)
@@ -351,7 +351,7 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
             time: p[5u64].clone(), text: unescape_wire_text(p[7u64]), edited: red, deleted: rdel,
         }
         a.replies.put_grouped_sorted(mut cx, rid, pid, move rep)
-        if a.messages.peek(pid) is .Some(m0) {
+        if a.messages.untrack(pid) is .Some(m0) {
             let m1 = ChatMsg {
                 id: m0.id, channel: m0.channel, author_id: m0.author_id, author: m0.author.clone(), time: m0.time.clone(),
                 reactions: m0.reactions.clone(), replies: total, saved: m0.saved,
@@ -368,7 +368,7 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
     if bite.str_eq(tag, "reply_edit") && p.len() >= 5u64 {
         let pid = snack.common.parse_u64_default(p[2u64], 0u64)
         let rid = snack.common.parse_u64_default(p[3u64], 0u64)
-        if a.replies.peek(rid) is .Some(r0) {
+        if a.replies.untrack(rid) is .Some(r0) {
             let r1 = Reply {
                 id: r0.id, channel: r0.channel, parent_id: pid, author_id: r0.author_id,
                 author: r0.author.clone(), time: r0.time.clone(),
@@ -382,7 +382,7 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
     if bite.str_eq(tag, "reply_delete") && p.len() >= 4u64 {
         let pid = snack.common.parse_u64_default(p[2u64], 0u64)
         let rid = snack.common.parse_u64_default(p[3u64], 0u64)
-        if a.replies.peek(rid) is .Some(r0) {
+        if a.replies.untrack(rid) is .Some(r0) {
             let r1 = Reply {
                 id: r0.id, channel: r0.channel, parent_id: pid, author_id: r0.author_id,
                 author: r0.author.clone(), time: r0.time.clone(),
@@ -397,7 +397,7 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
         let cid = snack.common.parse_u64_default(p[1u64], 0u64)
         let who = p[2u64].clone()
         let on = p[3u64] == "1"
-        if cid == a.active_ch.peek() && !bite.str_eq(who, a.me_display_name.peek()) {
+        if cid == a.active_ch.untrack() && !bite.str_eq(who, a.me_display_name.untrack()) {
             if on {
                 a.typing_user.set(mut cx, who)
                 if a.typing_timer_id != 0u32 { cx.abort(a.typing_timer_id) }
@@ -415,7 +415,7 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
         let mu = p[3u64] == "1"
         let has_cnt = p.len() >= 5u64
         let cnt = if has_cnt { snack.common.parse_u64_default(p[4u64], 0u64).to_u32() } else if mu { 1u32 } else { 0u32 }
-        if a.channels.peek(cid) is .Some(c0) {
+        if a.channels.untrack(cid) is .Some(c0) {
             let c1 = Channel {
                 id: c0.id, slug: c0.slug.clone(), kind: c0.kind.clone(), name: c0.name.clone(),
                 topic: c0.topic.clone(), unread: cnt,
@@ -423,7 +423,7 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
             }
             a.channels.put(mut cx, cid, move c1)
         }
-        if cid == a.active_ch.peek() {
+        if cid == a.active_ch.untrack() {
             if a.feed_opening {
                 let has_un = cnt > 0u32 || mu
                 a.channel_has_divider.set(mut cx, has_un)
@@ -433,7 +433,7 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
                 a.channel_has_divider.set(mut cx, true)
                 a.channel_divider_id.set(mut cx, lr)
                 a.divider_fading.set(mut cx, false)
-            } else if cnt == 0u32 && !mu && !a.has_newer.peek() && a.at_bottom {
+            } else if cnt == 0u32 && !mu && !a.has_newer.untrack() && a.at_bottom {
                 a.schedule_bottom_settle(mut cx)
             }
         }
@@ -451,7 +451,7 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
         // Update drafts_list cache
         let next_list: Vec<DraftEntry> = []
         let updated = false
-        for d in a.drafts_list.peek() {
+        for d in a.drafts_list.untrack() {
             if bite.str_eq(d.scope, scope) {
                 updated = true
                 if !preview_txt.trim().is_empty() {
@@ -466,7 +466,7 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
         }
         a.drafts_list.set(mut cx, move next_list)
 
-        let cur_scope = "ch:${a.active_ch.peek()}"
+        let cur_scope = "ch:${a.active_ch.untrack()}"
         if bite.str_eq(scope, cur_scope) && !bite.str_eq(src_cid, a.client_id) {
             if bite.ot_decode(op_wire) is .Some(remote0) {
                 let remote = move remote0
@@ -485,7 +485,7 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
                         a.ot_pending_op = StringHolder { value: bite.ot_encode(pend1) }
                     }
                 }
-                let old_draft = a.draft.peek()
+                let old_draft = a.draft.untrack()
                 let next_draft = bite.ot_apply(old_draft, remote)
                 a.draft.set(mut cx, next_draft)
                 a.draft_rev.set(mut cx, rev)

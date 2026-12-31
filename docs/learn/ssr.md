@@ -12,7 +12,7 @@ Every route in a Bite site uses one of two clean modes:
 
 ## Rendering views with `bite.render_html`
 
-Use `bite.render_html` for stateless views, layouts, landing pages, documentation, and lists built with `bite.each_view`:
+Use `bite.render_html` for stateless views, layouts, landing pages, documentation, and lists built with `bite.for_each_view`:
 
 ```blood
 let view = bite.html"""
@@ -22,7 +22,7 @@ let view = bite.html"""
 <body>
   <main class="Article" class:featured=${is_featured}>
     <h1>${title}</h1>
-    ${bite.each_view(items, { item => bite.html"<p>${item}</p>" })}
+    ${bite.for_each_view(items, { item => bite.html"<p>${item}</p>" })}
   </main>
 </body>
 </html>
@@ -34,7 +34,7 @@ let html = bite.render_html(view)?
 
 ## Rendering stateful apps with `bite.render_app`
 
-When you want to server-render a full `Ui<N>` application (with `Cell<T>`, `Store<T>`, `Memo<T>`, `bite.each`, and settled `Boundary` fallbacks), call `bite.render_app`:
+When you want to server-render a full `Ui<N>` application (with `Signal<T>`, `Store<T>`, `Memo<T>`, `bite.for_each`, and settled `Boundary` fallbacks), call `bite.render_app`:
 
 ```blood
 let app = MyApp.with_server_data(rows)

@@ -4,7 +4,7 @@ Per-component-instance reactive state scoped to one mounted owner generation. Ea
 
 > **Compared to React, Solid, and Vue:**
 > - [React `useState`](https://react.dev/reference/react/useState) inside a child component: every mounted instance gets private state that resets when unmounted.
-> - Unlike React or Solid closures, Bite keeps the `Local<T>` key handle on your app struct (allocated once via `Cells.local()`), while the runtime stores each instance's value inside `LocalStore` keyed by `(owner, gen, cell)`.
+> - Unlike React or Solid closures, Bite keeps the `Local<T>` key handle on your app struct (allocated once via `Ids.local()`), while the runtime stores each instance's value inside `LocalStore` keyed by `(owner, gen, cell)`.
 
 ## Type signature
 
@@ -47,10 +47,10 @@ bite.html"""
 
 ## Lifecycle & adoption
 
-- **Reordering or cross-column moves (`bite.each` + `Store.move_grouped`):** `Local<T>` state is preserved automatically alongside the DOM node.
+- **Reordering or cross-column moves (`bite.for_each` + `Store.move_grouped`):** `Local<T>` state is preserved automatically alongside the DOM node.
 - **Disposal:** When an owner unmounts, Bite drops its local entries cleanly.
-- **Hot reload (HMR):** Ephemeral local UI state resets on a fresh runtime reload, while app-level `Cell<T>` and `Store<T>` state is restored via `bind.Pack`.
+- **Hot reload (HMR):** Ephemeral local UI state resets on a fresh runtime reload, while app-level `Signal<T>` and `Store<T>` state is restored via `bind.Pack`.
 
 ## Related
 
-- `Cell<T>`, `Store<T>`, `Cells`, `bite.each`, `bite.child`
+- `Signal<T>`, `Store<T>`, `Ids`, `bite.for_each`, `bite.child`

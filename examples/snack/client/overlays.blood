@@ -11,7 +11,7 @@ pub fn SnackApp.clear_tooltip(mut a: SnackApp, mut cx: bite.Cx) {
     a.tip_pending_text = ""
     a.tip_pending_kbd = ""
     a.tip_warm = false
-    if !a.tip_text.peek().is_empty() {
+    if !a.tip_text.untrack().is_empty() {
         a.tip_text.set(mut cx, "")
         a.tip_kbd.set(mut cx, "")
     }
@@ -46,7 +46,7 @@ pub fn SnackApp.on_tip_leave(mut a: SnackApp, mut cx: bite.Cx) {
     if a.tip_open_timer != 0u32 { cx.abort(a.tip_open_timer); a.tip_open_timer = 0u32 }
     a.tip_pending_text = ""
     a.tip_pending_kbd = ""
-    if !a.tip_text.peek().is_empty() {
+    if !a.tip_text.untrack().is_empty() {
         a.tip_text.set(mut cx, "")
         a.tip_kbd.set(mut cx, "")
     }
@@ -79,18 +79,18 @@ pub fn SnackApp.on_switcher_input(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Eve
 pub fn SnackApp.on_switcher_key_down(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) {
     if ev is .Key { key, .. } {
         if bite.str_eq(key, "Escape") { a.switcher_open.set(mut cx, false); return }
-        let ql = a.switcher_query.peek().trim().lower()
+        let ql = a.switcher_query.untrack().trim().lower()
         let matched: Vec<u64> = []
-        for cid in a.channels.peek_ids() {
+        for cid in a.channels.untrack_ids() {
             if matched.len() >= 18u64 { break }
-            if a.channels.peek(cid) is .Some(c) {
+            if a.channels.untrack(cid) is .Some(c) {
                 if ql.is_empty() || c.name.lower().contains(ql) || c.topic.lower().contains(ql) {
                     matched.push(cid)
                 }
             }
         }
         if matched.is_empty() { return }
-        let idx = a.switcher_idx.peek()
+        let idx = a.switcher_idx.untrack()
         if bite.str_eq(key, "ArrowDown") {
             cx.prevent_default()
             a.switcher_idx.set(mut cx, ((idx.to_u64() + 1u64) % matched.len()).to_u32())
@@ -101,7 +101,7 @@ pub fn SnackApp.on_switcher_key_down(mut a: SnackApp, mut cx: bite.Cx, ev: bite.
             cx.prevent_default()
             let target_cid = matched[idx.to_u64() % matched.len()]
             a.switcher_open.set(mut cx, false)
-            if a.channels.peek(target_cid) is .Some(c) {
+            if a.channels.untrack(target_cid) is .Some(c) {
                 let href = a.ch_href(c.slug, 0u64)
                 cx.navigate(href)
                 a.apply_route(mut cx, bite.Url.parse(href))

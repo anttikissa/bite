@@ -4,7 +4,7 @@
 
 Bite is a web framework for [Blood](https://blood-lang.org). You write your user interface, browser compute, and server in one language.
 
-For interactive apps, Bite compiles your Blood UI to a freestanding WebAssembly module with zero imports. State lives in fine-grained reactive primitives such as `Cell<T>`, `Store<T>`, and `Memo<T>`. When data changes, Bite updates only the exact DOM bindings that read that data. There is no virtual DOM and no full-tree diffing.
+For interactive apps, Bite compiles your Blood UI to a freestanding WebAssembly module with zero imports. State lives in fine-grained reactive primitives such as `Signal<T>`, `Store<T>`, and `Memo<T>`. When data changes, Bite updates only the exact DOM bindings that read that data. There is no virtual DOM and no full-tree diffing.
 
 For content pages, documentation, and landing pages, Bite renders your exact same `bite.html` templates natively to HTML on the server with `bite.render_html` and `bite.render_app`. Bite never runs hydration. Every page is either server-rendered HTML or a fresh WebAssembly app mounted in the browser.
 
@@ -16,8 +16,8 @@ If you are new to Bite, read these guides in order:
 
 1. [Quick start](/docs/quick-start) installs the `bite` CLI and walks through your first counter app with live hot reload.
 2. [Project shapes](/docs/project-shapes) explains when to pick a client-only WASM app, a full-stack Blood server app, or a pure SSR site.
-3. [Reactivity & State](/docs/concepts/reactivity) covers `Cells`, `Cell<T>`, `Memo<T>`, `Selector`, and `Local<T>`.
-4. [Components & bite.html](/docs/concepts/components) covers `Ui<N>`, `bite.html`, directives, `bite.each`, and `bite.portal`.
+3. [Reactivity & State](/docs/concepts/reactivity) covers `Ids`, `Signal<T>`, `Memo<T>`, `Projection`, and `Local<T>`.
+4. [Components & bite.html](/docs/concepts/components) covers `Ui<N>`, `bite.html`, directives, `bite.for_each`, and `bite.portal`.
 5. [Stores](/docs/concepts/stores) covers keyed rows and grouped lists in `Store<T>`.
 
 ## How these docs are organized

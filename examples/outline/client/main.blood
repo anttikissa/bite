@@ -35,12 +35,12 @@ pub enum Msg {
 @derive(bind.Pack, bite.Schema)
 pub struct OutlineApp {
     pub blocks: bite.Store<Block>
-    pub order: bite.Cell<Vec<u64>>
-    pub words: bite.Cell<u64>
-    pub folds: bite.Cell<u32>
-    pub importing: bite.Cell<bool>
+    pub order: bite.Signal<Vec<u64>>
+    pub words: bite.Signal<u64>
+    pub folds: bite.Signal<u32>
+    pub importing: bite.Signal<bool>
     pub import_step: u32
-    pub status: bite.Cell<str>
+    pub status: bite.Signal<str>
     pub next_id: u64
 }
 
@@ -58,12 +58,12 @@ priv fn count_words(s: str) -> u64 {
 priv fn is_heading(kind: str) -> bool { kind == "h1" || kind == "h2" }
 
 priv fn recompute_visibility(mut a: OutlineApp, mut cx: bite.Cx) {
-    let order = a.order.peek()
+    let order = a.order.untrack()
     let sec = false
     let sub = false
     let fold_cnt = 0u32
     for id in order {
-        let opt: Option<Block> = match a.blocks.peek(id) { .Some(x) => .Some(Block { kind: x.kind.clone(), indent: x.indent, done: x.done, folded: x.folded, hidden: x.hidden, text: x.text.clone() }), .None => .None }
+        let opt: Option<Block> = match a.blocks.untrack(id) { .Some(x) => .Some(Block { kind: x.kind.clone(), indent: x.indent, done: x.done, folded: x.folded, hidden: x.hidden, text: x.text.clone() }), .None => .None }
         if opt is .Some(b) {
             if b.kind == "h1" { sec = false }
             if is_heading(b.kind) { sub = false }
@@ -92,20 +92,20 @@ priv fn push_block(mut a: OutlineApp, mut cx: bite.Cx, kind: str, indent: u32, d
     a.next_id += 1u64
     let w = count_words(text)
     a.blocks.put(mut cx, id, Block { kind: kind.clone(), indent, done, folded: false, hidden: false, text: text.clone() })
-    let order = a.order.peek()
+    let order = a.order.untrack()
     order.push(id)
     a.order.set(mut cx, move order)
-    a.words.set(mut cx, a.words.peek() + w)
+    a.words.set(mut cx, a.words.untrack() + w)
 }
 
 priv fn OutlineApp.new() -> OutlineApp {
-    let cs = bite.Cells.new()
-    let blocks: bite.Store<Block> = cs.store()
-    let order: bite.Cell<Vec<u64>> = cs.cell([])
-    let words = cs.cell(0u64)
-    let folds = cs.cell(0u32)
-    let importing = cs.cell(false)
-    let status = cs.cell("Edit any block in place")
+    let ids = bite.Ids.new()
+    let blocks: bite.Store<Block> = ids.store()
+    let order: bite.Signal<Vec<u64>> = ids.signal([])
+    let words = ids.signal(0u64)
+    let folds = ids.signal(0u32)
+    let importing = ids.signal(false)
+    let status = ids.signal("Edit any block in place")
     let app = OutlineApp {
         blocks, order, words, folds, importing,
         import_step: 0u32,
@@ -137,7 +137,7 @@ impl bite.Ui<Node> for OutlineApp {
                 <section class="Outline">
                   ${outline_toolbar(count, words, folds, importing, status, mut cx)}
                   <div class="paper">
-                    ${bite.each(order, { id => id }, { id => Node.Row { id } })}
+                    ${bite.for_each(order, { id => id }, { id => Node.Row { id } })}
                   </div>
                 </section>
                 """
@@ -158,7 +158,7 @@ impl bite.Ui<Node> for OutlineApp {
                 a.status.set(mut cx, "Added a new paragraph block")
             }
             .Add500 => {
-                let order = a.order.peek()
+                let order = a.order.untrack()
                 let start = order.len()
                 let added_words = 0u64
                 for i in 0u64..500u64 {
@@ -175,19 +175,19 @@ impl bite.Ui<Node> for OutlineApp {
                     order.push(id)
                 }
                 a.order.set(mut cx, move order)
-                a.words.set(mut cx, a.words.peek() + added_words)
+                a.words.set(mut cx, a.words.untrack() + added_words)
                 recompute_visibility(mut a, mut cx)
                 a.status.set(mut cx, "Appended 500 blocks in one batch")
             }
             .StartImport => {
-                if a.importing.peek() { return }
+                if a.importing.untrack() { return }
                 a.importing.set(mut cx, true)
                 a.import_step = 0u32
                 a.status.set(mut cx, "Streaming outline chunks...")
                 let _ = cx.timer(120u32, cx.on(Msg.ImportTick))
             }
             .ImportTick => {
-                if !a.importing.peek() { return }
+                if !a.importing.untrack() { return }
                 let s = a.import_step
                 if s == 0u32 {
                     push_block(mut a, mut cx, "h1", 0u32, false, "Streamed architecture notes")
@@ -209,9 +209,9 @@ impl bite.Ui<Node> for OutlineApp {
                 }
             }
             .ExpandAll => {
-                let order = a.order.peek()
+                let order = a.order.untrack()
                 for id in order {
-                    if a.blocks.peek(id) is .Some(b) && (b.folded || b.hidden) {
+                    if a.blocks.untrack(id) is .Some(b) && (b.folded || b.hidden) {
                         a.blocks.put(mut cx, id, Block {
                             kind: b.kind.clone(),
                             indent: b.indent,
@@ -227,7 +227,7 @@ impl bite.Ui<Node> for OutlineApp {
             }
             .SetKind { id } => {
                 if ev is .Change { text, .. } {
-                    if a.blocks.peek(id) is .Some(b) {
+                    if a.blocks.untrack(id) is .Some(b) {
                         a.blocks.put(mut cx, id, Block {
                             kind: text.clone(),
                             indent: b.indent,
@@ -241,7 +241,7 @@ impl bite.Ui<Node> for OutlineApp {
                 }
             }
             .ToggleFold { id } => {
-                if a.blocks.peek(id) is .Some(b) && is_heading(b.kind) {
+                if a.blocks.untrack(id) is .Some(b) && is_heading(b.kind) {
                     a.blocks.put(mut cx, id, Block {
                         kind: b.kind.clone(),
                         indent: b.indent,
@@ -254,7 +254,7 @@ impl bite.Ui<Node> for OutlineApp {
                 }
             }
             .ToggleDone { id } => {
-                if a.blocks.peek(id) is .Some(b) {
+                if a.blocks.untrack(id) is .Some(b) {
                     a.blocks.put(mut cx, id, Block {
                         kind: b.kind.clone(),
                         indent: b.indent,
@@ -267,7 +267,7 @@ impl bite.Ui<Node> for OutlineApp {
             }
             .EditText { id } => {
                 if ev is .Input { text, .. } {
-                    if a.blocks.peek(id) is .Some(b) {
+                    if a.blocks.untrack(id) is .Some(b) {
                         let old_w = count_words(b.text)
                         let new_w = count_words(text)
                         a.blocks.put(mut cx, id, Block {
@@ -279,14 +279,14 @@ impl bite.Ui<Node> for OutlineApp {
                             text: text.clone(),
                         })
                         if old_w != new_w {
-                            a.words.set(mut cx, a.words.peek() - old_w + new_w)
+                            a.words.set(mut cx, a.words.untrack() - old_w + new_w)
                         }
                         a.status.set(mut cx, "Edited block #${id} only")
                     }
                 }
             }
             .Move { id, down } => {
-                let order = a.order.peek()
+                let order = a.order.untrack()
                 let pos = order.len()
                 for i in 0u64..order.len() {
                     if order[i] == id { pos = i; break }
@@ -302,7 +302,7 @@ impl bite.Ui<Node> for OutlineApp {
                 a.status.set(mut cx, "Moved block #${id}")
             }
             .Indent { id, delta } => {
-                if a.blocks.peek(id) is .Some(b) {
+                if a.blocks.untrack(id) is .Some(b) {
                     let next = if delta < 0i32 {
                         if b.indent > 0u32 { b.indent - 1u32 } else { 0u32 }
                     } else {
@@ -321,14 +321,14 @@ impl bite.Ui<Node> for OutlineApp {
                 }
             }
             .Delete { id } => {
-                if a.blocks.peek(id) is .Some(b) {
+                if a.blocks.untrack(id) is .Some(b) {
                     let w = count_words(b.text)
                     a.blocks.remove(mut cx, id)
-                    let order = a.order.peek()
+                    let order = a.order.untrack()
                     let next: Vec<u64> = []
                     for x in order { if x != id { next.push(x) } }
                     a.order.set(mut cx, move next)
-                    let cur_w = a.words.peek()
+                    let cur_w = a.words.untrack()
                     a.words.set(mut cx, if cur_w >= w { cur_w - w } else { 0u64 })
                     recompute_visibility(mut a, mut cx)
                     a.status.set(mut cx, "Removed block #${id}")

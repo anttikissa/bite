@@ -76,7 +76,7 @@ Bite was born on 2026-12-28. Because version numbers track Blood compiler releas
 
 | Area | Status | Notes |
 |---|---|---|
-| Signals / reactive stores | Done | `Cell<T>`, `Store<T>`, `Selector`, `Local<T>`, and computed `Memo<T>` |
+| Signals / reactive stores | Done | `Signal<T>`, `Store<T>`, `Projection`, `Local<T>`, and computed `Memo<T>` |
 | Keyed lists & DOM adoption | Done | `each` with minimal-move reordering and cross-container state preservation |
 | Portals | Done | Render overlays (menus, dialogs) into `document.body` or any selector |
 | Routing & smart `<a href>` | Done | `cx.url()`, `match_path`, History API link interception, and View Transitions (`data-transition`, `cx.navigate_transition`, `cx.view_transition`) |
@@ -88,7 +88,7 @@ Bite was born on 2026-12-28. Because version numbers track Blood compiler releas
 ## How it works
 
 - **Native HTML templates:** `bite.html"""..."""` runs on Blood's `@interpolator` and patches only changed bindings in the real DOM.
-- **Fine-grained reactive state:** `Cell<T>`, `Store<T>`, `Selector`, `Local<T>`, `Memo<T>`, and `Query<K, T>` track which components read what, rerunning only affected owners.
+- **Fine-grained reactive state:** `Signal<T>`, `Store<T>`, `Projection`, `Local<T>`, `Memo<T>`, and `Query<K, T>` track which components read what, rerunning only affected owners.
 - **Code-first routing:** `cx.url()` subscribes to the browser URL, `url.match_path("/channels/:id")` parses typed params/queries, normal `<a href="/channels/2">` links navigate via History API, and `data-transition` or `cx.navigate_transition` runs View Transitions.
 - **Keyed lists and portals:** Components can move across containers while keeping their DOM nodes and local state intact; portals render overlays (menus, dialogs) into `document.body`.
 - **Standalone WASM and thin JS host:** Apps compile to freestanding WebAssembly modules driven by `host/bite.js` in dev and pre-minified `host/bite.min.js` (`11.2 KB` Brotli) in prod, with zero JS runtime needed for users.
@@ -195,7 +195,7 @@ With `bite dev`, you can edit a form and see the result without reloading the pa
 
 ### Which form values survive?
 
-Try typing a task in [Todo](examples/todo/client/main.blood) without submitting it. Change the button label in [TodoForm](examples/todo/client/components/TodoForm.blood) and save. The draft survives because `TodoApp` stores it in a `bite.Cell<str>`. The binding works in both directions:
+Try typing a task in [Todo](examples/todo/client/main.blood) without submitting it. Change the button label in [TodoForm](examples/todo/client/components/TodoForm.blood) and save. The draft survives because `TodoApp` stores it in a `bite.Signal<str>`. The binding works in both directions:
 
 ```blood
 <input type="text" prop:value=${draft} on:input=${cx.on(Msg.Draft)}>

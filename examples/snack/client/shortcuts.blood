@@ -16,16 +16,16 @@ priv fn is_typeable_key(key: str, alt: bool) -> bool {
 }
 
 priv fn SnackApp.can_scroll_feed(a: SnackApp) -> bool {
-    let tab = a.active_tab.peek()
-    let on_feed = (tab == TAB_CHANNEL || tab == TAB_HOME || tab == TAB_DMS) && a.missing_slug.peek().is_empty()
+    let tab = a.active_tab.untrack()
+    let on_feed = (tab == TAB_CHANNEL || tab == TAB_HOME || tab == TAB_DMS) && a.missing_slug.untrack().is_empty()
     on_feed
-        && !a.search_open.peek()
-        && !a.switcher_open.peek()
-        && !a.settings_open.peek()
-        && !a.ch_modal_open.peek()
-        && !a.shortcuts_open.peek()
-        && a.lightbox_source.peek() == 0u8
-        && a.lightbox_msg.peek() == 0u64
+        && !a.search_open.untrack()
+        && !a.switcher_open.untrack()
+        && !a.settings_open.untrack()
+        && !a.ch_modal_open.untrack()
+        && !a.shortcuts_open.untrack()
+        && a.lightbox_source.untrack() == 0u8
+        && a.lightbox_msg.untrack() == 0u64
 }
 
 pub fn SnackApp.handle_feed_scroll_key(mut a: SnackApp, key: str, prevent: bool, mut cx: bite.Cx) -> bool {
@@ -35,9 +35,9 @@ pub fn SnackApp.handle_feed_scroll_key(mut a: SnackApp, key: str, prevent: bool,
         if prevent { cx.prevent_default() }
         a.clear_tooltip(mut cx)
         a.at_bottom = false
-        a.show_jump.set(mut cx, a.has_newer.peek() || a.last_scroll_height > a.last_client_height + 140.0f32)
+        a.show_jump.set(mut cx, a.has_newer.untrack() || a.last_scroll_height > a.last_client_height + 140.0f32)
         feed_call(mut cx, a.feed_ref, "scrollToTop", arg)
-        if a.feed_top < 320.0f32 && a.has_more.peek() && !a.loading_older.peek() && a.oldest_id > 0u64 {
+        if a.feed_top < 320.0f32 && a.has_more.untrack() && !a.loading_older.untrack() && a.oldest_id > 0u64 {
             a.trigger_load_older(mut cx)
         }
         return true
@@ -45,7 +45,7 @@ pub fn SnackApp.handle_feed_scroll_key(mut a: SnackApp, key: str, prevent: bool,
     if bite.str_eq(key, "End") {
         if prevent { cx.prevent_default() }
         a.clear_tooltip(mut cx)
-        if prevent || a.has_newer.peek() {
+        if prevent || a.has_newer.untrack() {
             a.on(Node.Workspace, bite.pack(Msg.JumpBottom), bite.Event.None, mut cx)
         } else {
             a.at_bottom = true
@@ -84,7 +84,7 @@ pub fn SnackApp.on_global_key(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) 
         let editing = (mods & bite.MOD_EDITING) != 0u8
 
         // Lightbox desktop keyboard controls (sent messages + draft/edit previews)
-        if a.lightbox_source.peek() != 0u8 || a.lightbox_msg.peek() != 0u64 {
+        if a.lightbox_source.untrack() != 0u8 || a.lightbox_msg.untrack() != 0u64 {
             if bite.str_eq(key, "Escape") {
                 cx.prevent_default()
                 a.lightbox_source.set(mut cx, 0u8)
@@ -139,7 +139,7 @@ pub fn SnackApp.on_global_key(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) 
         if cmd && (bite.str_eq(key, "f") || bite.str_eq(key, "F")) {
             cx.prevent_default()
             a.clear_tooltip(mut cx)
-            if a.active_tab.peek() == TAB_SEARCH {
+            if a.active_tab.untrack() == TAB_SEARCH {
                 cx.focus(a.search_page_ref)
             } else {
                 a.search_open.set(mut cx, true)
@@ -152,7 +152,7 @@ pub fn SnackApp.on_global_key(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) 
         // Cmd+/ Shortcuts modal
         if cmd && bite.str_eq(key, "/") {
             cx.prevent_default()
-            a.shortcuts_open.set(mut cx, !a.shortcuts_open.peek())
+            a.shortcuts_open.set(mut cx, !a.shortcuts_open.untrack())
             return
         }
 
@@ -171,13 +171,13 @@ pub fn SnackApp.on_global_key(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) 
         // Escape closes overlays or marks active channel read
         if bite.str_eq(key, "Escape") {
             a.clear_tooltip(mut cx)
-            if a.stats_open.peek() || a.picker_msg.peek() != 0u64 || !a.user_card_name.peek().is_empty() {
+            if a.stats_open.untrack() || a.picker_msg.untrack() != 0u64 || !a.user_card_name.untrack().is_empty() {
                 a.stats_open.set(mut cx, false)
                 a.picker_msg.set(mut cx, 0u64)
                 a.user_card_name.set(mut cx, "")
                 return
             }
-            if a.search_open.peek() || a.switcher_open.peek() || a.settings_open.peek() || a.ch_modal_open.peek() || a.shortcuts_open.peek() {
+            if a.search_open.untrack() || a.switcher_open.untrack() || a.settings_open.untrack() || a.ch_modal_open.untrack() || a.shortcuts_open.untrack() {
                 a.search_open.set(mut cx, false)
                 a.switcher_open.set(mut cx, false)
                 a.settings_open.set(mut cx, false)
@@ -185,17 +185,17 @@ pub fn SnackApp.on_global_key(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) 
                 a.shortcuts_open.set(mut cx, false)
                 return
             }
-            if a.editing_msg.peek() is .Some(_) {
+            if a.editing_msg.untrack() is .Some(_) {
                 a.editing_msg.clear(mut cx)
                 return
             }
             if !editing {
-                let ch = a.active_ch.peek()
-                let has_un = match a.channels.peek(ch) {
+                let ch = a.active_ch.untrack()
+                let has_un = match a.channels.untrack(ch) {
                     .Some(c) => c.unread > 0u32 || c.marked_unread
                     .None => false
                 }
-                if has_un || a.channel_has_divider.peek() {
+                if has_un || a.channel_has_divider.untrack() {
                     cx.prevent_default()
                     a.mark_current_channel_read(mut cx)
                 }
@@ -210,35 +210,35 @@ pub fn SnackApp.on_global_key(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) 
 
         // Typing or Backspace outside an input focuses the active text field
         if !editing && !cmd && (bite.str_eq(key, "Backspace") || is_typeable_key(key, alt)) {
-            if a.lightbox_source.peek() != 0u8 || a.lightbox_msg.peek() != 0u64 || a.settings_open.peek() || a.ch_modal_open.peek() || a.shortcuts_open.peek() {
+            if a.lightbox_source.untrack() != 0u8 || a.lightbox_msg.untrack() != 0u64 || a.settings_open.untrack() || a.ch_modal_open.untrack() || a.shortcuts_open.untrack() {
                 return
             }
-            if a.picker_msg.peek() != 0u64 { a.picker_msg.set(mut cx, 0u64) }
-            if !a.user_card_name.peek().is_empty() { a.user_card_name.set(mut cx, "") }
-            if a.search_open.peek() {
-                let end = bite.utf16_len(a.search_query.peek())
+            if a.picker_msg.untrack() != 0u64 { a.picker_msg.set(mut cx, 0u64) }
+            if !a.user_card_name.untrack().is_empty() { a.user_card_name.set(mut cx, "") }
+            if a.search_open.untrack() {
+                let end = bite.utf16_len(a.search_query.untrack())
                 cx.focus_no_scroll(a.search_ref)
                 cx.set_selection(a.search_ref, end, end)
-            } else if a.active_tab.peek() == TAB_SEARCH {
-                let end = bite.utf16_len(a.search_query.peek())
+            } else if a.active_tab.untrack() == TAB_SEARCH {
+                let end = bite.utf16_len(a.search_query.untrack())
                 cx.focus_no_scroll(a.search_page_ref)
                 cx.set_selection(a.search_page_ref, end, end)
-            } else if a.switcher_open.peek() {
-                let end = bite.utf16_len(a.switcher_query.peek())
+            } else if a.switcher_open.untrack() {
+                let end = bite.utf16_len(a.switcher_query.untrack())
                 cx.focus_no_scroll(a.switcher_ref)
                 cx.set_selection(a.switcher_ref, end, end)
-            } else if a.editing_msg.peek() is .Some(_) {
-                if a.edit_preview.peek() { a.edit_preview.set(mut cx, false) }
-                let end = bite.utf16_len(a.edit_text.peek())
+            } else if a.editing_msg.untrack() is .Some(_) {
+                if a.edit_preview.untrack() { a.edit_preview.set(mut cx, false) }
+                let end = bite.utf16_len(a.edit_text.untrack())
                 cx.focus_no_scroll(a.edit_ref)
                 cx.set_selection(a.edit_ref, end, end)
-            } else if a.thread_parent.peek() != 0u64 {
-                let end = bite.utf16_len(a.reply_draft.peek())
+            } else if a.thread_parent.untrack() != 0u64 {
+                let end = bite.utf16_len(a.reply_draft.untrack())
                 cx.focus_no_scroll(a.reply_ref)
                 cx.set_selection(a.reply_ref, end, end)
-            } else if (a.active_tab.peek() == TAB_CHANNEL || a.active_tab.peek() == TAB_HOME || a.active_tab.peek() == TAB_DMS) && a.missing_slug.peek().is_empty() {
-                if a.composer_preview.peek() { a.composer_preview.set(mut cx, false) }
-                let end = bite.utf16_len(a.draft.peek())
+            } else if (a.active_tab.untrack() == TAB_CHANNEL || a.active_tab.untrack() == TAB_HOME || a.active_tab.untrack() == TAB_DMS) && a.missing_slug.untrack().is_empty() {
+                if a.composer_preview.untrack() { a.composer_preview.set(mut cx, false) }
+                let end = bite.utf16_len(a.draft.untrack())
                 cx.focus_no_scroll(a.composer_ref)
                 cx.set_selection(a.composer_ref, end, end)
             }

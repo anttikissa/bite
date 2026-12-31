@@ -45,14 +45,14 @@ pub struct FleetKpis {
 pub struct MonitorApp {
     pub nodes: bite.Store<ServiceNode>
     pub kpis: bite.Memo<FleetKpis>
-    pub running: bite.Cell<bool>
-    pub filter: bite.Cell<u32>
-    pub zone: bite.Cell<str>
-    pub query: bite.Cell<str>
-    pub logs_open: bite.Cell<bool>
-    pub logs_title: bite.Cell<str>
-    pub logs_loading: bite.Cell<bool>
-    pub logs_text: bite.Cell<str>
+    pub running: bite.Signal<bool>
+    pub filter: bite.Signal<u32>
+    pub zone: bite.Signal<str>
+    pub query: bite.Signal<str>
+    pub logs_open: bite.Signal<bool>
+    pub logs_title: bite.Signal<str>
+    pub logs_loading: bite.Signal<bool>
+    pub logs_text: bite.Signal<str>
     pub logs_bound: bite.Boundary
     pub seed: u64
     pub tick_req: u32
@@ -86,8 +86,8 @@ priv fn xorshift64(s: u64) -> u64 {
 }
 
 priv fn MonitorApp.new() -> MonitorApp {
-    let cs = bite.Cells.new()
-    let nodes: bite.Store<ServiceNode> = cs.store()
+    let ids = bite.Ids.new()
+    let nodes: bite.Store<ServiceNode> = ids.store()
     let zones = ["us-east", "eu-west", "ap-south", "sa-east"]
     let svcs = ["api-gw", "auth-edge", "sqlite-sync", "search-idx", "billing-core", "sse-hub"]
     let seed = 0x1337_cafe_babe_0001u64
@@ -112,16 +112,16 @@ priv fn MonitorApp.new() -> MonitorApp {
     }
     MonitorApp {
         nodes,
-        kpis: cs.memo<FleetKpis>(),
-        running: cs.cell(false),
-        filter: cs.cell(0u32),
-        zone: cs.cell("all"),
-        query: cs.cell(""),
-        logs_open: cs.cell(false),
-        logs_title: cs.cell(""),
-        logs_loading: cs.cell(false),
-        logs_text: cs.cell(""),
-        logs_bound: cs.boundary(),
+        kpis: ids.memo<FleetKpis>(),
+        running: ids.signal(false),
+        filter: ids.signal(0u32),
+        zone: ids.signal("all"),
+        query: ids.signal(""),
+        logs_open: ids.signal(false),
+        logs_title: ids.signal(""),
+        logs_loading: ids.signal(false),
+        logs_text: ids.signal(""),
+        logs_bound: ids.boundary(),
         seed,
         tick_req: 0u32,
         logs_req: 0u32,
@@ -158,7 +158,7 @@ impl bite.Ui<Node> for MonitorApp {
 
                 let visible: Vec<u32> = []
                 for i in 1u32..NODE_COUNT + 1u32 {
-                    if a.nodes.peek(i.to_u64()) is .Some(n) {
+                    if a.nodes.untrack(i.to_u64()) is .Some(n) {
                         let st_ok = filter == 0u32 || (filter == 1u32 && n.status == 1u32) || (filter == 2u32 && n.status == 0u32)
                         let z_ok = zone == "all" || n.zone == zone
                         let q_ok = contains_ci(n.name, query) || contains_ci(n.zone, query)
@@ -180,7 +180,7 @@ impl bite.Ui<Node> for MonitorApp {
                           </tr>
                         </thead>
                         <tbody>
-                          ${bite.each(visible, { id => id.to_u64() }, { id => Node.Row { id } })}
+                          ${bite.for_each(visible, { id => id.to_u64() }, { id => Node.Row { id } })}
                         </tbody>
                       </table>
                     </div>
@@ -202,7 +202,7 @@ impl bite.Ui<Node> for MonitorApp {
         let .Some(m) = bite.unpack<Msg>(msg) else { return }
         match m {
             .ToggleStream => {
-                if a.running.peek() {
+                if a.running.untrack() {
                     if a.tick_req != 0u32 { cx.abort(a.tick_req); a.tick_req = 0u32 }
                     a.running.set(mut cx, false)
                 } else {
@@ -211,12 +211,12 @@ impl bite.Ui<Node> for MonitorApp {
                 }
             }
             .TelemetryTick => {
-                if !a.running.peek() { return }
+                if !a.running.untrack() { return }
                 // Surgically patch 12 nodes per tick
                 for _ in 0u32..12u32 {
                     a.seed = xorshift64(a.seed)
                     let id = (((a.seed >> 16u64) % NODE_COUNT.to_u64()) + 1u64).to_u32()
-                    if a.nodes.peek(id.to_u64()) is .Some(n) {
+                    if a.nodes.untrack(id.to_u64()) is .Some(n) {
                                                 if n.status == 2u32 { continue }
                         let cpu = 16u32 + (((a.seed >> 24u64) % 79u64).to_u32())
                         let p99 = 12u32 + (((a.seed >> 32u64) % 135u64).to_u32())
@@ -239,7 +239,7 @@ impl bite.Ui<Node> for MonitorApp {
             .SetZone => { if ev is .Change { text, .. } { a.zone.set(mut cx, text.clone()) } }
             .Search => { if ev is .Input { text, .. } { a.query.set(mut cx, text.clone()) } }
             .Restart { id } => {
-                if a.nodes.peek(id.to_u64()) is .Some(n) {
+                if a.nodes.untrack(id.to_u64()) is .Some(n) {
                     a.nodes.put(mut cx, id.to_u64(), ServiceNode {
                         id: n.id, name: n.name.clone(), zone: n.zone.clone(), status: 2u32, cpu: 0u32, p99: 0u32, rps: 0u32,
                     })
@@ -247,7 +247,7 @@ impl bite.Ui<Node> for MonitorApp {
                 }
             }
             .RestartDone { id } => {
-                if a.nodes.peek(id.to_u64()) is .Some(n) {
+                if a.nodes.untrack(id.to_u64()) is .Some(n) {
                     a.nodes.put(mut cx, id.to_u64(), ServiceNode {
                         id: n.id, name: n.name.clone(), zone: n.zone.clone(), status: 0u32, cpu: 24u32, p99: 19u32, rps: 420u32,
                     })
@@ -255,7 +255,7 @@ impl bite.Ui<Node> for MonitorApp {
             }
             .OpenLogs { id } => {
                 if a.logs_req != 0u32 { cx.abort(a.logs_req); a.logs_req = 0u32 }
-                let title = match a.nodes.peek(id.to_u64()) {
+                let title = match a.nodes.untrack(id.to_u64()) {
                     .Some(n) => "Logs · ${n.name}"
                     .None => "Service logs"
                 }
@@ -268,7 +268,7 @@ impl bite.Ui<Node> for MonitorApp {
             }
             .LogsReady { id } => {
                 a.logs_req = 0u32
-                let body = match a.nodes.peek(id.to_u64()) {
+                let body = match a.nodes.untrack(id.to_u64()) {
                     .Some(n) => "2026-12-30 01:02:11 INFO  [${n.name}] region=${n.zone} ready
 2026-12-30 01:02:14 INFO  [${n.name}] rps=${n.rps} cpu=${n.cpu}% p99=${n.p99}ms
 2026-12-30 01:02:17 INFO  [${n.name}] health probe 200 OK

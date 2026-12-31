@@ -48,10 +48,10 @@ pub fn SnackApp.on_att_drag_over(mut a: SnackApp, mut cx: bite.Cx, target: u8, i
         let from = a.drag_att_idx.to_u64()
         let to = idx.to_u64()
         if target == 1u8 {
-            let next = move_att_in_vec(a.draft_atts.peek(), from, to)
+            let next = move_att_in_vec(a.draft_atts.untrack(), from, to)
             a.draft_atts.set(mut cx, move next)
         } else if target == 2u8 {
-            let next = move_att_in_vec(a.edit_atts.peek(), from, to)
+            let next = move_att_in_vec(a.edit_atts.untrack(), from, to)
             a.edit_atts.set(mut cx, move next)
         }
         a.drag_att_idx = idx
@@ -97,7 +97,7 @@ pub fn SnackApp.on_upload_res(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event, 
                 height: snack.common.parse_u64_default(p[4u64], 0u64).to_u32(),
             }
             if target == 0u8 {
-                let cur = a.draft_atts.peek()
+                let cur = a.draft_atts.untrack()
                 let next: Vec<Attachment> = []
                 let idx = insert_at.to_u64()
                 let placed = false
@@ -108,7 +108,7 @@ pub fn SnackApp.on_upload_res(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event, 
                 if !placed { next.push(att) }
                 a.draft_atts.set(mut cx, move next)
             } else {
-                let cur = a.edit_atts.peek()
+                let cur = a.edit_atts.untrack()
                 let next: Vec<Attachment> = []
                 let idx = insert_at.to_u64()
                 let placed = false
@@ -126,7 +126,7 @@ pub fn SnackApp.on_upload_res(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event, 
 }
 
 pub fn SnackApp.on_draft_att_move(mut a: SnackApp, mut cx: bite.Cx, idx: u16, dir: i8) {
-    let cur = a.draft_atts.peek()
+    let cur = a.draft_atts.untrack()
     let i = idx.to_u64()
     let j = (i.to_i64() + dir.to_i64()).to_u64()
     if i < cur.len() && j < cur.len() {
@@ -138,7 +138,7 @@ pub fn SnackApp.on_draft_att_move(mut a: SnackApp, mut cx: bite.Cx, idx: u16, di
 }
 
 pub fn SnackApp.on_draft_att_remove(mut a: SnackApp, mut cx: bite.Cx, idx: u16) {
-    let cur = a.draft_atts.peek()
+    let cur = a.draft_atts.untrack()
     let next: Vec<Attachment> = []
     for i in 0u64..cur.len() { if i != idx.to_u64() { next.push(cur[i].clone()) } }
     a.draft_atts.set(mut cx, move next)
@@ -159,19 +159,19 @@ pub fn SnackApp.on_close_lightbox(mut a: SnackApp, mut cx: bite.Cx) {
 }
 
 pub fn SnackApp.on_lightbox_step(mut a: SnackApp, mut cx: bite.Cx, delta: i8) {
-    let src_kind = a.lightbox_source.peek()
+    let src_kind = a.lightbox_source.untrack()
     let total: i64 = if src_kind == 1u8 {
-        a.draft_atts.peek().len().to_i64()
+        a.draft_atts.untrack().len().to_i64()
     } else if src_kind == 2u8 {
-        a.edit_atts.peek().len().to_i64()
+        a.edit_atts.untrack().len().to_i64()
     } else {
-        match a.messages.peek(a.lightbox_msg.peek()) {
+        match a.messages.untrack(a.lightbox_msg.untrack()) {
             .Some(m) => m.attachments.len().to_i64(),
             .None => 0i64,
         }
     }
     if total > 1i64 {
-        let cur = a.lightbox_idx.peek().to_i64()
+        let cur = a.lightbox_idx.untrack().to_i64()
         let next = cur + delta.to_i64()
         if next >= 0i64 && next < total {
             a.lightbox_idx.set(mut cx, next.to_u16())
@@ -184,7 +184,7 @@ pub fn SnackApp.on_lightbox_zoom(mut a: SnackApp, mut cx: bite.Cx, delta: i16) {
     if delta == 0i16 {
         a.lightbox_zoom.set(mut cx, 100u16)
     } else {
-        let cur = a.lightbox_zoom.peek().to_i32()
+        let cur = a.lightbox_zoom.untrack().to_i32()
         let next = std.num.max(50i32, std.num.min(250i32, cur + delta.to_i32()))
         a.lightbox_zoom.set(mut cx, next.to_u16())
     }
@@ -192,17 +192,17 @@ pub fn SnackApp.on_lightbox_zoom(mut a: SnackApp, mut cx: bite.Cx, delta: i16) {
 
 pub fn SnackApp.on_lightbox_alt_input(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event, idx: u16) {
     if ev is .Input { text, .. } {
-        let src_kind = a.lightbox_source.peek()
+        let src_kind = a.lightbox_source.untrack()
         let i = idx.to_u64()
         if src_kind == 1u8 {
-            let cur = a.draft_atts.peek()
+            let cur = a.draft_atts.untrack()
             if i < cur.len() {
                 let old = cur[i].clone()
                 cur[i] = Attachment { hash: old.hash, filename: old.filename, alt: text.clone(), width: old.width, height: old.height }
                 a.draft_atts.set(mut cx, move cur)
             }
         } else if src_kind == 2u8 {
-            let cur = a.edit_atts.peek()
+            let cur = a.edit_atts.untrack()
             if i < cur.len() {
                 let old = cur[i].clone()
                 cur[i] = Attachment { hash: old.hash, filename: old.filename, alt: text.clone(), width: old.width, height: old.height }

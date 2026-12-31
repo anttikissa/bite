@@ -45,9 +45,9 @@ let sum = a.summary.get(mut cx, { mut cx =>
 ## Caveats
 
 - `T` must implement `bind.Pack` (add `@derive(bind.Pack)` on your struct). Bite compares packed bytes to detect unchanged outputs.
-- Allocate with `Cells.memo()`.
+- Allocate with `Ids.memo()`.
 - Keep `compute` pure: do not queue network or DOM commands inside a memo closure.
 
 ## Related
 
-- `Cell<T>`, `Store<T>`, `Cells`, `bite.Schema`
+- `Signal<T>`, `Store<T>`, `Ids`, `bite.Schema`

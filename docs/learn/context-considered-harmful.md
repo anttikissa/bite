@@ -22,12 +22,12 @@ Bite:           Runtime passes `a` directly to App, Layout, Feed, and Message
 
 Bite passes your app struct `a` into every `Ui.view(a, node, cx)` call automatically. That single design choice removes the problem `Context` exists to solve:
 
-1. **Zero prop drilling.** Any deep component (including portals and adopted list items) already holds `a` and reads any `Cell<T>` or `Store<T>` directly: `a.pref_compact.get(mut cx)`.
+1. **Zero prop drilling.** Any deep component (including portals and adopted list items) already holds `a` and reads any `Signal<T>` or `Store<T>` directly: `a.pref_compact.get(mut cx)`.
 2. **No global-state hazard.** `a` belongs to one running app instance, not a module global. Server renders (`bite.render_app`), unit tests, and multiple mounted apps stay isolated.
 3. **Fine-grained by default.** Reading individual cells on `a` subscribes a component only to the fields it actually uses.
 4. **Explicit per-subtree data.** When two parts of one page need different local values (such as four Kanban columns or two editor panes), the `Node` variant carries its own ID (`Node.Column { col }`, `Node.Panel { id }`) or an inline helper takes a normal argument.
 
-Even for reusable UI helpers that do not know your `App` type, `Context<T>` did not help in Bite. Because Bite allocates reactive handles on `App` (`cs.context()`), a helper still needed `a` or the `Context<T>` handle passed as a parameter just to read it. Passing a plain value or `Cell<T>` directly is simpler and avoids the extra indirection.
+Even for reusable UI helpers that do not know your `App` type, `Context<T>` did not help in Bite. Because Bite allocates reactive handles on `App` (`cs.context()`), a helper still needed `a` or the `Context<T>` handle passed as a parameter just to read it. Passing a plain value or `Signal<T>` directly is simpler and avoids the extra indirection.
 
 ## What happened when we shipped Context
 
@@ -43,7 +43,7 @@ On top of encouraging coarse context structs that defeat fine-grained reactivity
 
 | React / Solid pattern | Bite equivalent |
 |---|---|
-| `ThemeContext` / `AuthContext` | Put `theme: Cell<str>` or `me: Cell<User>` on `App` and read `a.theme.get(mut cx)` directly. |
+| `ThemeContext` / `AuthContext` | Put `theme: Signal<str>` or `me: Signal<User>` on `App` and read `a.theme.get(mut cx)` directly. |
 | Derived shared value in a provider | Put a `Memo<T>` on `App` and read `a.summary.get(mut cx, ...)` anywhere. |
 | Subtree-scoped ID (column, tab, pane) | Carry the ID on `Node` (`Node.Card { id }`) or pass it to the inline view function. |
 | Visual theme override for a subtree | Set a `data-theme` attribute and let native CSS custom properties cascade. |
@@ -51,4 +51,4 @@ On top of encouraging coarse context structs that defeat fine-grained reactivity
 
 ## Related
 
-- `Cell<T>`, `Store<T>`, `Memo<T>`, `Local<T>`, `Ui<N>`
+- `Signal<T>`, `Store<T>`, `Memo<T>`, `Local<T>`, `Ui<N>`

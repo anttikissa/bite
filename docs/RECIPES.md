@@ -65,7 +65,7 @@ a.boundary.show(mut cx, body, loading_view, { err, mut cx =>
 })
 ```
 
-- Descendants render `bite.await_view(query.state(mut cx), { data => ... })` or `bite.failed(msg)`.
+- Descendants render `bite.await_view(query.state(mut cx), { data => ... })` or `bite.errored(msg)`.
 - While any descendant is `Pending`, `body` stays live in a parked `DocumentFragment` (`OP_PARK`) and `loading_view` displays until **all** descendants settle, then reveals atomically in one frame.
 - `Async.Refreshing(old)` keeps existing DOM visible without triggering Suspense.
 - Any `Failed { old: .None }` latches the nearest boundary to error state, disposes failed child owners, and renders `failed(err, mut cx)` until `a.boundary.reset(mut cx)` is called.
@@ -161,9 +161,9 @@ let sum = a.summary.get(mut cx, { mut cx =>
 })
 ```
 
-- Automatically tracks every `Cell`, `Store`, `Selector`, `Url`, and nested `Memo` read inside the closure.
+- Automatically tracks every `Signal`, `Store`, `Projection`, `Url`, and nested `Memo` read inside the closure.
 - Compares packed output bytes on recomputation; unchanged outputs skip downstream memos and soft-dirty owners.
-- Immediately invalidates on writes during `Ui.on`, so reading a memo right after `Cell.set` or `Store.put` always returns the updated value.
+- Immediately invalidates on writes during `Ui.on`, so reading a memo right after `Signal.set` or `Store.put` always returns the updated value.
 - Use `get_key(mut cx, key, ...)` for per-entity caches (such as filtered Kanban columns) and `evict_key(mut cx, key)` when dropping keys.
 
 ## 10. Route Transitions (`data-transition`, `cx.navigate_transition`)

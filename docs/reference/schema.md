@@ -30,7 +30,7 @@ pub struct TodoItem {
 @derive(bind.Pack, bite.Schema)
 pub struct TodoApp {
     pub items: bite.Store<TodoItem>
-    pub filter: bite.Cell<Filter>
+    pub filter: bite.Signal<Filter>
     pub next_id: u64
 }
 ```
@@ -39,8 +39,8 @@ Pass `TodoApp.schema_hash()` when constructing `Host.new`, `Host.new_boot`, or `
 
 ## Built-in implementations
 
-`bite.Schema` and `bind.Pack` are implemented for all Bite state primitives (`Cell<T>`, `Store<T>`, `Selector`, `Memo<T>`, `Local<T>`, `Query<K, T>`, `Async<T>`, `Boundary`, `DomRef`, `SseSyncState`, `PopoverPos`, `Handler`) as well as Blood primitives, `str`, `Vec<T>`, `Option<T>`, and tuples.
+`bite.Schema` and `bind.Pack` are implemented for all Bite state primitives (`Signal<T>`, `Store<T>`, `Projection`, `Memo<T>`, `Local<T>`, `Query<K, T>`, `Async<T>`, `Boundary`, `DomRef`, `SseSyncState`, `PopoverPos`, `Handler`) as well as Blood primitives, `str`, `Vec<T>`, `Option<T>`, and tuples.
 
 ## Related
 
-- `Ui<N>`, `Cells`, `Cell<T>`, `Store<T>`, `Async<T>`
+- `Ui<N>`, `Ids`, `Signal<T>`, `Store<T>`, `Async<T>`

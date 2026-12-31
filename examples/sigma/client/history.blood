@@ -35,7 +35,7 @@ priv fn update_history(mut history: Vec<Batch>, op: Change, serial: u64) {
 
 fn Document.placement(d: Document, serial: u64, op: Change) -> Placement {
     let p = Placement { serial, id: op.id, parent: 0u64, index: 0u64, created: op.field == "create" }
-    if !p.created && d.layers.peek(op.id) is .Some(l) {
+    if !p.created && d.layers.untrack(op.id) is .Some(l) {
         p.parent = l.parent
         p.index = (try d.siblings(l.parent).index_of(op.id)).ok() ?? 0u64
     }
@@ -44,7 +44,7 @@ fn Document.placement(d: Document, serial: u64, op: Change) -> Placement {
 
 priv fn Document.rollback_tree(mut d: Document, mut cx: bite.Cx) {
     while d.placements.try_pop() is .Some(p) {
-        let .Some(l) = d.layers.peek(p.id) else { continue }
+        let .Some(l) = d.layers.untrack(p.id) else { continue }
         if !p.created && l.parent == p.parent { continue }
         let parent = l.parent
         let ids = d.siblings(parent)
@@ -74,7 +74,7 @@ pub fn Document.receive(mut d: Document, changes: Vec<Change>, mut cx: bite.Cx) 
                 let p = d.placement(d.pending[i].serial, op)
                 d.placements.push(p)
                 if p.created {
-                    if d.layers.peek(op.id) is .Some(l) { d.add_child(l.parent, op.id, mut cx) }
+                    if d.layers.untrack(op.id) is .Some(l) { d.add_child(l.parent, op.id, mut cx) }
                 } else { let _ = d.apply(op, mut cx) }
                 result.push(move op)
             }
@@ -110,7 +110,7 @@ pub fn Document.commit(mut d: Document, changes: Vec<Change>, mode: str, mut cx:
         if d.apply(op, mut cx) is .Some(back) {
             applied.push(op.clone())
             if placement is .Some(p) { d.placements.push(p) }
-            if op.field == "create" && d.layers.peek(op.id) is .Some(l) {
+            if op.field == "create" && d.layers.untrack(op.id) is .Some(l) {
                 if l.kind == "frame" || l.kind == "group" { containers.push(op.id) }
                 if containers.contains(l.parent) { continue }
             }

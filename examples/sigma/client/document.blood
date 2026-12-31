@@ -117,8 +117,8 @@ pub struct Document {
     pub serial: u64
 }
 
-pub fn Document.new(mut cs: bite.Cells) -> Document {
-    let d = Document { layers: cs.store<Layer>(), children: cs.store<Vec<u64>>(), past: [], future: [], pending: [], serial: 0u64 }
+pub fn Document.new(mut ids: bite.Ids) -> Document {
+    let d = Document { layers: ids.store<Layer>(), children: ids.store<Vec<u64>>(), past: [], future: [], pending: [], serial: 0u64 }
     let cx = bite.Cx.new(0u32, 0u32, bite.LocalStore.new())
     for l in poster() { d.add_child(l.parent, l.id, mut cx); d.layers.put(mut cx, l.id, l.clone()) }
     d
@@ -231,7 +231,7 @@ pub fn apply_change_to_rows(mut rows: Vec<Layer>, op: Change) -> bool {
 }
 
 pub fn Document.siblings(d: Document, parent: u64) -> Vec<u64> {
-    if d.children.peek(parent) is .Some(ids) { return ids.to_owned() }
+    if d.children.untrack(parent) is .Some(ids) { return ids.to_owned() }
     []
 }
 
@@ -245,7 +245,7 @@ pub fn Document.allows(d: Document, id: u64, next: u64) -> bool {
     let parent = next
     while parent != 0u64 {
         if parent == id { return false }
-        let .Some(l) = d.layers.peek(parent) else { return false }
+        let .Some(l) = d.layers.untrack(parent) else { return false }
         if l.kind != "frame" && l.kind != "group" { return false }
         parent = l.parent
     }
@@ -255,7 +255,7 @@ pub fn Document.allows(d: Document, id: u64, next: u64) -> bool {
 pub fn Document.visible(d: Document, id: u64) -> bool {
     let next = id
     while next != 0u64 {
-        let .Some(l) = d.layers.peek(next) else { return false }
+        let .Some(l) = d.layers.untrack(next) else { return false }
         if l.deleted { return false }
         next = l.parent
     }
@@ -266,14 +266,14 @@ pub fn Document.apply(mut d: Document, op: Change, mut cx: bite.Cx) -> Option<Ch
     let id = op.id
     let v = op.value
     if op.field == "create" {
-        if id == 0u64 || d.layers.peek(id) is .Some(_) { return .None }
+        if id == 0u64 || d.layers.untrack(id) is .Some(_) { return .None }
         let .Some(row) = (try std.json.decode<Layer>(v)).ok() else { return .None }
         if row.id != id || !d.allows(id, row.parent) { return .None }
         d.add_child(row.parent, id, mut cx)
         d.layers.put(mut cx, id, move row)
         return .Some(set(id, "deleted", "true"))
     }
-    let .Some(src) = d.layers.peek(id) else { return .None }
+    let .Some(src) = d.layers.untrack(id) else { return .None }
     let l = src.to_owned()
     let old = ""
     match op.field {
@@ -346,7 +346,7 @@ pub fn Document.apply(mut d: Document, op: Change, mut cx: bite.Cx) -> Option<Ch
 pub fn Document.active_theme(d: Document, id: u64) -> str {
     let cur = id
     while cur != 0u64 {
-        let .Some(l) = d.layers.peek(cur) else { break }
+        let .Some(l) = d.layers.untrack(cur) else { break }
         if !l.theme.is_empty() { return l.theme.clone() }
         cur = l.parent
     }
@@ -356,7 +356,7 @@ pub fn Document.active_theme(d: Document, id: u64) -> str {
 pub fn Document.with_reflow(d: Document, id: u64, field: str, value: str) -> Vec<Change> {
     let ops: Vec<Change> = [set(id, field.clone(), value.clone())]
     if field != "layout" && field != "pad" && field != "gap" { return ops }
-    let .Some(frame) = d.layers.peek(id) else { return ops }
+    let .Some(frame) = d.layers.untrack(id) else { return ops }
     if frame.kind != "frame" { return ops }
     let layout = if field == "layout" { value.clone() } else { frame.layout.clone() }
     if layout != "row" && layout != "column" { return ops }
@@ -368,7 +368,7 @@ pub fn Document.with_reflow(d: Document, id: u64, field: str, value: str) -> Vec
     } else { frame.gap }
     let pos = pad
     for cid in d.siblings(id) {
-        let .Some(ch) = d.layers.peek(cid) else { continue }
+        let .Some(ch) = d.layers.untrack(cid) else { continue }
         if ch.deleted || ch.hidden { continue }
         if layout == "row" {
             ops.push(set(cid, "x", "${pos}"))

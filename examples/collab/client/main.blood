@@ -22,12 +22,12 @@ pub enum Msg {
 
 @derive(bind.Pack, bite.Schema)
 pub struct CollabApp {
-    pub doc: bite.Cell<str>
-    pub rev: bite.Cell<u32>
-    pub bots: bite.Cell<u32>
-    pub transforms: bite.Cell<u64>
-    pub sync_status: bite.Cell<str>
-    pub feed: bite.Cell<Vec<FeedEntry>>
+    pub doc: bite.Signal<str>
+    pub rev: bite.Signal<u32>
+    pub bots: bite.Signal<u32>
+    pub transforms: bite.Signal<u64>
+    pub sync_status: bite.Signal<str>
+    pub feed: bite.Signal<Vec<FeedEntry>>
     pub area_ref: bite.DomRef
     pub seed: u64
     pub timer_req: u32
@@ -47,7 +47,7 @@ Notes:
 }
 
 priv fn push_feed(mut a: CollabApp, mut cx: bite.Cx, rev: u32, who: str, desc: str) {
-    let cur = a.feed.peek()
+    let cur = a.feed.untrack()
     let next: Vec<FeedEntry> = [FeedEntry { rev, who: who.clone(), desc: desc.clone() }]
     let lim = if cur.len() > 24u64 { 24u64 } else { cur.len() }
     for i in 0u64..lim { next.push(cur[i].clone()) }
@@ -61,15 +61,15 @@ priv fn bot_interval_ms(bots: u32) -> u32 {
 }
 
 priv fn CollabApp.new() -> CollabApp {
-    let cs = bite.Cells.new()
+    let ids = bite.Ids.new()
     CollabApp {
-        doc: cs.cell(initial_doc()),
-        rev: cs.cell(1u32),
-        bots: cs.cell(0u32),
-        transforms: cs.cell(0u64),
-        sync_status: cs.cell("Synced"),
-        feed: cs.cell([]),
-        area_ref: cs.dom_ref(),
+        doc: ids.signal(initial_doc()),
+        rev: ids.signal(1u32),
+        bots: ids.signal(0u32),
+        transforms: ids.signal(0u64),
+        sync_status: ids.signal("Synced"),
+        feed: ids.signal([]),
+        area_ref: ids.dom_ref(),
         seed: 0x517c_c1b7_2722_0a95u64,
         timer_req: 0u32,
     }
@@ -102,13 +102,13 @@ impl bite.Ui<Node> for CollabApp {
         match m {
             .LocalInput => {
                 if ev is .Input { text, .. } {
-                    let old = a.doc.peek()
+                    let old = a.doc.untrack()
                     if old != text {
                         let op = bite.ot_diff(old, text)
-                        let rev = a.rev.peek() + 1u32
+                        let rev = a.rev.untrack() + 1u32
                         a.doc.set(mut cx, text.clone())
                         a.rev.set(mut cx, rev)
-                        a.transforms.set(mut cx, a.transforms.peek() + 1u64)
+                        a.transforms.set(mut cx, a.transforms.untrack() + 1u64)
                         push_feed(mut a, mut cx, rev, "You", "Applied local edit (${op.segs.len()} OT segs)")
                     }
                 }
@@ -127,7 +127,7 @@ impl bite.Ui<Node> for CollabApp {
                 }
             }
             .BotTick => {
-                let bots = a.bots.peek()
+                let bots = a.bots.untrack()
                 if bots == 0u32 { return }
                 let sx = a.seed ^ (a.seed << 13u64)
                 sx = sx ^ (sx >> 7u64)
@@ -142,7 +142,7 @@ impl bite.Ui<Node> for CollabApp {
 - Bot #${bot_num} synced revision.",
                 ]
                 let pick = phrases[((a.seed >> 32u64) % 4u64)]
-                let cur = a.doc.peek()
+                let cur = a.doc.untrack()
                 // Keep document bounded under 4 KB for smooth live demo
                 let next_doc = if cur.len() > 3600u64 {
                     initial_doc()
@@ -153,16 +153,16 @@ impl bite.Ui<Node> for CollabApp {
                     cx.splice_value(a.area_ref, u16_len, 0u32, pick.clone())
                     move applied
                 }
-                let rev = a.rev.peek() + 1u32
+                let rev = a.rev.untrack() + 1u32
                 a.doc.set(mut cx, move next_doc)
                 a.rev.set(mut cx, rev)
-                a.transforms.set(mut cx, a.transforms.peek() + 1u64)
+                a.transforms.set(mut cx, a.transforms.untrack() + 1u64)
                 push_feed(mut a, mut cx, rev, "bot-${bot_num}", "Spliced '${pick}'")
                 a.timer_req = cx.timer(bot_interval_ms(bots), cx.on(Msg.BotTick))
             }
             .ResetDoc => {
                 let base = initial_doc()
-                let rev = a.rev.peek() + 1u32
+                let rev = a.rev.untrack() + 1u32
                 a.doc.set(mut cx, base)
                 a.rev.set(mut cx, rev)
                 push_feed(mut a, mut cx, rev, "System", "Reset document to template")
