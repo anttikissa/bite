@@ -1,0 +1,24 @@
+# Ideas
+
+Loose ideas and experiments for the future. Not a roadmap or commitment. Concrete engineering work with clear next steps lives in `TODO.md`.
+
+## Apps and demos
+
+- **Port real web apps to Bite.** Move existing everyday web apps onto Bite to test routing, forms, auth, mobile behavior, and long-term maintenance under real use rather than demo apps.
+- **Classic synthesizer gallery.** Build more classic synthesizers alongside Bite-106 and collect them into a playable gallery.
+  - Notes from comparing `blood-web`: Bite's `[app.wasm.<name>]` plus a small app-owned `worklet.js` and `bridge.js` is cleaner and more flexible than baking an audio worklet protocol into the framework. Keeping it in the app lets each synth define its own DSP exports, wire custom Web Audio nodes (such as an `AnalyserNode` oscilloscope), support Web MIDI, and set iOS playback audio sessions without changing Bite.
+
+## Benchmarks and comparisons
+
+- **Feature-for-feature Snack clones in React and Solid 2.** Reimplement Snack in React and Solid 2 with the exact same features and edge cases. Compare:
+  - Browser memory footprint, startup cost, and interaction speed.
+  - How easy each version is to debug, modify, and extend (both by hand and with coding agents).
+
+## Framework
+
+- **Embedded interactive widgets in SSR pages (islands).** Allow small live Bite apps inside mostly static SSR pages, such as interactive examples inside docs articles or landing pages.
+  - What we learned from `blood-web` and Astro:
+    - Islands help content-heavy pages with a few scattered widgets, or pages with a heavy optional mode that most visitors never open.
+    - Islands add complexity with no payoff for full apps (Snack, Sigma, Bite-106), where the whole screen is interactive and shares state.
+    - Bite does not need SSR hydration to support this. Mounting a small Bite app into a target `<div>` on click or when scrolled into view covers the useful case without hydration bugs.
+    - If multiple WASM modules ever need to cooperate on one page, `blood-web`'s useful building blocks are lazy boot triggers (`visible`, `interact`, `manual`), an on-demand boot command for a dormant module, and a small in-page topic bus. Each WASM module still has its own isolated memory, so cross-module traffic stays message-based (not shared signals).
