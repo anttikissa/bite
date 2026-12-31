@@ -4,7 +4,7 @@ Reusable patterns shipped with Bite so apps and agents get multiplayer sync, cle
 
 ## 1. Colocated, Tree-Shaken Component CSS
 
-Put every UI component in its own `.blood` file with a matching `.css` file beside it:
+Put a matching `.css` file next to any `.blood` module:
 
 ```text
 client/
@@ -12,14 +12,14 @@ client/
   styles.css              # base tokens & shell rules
   components/
     Avatar.blood
-    Avatar.css            # scoped under .Avatar { > .img { ... } > .dot { ... } }
+    Avatar.css
     Message.blood
-    Message.css           # scoped under .Message { > .head { ... } > .body { ... } }
+    Message.css
 ```
 
-Use PascalCase **only** for components (`.Avatar`, `.Message`, `.Composer`) and lowercase for inner parts and modifiers (`.head`, `.body`, `.active`, `.grouped`). Never add app prefixes (`sl-msg`), BEM prefixes (`Message-head`), or Tailwind-style utility prefixes. Scope every rule with native CSS nesting inside `.Component { ... }`.
+When `bite.server` builds or serves `<url>/styles.css`, it starts with the app's optional `css` base stylesheet from `bite.toml`, traces the reachable module graph from the app's `entry` across all imported Blood namespaces, and appends only the `.css` files sitting next to reachable `.blood` modules. Unused components add zero bytes to `styles.css`. In dev mode, editing any component `.css` hot-reloads styles immediately without reloading WASM state.
 
-When `bite.server` builds or serves `<url>/styles.css`, it starts with the app's optional `css` base stylesheet from `bite.toml`, traces the reachable module graph from the app's `entry` across all imported Blood namespaces, and concatenates only the `.css` files colocated next to reachable `.blood` modules. Unused components add zero bytes to `styles.css`. In dev mode, editing any component `.css` hot-reloads styles immediately without reloading WASM state.
+Bite bundles plain CSS, so you can organize styles however you prefer. Scoping each component under its own root class with native CSS nesting (for example `.Message { .head { ... } .body { ... } }`) keeps rules isolated without a preprocessor.
 
 ## 2. Real-Time Multiplayer Text OT (`bite.ot_*`)
 
@@ -47,7 +47,7 @@ Never pin popovers to a fixed screen corner or rely on native `title` tooltips f
 2. In `Event.Measure`, call `bite.compute_popover_pos(anchor, popup_w, popup_h, viewport_w, viewport_h, prefer_above)`.
 3. It flips above/below when the preferred side overflows and clamps horizontally with a safe edge margin.
 
-## 6. Agent-Friendly Discovery (`/llms.txt` & `/api.md`)
+## 5. Agent-Friendly Discovery (`/llms.txt` & `/api.md`)
 
 Bite answers `Accept: text/markdown` for every page listed in `bite.server.Config.pages`, and serves the home page at `/llms.txt`. Set `markdown` on a page to write its text yourself. An app with an HTTP API should also expose:
 
@@ -55,7 +55,7 @@ Bite answers `Accept: text/markdown` for every page listed in `bite.server.Confi
 - `GET /api.md`: complete contract for every shipped HTTP/SSE endpoint, error codes, pagination cursors, and rate limits.
 - 4-character Crockford base32 single-use pairing codes generated in Settings so users can grant an external agent a scoped, revocable bearer token without sharing their password.
 
-## 7. Loading and Error Boundaries (`bite.Loading`, `bite.Errored`, `bite.await_view`)
+## 6. Loading and Error Boundaries (`bite.Loading`, `bite.Errored`, `bite.await_view`)
 
 Allocate `waiting: ids.loading()` and `errored: ids.errored()` on your `App` and wrap any subtree without adding wrapper DOM elements (safe inside `<table>` / `<tbody>` / flex / grid):
 
@@ -71,7 +71,7 @@ a.errored.show(mut cx, guarded, { err, mut cx =>
 - `Async.Refreshing(old)` keeps existing DOM visible without showing the `Loading` fallback.
 - Any `Failed { old: .None }` makes the nearest `Errored` remove its body and render its fallback until `a.errored.reset(mut cx)` is called.
 
-## 8. Zero-Bundler JS / Web API Interop & DOM Ref Lifecycle
+## 7. Zero-Bundler JS / Web API Interop & DOM Ref Lifecycle
 
 For your first bridge, follow [Write a bridge](/docs/write-a-bridge).
 
@@ -158,7 +158,7 @@ For a stream, call `emit(bytes)` for each result and return a cleanup function i
 
 For an AudioWorklet, see the [app bridge](../examples/bite-106/client/bridge.js) and [processor](../examples/bite-106/client/worklet.js). They exchange messages through the audio node's port.
 
-## 9. Cached Derived Computations (`bite.Memo<T>`)
+## 8. Cached Derived Computations (`bite.Memo<T>`)
 
 Allocate `summary: ids.memo<Summary>()` on `App` (a small copyable ID, zero closures on `App`, full HMR compatibility) and evaluate with `get` or `get_key`:
 
@@ -176,7 +176,7 @@ let sum = a.summary.get(mut cx, { mut cx =>
 - Immediately invalidates on writes during `Ui.on`, so reading a memo right after `Signal.set` or `Collection.put` always returns the updated value.
 - Use `get_key(mut cx, key, ...)` for per-entity caches (such as filtered Kanban columns) and `evict_key(mut cx, key)` when dropping keys.
 
-## 10. Route Transitions (`data-transition`, `cx.navigate_transition`)
+## 9. Route Transitions (`data-transition`, `cx.navigate_transition`)
 
 Bite integrates directly with the browser View Transitions API while respecting `prefers-reduced-motion` and native swipe-back (`ev.hasUAVisualTransition`):
 

@@ -2,35 +2,30 @@
 
 Bite pairs explicit `bite.toml` project configuration and colocated component CSS with `pkg/bite.server`, a native HTTP/SSE server and worker supervisor built on [Blood's first-party `http` package](https://blood-lang.org).
 
-## Component & CSS methodology
+## Colocated component CSS
 
-Every UI component lives as a pair of colocated files: `<Name>.blood` and `<Name>.css`.
+Put a `.css` file next to any `.blood` module, such as `TodoRow.blood` and `TodoRow.css`.
 
-- Give the component's root element a PascalCase class matching its name (`.TodoRow`, `.Sidebar`, `.Composer`).
-- Use lowercase names for internal parts and state modifiers (`.title`, `.actions`, `.active`, `.compact`).
-- Scope all component rules with native CSS nesting inside `.Name { ... }`.
-- Never use BEM prefixes (`TodoRow-title`) or utility-class frameworks.
+When serving `<url>/styles.css`, `bite.server` starts with your optional base `css` stylesheet from `bite.toml`. It then traces every reachable `.blood` module from the app's `entry` and appends only the matching `.css` files. Unused components add zero bytes, with no bundler or manual list. In `bite dev`, saving a `.css` file updates the page immediately without resetting app state.
+
+Bite bundles plain CSS without imposing a naming scheme or preprocessor. For example, you can scope a component's rules under its root class with native CSS nesting:
 
 ```css
-@layer components {
-  .TodoRow {
-    display: flex;
-    align-items: center;
-    gap: 10px;
+.TodoRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
 
-    & .label {
-      flex: 1;
-    }
+  .label {
+    flex: 1;
+  }
 
-    &.done .label {
-      text-decoration: line-through;
-      color: var(--muted);
-    }
+  &.done .label {
+    text-decoration: line-through;
+    color: var(--muted);
   }
 }
 ```
-
-When serving `<url>/styles.css`, `bite.server` starts with the app's optional `css` base stylesheet from `bite.toml`, traces every reachable `.blood` module from the app's `entry`, and bundles only the colocated `.css` files next to reachable modules. Unused components add zero bytes, with no bundler or manual folder list.
 
 ## Project wiring with `bite.toml`
 
