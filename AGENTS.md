@@ -1,6 +1,5 @@
 # Bite
 
-- Keep Bite simple and fast. Give app authors freedom to choose their tools and whether to use external packages. Restrict those choices only for a concrete technical reason.
 - Always use the latest published release of `anomalyco/blood`. Check `gh release list -R anomalyco/blood --limit 1` before starting work and upgrade immediately when a newer release exists.
 - Keep `VERSION` in `<blood-version>.<bite-release>` format, starting at `.1` for each new Blood release (e.g. `0.0.26.1`).
 - The current build checks reject WASM files that declare imports.
