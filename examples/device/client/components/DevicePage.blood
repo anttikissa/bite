@@ -1,0 +1,60 @@
+namespace device
+
+/// The recordings or photos of one feature, newest first.
+pub fn DeviceApp.clip_list(a: DeviceApp, f: Feature, mut cx: bite.Cx) -> bite.View {
+    let shown: Vec<u64> = []
+    let all: Vec<u64> = a.clips.ids(mut cx)
+    for i in 0..all.len() {
+        let id = all[all.len() - 1u64 - i]
+        if a.clips.get(mut cx, id) is .Some(c) && c.feature == f { shown.push(id) }
+    }
+    if shown.is_empty() { return bite.none() }
+    bite.html"<ul class=\"clips\">${bite.for_each(shown, { id => id }, { id => Node.Clip { id } })}</ul>"
+}
+
+priv fn DeviceApp.is_on(a: DeviceApp, f: Feature, mut cx: bite.Cx) -> bool {
+    a.status(f, mut cx).phase == .On
+}
+
+priv fn view_device_page(a: DeviceApp, mut cx: bite.Cx) -> bite.View {
+    let place = a.place.get(mut cx)
+    let location_view = if a.is_on(.Location, mut cx) {
+        bite.html"""
+        <dl>
+          <div><dt>Latitude</dt><dd>${place.latitude}</dd></div>
+          <div><dt>Longitude</dt><dd>${place.longitude}</dd></div>
+          <div><dt>Accuracy</dt><dd>${place.accuracy} m</dd></div>
+        </dl>
+        """
+    } else { bite.none() }
+    let compass_view = if a.is_on(.Compass, mut cx) { view_compass(a.heading.get(mut cx)) } else { bite.none() }
+    let seconds = bite.html"<p class=\"time\">Recording: ${a.seconds.get(mut cx)} s</p>"
+    let voice_view = if a.is_on(.Voice, mut cx) { seconds.clone() } else { bite.none() }
+    let video_on = a.is_on(.Video, mut cx)
+    let video_view = bite.html"""
+    <video ${a.video_ref} class:on=${video_on} autoplay muted playsinline aria-label="Camera"></video>
+    ${if video_on { seconds } else { bite.none() }}
+    """
+    let photo_on = a.is_on(.Photo, mut cx)
+    let photo_view = bite.html"""
+    <video ${a.photo_ref} class:on=${photo_on} autoplay muted playsinline aria-label="Camera"></video>
+    ${if photo_on { bite.html"<button type=\"button\" class=\"primary\" on:click=${cx.on(Msg.TakePhoto)}>Take photo</button>" } else { bite.none() }}
+    """
+
+    bite.html"""
+    <section class="DevicePage">
+      <header>
+        <h1>Device features</h1>
+        <p>Your browser asks before a page can use these. Recordings and photos stay on this page until you close it.</p>
+      </header>
+      <div class="cards">
+        ${view_card(a, .Location, CardText { title: "Location", help: "Shows where you are and follows you.", start: "Start", stop: "Stop" }, location_view, mut cx)}
+        ${view_card(a, .Compass, CardText { title: "Compass", help: "Turn your phone, and the dial turns too.", start: "Start", stop: "Stop" }, compass_view, mut cx)}
+        ${view_card(a, .Voice, CardText { title: "Voice", help: "Records sound with the microphone.", start: "Record", stop: "Stop recording" }, voice_view, mut cx)}
+        ${view_card(a, .Video, CardText { title: "Video", help: "Records the camera and the microphone.", start: "Record", stop: "Stop recording" }, video_view, mut cx)}
+        ${view_card(a, .Photo, CardText { title: "Photo", help: "Takes photos with the camera.", start: "Open camera", stop: "Close camera" }, photo_view, mut cx)}
+        ${view_note(a.note.get(mut cx), mut cx)}
+      </div>
+    </section>
+    """
+}
