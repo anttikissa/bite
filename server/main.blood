@@ -184,7 +184,7 @@ priv fn read_version(root: str) -> str needs { std.sys.Fs } {
 }
 
 /// Renders every public showcase page natively via Bite SSR (strictly no hydration).
-priv fn build_showcase_pages(root: str, build_id: str) -> (Vec<bite.server.PublicPage>, str) needs { std.sys.Fs } {
+priv fn build_showcase_pages(root: str, build_id: str, asset_base: str) -> (Vec<bite.server.PublicPage>, str) needs { std.sys.Fs } {
     let version = read_version(root)
     let apps = showcase_apps()
     let home_md = read_repo_file(root, "server/site/home.md", "")
@@ -199,7 +199,7 @@ priv fn build_showcase_pages(root: str, build_id: str) -> (Vec<bite.server.Publi
             kind: "home",
             image: "/logo.png",
             markdown: home_md,
-            html: render_landing_page(version, apps),
+            html: render_landing_page(version, apps, asset_base),
         },
     ]
 
@@ -217,6 +217,7 @@ priv fn build_showcase_pages(root: str, build_id: str) -> (Vec<bite.server.Publi
                 entry: entry.clone(),
                 nav_entries: learn.clone(),
                 raw_markdown: md,
+                asset_base: asset_base.clone(),
             }),
         })
     }
@@ -235,6 +236,7 @@ priv fn build_showcase_pages(root: str, build_id: str) -> (Vec<bite.server.Publi
                 entry: entry.clone(),
                 nav_entries: refs.clone(),
                 raw_markdown: md,
+                asset_base: asset_base.clone(),
             }),
         })
     }
@@ -268,11 +270,11 @@ priv fn build_showcase_pages(root: str, build_id: str) -> (Vec<bite.server.Publi
             subpaths: app.subpaths,
             index: app.index,
             markdown: md,
-            html: render_app_page(app, apps, build_id),
+            html: render_app_page(app, apps, build_id, asset_base),
         })
     }
 
-    (pages, render_not_found_page(version))
+    (pages, render_not_found_page(version, asset_base))
 }
 
 priv const SYNTH_JS: u32 = 1001u32
@@ -284,9 +286,46 @@ priv const SHOWCASE_LOGO: u32 = 1006u32
 priv const SHOWCASE_FAVICON: u32 = 1007u32
 priv const SHOWCASE_STYLE: u32 = 1008u32
 priv const SHOWCASE_WASM: u32 = 1009u32
+priv const RELEASE_ASSET: u32 = 1010u32
+
+/// Release names and file names: letters, digits, `-`, `_` and `.`, never starting with a dot.
+priv fn is_safe_segment(s: str) -> bool {
+    if s.is_empty() || s.starts_with(".") { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let ok = (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
+            || b == 45u8 || b == 46u8 || b == 95u8
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn release_mime(path: str) -> str {
+    if path.ends_with(".js") { "text/javascript; charset=utf-8" }
+    else if path.ends_with(".css") { "text/css; charset=utf-8" }
+    else if path.ends_with(".wasm") { "application/wasm" }
+    else if path.ends_with(".png") { "image/png" }
+    else if path.ends_with(".ico") { "image/x-icon" }
+    else if path.ends_with(".svg") { "image/svg+xml" }
+    else if path.ends_with(".ttf") { "font/ttf" }
+    else { "" }
+}
+
+/// Maps `<release>/<file>` to a file in that release's `public` directory. Empty when not allowed.
+priv fn release_asset_path(releases_dir: str, rel: str) -> str needs { std.sys.Fs } {
+    if releases_dir.is_empty() || release_mime(rel).is_empty() { return "" }
+    for part in rel.split("/") {
+        if !is_safe_segment(part) { return "" }
+    }
+    let .Some(kv) = (try rel.split_once("/")).ok() else { return "" }
+    let base = bite.server.join_path(releases_dir, "${kv.before}/public")
+    let path = bite.server.join_path(base, kv.after)
+    if bite.server.is_contained_file(base, path) { path } else { "" }
+}
 
 /// Serves all showcase-specific assets, example bundles, bridges, and legacy `/?ex=...` redirects.
-priv layer ShowcaseRoutes(root: str, prod: bool): bite.server.AppRoutes needs { std.sys.Fs } {
+/// `releases_dir` holds the published releases; empty turns `/r/<release>/...` off.
+priv layer ShowcaseRoutes(root: str, prod: bool, releases_dir: str): bite.server.AppRoutes needs { std.sys.Fs } {
     let assets: std.sync.Shared<std.sync.Mutex<Vec<bite.server.CachedAsset>>> = bite.server.asset_cache_new()
 
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
@@ -299,12 +338,18 @@ priv layer ShowcaseRoutes(root: str, prod: bool): bite.server.AppRoutes needs { 
         b.add(.Get, "/favicon.ico", SHOWCASE_FAVICON)?
         b.add(.Get, "/styles/{file}", SHOWCASE_STYLE)?
         b.add(.Get, "/wasm/examples/{file}", SHOWCASE_WASM)?
+        b.add(.Get, "/r/*path", RELEASE_ASSET)?
     }
 
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         let rid = meta.route_id
         let cc = if prod { "public, max-age=300" } else { "no-store" }
 
+        if rid == RELEASE_ASSET {
+            let path = release_asset_path(releases_dir, req.param(0u64) ?? "")
+            if path.is_empty() { return .Reply(http.Response.text(404u16, "Not found")) }
+            return .Reply(bite.server.serve_cached_file(assets, prod, req, path, release_mime(path), "public, max-age=31536000, immutable", true))
+        }
         if rid == SYNTH_JS || rid == SYNTH_WORKLET {
             let file = if rid == SYNTH_JS { "bridge.js" } else { "worklet.js" }
             let path = bite.server.join_path(root, "examples/bite-106/client/${file}")
@@ -386,6 +431,7 @@ priv fn build_snack_args(
     seed_users: u64,
     bot_ms: u64,
     root: str,
+    blobs_dir: str,
     prod: bool,
 ) -> Vec<str> {
     let args: Vec<str> = [
@@ -393,6 +439,7 @@ priv fn build_snack_args(
         "--port", "${port}",
         "--max-conns", "${max_conns}",
         "--root", root.clone(),
+        "--blobs-dir", blobs_dir.clone(),
         "--no-watch-wasm",
     ]
     if !db_path.is_empty() {
@@ -416,7 +463,7 @@ priv fn build_snack_args(
 
 priv fn print_usage() needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("Usage:")
-    std.sys.Stdio.eprintln("  bite-server [dev|serve|--prod] [--port 4177] [--max-conns 32768] [--db PATH] [--seed-users N] [--bot-ms MS] [--root DIR]")
+    std.sys.Stdio.eprintln("  bite-server [dev|serve|--prod] [--port 4177] [--max-conns 32768] [--db PATH] [--seed-users N] [--bot-ms MS] [--root DIR] [--data-dir DIR] [--release ID --releases-dir DIR]")
 }
 
 pub fn main() -> u8 {
@@ -429,6 +476,9 @@ pub fn main() -> u8 {
         let seed_users: u64 = 1u64
         let bot_ms: u64 = 0u64
         let root: str = "."
+        let data_dir: str = ""
+        let release: str = ""
+        let releases_dir: str = ""
         let proxies: Vec<bite.server.ProxyRule> = []
 
         let i: u64 = 0u64
@@ -457,6 +507,15 @@ pub fn main() -> u8 {
             } else if a == "--root" && i + 1u64 < args.len() {
                 i += 1u64
                 root = args[i].clone()
+            } else if a == "--data-dir" && i + 1u64 < args.len() {
+                i += 1u64
+                data_dir = args[i].clone()
+            } else if a == "--release" && i + 1u64 < args.len() {
+                i += 1u64
+                release = args[i].clone()
+            } else if a == "--releases-dir" && i + 1u64 < args.len() {
+                i += 1u64
+                releases_dir = args[i].clone()
             } else if a == "--proxy" && i + 1u64 < args.len() {
                 i += 1u64
                 match bite.server.parse_proxy_rule(args[i]) {
@@ -473,12 +532,20 @@ pub fn main() -> u8 {
             i += 1u64
         }
 
+        if release.is_empty() != releases_dir.is_empty() || (!release.is_empty() && !is_safe_segment(release)) {
+            std.sys.Stdio.eprintln("bite-server: pass --release and --releases-dir together, with a release name of letters, digits, '-', '_' and '.'")
+            return 2u8
+        }
+        let blobs_dir = if data_dir.is_empty() { bite.server.join_path(root, "examples/snack/.bite/blobs") } else { bite.server.join_path(data_dir, "blobs") }
+        if data_dir.is_empty() { data_dir = bite.server.join_path(root, ".bite") }
+        let asset_base = if release.is_empty() { "" } else { "/r/${release}" }
+
         let snack_port: u16 = if port < 65535u16 { port + 1u16 } else { port - 1u16 }
         let snack_bin = bite.server.join_path(root, "dist/examples/snack-server")
-        let resolved_db = if db_path.is_empty() { bite.server.join_path(root, ".bite/snack.db") } else { db_path.clone() }
+        let resolved_db = if db_path.is_empty() { bite.server.join_path(data_dir, "snack.db") } else { db_path.clone() }
         let processes: Vec<bite.server.ProcessSpec> = []
         if bite.server.file_exists(snack_bin) {
-            let s_args = build_snack_args(snack_port, max_conns, resolved_db, seed_users, bot_ms, bite.server.join_path(root, "examples/snack"), prod)
+            let s_args = build_snack_args(snack_port, max_conns, resolved_db, seed_users, bot_ms, bite.server.join_path(root, "examples/snack"), blobs_dir, prod)
             processes.push(bite.server.ProcessSpec {
                 name: "snack-api",
                 program: snack_bin,
@@ -508,7 +575,7 @@ pub fn main() -> u8 {
 
         let auth_port: u16 = if port < 65534u16 { port + 2u16 } else { port - 2u16 }
         let auth_bin = bite.server.join_path(root, "dist/examples/auth-server")
-        let auth_db = bite.server.join_path(root, ".bite/auth.db")
+        let auth_db = bite.server.join_path(data_dir, "auth.db")
         if bite.server.file_exists(auth_bin) {
             let a_args: Vec<str> = [
                 "--prod",
@@ -538,13 +605,17 @@ pub fn main() -> u8 {
 
         let sigma_port: u16 = if port < 65533u16 { port + 3u16 } else { port - 3u16 }
         let sigma_bin = bite.server.join_path(root, "dist/examples/sigma-server")
-        let sigma_db = bite.server.join_path(root, ".bite/sigma.db")
+        let sigma_db = bite.server.join_path(data_dir, "sigma.db")
         if bite.server.file_exists(sigma_bin) {
             let sig_args: Vec<str> = [
                 "--port", "${sigma_port}",
                 "--root", bite.server.join_path(root, "examples/sigma"),
                 "--db", sigma_db,
             ]
+            if !asset_base.is_empty() {
+                sig_args.push("--asset-base")
+                sig_args.push("${asset_base}/sigma/")
+            }
             if prod { sig_args.push("--prod") }
             processes.push(bite.server.ProcessSpec {
                 name: "sigma-api",
@@ -569,8 +640,8 @@ pub fn main() -> u8 {
             std.sys.Stdio.eprintln("bite showcase: ${sigma_bin} not found (run `./build-showcase.sh` to enable Sigma backend)")
         }
 
-        let build_id = "${std.sys.Clock.now() / 1000000u64}"
-        let (pages, missing_html) = build_showcase_pages(root, build_id)
+        let build_id = if release.is_empty() { "${std.sys.Clock.now() / 1000000u64}" } else { release.clone() }
+        let (pages, missing_html) = build_showcase_pages(root, build_id, asset_base)
         let cfg = bite.server.Config {
             prod,
             port,
@@ -595,7 +666,7 @@ pub fn main() -> u8 {
             max_topics_per_conn: 64u64,
         }
         try {
-            provide { http.SseHub.Memory(sse_cfg), ShowcaseRoutes(root, prod) } {
+            provide { http.SseHub.Memory(sse_cfg), ShowcaseRoutes(root, prod, releases_dir) } {
                 bite.server.serve(move cfg)?
             }
             0u8
@@ -614,7 +685,7 @@ pub fn main() -> u8 {
 
 test "Showcase BiteExchange serves full Bite SSR site, docs, tap-to-launch apps, redirects, and Markdown" {
     provide { std.sys.Host } {
-        let (pages, missing_html) = build_showcase_pages(".", "7")
+        let (pages, missing_html) = build_showcase_pages(".", "7", "")
         let cfg = bite.server.Config {
             prod: false,
             port: 4177u16,
@@ -632,7 +703,7 @@ test "Showcase BiteExchange serves full Bite SSR site, docs, tap-to-launch apps,
         }
         provide {
             http.SseHub.Memory(http.SseHubConfig { max_pending_per_conn: 1024u64, max_topics: 1024u64, max_topics_per_conn: 64u64 }),
-            ShowcaseRoutes(".", false),
+            ShowcaseRoutes(".", false, ""),
             bite.server.DevWatch.Live(cfg.clone()),
             bite.server.BiteExchange(cfg),
         } {
@@ -680,7 +751,7 @@ test "Showcase BiteExchange serves full Bite SSR site, docs, tap-to-launch apps,
             assert !recipes_html.contains("<script")
 
             // Showcase assets, bridges, and bundled example CSS all resolve through ShowcaseRoutes.
-            assert srv.get("/showcase.js").body_text()?.contains("/snack/bridge.js")
+            assert srv.get("/showcase.js").body_text()?.contains("./snack/bridge.js")
             assert srv.get("/snack/bridge.js").body_text()?.contains("snack.feed.watch")
             assert srv.get("/logo.png").status == 200u16
             assert srv.get("/favicon.ico").status == 200u16
@@ -752,6 +823,39 @@ test "Showcase BiteExchange serves full Bite SSR site, docs, tap-to-launch apps,
             assert srv.call(http.TestReq.get("/").header("Accept", "text/markdown")).body_text()? == intro
             assert srv.call(http.TestReq.get("/nope").header("Accept", "text/markdown")).status == 404u16
             assert srv.call(http.TestReq.get("/todo").header("Accept", "text/html,*/*;q=0.8")).body_text()? == todo
+        }
+    }
+}
+
+test "Release assets expose only public files of a named release" {
+    provide { std.sys.Host } {
+        let base = ".bite/test-releases"
+        std.sys.Fs.make_dir_all("${base}/r1/public/snack")?
+        std.sys.Fs.write("${base}/r1/public/snack/bridge.js", std.bytes.of_str("export {}"))?
+        std.sys.Fs.write("${base}/r1/secret.js", std.bytes.of_str("private"))?
+        assert release_asset_path(base, "r1/snack/bridge.js") == "${base}/r1/public/snack/bridge.js"
+        assert release_asset_path("", "r1/snack/bridge.js") == ""
+        assert release_asset_path(base, "r1/secret.js") == ""
+        assert release_asset_path(base, "r1/../secret.js") == ""
+        assert release_asset_path(base, "../r1/snack/bridge.js") == ""
+        assert release_asset_path(base, "r1//snack/bridge.js") == ""
+        assert release_asset_path(base, "r2/snack/bridge.js") == ""
+        assert release_asset_path(base, "r1/snack.db") == ""
+        assert release_asset_path(base, "r1") == ""
+    }
+}
+
+test "Production pages load every asset from their own release" {
+    provide { std.sys.Host } {
+        let (pages, missing) = build_showcase_pages(".", "r1", "/r/r1")
+        assert missing.contains("href=\"/r/r1/styles/base.css\"")
+        for p in pages {
+            if p.html.is_empty() { continue }
+            assert p.html.contains("href=\"/r/r1/styles/tokens.css\"")
+            assert !p.html.contains("=\"/styles/")
+            assert !p.html.contains("=\"/wasm/")
+            assert !p.html.contains("=\"/logo.png\"")
+            assert !p.html.contains("=\"/showcase.js")
         }
     }
 }

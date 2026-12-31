@@ -31,7 +31,7 @@ function showCompileError(msg) {
 
 function ensureAppStyle(cssFile, verQuery) {
   if (!cssFile) return Promise.resolve();
-  const href = cssFile.startsWith("/") ? cssFile : `/styles/${cssFile}`;
+  const href = new URL(cssFile.startsWith("/") ? `.${cssFile}` : `./styles/${cssFile}`, import.meta.url).pathname;
   const existing = document.querySelector(`link[data-app-style][href^="${href}"]`);
   if (existing) return Promise.resolve();
   return new Promise((resolve, reject) => {
@@ -75,11 +75,11 @@ async function launchInteractive() {
 
   try {
     const bridgePromise =
-      root.dataset.app === "bite-106" ? import(`/bite-106/bridge.js${verQuery}`) :
-      root.dataset.app === "snack" ? import(`/snack/bridge.js${verQuery}`) :
+      root.dataset.app === "bite-106" ? import(`./bite-106/bridge.js${verQuery}`) :
+      root.dataset.app === "snack" ? import(`./snack/bridge.js${verQuery}`) :
       undefined;
     const [{ mountModule, connectHmr }, bridge] = await Promise.all([
-      import(`/bite.js${verQuery}`),
+      import(`./bite.js${verQuery}`),
       bridgePromise,
       ensureAppStyle(cssFile, verQuery),
     ]);
