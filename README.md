@@ -225,7 +225,9 @@ If you read the fields only on submit, the snapshot has no record of what you ty
 
 Open `http://127.0.0.1:4177`.
 
-Tests and release build (`wasm-opt` and `brotli` are optional):
+Run `./build.sh` to build only Bite. Run `./build-showcase.sh` to build Bite and all examples (`wasm-opt` and `brotli` are optional).
+
+To test and build Bite:
 
 ```sh
 blood test pkg/bite/ pkg/bite.server/ server/ examples/snack/ examples/sigma/
