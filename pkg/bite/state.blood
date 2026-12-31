@@ -572,14 +572,13 @@ pub fn Store.remove<T>(mut s: Store<T>, mut cx: Cx, id: u64) {
     cx.wrote(Dep { source: s.source, key: id })
 }
 
-/// Dropping a whole list invalidates order and group readers. The runtime
-/// disposes detached row owners during reconciliation, so no per-row write
-/// list is built for a clear.
+/// Drops all rows and invalidates their readers, including readers outside the list.
 pub fn Store.clear<T>(mut s: Store<T>, mut cx: Cx) {
     if s.keys.is_empty() && s.order.is_empty() { return }
     for g in s.groups {
         cx.wrote(Dep { source: s.source, key: GROUP_BASE + g.0 })
     }
+    for id in s.keys { cx.wrote(Dep { source: s.source, key: id }) }
     s.keys.clear()
     s.values.clear()
     s.order.clear()
@@ -597,6 +596,7 @@ pub fn Store.clear_group<T>(mut s: Store<T>, mut cx: Cx, group: u64) {
         if pos < s.keys.len() && s.keys[pos] == id {
             let _ = try s.keys.remove_copy(pos)
             let _ = s.values.try_remove(pos)
+            cx.wrote(Dep { source: s.source, key: id })
         }
         s.order.retain({ x => x != id })
         s.row_group.retain({ rg => rg.0 != id })

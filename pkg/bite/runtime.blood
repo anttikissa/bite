@@ -414,6 +414,7 @@ pub struct Runtime {
     pub subs: DepIndex
     pub locals: LocalStore
     pub memos: MemoStore
+    memo_wake_epoch: u64
     pub dirty: Vec<u32>
     pub held: Vec<u32>
     pub orphans: Vec<u32>
@@ -461,6 +462,7 @@ pub fn Runtime.new() -> Runtime {
         subs: DepIndex.new()
         locals: LocalStore.new()
         memos: MemoStore.new()
+        memo_wake_epoch: 0u64
         dirty: []
         held: []
         orphans: []
@@ -1285,13 +1287,14 @@ priv fn Runtime.wake_dep_owners(mut rt: Runtime, d: Dep, hard: bool) {
 priv fn Runtime.wake_from_cx(mut rt: Runtime, writes: [Dep]) {
     let has_memos = !rt.memos.entries.is_empty()
     let queue: Vec<u32> = []
-    let visited: Vec<u32> = []
+    if has_memos { rt.memo_wake_epoch += 1u64 }
+    let epoch = rt.memo_wake_epoch
     for d in writes {
         rt.wake_dep_owners(d, true)
         if has_memos {
             for mi in rt.memos.rev_deps.list_copy(d) {
-                if !visited.contains(mi) {
-                    visited.push(mi)
+                if rt.memos.entries[mi.to_u64()].wake_epoch != epoch {
+                    rt.memos.entries[mi.to_u64()].wake_epoch = epoch
                     queue.push(mi)
                 }
             }
@@ -1306,8 +1309,8 @@ priv fn Runtime.wake_from_cx(mut rt: Runtime, writes: [Dep]) {
         let md = rt.memos.entries[mu].dep
         rt.wake_dep_owners(md, false)
         for next_mi in rt.memos.rev_deps.list_copy(md) {
-            if !visited.contains(next_mi) {
-                visited.push(next_mi)
+            if rt.memos.entries[next_mi.to_u64()].wake_epoch != epoch {
+                rt.memos.entries[next_mi.to_u64()].wake_epoch = epoch
                 queue.push(next_mi)
             }
         }
@@ -1480,7 +1483,8 @@ priv fn Runtime.flush_pass<S: Ui<N>, N: bind.Pack>(mut rt: Runtime, a: S) {
             let pick = rt.pop_dirty()
             if pick == std.u32.MAX || !rt.owners[pick.to_u64()].live { continue }
             if rt.owners[pick.to_u64()].orphan {
-                if !rt.held.contains(pick) { rt.held.push(pick) }
+                rt.owners[pick.to_u64()].in_dirty = true
+                rt.held.push(pick)
                 continue
             }
             let hard = rt.owners[pick.to_u64()].hard_dirty
@@ -1510,6 +1514,7 @@ priv fn Runtime.flush_pass<S: Ui<N>, N: bind.Pack>(mut rt: Runtime, a: S) {
             let prev_held = std.mem.take(mut rt.held)
             for h in prev_held {
                 if rt.owners[h.to_u64()].live && !rt.owners[h.to_u64()].orphan {
+                    rt.owners[h.to_u64()].in_dirty = false
                     rt.mark_dirty_opts(h, rt.owners[h.to_u64()].hard_dirty)
                 } else if rt.owners[h.to_u64()].live {
                     rt.held.push(h)
