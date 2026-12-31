@@ -21,7 +21,7 @@ fi
 ./build.sh "$@"
 
 step "Checking Bite and all examples"
-blood check pkg/bite/ pkg/bite.server/ server/ examples/todo/ examples/kanban/ examples/editor/ examples/snack/ examples/auth/ examples/bench/ examples/kanban_stats/ examples/orderbook/ examples/outline/ examples/sheet/ examples/datagrid/ examples/collab/ examples/apilab/ examples/logs/ examples/monitor/ examples/sigma/
+blood check pkg/bite/ pkg/bite.server/ server/ examples/todo/ examples/kanban/ examples/editor/ examples/snack/ examples/auth/ examples/bench/ examples/kanban_stats/ examples/orderbook/ examples/outline/ examples/sheet/ examples/datagrid/ examples/collab/ examples/apilab/ examples/logs/ examples/monitor/ examples/sigma/ examples/kr106/ examples/kr106/engine/
 step "Linting Bite and all examples"
 blood lint
 
@@ -49,6 +49,8 @@ ex_apilab.root:dist/examples/apilab
 ex_logs.root:dist/examples/logs
 ex_monitor.root:dist/examples/monitor
 ex_sigma.root:dist/examples/sigma
+ex_kr106.root:dist/examples/kr106
+ex_kr106_engine.root:dist/examples/kr106-engine
 "
 
 ALL_FILES="dist/bite.js"
@@ -59,10 +61,12 @@ for pair in $TARGETS; do
   raw="${base}.raw.wasm"
   out="${base}.wasm"
   step "Building $entry for WebAssembly"
-  blood build "$entry" -o "$raw" --emit cdylib --target wasm32-unknown-unknown --opt z --lto full
+  opt=z
+  if [ "$entry" = ex_kr106_engine.root ]; then opt=3; fi
+  blood build "$entry" -o "$raw" --emit cdylib --target wasm32-unknown-unknown --opt "$opt" --lto full
   if command -v wasm-opt >/dev/null 2>&1; then
     step "Optimizing $out"
-    wasm-opt -Oz $WFLAGS --strip-debug --strip-producers --reorder-functions --reorder-locals "$raw" -o "$out"
+    wasm-opt "-O$opt" $WFLAGS --strip-debug --strip-producers --reorder-functions --reorder-locals "$raw" -o "$out"
   else
     cp "$raw" "$out"
   fi

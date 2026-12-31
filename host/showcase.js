@@ -31,7 +31,7 @@ function showCompileError(msg) {
 
 function ensureAppStyle(cssFile) {
   if (!cssFile) return Promise.resolve();
-  const href = `/styles/${cssFile}`;
+  const href = cssFile.startsWith("/") ? cssFile : `/styles/${cssFile}`;
   const existing = document.querySelector(`link[data-app-style][href^="${href}"]`);
   if (existing) return Promise.resolve();
   return new Promise((resolve, reject) => {
@@ -71,14 +71,16 @@ async function launchInteractive() {
   const t0 = performance.now();
 
   try {
-    const [{ mountModule, connectHmr }] = await Promise.all([
+    const [{ mountModule, connectHmr }, bridge] = await Promise.all([
       import("/bite.js"),
+      root.dataset.app === "kr106" ? import("/juno-106/bridge.js") : undefined,
       ensureAppStyle(cssFile),
     ]);
 
     if (fullbleed) document.documentElement.classList.add("app-fullbleed");
 
     const nextHandle = await mountModule(wasmUrl, root, {
+      bridge,
       basePath: mountPath,
       onRouteChange: (url) => {
         if (url && !url.startsWith(mountPath)) location.assign(url);

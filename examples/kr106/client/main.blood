@@ -20,8 +20,6 @@ pub enum Node {
 @derive(Copy, Eq, bind.Pack, bite.Schema)
 pub enum Msg {
     Audio
-    Wave
-    ScopeSize
     Stored
     Midi
     Typed
@@ -98,13 +96,10 @@ pub struct Synth {
     pub above: bite.Cell<bool>
     pub slider_refs: Vec<bite.DomRef>
     pub keys_ref: bite.DomRef
-    pub scope_ref: bite.DomRef
     pub typed_ref: bite.DomRef
     pub audio_ref: bite.DomRef
     pub midi_ref: bite.DomRef
-    pub session: u32
-    pub scope_w: f32
-    pub scope_h: f32
+    pub ready: bool
     pub grabs: Vec<Grab>
     pub held: Vec<Held>
     pub pedals: Vec<u32>
@@ -164,13 +159,10 @@ priv fn Synth.new() -> Synth {
         above: cs.cell(false),
         slider_refs: move refs,
         keys_ref: cs.dom_ref(),
-        scope_ref: cs.dom_ref(),
         typed_ref: cs.dom_ref(),
         audio_ref: cs.dom_ref(),
         midi_ref: cs.dom_ref(),
-        session: 0u32,
-        scope_w: 0.0f32,
-        scope_h: 0.0f32,
+        ready: false,
         grabs: [],
         held: [],
         pedals: [],
@@ -204,7 +196,11 @@ pub fn Synth.name_of(a: Synth, mut cx: bite.Cx, slot: u32) -> str {
 priv fn Synth.value(a: Synth, id: u32) -> u32 { a.controls.peek(id.to_u64()) ?? 0u32 }
 
 priv fn Synth.send(a: Synth, mut cx: bite.Cx, id: u32, value: f32) {
-    if a.session != 0u32 { bite.audio_param(mut cx, a.session, "${id}", value) }
+    if !a.ready { return }
+    let b = std.bytes.Bytes.with_capacity(8u64)
+    b.push_u32_le(id)
+    b.push_u32_le(std.f32.to_bits(value))
+    cx.post_js(.Some(a.audio_ref), "param", b.view_of())
 }
 
 priv fn Synth.send_control(a: Synth, mut cx: bite.Cx, id: u32) {
@@ -353,7 +349,7 @@ priv fn Synth.pad_on(a: Synth, id: u32, mut cx: bite.Cx) -> bool {
     }
 }
 
-priv fn Synth.slide(mut a: Synth, mut cx: bite.Cx, id: u32, d: bite.DragInfo) {
+priv fn Synth.slide(mut a: Synth, mut cx: bite.Cx, id: u32, d: DragInfo) {
     let s = spot(id)
     let free = s.kind == .Dial || s.kind == .Wheel
     if d.phase == .Down {
@@ -528,54 +524,6 @@ priv fn Synth.midi_message(mut a: Synth, mut cx: bite.Cx, device: u32, status: u
 }
 
 // ---------------------------------------------------------------------------
-// Waveform display
-// ---------------------------------------------------------------------------
-
-priv const WAVE_SAMPLES: u32 = 2048u32
-priv const WAVE_SHOWN: u64 = 1024u64
-
-/// Starts the picture where the wave rises through zero after its lowest point,
-/// so a steady note stands still.
-priv fn trigger(wave: [f32]) -> u64 {
-    let last = wave.len() - WAVE_SHOWN
-    let low = 0u64
-    for i in 1u64..last { if wave[i] < wave[low] { low = i } }
-    for i in low..last { if wave[i] >= 0.0f32 { return i } }
-    low
-}
-
-priv fn Synth.draw_wave(a: Synth, mut cx: bite.Cx, wave: [f32]) {
-    let w = a.scope_w
-    let h = a.scope_h
-    if w < 2.0f32 || h < 2.0f32 { return }
-    let c = bite.CanvasCmds.new()
-    c.resize(w, h)
-    c.clear(0.0f32, 0.0f32, w, h)
-    let points: Vec<f32> = []
-    if wave.len() >= WAVE_SHOWN * 2u64 {
-        let from = trigger(wave)
-        for i in 0u64..WAVE_SHOWN / 2u64 {
-            let v = wave[from + i * 2u64]
-            points.push(i.to_f32() * w / 511.0f32)
-            // A soft curve shows quiet sounds and keeps loud ones on the screen.
-            points.push(h * (0.5f32 - 0.44f32 * v * 2.4f32 / (1.0f32 + 1.4f32 * std.f32.abs(v))))
-        }
-    } else {
-        for v in [0.0f32, h / 2.0f32, w, h / 2.0f32] { points.push(v) }
-    }
-    c.stroke_style("rgb(18 255 150 / 0.16)")
-    c.line_width(7.0f32)
-    c.polyline(points)
-    c.stroke_style("rgb(80 255 175 / 0.45)")
-    c.line_width(3.0f32)
-    c.polyline(points)
-    c.stroke_style("#d2ffdf")
-    c.line_width(1.3f32)
-    c.polyline(points)
-    cx.canvas_draw(a.scope_ref, c)
-}
-
-// ---------------------------------------------------------------------------
 // View and events
 // ---------------------------------------------------------------------------
 
@@ -634,26 +582,13 @@ impl bite.Ui<Node> for Synth {
         let .Some(m) = bite.unpack<Msg>(msg) else { return }
         match m {
             .Audio => {
-                if ev is .Js { req_id, kind, data } {
-                    if kind == .Error { a.session = 0u32; a.sound_error.set(mut cx, bite.bytes_to_str(data)); return }
-                    if kind != .Data || !bite.bytes_to_str(data).starts_with("ready:") { return }
-                    a.session = req_id
+                if ev is .Js { kind, data, .. } {
+                    if kind == .Error { a.ready = false; a.sound_error.set(mut cx, bite.bytes_to_str(data)); return }
+                    if kind != .Data { return }
+                    a.ready = true
                     for id in 0u32..33u32 { if a.controls.peek(id.to_u64()) is .Some(_) { a.send_control(mut cx, id) } }
                     for h in a.held { a.send(mut cx, NOTE_ON, h.sound.to_f32()) }
-                    let _ = bite.audio_wave(mut cx, req_id, WAVE_SAMPLES, cx.on(Msg.Wave))
                     let _ = bite.storage_get(mut cx, STORE_KEY, cx.on(Msg.Stored))
-                }
-            }
-            .Wave => {
-                if ev is .Js { kind: .Data, data, .. } { a.draw_wave(mut cx, bite.decode_wave(data)) }
-            }
-            .ScopeSize => {
-                if ev is .Js { kind: .Data, data, .. } {
-                    if bite.decode_resize(data) is .Some(size) {
-                        a.scope_w = size.width
-                        a.scope_h = size.height
-                        a.draw_wave(mut cx, [])
-                    }
                 }
             }
             .Stored => {
@@ -675,7 +610,7 @@ impl bite.Ui<Node> for Synth {
                         return
                     }
                     if kind != .Data { return }
-                    match bite.decode_midi(data) {
+                    match decode_midi(data) {
                         .Some(.Message { device, status, a: key, b }) => a.midi_message(mut cx, device.to_u32(), status.to_u32(), key.to_u32(), b.to_u32())
                         .Some(.Devices { names }) => {
                             a.midi_status.set(mut cx, if names.is_empty() { "No MIDI keyboard connected" } else { names.replace("\n", ", ") })
@@ -689,7 +624,7 @@ impl bite.Ui<Node> for Synth {
             }
             .ConnectMidi => {
                 if a.midi_req != 0u32 { cx.abort(a.midi_req) }
-                a.midi_req = bite.midi_open(mut cx, true, cx.on(Msg.Midi))
+                a.midi_req = cx.js("midi", [0u8], cx.on(Msg.Midi))
             }
             .Typed => {
                 if ev is .Js { kind: .Data, data, .. } {
@@ -707,7 +642,7 @@ impl bite.Ui<Node> for Synth {
             }
             .Keys => {
                 if ev is .Js { kind: .Data, data, .. } {
-                    let .Some(d) = bite.decode_drag(data) else { return }
+                    let .Some(d) = decode_drag(data) else { return }
                     let src = FINGER + d.pid.to_u64()
                     if d.phase == .Up || d.phase == .Cancel { a.end_note(mut cx, src, true); return }
                     let at = key_at(d.x / d.w, d.y / d.h)
@@ -722,7 +657,7 @@ impl bite.Ui<Node> for Synth {
             }
             .Slide { id } => {
                 if ev is .Js { kind: .Data, data, .. } {
-                    if bite.decode_drag(data) is .Some(d) { a.slide(mut cx, id, d) }
+                    if decode_drag(data) is .Some(d) { a.slide(mut cx, id, d) }
                 }
             }
             .SlideKey { id } => { if ev is .Key { key, .. } { a.slide_key(mut cx, id, key) } }
