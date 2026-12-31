@@ -52,6 +52,9 @@ apilab.root:dist/examples/apilab
 logs.root:dist/examples/logs
 monitor.root:dist/examples/monitor
 sigma.root:dist/examples/sigma
+conduit.home.root:dist/examples/conduit
+conduit.article.root:dist/examples/conduit-article
+conduit.editor.root:dist/examples/conduit-editor
 bite106.root:dist/examples/bite-106
 bite106_engine.root:dist/examples/bite-106-engine
 "
@@ -71,8 +74,12 @@ jobs() {
     entry="${pair%%:*}"
     base="${pair##*:}"
     opt=z
-    if [ "$entry" = bite106_engine.root ]; then opt=3; fi
-    echo "$entry $base.wasm $opt $WASM_LTO examples/$(basename "$base" -engine) pkg/bite"
+    dir=$(basename "$base")
+    case "$entry" in
+      bite106_engine.root) opt=3 dir=bite-106 ;;
+      conduit.*) dir=conduit ;;
+    esac
+    echo "$entry $base.wasm $opt $WASM_LTO examples/$dir pkg/bite"
   done
 }
 

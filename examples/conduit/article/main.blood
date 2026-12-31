@@ -1,0 +1,72 @@
+/// The Article app: one article with its Markdown body.
+/// Ported from `src/pages/Article` in https://github.com/solidjs/solid-realworld (MIT).
+namespace conduit.article
+
+@derive(Copy, Eq, bind.Pack, bite.Schema)
+pub enum Node { Root }
+
+@derive(Copy, Eq, bind.Pack, bite.Schema)
+pub enum Msg { Boot, Navigate, Loaded }
+
+@derive(bind.Pack, bite.Schema)
+pub struct ArticleApp {
+    pub ready: bite.Signal<bool>
+    pub articles: bite.Signal<Vec<conduit.common.Article>>
+}
+
+priv fn ArticleApp.new() -> ArticleApp {
+    let ids = bite.Ids.new()
+    ArticleApp {
+        ready: ids.signal<bool>(false)
+        articles: ids.signal<Vec<conduit.common.Article>>([])
+    }
+}
+
+impl bite.Ui<Node> for ArticleApp {
+    fn view(a: Self, _node: Node, mut cx: bite.Cx) -> bite.View { view_article_page(a, mut cx) }
+
+    fn on(mut a: Self, _node: Node, msg: [u8], ev: bite.Event, mut cx: bite.Cx) {
+        let .Some(m) = bite.unpack<Msg>(msg) else { return }
+        match m {
+            .Boot => { let _ = bite.storage_get(mut cx, conduit.common.STORE_KEY, cx.on(Msg.Loaded)) }
+            .Navigate => {}
+            .Loaded => {
+                if a.ready.untrack() { return }
+                let stored = if ev is .Js { kind, data, .. } && kind != .Error { bite.bytes_to_str(data) } else { "" }
+                a.articles.set(mut cx, conduit.common.load_articles(stored))
+                a.ready.set(mut cx, true)
+            }
+        }
+    }
+}
+
+priv fn schema() -> u64 { bite.combine_schema(ArticleApp.schema_hash(), bite.combine_schema(Node.schema_hash(), Msg.schema_hash())) }
+@export("bite_open") pub fn bite_open() -> u64 { bite.host_open_routed<ArticleApp, Node, Msg>(ArticleApp.new(), Node.Root, Msg.Boot, Msg.Navigate, schema()) }
+@export("bite_init") pub fn bite_init(h: u64, mut out: [u8]) -> u32 { bite.host_init<ArticleApp, Node>(h, mut out) }
+@export("bite_flush") pub fn bite_flush(h: u64, mut out: [u8]) -> u32 { bite.host_flush<ArticleApp, Node>(h, mut out) }
+@export("bite_event") pub fn bite_event(h: u64, ow: u32, g: u32, i: u32, s: u32, k: u32, p: [u8], mut out: [u8]) -> u32 {
+    bite.host_event<ArticleApp, Node>(h, ow, g, i, s, k, p, mut out)
+}
+@export("bite_async") pub fn bite_async(h: u64, req_id: u32, kind: u32, status: u32, p: [u8], mut out: [u8]) -> u32 {
+    bite.host_async<ArticleApp, Node>(h, req_id, kind, status, p, mut out)
+}
+@export("bite_navigate") pub fn bite_navigate(h: u64, raw_url: [u8], mut out: [u8]) -> u32 { bite.host_navigate<ArticleApp, Node>(h, raw_url, mut out) }
+@export("bite_export_state") pub fn bite_export_state(h: u64, mut out: [u8]) -> u32 { bite.host_export_state<ArticleApp, Node>(h, mut out) }
+@export("bite_import_state") pub fn bite_import_state(h: u64, d: [u8], mut out: [u8]) -> u32 { bite.host_import_state<ArticleApp, Node>(h, d, mut out) }
+@export("bite_close") pub fn bite_close(h: u64) -> u32 { bite.host_close<ArticleApp, Node>(h) }
+@export("bite_root") pub fn root(flag: u32) -> u32 {
+    if flag == 0x4341_5254u32 {
+        let h = bite_open()
+        let inp: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+        let out: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+        let _ = bite_init(h, mut out)
+        let _ = bite_flush(h, mut out)
+        let _ = bite_event(h, 0u32, 0u32, 0u32, 0u32, 0u32, inp, mut out)
+        let _ = bite_async(h, 0u32, 0u32, 0u32, inp, mut out)
+        let _ = bite_navigate(h, inp, mut out)
+        let _ = bite_export_state(h, mut out)
+        let _ = bite_import_state(h, inp, mut out)
+        let _ = bite_close(h)
+    }
+    0x4341_5254u32
+}

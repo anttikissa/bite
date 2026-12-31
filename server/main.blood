@@ -3,15 +3,22 @@
 /// supervised backend servers (`snack-server`, `auth-server`, `sigma-server`), and dev HMR.
 namespace bite_server
 
-/// An example app: its name in the showcase's addresses, its folder, its stylesheet, and its `bite.toml` config.
-priv struct Example { slug: str, dir: str, style: str, project: bite.Config }
+/// An example app: its name in the showcase's addresses, its folder, its stylesheet, and its app from `bite.toml`.
+priv struct Example { slug: str, dir: str, style: str, app: Option<bite.App> }
 
 priv fn load_example(root: str, slug: str, dir: str, style: str) -> Example needs { std.sys.Fs } {
-    let project = match bite.server.load_project(bite.server.join_path(root, dir)) {
-        .Ok { value } => value.config,
-        .Err { .. } => bite.Config {},
+    load_example_app(root, slug, dir, style, "/")
+}
+
+/// Loads the app at `url` in a `bite.toml` that has several apps.
+priv fn load_example_app(root: str, slug: str, dir: str, style: str, url: str) -> Example needs { std.sys.Fs } {
+    let app: Option<bite.App> = .None
+    if bite.server.load_project(bite.server.join_path(root, dir)) is .Ok { value } {
+        for a in value.config.apps {
+            if a.url == url { app = .Some(a.clone()) }
+        }
     }
-    Example { slug: slug.clone(), dir: dir.clone(), style: style.clone(), project }
+    Example { slug: slug.clone(), dir: dir.clone(), style: style.clone(), app }
 }
 
 priv fn showcase_examples(root: str) -> Vec<Example> needs { std.sys.Fs } {
@@ -31,6 +38,9 @@ priv fn showcase_examples(root: str) -> Vec<Example> needs { std.sys.Fs } {
         load_example(root, "apilab", "examples/apilab", "/styles/ApiLab.css"),
         load_example(root, "logs", "examples/logs", "/styles/Logs.css"),
         load_example(root, "monitor", "examples/monitor", "/styles/Monitor.css"),
+        load_example(root, "conduit", "examples/conduit", "/styles/Conduit.css"),
+        load_example_app(root, "conduit-article", "examples/conduit", "/styles/ConduitArticle.css", "/article"),
+        load_example_app(root, "conduit-editor", "examples/conduit", "/styles/ConduitEditor.css", "/editor"),
         load_example(root, "bite-106", "examples/bite-106", "/bite-106/Synth.css"),
     ]
 }
@@ -51,8 +61,7 @@ priv fn showcase_target(root: str, ex: Example, file: str, entry: str, wdir: str
 priv fn showcase_targets(root: str) -> Vec<bite.server.WasmTarget> needs { std.sys.Fs } {
     let out: Vec<bite.server.WasmTarget> = []
     for ex in showcase_examples(root) {
-        if ex.project.apps.is_empty() { continue }
-        let app = ex.project.apps[0u64]
+        let .Some(app) = ex.app else { continue }
         out.push(showcase_target(root, ex, "${ex.slug}.wasm", app.entry, "", .Size))
         for w in app.wasms {
             out.push(showcase_target(root, ex, "${ex.slug}-${w.url}", w.entry, w.dir, w.optimize))
@@ -193,6 +202,22 @@ priv fn build_showcase_pages(root: str, build_id: str, asset_base: str) -> (Vec<
         if app.external_server {
             continue
         }
+        // The first page that covers an address wins, so nested apps come before the main app.
+        let parts = nested_parts(app)
+        for part in parts {
+            pages.push(bite.server.PublicPage {
+                path: part.path.clone(),
+                title: "${app.name} — Bite",
+                description: app.description.clone(),
+                kind: "app",
+                image: "/logo.png",
+                subpaths: true,
+                index: false,
+                markdown: md.clone(),
+                html: render_live_app_page(app, part, [], apps, build_id, asset_base),
+            })
+        }
+        let main_part = AppPart { key: app.key.clone(), path: app.path.clone(), style: app.style.clone() }
         pages.push(bite.server.PublicPage {
             path: app.path.clone(),
             title: "${app.name} — Bite",
@@ -203,7 +228,7 @@ priv fn build_showcase_pages(root: str, build_id: str, asset_base: str) -> (Vec<
             subpaths: app.subpaths,
             index: false,
             markdown: md,
-            html: render_live_app_page(app, apps, build_id, asset_base),
+            html: render_live_app_page(app, main_part, parts, apps, build_id, asset_base),
         })
     }
 
@@ -268,9 +293,9 @@ priv fn example_css(
     req: http.Request,
 ) -> Option<http.Response> needs { std.sys.Fs } {
     for ex in showcase_examples(root) {
-        if ex.style == href && !ex.project.apps.is_empty() {
-            return bite.server.serve_cached_css_bundle(assets, prod, req, bite.server.join_path(root, ex.dir), ex.project.apps[0u64], cache_control)
-        }
+        if ex.style != href { continue }
+        let .Some(app) = ex.app else { continue }
+        return bite.server.serve_cached_css_bundle(assets, prod, req, bite.server.join_path(root, ex.dir), app, cache_control)
     }
     .None
 }
@@ -855,6 +880,20 @@ test "Showcase BiteExchange serves full Bite SSR site, docs, tap-to-launch apps,
             assert todo.contains("<option value=\"/todo\" selected>Todo</option>")
             assert !todo.contains("rel=\"preload\"")
             assert !todo.contains("{{page.")
+
+            // Conduit is three apps: each address loads its own WASM and CSS.
+            let conduit = srv.get("/conduit").body_text()?
+            assert conduit.contains("data-wasm=\"/wasm/examples/conduit.wasm?v=7\"")
+            assert conduit.contains("data-nested=\"/conduit/article /conduit/editor\"")
+            let article = srv.get("/conduit/article/split-by-page").body_text()?
+            assert article.contains("data-wasm=\"/wasm/examples/conduit-article.wasm?v=7\"")
+            assert article.contains("data-base=\"/conduit/article\"")
+            assert article.contains("<option value=\"/conduit\" selected>Conduit</option>")
+            assert srv.get("/conduit/editor").body_text()?.contains("/wasm/examples/conduit-editor.wasm?v=7")
+            assert srv.get("/styles/Conduit.css").body_text()?.contains(".HomePage")
+            assert srv.get("/styles/ConduitArticle.css").body_text()?.contains(".ArticlePage")
+            assert !srv.get("/styles/ConduitArticle.css").body_text()?.contains(".EditorPage")
+            assert srv.get("/styles/ConduitEditor.css").body_text()?.contains(".EditorPage")
 
             let snack_live = srv.get("/snack").body_text()?
             assert snack_live.contains("content=\"noindex,follow\"")

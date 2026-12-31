@@ -246,7 +246,7 @@ blood test pkg/bite/ pkg/bite.server/ server/ examples/snack/ examples/sigma/
 
 ## Examples
 
-Try all 17 apps live at [bite.kissa.dev](https://bite.kissa.dev) or run them locally with `./dev`:
+Try all 18 apps live at [bite.kissa.dev](https://bite.kissa.dev) or run them locally with `./dev`:
 
 - **[Snack](https://bite.kissa.dev/snack)** (`examples/snack`) -- Single-project full-stack chat app with SQLite, `@derive(http.Api)`, `http.SseHub` live streaming, channels, DMs, threads, reactions, History API routing, and an independent bot worker.
 - **[Bite-106](https://bite.kissa.dev/bite-106)** (`examples/bite-106`) -- Polyphonic Web Audio synthesizer whose DSP engine compiles to an extra Blood WASM module running inside an `AudioWorklet`.
@@ -255,6 +255,7 @@ Try all 17 apps live at [bite.kissa.dev](https://bite.kissa.dev) or run them loc
 - **[Kanban](https://bite.kissa.dev/kanban)** (`examples/kanban`) -- 4-column board with cross-column DOM adoption, live search, priority filters, and local card state.
 - **[Markdown Editor](https://bite.kissa.dev/editor)** (`examples/editor`) -- Editor with undo/redo, IME handling, caret-anchored slash menu portal, and live preview.
 - **[Todo](https://bite.kissa.dev/todo)** (`examples/todo`) -- TodoMVC with `bite.html`, `Collection`, keyed lists, and state-preserving HMR.
+- **[Conduit](https://bite.kissa.dev/conduit)** (`examples/conduit`) -- Blog split into three apps with `[apps.<name>]`, each with its own WASM. The README explains the costs and how the apps share data.
 - **[Spreadsheet](https://bite.kissa.dev/sheet)** (`examples/sheet`) -- Formula parser, topological dependency DAG, cycle detection, and surgical cell updates in Blood WASM.
 - **[Employee Data Grid](https://bite.kissa.dev/datagrid)** (`examples/datagrid`) -- 10,000-row dataset sorted, filtered, paginated, and edited directly in Blood WASM.
 - **[Order Book](https://bite.kissa.dev/orderbook)** (`examples/orderbook`) -- Live bid/ask depth ladder with cumulative volume bars, spread telemetry, and high-frequency tick simulation.

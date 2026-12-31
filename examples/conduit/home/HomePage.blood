@@ -1,0 +1,58 @@
+namespace conduit.home
+
+priv fn view_home_page(a: HomeApp, mut cx: bite.Cx) -> bite.View {
+    let url = cx.url()
+    let base = conduit.common.mount(url.path)
+    let home = conduit.common.home_url(base)
+    let picked = url.query_str("tag") ?? ""
+    let articles: Vec<conduit.common.Article> = a.articles.get(mut cx)
+    let shown: Vec<conduit.common.Article> = []
+    let all_tags: Vec<str> = []
+    for article in articles {
+        if picked.is_empty() || has_tag(article.tags, picked) { shown.push(article.clone()) }
+        for tag in article.tags {
+            if !has_tag(all_tags, tag) { all_tags.push(tag.clone()) }
+        }
+    }
+    let previews = bite.for_each_view(shown, { article =>
+        bite.html"""
+        <li>
+          <p class="byline">${conduit.common.byline(article)}</p>
+          <h2><a href=${"${base}/article/${article.slug}"}>${article.title}</a></h2>
+          <p>${article.description}</p>
+        </li>
+        """
+    })
+    let tags = bite.for_each_view(all_tags, { tag =>
+        bite.html"<a class:active=${tag == picked} href=${"${home}?tag=${tag}"}>${tag}</a>"
+    })
+    let empty = if a.ready.get(mut cx) && shown.is_empty() {
+        bite.html"<p class=\"empty\">No articles have this tag.</p>"
+    } else {
+        bite.none()
+    }
+    bite.html"""
+    <div class="HomePage">
+      ${conduit.common.view_nav_bar(base, "home")}
+      <header class="banner">
+        <h1>conduit</h1>
+        <p>A place to share your knowledge.</p>
+      </header>
+      <main>
+        <nav class="tags" aria-label="Filter by tag">
+          <a class:active=${picked.is_empty()} href=${home}>All articles</a>
+          ${tags}
+        </nav>
+        <ul class="articles">${previews}</ul>
+        ${empty}
+      </main>
+    </div>
+    """
+}
+
+priv fn has_tag(tags: [str], tag: str) -> bool {
+    for t in tags {
+        if t == tag { return true }
+    }
+    false
+}

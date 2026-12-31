@@ -1,0 +1,130 @@
+/// The Editor app: writes a new article or changes an existing one.
+/// Ported from `src/pages/Editor` in https://github.com/solidjs/solid-realworld (MIT).
+namespace conduit.editor
+
+@derive(Copy, Eq, bind.Pack, bite.Schema)
+pub enum Node { Root }
+
+@derive(Copy, Eq, bind.Pack, bite.Schema)
+pub enum Msg { Boot, Navigate, Loaded, Title, Description, Body, Tags, Publish, Save }
+
+@derive(bind.Pack, bite.Schema)
+pub struct EditorApp {
+    pub ready: bite.Signal<bool>
+    pub title: bite.Signal<str>
+    pub description: bite.Signal<str>
+    pub body: bite.Signal<str>
+    pub tags: bite.Signal<str>
+}
+
+priv fn EditorApp.new() -> EditorApp {
+    let ids = bite.Ids.new()
+    EditorApp {
+        ready: ids.signal<bool>(false)
+        title: ids.signal("")
+        description: ids.signal("")
+        body: ids.signal("")
+        tags: ids.signal("")
+    }
+}
+
+/// The slug in `/editor/<slug>`. Empty for a new article.
+priv fn edited_slug(url: bite.Url) -> str {
+    match url.match_path("${conduit.common.mount(url.path)}/editor/:slug") {
+        .Some(p) => p.get("slug") ?? "",
+        .None => "",
+    }
+}
+
+priv fn stored_text(ev: bite.Event) -> str {
+    if ev is .Js { kind, data, .. } && kind != .Error { bite.bytes_to_str(data) } else { "" }
+}
+
+priv fn EditorApp.fill(mut a: EditorApp, mut cx: bite.Cx, article: conduit.common.Article) {
+    a.title.set(mut cx, article.title.clone())
+    a.description.set(mut cx, article.description.clone())
+    a.body.set(mut cx, article.body.clone())
+    a.tags.set(mut cx, conduit.common.join_tags(article.tags))
+    a.ready.set(mut cx, true)
+}
+
+/// Adds the draft to the saved articles, then opens it in the Article app.
+priv fn EditorApp.save(mut a: EditorApp, mut cx: bite.Cx, stored: str) {
+    let url = cx.untrack_url()
+    let slug = edited_slug(url)
+    let all = conduit.common.load_articles(stored)
+    let article = conduit.common.find_article(all, slug) ?? conduit.common.Article { author: "You" }
+    if article.slug.is_empty() { article.slug = conduit.common.free_slug(all, a.title.untrack()) }
+    article.title = a.title.untrack().trim().clone()
+    article.description = a.description.untrack().clone()
+    article.body = a.body.untrack().clone()
+    article.tags = conduit.common.parse_tags(a.tags.untrack())
+    let path = "${conduit.common.mount(url.path)}/article/${article.slug}"
+    let list: Vec<conduit.common.Article> = [article.clone()]
+    for old in conduit.common.saved_articles(stored) {
+        if old.slug != article.slug { list.push(old.clone()) }
+    }
+    bite.storage_set(mut cx, conduit.common.STORE_KEY, std.json.encode(list))
+    cx.navigate(path)
+}
+
+impl bite.Ui<Node> for EditorApp {
+    fn view(a: Self, _node: Node, mut cx: bite.Cx) -> bite.View { view_editor_page(a, mut cx) }
+
+    fn on(mut a: Self, _node: Node, msg: [u8], ev: bite.Event, mut cx: bite.Cx) {
+        let .Some(m) = bite.unpack<Msg>(msg) else { return }
+        if ev is .Input { text, .. } {
+            match m {
+                .Title => a.title.set(mut cx, text.clone()),
+                .Description => a.description.set(mut cx, text.clone()),
+                .Body => a.body.set(mut cx, text.clone()),
+                .Tags => a.tags.set(mut cx, text.clone()),
+                _ => {}
+            }
+            return
+        }
+        match m {
+            .Boot => { let _ = bite.storage_get(mut cx, conduit.common.STORE_KEY, cx.on(Msg.Loaded)) }
+            .Navigate => { let _ = bite.storage_get(mut cx, conduit.common.STORE_KEY, cx.on(Msg.Loaded)) }
+            .Loaded => {
+                let all = conduit.common.load_articles(stored_text(ev))
+                a.fill(mut cx, conduit.common.find_article(all, edited_slug(cx.untrack_url())) ?? conduit.common.Article {})
+            }
+            // Read the saved articles again: another tab can have changed them.
+            .Publish => { let _ = bite.storage_get(mut cx, conduit.common.STORE_KEY, cx.on(Msg.Save)) }
+            .Save => { a.save(mut cx, stored_text(ev)) }
+            _ => {}
+        }
+    }
+}
+
+priv fn schema() -> u64 { bite.combine_schema(EditorApp.schema_hash(), bite.combine_schema(Node.schema_hash(), Msg.schema_hash())) }
+@export("bite_open") pub fn bite_open() -> u64 { bite.host_open_routed<EditorApp, Node, Msg>(EditorApp.new(), Node.Root, Msg.Boot, Msg.Navigate, schema()) }
+@export("bite_init") pub fn bite_init(h: u64, mut out: [u8]) -> u32 { bite.host_init<EditorApp, Node>(h, mut out) }
+@export("bite_flush") pub fn bite_flush(h: u64, mut out: [u8]) -> u32 { bite.host_flush<EditorApp, Node>(h, mut out) }
+@export("bite_event") pub fn bite_event(h: u64, ow: u32, g: u32, i: u32, s: u32, k: u32, p: [u8], mut out: [u8]) -> u32 {
+    bite.host_event<EditorApp, Node>(h, ow, g, i, s, k, p, mut out)
+}
+@export("bite_async") pub fn bite_async(h: u64, req_id: u32, kind: u32, status: u32, p: [u8], mut out: [u8]) -> u32 {
+    bite.host_async<EditorApp, Node>(h, req_id, kind, status, p, mut out)
+}
+@export("bite_navigate") pub fn bite_navigate(h: u64, raw_url: [u8], mut out: [u8]) -> u32 { bite.host_navigate<EditorApp, Node>(h, raw_url, mut out) }
+@export("bite_export_state") pub fn bite_export_state(h: u64, mut out: [u8]) -> u32 { bite.host_export_state<EditorApp, Node>(h, mut out) }
+@export("bite_import_state") pub fn bite_import_state(h: u64, d: [u8], mut out: [u8]) -> u32 { bite.host_import_state<EditorApp, Node>(h, d, mut out) }
+@export("bite_close") pub fn bite_close(h: u64) -> u32 { bite.host_close<EditorApp, Node>(h) }
+@export("bite_root") pub fn root(flag: u32) -> u32 {
+    if flag == 0x4341_5254u32 {
+        let h = bite_open()
+        let inp: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+        let out: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+        let _ = bite_init(h, mut out)
+        let _ = bite_flush(h, mut out)
+        let _ = bite_event(h, 0u32, 0u32, 0u32, 0u32, 0u32, inp, mut out)
+        let _ = bite_async(h, 0u32, 0u32, 0u32, inp, mut out)
+        let _ = bite_navigate(h, inp, mut out)
+        let _ = bite_export_state(h, mut out)
+        let _ = bite_import_state(h, inp, mut out)
+        let _ = bite_close(h)
+    }
+    0x4341_5254u32
+}

@@ -51,7 +51,6 @@ async function launchInteractive() {
   const qIdx = (wasmUrl || "").indexOf("?");
   const baseWasmUrl = qIdx >= 0 ? wasmUrl.slice(0, qIdx) : (wasmUrl || "");
   const verQuery = qIdx >= 0 ? wasmUrl.slice(qIdx) : "";
-  const mountPath = root.dataset.mount || "/";
   const cssFile = root.dataset.style || "";
   const fullbleed = root.dataset.fullbleed === "1";
   const viewportLock = root.dataset.app === "kanban" || root.dataset.app === "editor";
@@ -83,10 +82,8 @@ async function launchInteractive() {
 
     const nextHandle = await mountModule(wasmUrl, root, {
       bridge,
-      basePath: mountPath,
-      onRouteChange: (url) => {
-        if (url && !url.startsWith(mountPath)) location.assign(url);
-      },
+      base: root.dataset.base,
+      nested: root.dataset.nested.split(" ").filter(Boolean),
       onStatus: (s) => {
         if (s && s.message) setStat(s.message);
       },

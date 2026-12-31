@@ -38,7 +38,17 @@ url = "/admin"
 entry = "myapp.admin.main"
 ```
 
-Gate non-root apps in server code by implementing `AppRoutes.access(app_url, req)`. Non-root apps fail closed with HTTP 403 unless `access` allows the request.
+Gate non-root apps in server code by implementing `AppRoutes.access(app_url, req)`. Non-root apps fail closed with HTTP 403 unless `access` allows the request. The check covers the app's page, WASM, CSS and JS, so a visitor who is not logged in as an admin cannot download the `/admin` app. Your API routes must still check permissions themselves.
+
+### Several apps as code splitting
+
+Several apps are also the way to split a large site today. [Conduit](/conduit) loads separate WASM for its article list, article page and editor ([source and notes](https://github.com/anttikissa/bite/tree/main/examples/conduit)).
+
+- **They are separate apps.** Each one has its own memory and contains everything it needs, including its own copy of Bite. Conduit's home page is 59 KB instead of 71 KB, but the home page and an article together are 121 KB. Split when a part is large and most visitors never open it.
+- **A link to another app loads a new page.** The first app is closed before the second one starts, so signals and collections do not move between them. Pass data through the address, `localStorage`, IndexedDB or your server.
+- **Messages need two open apps.** `BroadcastChannel` can connect apps in two tabs through your own JS file. It cannot carry data to the next page.
+
+We want to split one app into parts that share memory. That is not simple with WebAssembly, and it can take a while.
 
 ## 2. Browser-only WASM demo
 

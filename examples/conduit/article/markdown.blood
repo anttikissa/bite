@@ -1,0 +1,149 @@
+/// A small Markdown renderer. Only the Article app contains it.
+/// All text is escaped, and only http and https links become links.
+namespace conduit.article
+
+priv fn push_escaped(mut out: std.bytes.Bytes, s: str) {
+    let start: u64 = 0u64
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let esc = if b == 38u8 { "&amp;" }
+            else if b == 60u8 { "&lt;" }
+            else if b == 62u8 { "&gt;" }
+            else if b == 34u8 { "&quot;" }
+            else { "" }
+        if !esc.is_empty() {
+            out.push_str(s[start..i])
+            out.push_str(esc)
+            start = i + 1u64
+        }
+    }
+    out.push_str(s[start..s.len()])
+}
+
+priv fn is_web_url(s: str) -> bool {
+    if !s.starts_with("https://") && !s.starts_with("http://") { return false }
+    for i in 0..s.len() {
+        if s.byte(i) <= 32u8 { return false }
+    }
+    true
+}
+
+/// Handles `code`, **bold**, *italic* and [label](url). An unclosed mark stays as text.
+priv fn push_inline(mut out: std.bytes.Bytes, s: str) {
+    let n = s.len()
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i < n {
+        let b = s.byte(i)
+        if b == 96u8 {
+            let end = std.text.find_byte_in(s, i + 1u64, n, 96u8)
+            if end < n {
+                push_escaped(mut out, s[start..i])
+                out.push_str("<code>")
+                push_escaped(mut out, s[(i + 1u64)..end])
+                out.push_str("</code>")
+                i = end + 1u64
+                start = i
+                continue
+            }
+        }
+        if b == 42u8 {
+            let bold = i + 1u64 < n && s.byte(i + 1u64) == 42u8
+            let from = if bold { i + 2u64 } else { i + 1u64 }
+            let end = std.text.find_byte_in(s, from, n, 42u8)
+            let closed = end > from && end < n && (!bold || (end + 1u64 < n && s.byte(end + 1u64) == 42u8))
+            if closed {
+                push_escaped(mut out, s[start..i])
+                out.push_str(if bold { "<strong>" } else { "<em>" })
+                push_escaped(mut out, s[from..end])
+                out.push_str(if bold { "</strong>" } else { "</em>" })
+                i = if bold { end + 2u64 } else { end + 1u64 }
+                start = i
+                continue
+            }
+        }
+        if b == 91u8 {
+            let close = std.text.find_byte_in(s, i, n, 93u8)
+            if close + 1u64 < n && s.byte(close + 1u64) == 40u8 {
+                let end = std.text.find_byte_in(s, close + 2u64, n, 41u8)
+                if end < n && is_web_url(s[(close + 2u64)..end]) {
+                    push_escaped(mut out, s[start..i])
+                    out.push_str("<a href=\"")
+                    push_escaped(mut out, s[(close + 2u64)..end])
+                    out.push_str("\" target=\"_blank\" rel=\"noopener noreferrer\">")
+                    push_escaped(mut out, s[(i + 1u64)..close])
+                    out.push_str("</a>")
+                    i = end + 1u64
+                    start = i
+                    continue
+                }
+            }
+        }
+        i += 1u64
+    }
+    push_escaped(mut out, s[start..n])
+}
+
+priv fn push_block(mut out: std.bytes.Bytes, tag: str, text: str) {
+    out.push_str("<${tag}>")
+    push_inline(mut out, text)
+    out.push_str("</${tag}>")
+}
+
+pub fn render_markdown(src: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(src.len() + 256u64)
+    let para: str = ""
+    let in_list = false
+    let in_code = false
+    for line in src.split("\n") {
+        if in_code {
+            if line.starts_with("```") {
+                out.push_str("</code></pre>")
+                in_code = false
+            } else {
+                push_escaped(mut out, line)
+                out.push_str("\n")
+            }
+            continue
+        }
+        let is_item = line.starts_with("- ")
+        let is_block = is_item || line.starts_with("# ") || line.starts_with("## ") || line.starts_with("### ")
+            || line.starts_with("> ") || line.starts_with("```") || line.trim().is_empty()
+        if is_block && !para.is_empty() {
+            push_block(mut out, "p", para)
+            para = ""
+        }
+        if in_list && !is_item {
+            out.push_str("</ul>")
+            in_list = false
+        }
+        if is_item {
+            if !in_list { out.push_str("<ul>") }
+            in_list = true
+            push_block(mut out, "li", line[2u64..line.len()])
+        } else if line.starts_with("```") {
+            out.push_str("<pre><code>")
+            in_code = true
+        } else if line.starts_with("### ") {
+            push_block(mut out, "h4", line[4u64..line.len()])
+        } else if line.starts_with("## ") {
+            push_block(mut out, "h3", line[3u64..line.len()])
+        } else if line.starts_with("# ") {
+            push_block(mut out, "h2", line[2u64..line.len()])
+        } else if line.starts_with("> ") {
+            push_block(mut out, "blockquote", line[2u64..line.len()])
+        } else if !is_block {
+            para = if para.is_empty() { line.clone() } else { "${para} ${line}" }
+        }
+    }
+    if !para.is_empty() { push_block(mut out, "p", para) }
+    if in_list { out.push_str("</ul>") }
+    if in_code { out.push_str("</code></pre>") }
+    out.into_str_lossy()
+}
+
+test "render_markdown renders blocks and escapes text" {
+    assert render_markdown("# Hi\none\ntwo\n\n- a\n- **b**") == "<h2>Hi</h2><p>one two</p><ul><li>a</li><li><strong>b</strong></li></ul>"
+    assert render_markdown("```\n<b>&\n```") == "<pre><code>&lt;b&gt;&amp;\n</code></pre>"
+    assert render_markdown("2 * 3 and [x](javascript:alert)") == "<p>2 * 3 and [x](javascript:alert)</p>"
+}

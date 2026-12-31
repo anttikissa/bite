@@ -1,0 +1,127 @@
+/// Articles that all three apps share. The example has no server: it starts with these
+/// articles and keeps new and edited ones in the browser's localStorage.
+namespace conduit.common
+
+pub const STORE_KEY: str = "conduit.articles"
+
+@derive(Eq, bind.Pack, bite.Schema, std.Json)
+pub struct Article {
+    pub slug: str = ""
+    pub title: str = ""
+    pub description: str = ""
+    pub body: str = ""
+    pub tags: Vec<str> = []
+    pub author: str = ""
+    pub date: str = ""
+}
+
+/// The showcase serves the example below `/conduit`. On its own it runs at `/`.
+pub fn mount(path: str) -> str {
+    if path == "/conduit" || path.starts_with("/conduit/") { "/conduit" } else { "" }
+}
+
+pub fn home_url(base: str) -> str {
+    if base.is_empty() { "/" } else { base.clone() }
+}
+
+pub fn seed_articles() -> Vec<Article> {
+    [
+        Article {
+            slug: "split-by-page",
+            title: "Split your app by page first",
+            description: "The simplest split is the one your visitors already make.",
+            body: "Most visitors come to read **one page**. They should not download the rest of the app first.\n\n## Start with pages\n\nPages are a natural place to split:\n\n- Each page has its own address.\n- Visitors expect a short wait when they open one.\n- Few pages need the same large code.\n\n> Measure before you split. Every part has a fixed cost.\n\nIn this example, only this page contains the `Markdown` renderer.",
+            tags: ["performance", "webassembly"],
+            author: "Ada",
+            date: "December 28, 2026",
+        },
+        Article {
+            slug: "a-small-markdown-renderer",
+            title: "A small Markdown renderer",
+            description: "Headings, lists, quotes, code and links in a few functions.",
+            body: "This page shows what the renderer supports.\n\n## Text\n\nUse **bold**, *italic*, `code` and [links](https://github.com/solidjs/solid-realworld).\n\n## Code\n\n```\nlet total = 1 + 2\nprint(\"<safe> & escaped\")\n```\n\n## Lists\n\n- One\n- Two",
+            tags: ["markdown"],
+            author: "Grace",
+            date: "December 21, 2026",
+        },
+        Article {
+            slug: "keep-drafts-in-the-browser",
+            title: "Keep drafts in the browser",
+            description: "Local storage is enough for a demo and for many real drafts.",
+            body: "Publish an article in this example, then reload the page. The article is still there.\n\nIt stays in **this browser** only. Clear the site's data to remove it.",
+            tags: ["storage", "performance"],
+            author: "Linus",
+            date: "December 14, 2026",
+        },
+    ]
+}
+
+/// Saved articles first. A saved article replaces the original with the same slug.
+pub fn load_articles(stored: str) -> Vec<Article> {
+    let out: Vec<Article> = saved_articles(stored)
+    for a in seed_articles() {
+        if find_article(out, a.slug) is .None { out.push(a.clone()) }
+    }
+    out
+}
+
+pub fn saved_articles(stored: str) -> Vec<Article> {
+    (try std.json.decode<Vec<Article>>(stored)).ok() ?? []
+}
+
+pub fn find_article(list: [Article], slug: str) -> Option<Article> {
+    for a in list {
+        if a.slug == slug { return .Some(a.clone()) }
+    }
+    .None
+}
+
+/// New articles have no date, because the example keeps no clock.
+pub fn byline(a: Article) -> str {
+    if a.date.is_empty() { a.author.clone() } else { "${a.author} · ${a.date}" }
+}
+
+/// Tags use the same characters as slugs, so they are safe in addresses.
+pub fn parse_tags(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in text.split(",") {
+        if !part.trim().is_empty() { out.push(slugify(part)) }
+    }
+    out
+}
+
+pub fn join_tags(tags: [str]) -> str {
+    let out: str = ""
+    for tag in tags { out = if out.is_empty() { tag.clone() } else { "${out}, ${tag}" } }
+    out
+}
+
+/// A slug that no article uses yet: `hello`, then `hello-2`.
+pub fn free_slug(list: [Article], title: str) -> str {
+    let base = slugify(title)
+    let slug = base.clone()
+    let n = 2u64
+    while find_article(list, slug) is .Some(_) {
+        slug = "${base}-${n}"
+        n += 1u64
+    }
+    slug
+}
+
+/// `"Hello, World!"` becomes `"hello-world"`.
+pub fn slugify(title: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(title.len())
+    let gap = false
+    for i in 0..title.len() {
+        let b = title.byte(i)
+        let lower = if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+        if (lower >= 97u8 && lower <= 122u8) || (lower >= 48u8 && lower <= 57u8) {
+            if gap && out.len() > 0u64 { out.push_byte(45u8) }
+            gap = false
+            out.push_byte(lower)
+        } else {
+            gap = true
+        }
+    }
+    if out.len() == 0u64 { "article" } else { out.into_str_lossy() }
+}

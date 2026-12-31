@@ -164,8 +164,15 @@ pub fn render_examples_index_page(all_apps: [AppMeta], version: str, asset_base:
 }
 
 /// Live interactive WASM app page at `/<slug>` (immediate WASM boot, noindex, no intro card).
-pub fn render_live_app_page(app: AppMeta, all_apps: [AppMeta], build_id: str, asset_base: str) -> str {
-    let wasm_url = "${asset_base}/wasm/examples/${app.key}.wasm?v=${build_id}"
+/// `part` is the app to load. `nested` lists the other apps below its address.
+pub fn render_live_app_page(app: AppMeta, part: AppPart, nested: [AppPart], all_apps: [AppMeta], build_id: str, asset_base: str) -> str {
+    let wasm_url = "${asset_base}/wasm/examples/${part.key}.wasm?v=${build_id}"
+    // An app without nested apps may own other addresses too, such as Snack's aliases.
+    let base = if nested.is_empty() && part.path == app.path { "/" } else { part.path.clone() }
+    let nested_urls = ""
+    for n in nested {
+        nested_urls = if nested_urls.is_empty() { n.path.clone() } else { "${nested_urls} ${n.path}" }
+    }
     let src_url = "${REPO_URL}/blob/main/${app.src}"
     let intro_path = example_intro_path(app.path)
     let fullbleed_flag = if app.fullbleed { "1" } else { "0" }
@@ -202,10 +209,10 @@ pub fn render_live_app_page(app: AppMeta, all_apps: [AppMeta], build_id: str, as
       data-app=${app.key}
       data-title=${app.name}
       data-wasm=${wasm_url}
-      data-mount=${app.path}
-      data-style=${app.style}
+      data-base=${base}
+      data-nested=${nested_urls}
+      data-style=${part.style}
       data-fullbleed=${fullbleed_flag}
-      data-subpaths=${if app.subpaths { "1" } else { "0" }}
       data-src=${src_url}>
       <div class="launch-err" id="launch-err" hidden></div>
     </main>
