@@ -1,5 +1,32 @@
 namespace snack.client
 
+/// Sidebar order: channels by name (unread ones first when the user prefers that), then DMs.
+pub fn SnackApp.sidebar_order(a: SnackApp, mut cx: bite.Cx) -> SidebarLists {
+    a.sidebar_lists.get(mut cx, { mut cx =>
+        let unread_first = a.pref_unread_first.get(mut cx)
+        let ch_ids: Vec<u64> = []
+        let ch_keys: Vec<str> = []
+        let dm_ids: Vec<u64> = []
+        for cid in a.channels.ids(mut cx) {
+            let .Some(c) = a.channels.get(mut cx, cid) else { continue }
+            if bite.str_eq(c.kind, "dm") {
+                dm_ids.push(cid)
+                continue
+            }
+            let on_top = unread_first && (c.unread > 0u32 || c.marked_unread)
+            ch_ids.push(cid)
+            ch_keys.push("${if on_top { "0" } else { "1" }}${c.name}")
+            let j = ch_ids.len() - 1u64
+            while j > 0u64 && ch_keys[j] < ch_keys[j - 1u64] {
+                ch_ids.swap(j, j - 1u64)
+                ch_keys.swap(j, j - 1u64)
+                j -= 1u64
+            }
+        }
+        SidebarLists { ch_ids, dm_ids }
+    })
+}
+
 pub fn SnackApp.on_open_channel_modal(mut a: SnackApp, mut cx: bite.Cx, mode: u8) {
     a.ch_modal_open.set(mut cx, true)
     a.ch_modal_mode.set(mut cx, mode)
