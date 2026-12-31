@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.28.12 — 2026-12-31
+
+- Device Features example: location, compass, voice, video, photos, and a saved note.
+- Guide for using any browser feature from Blood: Write a bridge.
+- Conduit example: a site split into three apps, with notes on the costs and on sharing data.
+
 ## 0.0.28.11 — 2026-12-31
 
 - Dynamic HTML bindings block `on*` event attributes, `srcdoc`, and unsafe URL schemes in both the browser and native SSR.
