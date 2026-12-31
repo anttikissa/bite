@@ -20,12 +20,20 @@ esac
 if [ "${1:-}" = "--dev" ]; then exec ./build-showcase.sh "$@"; fi
 
 UNMINIFIED=0
-if [ "${1:-}" = "--unminified" ]; then
-  UNMINIFIED=1
-fi
+FULL=0
+for arg in "$@"; do
+  case "$arg" in
+    --unminified) UNMINIFIED=1 ;;
+    --full) FULL=1 ;;
+  esac
+done
 
 step "Building Bite CLI"
-blood build bite_cli.main -o dist/bite
+if [ "$FULL" -eq 1 ]; then
+  blood build bite_cli.main --opt 3 --lto full -o dist/bite
+else
+  blood build bite_cli.main --opt 1 --lto off -o dist/bite
+fi
 
 # Prod ships pre-minified host/bite.min.js (zero JS runtime required for users; bun refreshes it when host/bite.js changes).
 if [ "$UNMINIFIED" -eq 1 ]; then

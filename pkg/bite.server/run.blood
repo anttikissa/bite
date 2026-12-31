@@ -93,12 +93,12 @@ priv fn make_worker_spec(root: str, entry: str, bin: str, env: Vec<str>) -> Proc
     }
 }
 
-priv fn build_modules(root: str, project: bite.Config, prod: bool) -> bool needs { std.sys.Host } {
+priv fn build_modules(root: str, project: bite.Config, prod: bool, full: bool) -> bool needs { std.sys.Host } {
     for t in project_targets(root, project, prod) {
         let dir = target_build_dir(root, t)
         std.sys.Stdio.eprintln("bite: building ${t.entry} -> ${t.build_out}")
         ensure_parent_dir(t.build_out)
-        match run_wasm_build(dir, t.entry, t.build_out, if prod { .Some(t.optimize) } else { .None }) {
+        match run_wasm_build(dir, t.entry, t.build_out, if prod { .Some(t.optimize) } else { .None }, full) {
             .Ok { .. } => {}
             .Err { error } => {
                 std.sys.Stdio.eprintln("bite: ${t.entry} failed to build:\n${error}")
@@ -109,10 +109,10 @@ priv fn build_modules(root: str, project: bite.Config, prod: bool) -> bool needs
     true
 }
 
-priv fn build_native_entry(root: str, entry: str, out_bin: str, prod: bool) -> bool needs { std.sys.Host } {
+priv fn build_native_entry(root: str, entry: str, out_bin: str, mode: NativeBuild) -> bool needs { std.sys.Host } {
     std.sys.Stdio.eprintln("bite: building ${entry} -> ${out_bin}")
     ensure_parent_dir(out_bin)
-    match run_native_build(root, entry, out_bin, prod) {
+    match run_native_build(root, entry, out_bin, mode) {
         .Ok { .. } => true
         .Err { error } => {
             std.sys.Stdio.eprintln("bite: ${entry} failed to build:\n${error}")
@@ -146,7 +146,7 @@ priv fn run_project_dev(
     let child_env = project_child_env(port, token, abs_config)
 
     let server_bin = server_build_path(root, current.config, false)
-    if !build_native_entry(root, current.config.server, server_bin, false) { return 1u8 }
+    if !build_native_entry(root, current.config.server, server_bin, .Dev) { return 1u8 }
 
     let specs: Vec<ProcessSpec> = [
         make_server_spec(root, server_bin, false, port, max_conns, extra_args, child_env.clone()),
@@ -154,7 +154,7 @@ priv fn run_project_dev(
     let watched_workers: Vec<WatchedWorker> = []
     for w_entry in current.config.workers {
         let w_bin = worker_build_path(root, current.config, w_entry, false)
-        if !build_native_entry(root, w_entry, w_bin, false) { return 1u8 }
+        if !build_native_entry(root, w_entry, w_bin, .Dev) { return 1u8 }
         specs.push(make_worker_spec(root, w_entry, w_bin, child_env))
         let w_paths = trace_entry_watch_files(root, w_entry, current.config.out_dir)
         watched_workers.push(WatchedWorker { entry: w_entry.clone(), bin: w_bin, mtimes: stat_paths(w_paths) })
@@ -206,11 +206,11 @@ priv fn run_project_dev(
                         let workers_changed = current.config.workers != next_proj.config.workers || current.config.out_dir != next_proj.config.out_dir
 
                         if apps_changed {
-                            let _ = build_modules(root, next_proj.config, false)
+                            let _ = build_modules(root, next_proj.config, false, false)
                         }
                         let next_srv_bin = server_build_path(root, next_proj.config, false)
                         if server_changed {
-                            if build_native_entry(root, next_proj.config.server, next_srv_bin, false) {
+                            if build_native_entry(root, next_proj.config.server, next_srv_bin, .Dev) {
                                 server_bin = next_srv_bin
                                 supervisor_replace_process(sup, "server", make_server_spec(root, server_bin, false, port, max_conns, extra_args, child_env), now_ms)
                                 srv_mtimes = stat_paths(trace_entry_watch_files(root, next_proj.config.server, next_proj.config.out_dir))
@@ -232,7 +232,7 @@ priv fn run_project_dev(
                                 let w_bin = worker_build_path(root, next_proj.config, w_entry, false)
                                 let was_present = current.config.workers.contains(w_entry)
                                 if !was_present || current.config.out_dir != next_proj.config.out_dir {
-                                    if build_native_entry(root, w_entry, w_bin, false) {
+                                    if build_native_entry(root, w_entry, w_bin, .Dev) {
                                         if was_present {
                                             supervisor_replace_process(sup, w_entry, make_worker_spec(root, w_entry, w_bin, child_env), now_ms)
                                         } else {
@@ -260,7 +260,7 @@ priv fn run_project_dev(
             srv_mtimes = next_srv_mtimes.clone()
             std.sys.Stdio.eprintln("[bite dev] server source changed; rebuilding ${current.config.server}...")
             let stage_bin = "${server_bin}.next"
-            match run_native_build(root, current.config.server, stage_bin, false) {
+            match run_native_build(root, current.config.server, stage_bin, .Dev) {
                 .Ok { .. } => {
                     try {
                         std.sys.Fs.rename(stage_bin, server_bin)?
@@ -284,7 +284,7 @@ priv fn run_project_dev(
                 watched_workers[wi].mtimes = next_wm.clone()
                 std.sys.Stdio.eprintln("[bite dev] worker source changed; rebuilding ${w_entry}...")
                 let stage_w = "${w_bin}.next"
-                match run_native_build(root, w_entry, stage_w, false) {
+                match run_native_build(root, w_entry, stage_w, .Dev) {
                     .Ok { .. } => {
                         try {
                             std.sys.Fs.rename(stage_w, w_bin)?
@@ -391,15 +391,16 @@ priv fn run_project_prod(
 
 priv fn print_run_usage() needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("bite dev    Build, serve, and rebuild after each change")
-    std.sys.Stdio.eprintln("bite build  Build for production")
+    std.sys.Stdio.eprintln("bite build  Build for production (--full for full LTO)")
     std.sys.Stdio.eprintln("bite serve  Serve the production build")
-    std.sys.Stdio.eprintln("Options: [--port 4177] [--max-conns 32768] [--root DIR] [--proxy /api=http://127.0.0.1:8080] [-- <server-args...>]")
+    std.sys.Stdio.eprintln("Options: [--full] [--port 4177] [--max-conns 32768] [--root DIR] [--proxy /api=http://127.0.0.1:8080] [-- <server-args...>]")
 }
 
 /// Runs `dev`, `build`, or `serve` from the command line. Returns the exit code.
 pub fn run() -> u8 needs { std.sys.Host } {
     let args = std.os.args()
     let command = ""
+    let full = false
     let port: u16 = 4177u16
     let max_conns: u64 = DEFAULT_MAX_CONNS
     let root: str = "."
@@ -418,6 +419,8 @@ pub fn run() -> u8 needs { std.sys.Host } {
             break
         } else if command.is_empty() && (a == "dev" || a == "build" || a == "serve") {
             command = a.clone()
+        } else if a == "--full" {
+            full = true
         } else if a == "--port" && i + 1u64 < args.len() {
             i += 1u64
             port = parse_u64_default(args[i], 4177u64).to_u16()
@@ -464,19 +467,20 @@ pub fn run() -> u8 needs { std.sys.Host } {
     }
 
     if command == "build" {
-        if !build_modules(abs_root, loaded.config, true) { return 1u8 }
+        let native_mode = if full { NativeBuild.Full } else { NativeBuild.Fast }
+        if !build_modules(abs_root, loaded.config, true, full) { return 1u8 }
         if !loaded.config.server.is_empty() {
-            if !build_native_entry(abs_root, loaded.config.server, server_build_path(abs_root, loaded.config, true), true) { return 1u8 }
+            if !build_native_entry(abs_root, loaded.config.server, server_build_path(abs_root, loaded.config, true), native_mode) { return 1u8 }
         }
         for w_entry in loaded.config.workers {
-            if !build_native_entry(abs_root, w_entry, worker_build_path(abs_root, loaded.config, w_entry, true), true) { return 1u8 }
+            if !build_native_entry(abs_root, w_entry, worker_build_path(abs_root, loaded.config, w_entry, true), native_mode) { return 1u8 }
         }
         return 0u8
     }
 
     let prod = command == "serve"
     if !prod {
-        let built = build_modules(abs_root, loaded.config, false)
+        let built = build_modules(abs_root, loaded.config, false, false)
         if !built { std.sys.Stdio.eprintln("bite: waiting for a fix") }
     }
     if !loaded.config.server.is_empty() {

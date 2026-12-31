@@ -250,21 +250,25 @@ pub fn scan_dir_mtimes(dir: str, suffix: str) -> Vec<(str, i64)> needs { std.sys
     out
 }
 
+@derive(Copy, Eq)
+pub enum NativeBuild { Dev, Fast, Full }
+
 /// `release` holds the optimization goal of a production build. `.None` makes a fast development build.
-priv fn wasm_command(root: str, entry: str, out_wasm: str, release: Option<bite.Optimize>) -> std.sys.Command {
+/// Production builds default to thin LTO; pass `full: true` for full LTO.
+priv fn wasm_command(root: str, entry: str, out_wasm: str, release: Option<bite.Optimize>, full: bool) -> std.sys.Command {
     let args: Vec<str> = ["build", entry.clone(), "-o", out_wasm.clone(), "--emit", "cdylib", "--target", "wasm32-unknown-unknown"]
     let mode: Vec<str> = match release {
-        .Some(goal) => ["--opt", if goal == .Speed { "3" } else { "z" }, "--lto", "full"]
+        .Some(goal) => ["--opt", if goal == .Speed { "3" } else { "z" }, "--lto", if full { "full" } else { "thin" }]
         .None => ["--dev"]
     }
     for m in mode { args.push(m.clone()) }
     std.sys.Command { program: "blood", args, cwd: root.clone(), stdout: .Capture, stderr: .Capture, timeout_ns: 0u64 }
 }
 
-pub fn run_wasm_build(root: str, entry: str, out_wasm: str, release: Option<bite.Optimize>) -> Result<(), str> needs { std.sys.Fs, std.sys.Process } {
+pub fn run_wasm_build(root: str, entry: str, out_wasm: str, release: Option<bite.Optimize>, full: bool) -> Result<(), str> needs { std.sys.Fs, std.sys.Process } {
     ensure_parent_dir(out_wasm)
     let _out = try {
-        std.sys.Process.run(wasm_command(root, entry, out_wasm, release))?
+        std.sys.Process.run(wasm_command(root, entry, out_wasm, release, full))?
     } catch {
         std.sys.Nonzero { output } => {
             let detail = if !output.stderr.trim().is_empty() {
@@ -305,19 +309,19 @@ priv fn brotli_command(path: str) -> std.sys.Command {
     }
 }
 
-priv fn native_command(root: str, entry: str, out_bin: str, prod: bool) -> std.sys.Command {
-    let args: Vec<str> = if prod {
-        ["build", entry.clone(), "-o", out_bin.clone()]
-    } else {
-        ["build", entry.clone(), "-o", out_bin.clone(), "--dev"]
+priv fn native_command(root: str, entry: str, out_bin: str, mode: NativeBuild) -> std.sys.Command {
+    let args: Vec<str> = match mode {
+        .Dev => ["build", entry.clone(), "-o", out_bin.clone(), "--dev"]
+        .Fast => ["build", entry.clone(), "-o", out_bin.clone(), "--opt", "1", "--lto", "off"]
+        .Full => ["build", entry.clone(), "-o", out_bin.clone(), "--opt", "3", "--lto", "full"]
     }
     std.sys.Command { program: "blood", args, cwd: root.clone(), stdout: .Capture, stderr: .Capture, timeout_ns: 0u64 }
 }
 
-pub fn run_native_build(root: str, entry: str, out_bin: str, prod: bool) -> Result<(), str> needs { std.sys.Fs, std.sys.Process } {
+pub fn run_native_build(root: str, entry: str, out_bin: str, mode: NativeBuild) -> Result<(), str> needs { std.sys.Fs, std.sys.Process } {
     ensure_parent_dir(out_bin)
     let _out = try {
-        std.sys.Process.run(native_command(root, entry, out_bin, prod))?
+        std.sys.Process.run(native_command(root, entry, out_bin, mode))?
     } catch {
         std.sys.Nonzero { output } => {
             let detail = if !output.stderr.trim().is_empty() {

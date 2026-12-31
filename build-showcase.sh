@@ -18,6 +18,11 @@ if [ "${1:-}" = "--dev" ]; then
   exit 0
 fi
 
+FULL=0
+for arg in "$@"; do
+  if [ "$arg" = "--full" ]; then FULL=1; fi
+done
+
 ./build.sh "$@"
 
 step "Checking Bite and all examples"
@@ -25,18 +30,28 @@ blood check pkg/bite/ pkg/bite.server/ cli/ server/ examples/todo/ examples/kanb
 step "Linting Bite and all examples"
 blood lint
 
+if [ "$FULL" -eq 1 ]; then
+  NATIVE_OPT=3
+  NATIVE_LTO=full
+  WASM_LTO=full
+else
+  NATIVE_OPT=1
+  NATIVE_LTO=off
+  WASM_LTO=thin
+fi
+
 step "Building Bite showcase server"
-blood build bite_server.main -o dist/bite-server
+blood build bite_server.main --opt "$NATIVE_OPT" --lto "$NATIVE_LTO" -o dist/bite-server
 step "Building Snack server"
-blood build snack.server.main -o dist/examples/snack-server
+blood build snack.server.main --opt "$NATIVE_OPT" --lto "$NATIVE_LTO" -o dist/examples/snack-server
 step "Building Snack bots worker"
-blood build snack.bots.main -o dist/examples/snack-bots
+blood build snack.bots.main --opt "$NATIVE_OPT" --lto "$NATIVE_LTO" -o dist/examples/snack-bots
 step "Building Auth server"
-blood build auth.server.main -o dist/examples/auth-server
+blood build auth.server.main --opt "$NATIVE_OPT" --lto "$NATIVE_LTO" -o dist/examples/auth-server
 step "Building Sigma server"
-blood build sigma.server.main -o dist/examples/sigma-server
+blood build sigma.server.main --opt "$NATIVE_OPT" --lto "$NATIVE_LTO" -o dist/examples/sigma-server
 step "Building Sigma bots worker"
-blood build sigma.bots.main -o dist/examples/sigma-bots
+blood build sigma.bots.main --opt "$NATIVE_OPT" --lto "$NATIVE_LTO" -o dist/examples/sigma-bots
 
 TARGETS="
 todo.root:dist/examples/todo
@@ -60,6 +75,7 @@ bite106_engine.root:dist/examples/bite-106-engine
 "
 
 ALL_FILES="dist/bite.js"
+WASM_FILES=""
 
 for pair in $TARGETS; do
   entry="${pair%%:*}"
@@ -69,20 +85,32 @@ for pair in $TARGETS; do
   step "Building $entry for WebAssembly"
   opt=z
   if [ "$entry" = bite106_engine.root ]; then opt=3; fi
-  blood build "$entry" -o "$raw" --emit cdylib --target wasm32-unknown-unknown --opt "$opt" --lto full
-  if command -v wasm-opt >/dev/null 2>&1; then
+  if [ "$FULL" -eq 1 ] && command -v wasm-opt >/dev/null 2>&1; then
+    blood build "$entry" -o "$raw" --emit cdylib --target wasm32-unknown-unknown --opt "$opt" --lto "$WASM_LTO"
     step "Optimizing $out"
     wasm-opt "-O$opt" $WFLAGS --strip-debug --strip-producers --reorder-functions --reorder-locals "$raw" -o "$out"
   else
-    cp "$raw" "$out"
+    blood build "$entry" -o "$out" --emit cdylib --target wasm32-unknown-unknown --opt "$opt" --lto "$WASM_LTO"
   fi
-  # Enforce zero WASM imports (freestanding WASM invariant) using pure Blood tool.
-  step "Checking imports in $out"
-  ./dist/bite --check-wasm "$out"
   ALL_FILES="$ALL_FILES $out"
+  WASM_FILES="$WASM_FILES $out"
+done
+
+# Enforce zero WASM imports (freestanding WASM invariant) using pure Blood tool.
+step "Checking imports in built WebAssembly modules"
+./dist/bite --check-wasm $WASM_FILES
+
+# Remove stale example WASMs if targets were renamed or dropped in a persistent build tree.
+for f in dist/examples/*.wasm dist/examples/*.wasm.br; do
+  [ -f "$f" ] || continue
+  case " $ALL_FILES " in
+    *" ${f%.br} "*) ;;
+    *) rm -f "$f" ;;
+  esac
 done
 
 step "Packaging Sigma"
+rm -rf dist/examples/sigma
 mkdir -p dist/examples/sigma
 cp dist/bite.js dist/examples/sigma.wasm examples/sigma/index.html examples/sigma/assets/* \
    examples/sigma/client/*.js examples/sigma/client/*.css dist/examples/sigma/

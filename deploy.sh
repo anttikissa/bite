@@ -85,14 +85,23 @@ build_release() { # COMMIT; sets RELEASE
   if [ -d "$BITE_HOME/releases/$RELEASE" ]; then step "Release $RELEASE is already built"; return; fi
   dir="$STAGE/$RELEASE"
 
-  step "Exporting $commit to $BUILD"
-  rm -rf "$BUILD" "$dir"
-  mkdir -p "$BUILD"
-  git -C "$REPO" archive "$commit" | tar -x -C "$BUILD"
+  step "Syncing $commit into persistent build tree $BUILD"
+  if [ ! -d "$BUILD/.git" ]; then
+    rm -rf "$BUILD"
+    git clone --quiet --no-checkout "$REPO" "$BUILD"
+  fi
+  git -C "$BUILD" fetch --quiet --force "$REPO" "+HEAD:refs/deploy/head" "+refs/heads/*:refs/remotes/origin/*" "+refs/tags/*:refs/tags/*"
+  if ! git -C "$BUILD" cat-file -e "$commit^{commit}" 2>/dev/null; then
+    git -C "$BUILD" fetch --quiet --upload-pack="git -c uploadpack.allowAnySHA1InWant=true upload-pack" "$REPO" "$commit"
+  fi
+  git -C "$BUILD" checkout --quiet --force --detach "$commit"
+  git -C "$BUILD" clean -fdq -e dist
   step "Building $RELEASE in $BUILD"
   (cd "$BUILD" && ./build-showcase.sh)
-  rm -f "$BUILD"/dist/examples/*.raw.wasm
-  mv "$BUILD" "$dir"
+  step "Snapshotting $RELEASE to $dir"
+  rm -rf "$dir"
+  mkdir -p "$dir"
+  tar -C "$BUILD" --exclude=.git --exclude='dist/examples/*.raw.wasm' -cf - . | tar -C "$dir" -xf -
 
   step "Starting $RELEASE on port $STAGE_PORT with scratch data"
   scratch=$(mktemp -d "$STAGE/data.XXXXXX")
