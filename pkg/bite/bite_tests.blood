@@ -195,12 +195,15 @@ test "bidirectional cross column adoption and dirty adopted rerun" {
     let a1 = rt.stat_adoptions
     let m1 = rt.stat_mounts
     let d1 = rt.stat_disposes
+    let r1 = rt.stat_renders
     rt.dispatch_handler<TApp, TNode>(
         mut app,
         Handler { owner: root_id, gen: rt.owners[root_id.to_u64()].gen, msg: pack(TMsg.MoveAndEdit { id: 20u64, to: 0u32, title: 99u32 }) },
         Event.None
     )
     assert(rt.stat_adoptions == a1 + 1u64)
+    assert(rt.stat_renders == r1 + 3u64)
+    assert(!rt.owners[card20.to_u64()].in_dirty)
     assert(rt.stat_mounts == m1)
     assert(rt.stat_disposes == d1)
     assert(find_owner(rt, TNode.Card { id: 20u64 }) == .Some(card20))
@@ -1163,6 +1166,88 @@ test "commands like focus run after flush so newly mounted refs exist" {
     }
     assert ref_pos > 0u64 && focus_pos > ref_pos
 }
+
+@derive(Copy, Eq, bind.Pack, Schema)
+priv enum TClearNode {
+    Root
+    Direct { id: u64 }
+    MemoReader { id: u64 }
+    Row { id: u64 }
+}
+
+priv struct TClearApp {
+    rows: Collection<u64>
+    value: Memo<u64>
+}
+
+impl Ui<TClearNode> for TClearApp {
+    fn view(a: Self, node: TClearNode, mut cx: Cx) -> View {
+        match node {
+            .Root => {
+                let ids = a.rows.group_ids(mut cx, 1u64)
+                html"""
+                <main>
+                    ${child(TClearNode.Direct { id: 1u64 })}
+                    ${child(TClearNode.Direct { id: 2u64 })}
+                    ${child(TClearNode.MemoReader { id: 1u64 })}
+                    ${child(TClearNode.MemoReader { id: 2u64 })}
+                    ${for_each(ids, { id => id }, { id => TClearNode.Row { id } })}
+                </main>
+                """
+            }
+            .Direct { id } => {
+                let value = a.rows.get(mut cx, id) ?? 0u64
+                html"<span>${value}</span>"
+            }
+            .MemoReader { id } => {
+                let value = a.value.get_key(mut cx, id, { mut cx => a.rows.get(mut cx, id) ?? 0u64 })
+                html"<span>${value}</span>"
+            }
+            .Row { id } => {
+                let value = a.rows.get(mut cx, id) ?? 0u64
+                html"<p>${value}</p>"
+            }
+        }
+    }
+
+    fn on(mut a: Self, _node: TClearNode, msg: [u8], _ev: Event, mut cx: Cx) {
+        if unpack<bool>(msg) ?? false { a.rows.clear_group(mut cx, 1u64) }
+        else { a.rows.clear(mut cx) }
+    }
+}
+
+priv fn assert_clear_reader(rt: Runtime, node: TClearNode, value: i64) {
+    let want = pack(node)
+    for owner in rt.owners {
+        if owner.live && bytes_eq(owner.props, want) {
+            assert same_hole_val(rt.insts[owner.root_inst.to_u64()].holes[0u64], Hole.Int { n: value })
+            return
+        }
+    }
+    assert false
+}
+
+priv fn check_clear_reader(group_only: bool, memo: bool) {
+    let ids = Ids.new()
+    let app = TClearApp { rows: ids.collection(), value: ids.memo() }
+    app.rows.seed_grouped(1u64, 1u64, 10u64)
+    app.rows.seed_grouped(2u64, 2u64, 20u64)
+    let rt = Runtime.new()
+    let root = rt.mount_root<TClearApp, TClearNode>(app, TClearNode.Root)
+    let removed = if memo { TClearNode.MemoReader { id: 1u64 } } else { TClearNode.Direct { id: 1u64 } }
+    let other = if memo { TClearNode.MemoReader { id: 2u64 } } else { TClearNode.Direct { id: 2u64 } }
+    assert_clear_reader(rt, removed, 10i64)
+    assert_clear_reader(rt, other, 20i64)
+    let h = Handler { owner: root, gen: rt.owners[root.to_u64()].gen, msg: pack(group_only) }
+    rt.dispatch_handler<TClearApp, TClearNode>(mut app, h, Event.None)
+    assert_clear_reader(rt, removed, 0i64)
+    assert_clear_reader(rt, other, if group_only { 20i64 } else { 0i64 })
+}
+
+test "store clear updates direct readers outside the list" { check_clear_reader(false, false) }
+test "store clear updates memo readers outside the list" { check_clear_reader(false, true) }
+test "store clear_group updates direct readers outside the list" { check_clear_reader(true, false) }
+test "store clear_group updates memo readers outside the list" { check_clear_reader(true, true) }
 
 @derive(Copy, Eq, bind.Pack, Schema)
 priv enum TMemoNode {
