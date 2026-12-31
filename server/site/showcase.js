@@ -70,6 +70,7 @@ async function launchInteractive() {
     const bridgePromise =
       root.dataset.app === "bite-106" ? import(`./bite-106/bridge.js${verQuery}`) :
       root.dataset.app === "snack" ? import(`./snack/bridge.js${verQuery}`) :
+      root.dataset.app === "device" ? import(`./device/bridge.js${verQuery}`) :
       undefined;
     const [{ mountModule, connectHmr }, bridge] = await Promise.all([
       import(`./bite.js${verQuery}`),

@@ -55,6 +55,7 @@ sigma.root:dist/examples/sigma
 conduit.home.root:dist/examples/conduit
 conduit.article.root:dist/examples/conduit-article
 conduit.editor.root:dist/examples/conduit-editor
+device.root:dist/examples/device
 bite106.root:dist/examples/bite-106
 bite106_engine.root:dist/examples/bite-106-engine
 "

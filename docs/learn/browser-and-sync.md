@@ -31,6 +31,8 @@ In `on()`, queue imperative commands that execute after the DOM flush:
 - **Geolocation:** `geo_current`, `geo_watch`, `decode_geo_pos`.
 - **Batched Canvas 2D:** build a binary draw buffer with `CanvasCmds` (`fill_rect`, `stroke_rect`, `line`, `circle`, `text`, `translate`, `scale`, `save`, `restore`) and submit in one call with `cx.canvas_draw`.
 
+For any other browser feature, [write a bridge](/docs/write-a-bridge).
+
 ## Text editing and Operational Transformation (OT)
 
 Bite ships pure-Blood text utilities shared by both client WASM and native servers:

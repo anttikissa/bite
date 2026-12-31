@@ -4,6 +4,8 @@ Typed Blood wrappers in `pkg/bite/web.blood` for browser platform APIs executed 
 
 > **Why a binary protocol?** Every call encodes a compact binary payload via `cx.js` / `DomRef.attach`, so your Blood code stays pure, portable, and testable without JS glue.
 
+For any other browser feature, [write a bridge](/docs/write-a-bridge) in your app.
+
 ## Storage & IndexedDB
 
 ```blood

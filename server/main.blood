@@ -41,6 +41,7 @@ priv fn showcase_examples(root: str) -> Vec<Example> needs { std.sys.Fs } {
         load_example(root, "conduit", "examples/conduit", "/styles/Conduit.css"),
         load_example_app(root, "conduit-article", "examples/conduit", "/styles/ConduitArticle.css", "/article"),
         load_example_app(root, "conduit-editor", "examples/conduit", "/styles/ConduitEditor.css", "/editor"),
+        load_example(root, "device", "examples/device", "/styles/Device.css"),
         load_example(root, "bite-106", "examples/bite-106", "/bite-106/Synth.css"),
     ]
 }
@@ -240,13 +241,14 @@ priv const SYNTH_WORKLET: u32 = 1002u32
 priv const SYNTH_CSS: u32 = 1003u32
 priv const SYNTH_ENGINE_WASM: u32 = 1011u32
 priv const SNACK_BRIDGE_JS: u32 = 1004u32
+priv const DEVICE_BRIDGE_JS: u32 = 1012u32
 priv const SHOWCASE_JS: u32 = 1005u32
 priv const SHOWCASE_LOGO: u32 = 1006u32
 priv const SHOWCASE_FAVICON: u32 = 1007u32
 priv const SHOWCASE_STYLE: u32 = 1008u32
 priv const SHOWCASE_WASM: u32 = 1009u32
 priv const RELEASE_ASSET: u32 = 1010u32
-priv const DOC_REDIRECT_BASE: u32 = 1012u32
+priv const DOC_REDIRECT_BASE: u32 = 1100u32
 
 /// Release names and file names: letters, digits, `-`, `_` and `.`, never starting with a dot.
 priv fn is_safe_segment(s: str) -> bool {
@@ -325,6 +327,7 @@ priv layer ShowcaseRoutes(root: str, prod: bool, releases_dir: str): bite.server
         b.add(.Get, "/bite-106/Synth.css", SYNTH_CSS)?
         b.add(.Get, "/bite-106/engine.wasm", SYNTH_ENGINE_WASM)?
         b.add(.Get, "/snack/bridge.js", SNACK_BRIDGE_JS)?
+        b.add(.Get, "/device/bridge.js", DEVICE_BRIDGE_JS)?
         b.add(.Get, "/showcase.js", SHOWCASE_JS)?
         b.add(.Get, "/logo.png", SHOWCASE_LOGO)?
         b.add(.Get, "/favicon.ico", SHOWCASE_FAVICON)?
@@ -366,6 +369,10 @@ priv layer ShowcaseRoutes(root: str, prod: bool, releases_dir: str): bite.server
         }
         if rid == SNACK_BRIDGE_JS {
             let path = bite.server.join_path(root, "examples/snack/client/bridge.js")
+            return .Reply(bite.server.serve_cached_file(assets, prod, req, path, "text/javascript; charset=utf-8", cc, false))
+        }
+        if rid == DEVICE_BRIDGE_JS {
+            let path = bite.server.join_path(root, "examples/device/client/bridge.js")
             return .Reply(bite.server.serve_cached_file(assets, prod, req, path, "text/javascript; charset=utf-8", cc, false))
         }
         if rid == SHOWCASE_JS {
@@ -820,6 +827,9 @@ test "Showcase BiteExchange serves full Bite SSR site, docs, tap-to-launch apps,
             // Showcase assets, bridges, and bundled example CSS all resolve through ShowcaseRoutes.
             assert srv.get("/showcase.js").body_text()?.contains("./snack/bridge.js")
             assert srv.get("/snack/bridge.js").body_text()?.contains("snack.feed.watch")
+            assert srv.get("/showcase.js").body_text()?.contains("./device/bridge.js")
+            assert srv.get("/device/bridge.js").body_text()?.contains("export function location")
+            assert srv.get("/styles/Device.css").body_text()?.contains(".DevicePage")
             assert srv.get("/logo.png").status == 200u16
             assert srv.get("/favicon.ico").status == 200u16
             assert srv.get("/styles/Landing.css").status == 200u16
@@ -882,6 +892,7 @@ test "Showcase BiteExchange serves full Bite SSR site, docs, tap-to-launch apps,
             assert !todo.contains("{{page.")
 
             // Conduit is three apps: each address loads its own WASM and CSS.
+            assert srv.get("/device").body_text()?.contains("data-wasm=\"/wasm/examples/device.wasm?v=7\"")
             let conduit = srv.get("/conduit").body_text()?
             assert conduit.contains("data-wasm=\"/wasm/examples/conduit.wasm?v=7\"")
             assert conduit.contains("data-nested=\"/conduit/article /conduit/editor\"")

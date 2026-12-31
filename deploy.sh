@@ -46,7 +46,7 @@ wait_for() { # URL TEXT
 # Loads the main pages, every asset they name, and each API.
 smoke() { # BASE_URL RELEASE
   local base="$1" id="$2" page html url
-  for page in / /docs /docs/reference/signal /examples /examples/snack /examples/todo /examples/sigma /todo /snack /bite-106 /auth /sigma/; do
+  for page in / /docs /docs/reference/signal /examples /examples/snack /examples/todo /examples/sigma /todo /snack /conduit /conduit/article/split-by-page /conduit/editor /device /bite-106 /auth /sigma/; do
     html=$(curl -fsS --max-time 10 "$base$page") || { echo "failed page: $page" >&2; return 1; }
     grep -qF "/r/$id/" <<<"$html" || { echo "page without release assets: $page" >&2; return 1; }
     for url in $(grep -oE "/r/$id/[A-Za-z0-9._/-]+" <<<"$html" | sort -u); do
@@ -61,7 +61,7 @@ smoke() { # BASE_URL RELEASE
 # Saves the exact bytes the new server produces as this release's public files.
 fill_public() { # BASE_URL RELEASE_DIR
   local base="$1" dir="$2" f path
-  local -a paths=(showcase.js bite.js bite-web.js logo.png favicon.ico snack/bridge.js
+  local -a paths=(showcase.js bite.js bite-web.js logo.png favicon.ico snack/bridge.js device/bridge.js
     bite-106/bridge.js bite-106/worklet.js bite-106/Synth.css bite-106/engine.wasm)
   for f in "$dir"/server/site/*.css; do paths+=("styles/${f##*/}"); done
   for f in $(sed -n 's/.*style: "\([A-Za-z]*\.css\)".*/\1/p' "$dir/server/site/registry.blood"); do paths+=("styles/$f"); done

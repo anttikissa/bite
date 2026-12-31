@@ -73,7 +73,7 @@ a.errored.show(mut cx, guarded, { err, mut cx =>
 
 ## 8. Zero-Bundler JS / Web API Interop & DOM Ref Lifecycle
 
-Bite keeps `host/bite.js` lean with a single binary `OP_JS` opcode:
+For your first bridge, follow [Write a bridge](/docs/write-a-bridge).
 
 - **Bring a piece of JS:** declare `js = "client/bridge.js"` in `bite.toml` (`bite.server` serves it at `<url>/app.js` and passes `{ bridge }` into `mountModule`). List helper scripts such as Web Workers or `AudioWorklet` processors in `files = [...]` so Bite serves them at `<url>/<filename>`.
 - **Declarative DOM ref lifecycle:** `<canvas ${a.canvas.attach("my.canvas", cfg, cx.on(Msg.CanvasEv))}>` binds the `DomRef`, calls `bridge["my.canvas"]({ el, data, signal, emit, fail, wasm })` after mount, and automatically runs its returned cleanup function on config change, unmount, bulk clear, or HMR.
