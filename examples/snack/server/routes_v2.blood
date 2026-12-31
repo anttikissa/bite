@@ -2,7 +2,7 @@
 /// anonymous guests, 4-char Crockford pairing codes, content-addressed blobs, avatars,
 /// channels/DMs/pins/members, full message edit/delete, Hello unreads, real-time OT drafts,
 /// full-text search, typing indicators, and SSE `Last-Event-ID` replay.
-namespace ex_snack.server
+namespace snack.server
 
 pub const R_LLMS_TXT: u32 = 1001u32
 pub const R_API_MD: u32 = 1002u32
@@ -220,10 +220,10 @@ pub fn handle_sse_events_v2(meta: http.RequestMeta, req: http.Request) -> http.O
 } {
     let auth = resolve_request_auth(req)
     let q_str = std.text.from_utf8_lossy(req.query())
-    let uid = ex_snack.common.parse_u64_default(query_str_param(req, "user"), 0u64)
-    let since_q = ex_snack.common.parse_u64_default(query_str_param(req, "since"), 0u64)
+    let uid = snack.common.parse_u64_default(query_str_param(req, "user"), 0u64)
+    let since_q = snack.common.parse_u64_default(query_str_param(req, "since"), 0u64)
     let last_hdr = req.header("Last-Event-ID") ?? ""
-    let since_hdr = ex_snack.common.parse_u64_default(last_hdr.trim(), 0u64)
+    let since_hdr = snack.common.parse_u64_default(last_hdr.trim(), 0u64)
     let since = if since_hdr > since_q { since_hdr } else { since_q }
 
     let sub_uid = if uid > 0u64 {
@@ -244,24 +244,24 @@ pub fn handle_sse_events_v2(meta: http.RequestMeta, req: http.Request) -> http.O
         let chs = SnackStore.list_user_channel_ids(sub_uid)
         for i in 0u64..chs.len() {
             if !is_dm_channel(chs[i]) {
-                let _ = http.SseHub.subscribe(meta.conn_id, ex_snack.common.sse_topic(chs[i]))
+                let _ = http.SseHub.subscribe(meta.conn_id, snack.common.sse_topic(chs[i]))
             }
         }
         let seq = latest_change_seq()
         let _ = http.SseHub.push_to(meta.conn_id, http.SseFrame { id: "${seq}", event: "", data: "hello\tuser\t${sub_uid}\t${chs.len()}\t${seq}\t${cid_tag}" })
     } else {
-        let ch_id = ex_snack.common.parse_u64_default(query_str_param(req, "channel"), 1u64)
+        let ch_id = snack.common.parse_u64_default(query_str_param(req, "channel"), 1u64)
         if !can_access_channel(auth.user_id, ch_id) {
             return http.Outcome.Reply(http.Response.text(403u16, "Access denied to this channel"))
         }
         if !is_dm_channel(ch_id) {
-            let _ = http.SseHub.subscribe(meta.conn_id, ex_snack.common.sse_topic(ch_id))
+            let _ = http.SseHub.subscribe(meta.conn_id, snack.common.sse_topic(ch_id))
         }
         if want_sidebar {
             // Subscribe to public sidebar channels only (never DM channels 5..7; user DMs arrive via user_sse_topic)
             for sid in 1u64..24u64 {
                 if sid != ch_id && sid != 5u64 && sid != 6u64 && sid != 7u64 {
-                    let _ = http.SseHub.subscribe(meta.conn_id, ex_snack.common.sse_topic(sid))
+                    let _ = http.SseHub.subscribe(meta.conn_id, snack.common.sse_topic(sid))
                 }
             }
         }
@@ -479,7 +479,7 @@ pub fn handle_v2_route(
     // Users
     if rid == R_USERS_LIST {
         let q = query_str_param(req, "q")
-        let lim = ex_snack.common.parse_u64_default(query_str_param(req, "limit"), 200u64)
+        let lim = snack.common.parse_u64_default(query_str_param(req, "limit"), 200u64)
         return http.Outcome.Reply(http.Response.text(200u16, list_users_wire(q, auth.user_id, lim)).with_header("Cache-Control", "no-store"))
     }
     if rid == R_USER_CARD {
@@ -525,7 +525,7 @@ pub fn handle_v2_route(
     if rid == R_AGENT_TOKEN_REVOKE {
         if !auth.logged_in { return http.Outcome.Reply(http.Response.text(401u16, "Authentication required")) }
         if auth.is_agent { return http.Outcome.Reply(http.Response.text(403u16, "Forbidden for agent tokens")) }
-        let tid = ex_snack.common.parse_u64_default(req.param(0u64) ?? "", 0u64)
+        let tid = snack.common.parse_u64_default(req.param(0u64) ?? "", 0u64)
         revoke_agent_token(auth.user_id, tid)
         return http.Outcome.Reply(http.Response.text(200u16, "{\"ok\":true}").with_content_type("application/json; charset=utf-8"))
     }
@@ -555,7 +555,7 @@ pub fn handle_v2_route(
         if !check_write_rate_limit(limiter, ip_key, auth.user_id, now_s) {
             return http.Outcome.Reply(http.Response.text(429u16, "Write rate limit exceeded"))
         }
-        let ch_id = ex_snack.common.parse_u64_default(req.param(0u64) ?? "", 0u64)
+        let ch_id = snack.common.parse_u64_default(req.param(0u64) ?? "", 0u64)
         let body = std.text.from_utf8_lossy(req.body_bytes())
         let (name, topic) = if body.trim_start().starts_with("{") {
             (json_get_str(body, "name"), json_get_str(body, "topic"))
@@ -569,14 +569,14 @@ pub fn handle_v2_route(
         }
     }
     if rid == R_CH_MEMBERS {
-        let ch_id = ex_snack.common.parse_u64_default(req.param(0u64) ?? "", 1u64)
+        let ch_id = snack.common.parse_u64_default(req.param(0u64) ?? "", 1u64)
         match try list_channel_members(auth.user_id, ch_id) {
             .Ok { value } => return http.Outcome.Reply(http.Response.text(200u16, value)),
             .Err { error } => return http.Outcome.Reply(err_response(error)),
         }
     }
     if rid == R_CH_PINS {
-        let ch_id = ex_snack.common.parse_u64_default(req.param(0u64) ?? "", 1u64)
+        let ch_id = snack.common.parse_u64_default(req.param(0u64) ?? "", 1u64)
         match try list_channel_pins(auth.user_id, ch_id) {
             .Ok { value } => return http.Outcome.Reply(http.Response.text(200u16, value)),
             .Err { error } => return http.Outcome.Reply(err_response(error)),
@@ -584,7 +584,7 @@ pub fn handle_v2_route(
     }
     if rid == R_CH_READ {
         if !auth.logged_in { return http.Outcome.Reply(http.Response.text(401u16, "Authentication required")) }
-        let ch_id = ex_snack.common.parse_u64_default(req.param(0u64) ?? "", 0u64)
+        let ch_id = snack.common.parse_u64_default(req.param(0u64) ?? "", 0u64)
         if !can_access_channel(auth.user_id, ch_id) {
             return http.Outcome.Reply(http.Response.text(403u16, "Access denied to this channel"))
         }
@@ -593,7 +593,7 @@ pub fn handle_v2_route(
             (json_get_u64(body, "last_read_id", 0u64), json_get_bool(body, "marked_unread", false))
         } else {
             let p = body.split("\t")
-            let lr = if p.len() > 0u64 { ex_snack.common.parse_u64_default(p[0u64], 0u64) } else { 0u64 }
+            let lr = if p.len() > 0u64 { snack.common.parse_u64_default(p[0u64], 0u64) } else { 0u64 }
             let m = p.len() > 1u64 && p[1u64].trim() == "1"
             (lr, m)
         }
@@ -621,10 +621,10 @@ pub fn handle_v2_route(
         if !check_write_rate_limit(limiter, ip_key, auth.user_id, now_s) {
             return http.Outcome.Reply(http.Response.text(429u16, "Write rate limit exceeded"))
         }
-        let mid = ex_snack.common.parse_u64_default(req.param(0u64) ?? "", 0u64)
+        let mid = snack.common.parse_u64_default(req.param(0u64) ?? "", 0u64)
         let body = std.text.from_utf8_lossy(req.body_bytes())
         let p = body.split("\t")
-        let ch_id = if p.len() >= 2u64 { ex_snack.common.parse_u64_default(p[0u64], 1u64) } else { 1u64 }
+        let ch_id = if p.len() >= 2u64 { snack.common.parse_u64_default(p[0u64], 1u64) } else { 1u64 }
         let text = if p.len() >= 2u64 { p[1u64].clone() } else { body.clone() }
         let has_att = p.len() >= 3u64
         let att_wire = if has_att { p[2u64].clone() } else { "" }
@@ -639,8 +639,8 @@ pub fn handle_v2_route(
         if !check_write_rate_limit(limiter, ip_key, auth.user_id, now_s) {
             return http.Outcome.Reply(http.Response.text(429u16, "Write rate limit exceeded"))
         }
-        let mid = ex_snack.common.parse_u64_default(req.param(0u64) ?? "", 0u64)
-        let ch_id = ex_snack.common.parse_u64_default(query_str_param(req, "channel"), 1u64)
+        let mid = snack.common.parse_u64_default(req.param(0u64) ?? "", 0u64)
+        let ch_id = snack.common.parse_u64_default(query_str_param(req, "channel"), 1u64)
         match try delete_message_tombstone(auth.user_id, ch_id, mid) {
             .Ok { value } => return http.Outcome.Reply(http.Response.text(200u16, "${value}\n")),
             .Err { error } => return http.Outcome.Reply(err_response(error)),
@@ -652,11 +652,11 @@ pub fn handle_v2_route(
         if !check_write_rate_limit(limiter, ip_key, auth.user_id, now_s) {
             return http.Outcome.Reply(http.Response.text(429u16, "Write rate limit exceeded"))
         }
-        let reply_id = ex_snack.common.parse_u64_default(req.param(0u64) ?? "", 0u64)
+        let reply_id = snack.common.parse_u64_default(req.param(0u64) ?? "", 0u64)
         let body = std.text.from_utf8_lossy(req.body_bytes())
         let p = body.split("\t")
-        let ch_id = if p.len() >= 3u64 { ex_snack.common.parse_u64_default(p[0u64], 0u64) } else { ex_snack.common.parse_u64_default(query_str_param(req, "channel"), 0u64) }
-        let parent_id = if p.len() >= 3u64 { ex_snack.common.parse_u64_default(p[1u64], 0u64) } else { ex_snack.common.parse_u64_default(query_str_param(req, "parent"), 0u64) }
+        let ch_id = if p.len() >= 3u64 { snack.common.parse_u64_default(p[0u64], 0u64) } else { snack.common.parse_u64_default(query_str_param(req, "channel"), 0u64) }
+        let parent_id = if p.len() >= 3u64 { snack.common.parse_u64_default(p[1u64], 0u64) } else { snack.common.parse_u64_default(query_str_param(req, "parent"), 0u64) }
         let text = if p.len() >= 3u64 { p[2u64].clone() } else { body.clone() }
         match try edit_reply_rich(auth.user_id, ch_id, parent_id, reply_id, text) {
             .Ok { value } => return http.Outcome.Reply(http.Response.text(200u16, "${value}\n")),
@@ -669,9 +669,9 @@ pub fn handle_v2_route(
         if !check_write_rate_limit(limiter, ip_key, auth.user_id, now_s) {
             return http.Outcome.Reply(http.Response.text(429u16, "Write rate limit exceeded"))
         }
-        let reply_id = ex_snack.common.parse_u64_default(req.param(0u64) ?? "", 0u64)
-        let ch_id = ex_snack.common.parse_u64_default(query_str_param(req, "channel"), 0u64)
-        let parent_id = ex_snack.common.parse_u64_default(query_str_param(req, "parent"), 0u64)
+        let reply_id = snack.common.parse_u64_default(req.param(0u64) ?? "", 0u64)
+        let ch_id = snack.common.parse_u64_default(query_str_param(req, "channel"), 0u64)
+        let parent_id = snack.common.parse_u64_default(query_str_param(req, "parent"), 0u64)
         match try delete_reply_tombstone(auth.user_id, ch_id, parent_id, reply_id) {
             .Ok { value } => return http.Outcome.Reply(http.Response.text(200u16, "${value}\n")),
             .Err { error } => return http.Outcome.Reply(err_response(error)),
@@ -683,8 +683,8 @@ pub fn handle_v2_route(
         if !check_write_rate_limit(limiter, ip_key, auth.user_id, now_s) {
             return http.Outcome.Reply(http.Response.text(429u16, "Write rate limit exceeded"))
         }
-        let mid = ex_snack.common.parse_u64_default(req.param(0u64) ?? "", 0u64)
-        let ch_id = ex_snack.common.parse_u64_default(query_str_param(req, "channel"), 1u64)
+        let mid = snack.common.parse_u64_default(req.param(0u64) ?? "", 0u64)
+        let ch_id = snack.common.parse_u64_default(query_str_param(req, "channel"), 1u64)
         match try set_pin(ch_id, mid, auth.user_id, rid == R_MSG_PIN) {
             .Ok { value } => return http.Outcome.Reply(http.Response.text(200u16, "${value}\n")),
             .Err { error } => return http.Outcome.Reply(err_response(error)),
@@ -692,10 +692,10 @@ pub fn handle_v2_route(
     }
     if rid == R_THREAD_READ {
         if !auth.logged_in { return http.Outcome.Reply(http.Response.text(401u16, "Authentication required")) }
-        let root_id = ex_snack.common.parse_u64_default(req.param(0u64) ?? "", 0u64)
+        let root_id = snack.common.parse_u64_default(req.param(0u64) ?? "", 0u64)
         let body = std.text.from_utf8_lossy(req.body_bytes())
         let p = body.split("\t")
-        let lr = if p.len() > 0u64 { ex_snack.common.parse_u64_default(p[0u64], 0u64) } else { 0u64 }
+        let lr = if p.len() > 0u64 { snack.common.parse_u64_default(p[0u64], 0u64) } else { 0u64 }
         let mu = p.len() > 1u64 && p[1u64].trim() == "1"
         return http.Outcome.Reply(http.Response.text(200u16, "${set_thread_read(auth.user_id, root_id, lr, mu)}\n"))
     }
@@ -737,7 +737,7 @@ pub fn handle_v2_route(
     if rid == R_BLOB_GET {
         let h = req.param(0u64) ?? ""
         if h.starts_with("demo-") {
-            let seq = ex_snack.common.parse_u64_default(h[5u64..], 1u64)
+            let seq = snack.common.parse_u64_default(h[5u64..], 1u64)
             let (bytes, mime, _, _, _) = generate_bot_art(seq)
             return http.Outcome.Reply(
                 http.Response.bytes(200u16, move bytes)
@@ -776,8 +776,8 @@ pub fn handle_v2_route(
     // Search, OT Drafts, Typing, SSE Replay Changes
     if rid == R_SEARCH {
         let q = query_str_param(req, "q")
-        let ch = ex_snack.common.parse_u64_default(query_str_param(req, "channel"), 0u64)
-        let lim = ex_snack.common.parse_u64_default(query_str_param(req, "limit"), 40u64)
+        let ch = snack.common.parse_u64_default(query_str_param(req, "channel"), 0u64)
+        let lim = snack.common.parse_u64_default(query_str_param(req, "limit"), 40u64)
         let viewer = if auth.logged_in { auth.user_id } else { 0u64 }
         return http.Outcome.Reply(http.Response.text(200u16, search_messages(viewer, q, ch, lim)).with_header("Cache-Control", "no-store"))
     }
@@ -799,7 +799,7 @@ pub fn handle_v2_route(
             return http.Outcome.Reply(http.Response.text(400u16, "Expected scope\\tbase_rev\\tclient_id\\top_wire"))
         }
         let scope = p[0u64].clone()
-        let base_rev = ex_snack.common.parse_u64_default(p[1u64], 0u64)
+        let base_rev = snack.common.parse_u64_default(p[1u64], 0u64)
         let client_id = p[2u64].clone()
         let op_wire = p[3u64].clone()
         match try apply_draft_ot_op(auth.user_id, scope, base_rev, client_id, op_wire) {
@@ -815,7 +815,7 @@ pub fn handle_v2_route(
         }
         let body = std.text.from_utf8_lossy(req.body_bytes())
         let p = body.split("\t")
-        let ch_id = if p.len() > 0u64 { ex_snack.common.parse_u64_default(p[0u64], 1u64) } else { 1u64 }
+        let ch_id = if p.len() > 0u64 { snack.common.parse_u64_default(p[0u64], 1u64) } else { 1u64 }
         if !can_access_channel(auth.user_id, ch_id) {
             return http.Outcome.Reply(http.Response.text(403u16, "Access denied to this channel"))
         }
@@ -836,8 +836,8 @@ pub fn handle_v2_route(
         return http.Outcome.Reply(http.Response.text(200u16, "ok\n"))
     }
     if rid == R_CHANGES {
-        let since = ex_snack.common.parse_u64_default(query_str_param(req, "since"), 0u64)
-        let lim = ex_snack.common.parse_u64_default(query_str_param(req, "limit"), 100u64)
+        let since = snack.common.parse_u64_default(query_str_param(req, "since"), 0u64)
+        let lim = snack.common.parse_u64_default(query_str_param(req, "limit"), 100u64)
         let viewer = if auth.logged_in { auth.user_id } else { 0u64 }
         return http.Outcome.Reply(http.Response.text(200u16, list_changes_since(since, viewer, lim)).with_header("Cache-Control", "no-store"))
     }

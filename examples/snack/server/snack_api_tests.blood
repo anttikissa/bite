@@ -1,5 +1,5 @@
 /// Loopback tests for the SQLite-backed Snack API.
-namespace ex_snack.server
+namespace snack.server
 
 test "SnackApi persists channels, messages, edits, replies, reactions, and SSE frames in SQLite" {
     provide {
@@ -7,11 +7,11 @@ test "SnackApi persists channels, messages, edits, replies, reactions, and SSE f
         sql.sqlite.Memory,
         http.SseHub.Memory(http.SseHubConfig { max_pending_per_conn: 1024u64, max_topics: 1024u64, max_topics_per_conn: 64u64 }),
         SnackStore.Sqlite(2u64),
-        ex_snack.routes.api.channels.Channels.Live,
-        ex_snack.routes.api.messages.Messages.Live,
-        ex_snack.routes.api.threads.Thread.Live,
-        ex_snack.routes.api.SnackApi.Live,
-        ex_snack.routes.api.SnackApi.Http.App,
+        snack.routes.api.channels.Channels.Live,
+        snack.routes.api.messages.Messages.Live,
+        snack.routes.api.threads.Thread.Live,
+        snack.routes.api.SnackApi.Live,
+        snack.routes.api.SnackApi.Http.App,
         http.Exchange.FromApp,
     } {
         let srv = http.TestServer.new()?
@@ -46,7 +46,7 @@ test "SnackApi persists channels, messages, edits, replies, reactions, and SSE f
         assert r_send.status == 200u16
         let send_txt = r_send.body_text()?
         assert send_txt.contains("Hello SQLite Blood")
-        let posted_id = ex_snack.common.parse_u64_default(send_txt.split("\t")[1u64], 0u64)
+        let posted_id = snack.common.parse_u64_default(send_txt.split("\t")[1u64], 0u64)
         assert posted_id > 60u64
         assert http.SseHub.drain_pending().len() == 1u64
 
@@ -100,11 +100,11 @@ test "SnackApi persists channels, messages, edits, replies, reactions, and SSE f
         assert ov_txt.contains("activity\t")
 
         // Periodic BiteBot worker posts to SQLite and publishes an SSE frame
-        let bot = ex_snack.server.workers.bot_state_new()
+        let bot = snack.server.workers.bot_state_new()
         let bot_blobs = "/tmp/hal-91-doh-snack-bot-blobs"
-        ex_snack.server.workers.tick_bot_with_blobs(bot, bot_blobs, 1000u64, 500u64) // initializes last_post_ms
+        snack.server.workers.tick_bot_with_blobs(bot, bot_blobs, 1000u64, 500u64) // initializes last_post_ms
         assert http.SseHub.drain_pending().is_empty()
-        ex_snack.server.workers.tick_bot_with_blobs(bot, bot_blobs, 1600u64, 500u64) // triggers bot post
+        snack.server.workers.tick_bot_with_blobs(bot, bot_blobs, 1600u64, 500u64) // triggers bot post
         let _ = bot.into_inner()
         assert http.SseHub.drain_pending().len() == 1u64
         let r_bot = srv.get("/api/snack/messages?channel=1&limit=3")
@@ -198,8 +198,8 @@ test "Snack v2 backend: Argon2id auth, pairing codes, SHA-256 blobs, rich edit, 
         assert op_hits.contains("Broadcasted thread answer")
         let miss_hits = search_messages(uid, "from:nobody_xyz in:#general Broadcasted", 0u64, 10u64)
         assert !miss_hits.contains("Broadcasted thread answer")
-        let bot = ex_snack.server.workers.bot_state_new()
-        ex_snack.server.workers.reply_to_user_message(bot, blobs, 1u64, "Alice Test", "Can you draw a chart?")
+        let bot = snack.server.workers.bot_state_new()
+        snack.server.workers.reply_to_user_message(bot, blobs, 1u64, "Alice Test", "Can you draw a chart?")
         let _ = bot.into_inner()
         let img_hits = search_messages(uid, "from:bitebot has:image", 0u64, 10u64)
         assert img_hits.contains("BiteBot")
@@ -229,11 +229,11 @@ test "Snack 90+ unreads: windowed around-last-read open, after paging, progressi
         sql.sqlite.Memory,
         http.SseHub.Memory(http.SseHubConfig { max_pending_per_conn: 1024u64, max_topics: 1024u64, max_topics_per_conn: 64u64 }),
         SnackStore.Sqlite(2u64),
-        ex_snack.routes.api.channels.Channels.Live,
-        ex_snack.routes.api.messages.Messages.Live,
-        ex_snack.routes.api.threads.Thread.Live,
-        ex_snack.routes.api.SnackApi.Live,
-        ex_snack.routes.api.SnackApi.Http.App,
+        snack.routes.api.channels.Channels.Live,
+        snack.routes.api.messages.Messages.Live,
+        snack.routes.api.threads.Thread.Live,
+        snack.routes.api.SnackApi.Live,
+        snack.routes.api.SnackApi.Http.App,
         http.Exchange.FromApp,
     } {
         let srv = http.TestServer.new()?
@@ -252,7 +252,7 @@ test "Snack 90+ unreads: windowed around-last-read open, after paging, progressi
         let r_mark = set_channel_read(1u64, 1u64, lr_start, true)
         assert r_mark.starts_with("read\t1\t10\t1\t")
         let p_mark = r_mark.split("\t")
-        let unread_start = ex_snack.common.parse_u64_default(p_mark[4u64], 0u64)
+        let unread_start = snack.common.parse_u64_default(p_mark[4u64], 0u64)
         assert unread_start >= 95u64
 
         // Open channel with ?open=1&limit=35: must center around last_read_id (10), NOT newest 35, and report has_newer=1!
@@ -270,7 +270,7 @@ test "Snack 90+ unreads: windowed around-last-read open, after paging, progressi
         let meta_line = open_txt.split("\n")[0u64]
         let mp = meta_line.split("\t")
         assert mp.len() >= 6u64 && mp[4u64] == "1"
-        let cursor = ex_snack.common.parse_u64_default(mp[5u64], 0u64)
+        let cursor = snack.common.parse_u64_default(mp[5u64], 0u64)
         assert cursor > 11u64 && cursor < last_new_id
         let steps: u64 = 0u64
         let reached_end = false
@@ -281,7 +281,7 @@ test "Snack 90+ unreads: windowed around-last-read open, after paging, progressi
             let nt = r_next.body_text()?
             let nm = nt.split("\n")[0u64].split("\t")
             assert nm.len() >= 6u64
-            let next_cur = ex_snack.common.parse_u64_default(nm[5u64], 0u64)
+            let next_cur = snack.common.parse_u64_default(nm[5u64], 0u64)
             assert next_cur > cursor
             cursor = next_cur
             if nm[4u64] == "0" { reached_end = true }
@@ -290,16 +290,16 @@ test "Snack 90+ unreads: windowed around-last-read open, after paging, progressi
 
         // Progressive reading advances monotonically and ignores stale older read IDs
         let r_prog1 = set_channel_read(1u64, 1u64, mid_read_id, false)
-        let u1 = ex_snack.common.parse_u64_default(r_prog1.split("\t")[4u64], 999u64)
+        let u1 = snack.common.parse_u64_default(r_prog1.split("\t")[4u64], 999u64)
         assert u1 > 0u64 && u1 < unread_start
         let r_stale = set_channel_read(1u64, 1u64, first_new_id, false)
-        let lr_stale = ex_snack.common.parse_u64_default(r_stale.split("\t")[2u64], 0u64)
+        let lr_stale = snack.common.parse_u64_default(r_stale.split("\t")[2u64], 0u64)
         assert lr_stale == mid_read_id
 
         // Mark all read with last_read_id=0, marked_unread=false clears all remaining unreads up to MAX(id)
         let r_all = set_channel_read(1u64, 1u64, 0u64, false)
         let pa = r_all.split("\t")
-        assert ex_snack.common.parse_u64_default(pa[2u64], 0u64) == last_new_id
+        assert snack.common.parse_u64_default(pa[2u64], 0u64) == last_new_id
         assert pa[3u64] == "0"
         assert pa[4u64] == "0"
     }
@@ -314,10 +314,10 @@ test "Snack starts with all its routes, stats endpoint, 100-bot swarm, and hourl
         sql.sqlite.Memory,
         http.SseHub.Memory(http.SseHubConfig { max_pending_per_conn: 1024u64, max_topics: 1024u64, max_topics_per_conn: 64u64 }),
         SnackStore.Sqlite(2u64),
-        ex_snack.routes.api.channels.Channels.Live,
-        ex_snack.routes.api.messages.Messages.Live,
-        ex_snack.routes.api.threads.Thread.Live,
-        ex_snack.routes.api.SnackApi.Live,
+        snack.routes.api.channels.Channels.Live,
+        snack.routes.api.messages.Messages.Live,
+        snack.routes.api.threads.Thread.Live,
+        snack.routes.api.SnackApi.Live,
         SnackAppRoutes(0u64, 100u64, 3600u64, 2u64, "/tmp/bite-snack-start-test", "https://example.test", metrics),
         bite.server.DevWatch.Live(cfg.clone()),
         bite.server.BiteExchange(cfg),
@@ -341,13 +341,13 @@ test "Snack starts with all its routes, stats endpoint, 100-bot swarm, and hourl
         assert st_txt.contains("\"rss_kb\":")
 
         // Verify 100-bot swarm fires live changes and hourly reset returns to clean seeded baseline
-        let swarm = ex_snack.server.workers.swarm_state_new()
+        let swarm = snack.server.workers.swarm_state_new()
         let conn = http.ConnId { slot: 2u32, gen: 1u32 }
         assert http.SseHub.subscribe(conn, sse_topic(1u64))
-        ex_snack.server.workers.tick_swarm(swarm, metrics, "/tmp/bite-snack-start-test", 1000u64, 100u64, 3600u64, 2u64)
-        ex_snack.server.workers.tick_swarm(swarm, metrics, "/tmp/bite-snack-start-test", 1100u64, 100u64, 3600u64, 2u64)
+        snack.server.workers.tick_swarm(swarm, metrics, "/tmp/bite-snack-start-test", 1000u64, 100u64, 3600u64, 2u64)
+        snack.server.workers.tick_swarm(swarm, metrics, "/tmp/bite-snack-start-test", 1100u64, 100u64, 3600u64, 2u64)
         // Trigger reset after 3601s
-        ex_snack.server.workers.tick_swarm(swarm, metrics, "/tmp/bite-snack-start-test", 3602000u64, 100u64, 3600u64, 2u64)
+        snack.server.workers.tick_swarm(swarm, metrics, "/tmp/bite-snack-start-test", 3602000u64, 100u64, 3600u64, 2u64)
         let _ = swarm.into_inner()
         let frames = http.SseHub.drain_pending()
         assert !frames.is_empty()
@@ -363,10 +363,10 @@ test "Snack enforces message ownership across HTTP routes and protects user mess
         sql.sqlite.Memory,
         http.SseHub.Memory(http.SseHubConfig { max_pending_per_conn: 1024u64, max_topics: 1024u64, max_topics_per_conn: 64u64 }),
         SnackStore.Sqlite(2u64),
-        ex_snack.routes.api.channels.Channels.Live,
-        ex_snack.routes.api.messages.Messages.Live,
-        ex_snack.routes.api.threads.Thread.Live,
-        ex_snack.routes.api.SnackApi.Live,
+        snack.routes.api.channels.Channels.Live,
+        snack.routes.api.messages.Messages.Live,
+        snack.routes.api.threads.Thread.Live,
+        snack.routes.api.SnackApi.Live,
         SnackAppRoutes(0u64, 100u64, 3600u64, 2u64, "/tmp/bite-snack-ownership-test", "https://example.test", metrics),
         bite.server.DevWatch.Live(cfg.clone()),
         bite.server.BiteExchange(cfg),
@@ -386,9 +386,9 @@ test "Snack enforces message ownership across HTTP routes and protects user mess
         assert post_line.contains("\t${dname_a}\t")
         assert !post_line.contains("SpoofedName")
         let p = post_line.trim().split("\t")
-        let mid = ex_snack.common.parse_u64_default(p[1u64], 0u64)
+        let mid = snack.common.parse_u64_default(p[1u64], 0u64)
         assert mid > 0u64
-        assert p.len() >= 17u64 && ex_snack.common.parse_u64_default(p[16u64], 0u64) == uid_a
+        assert p.len() >= 17u64 && snack.common.parse_u64_default(p[16u64], 0u64) == uid_a
 
         // Bob cannot edit or delete Alice's comment via any route
         let r_bob_put = srv.call(
@@ -416,12 +416,12 @@ test "Snack enforces message ownership across HTTP routes and protects user mess
         assert r_unauth.status == 403u16
 
         // Run 400 swarm bot actions across the workspace -> Alice's comment must remain untouched
-        let swarm = ex_snack.server.workers.swarm_state_new()
+        let swarm = snack.server.workers.swarm_state_new()
         let t: u64 = 1000u64
-        ex_snack.server.workers.tick_swarm(swarm, metrics, "/tmp/bite-snack-ownership-test", t, 100u64, 3600u64, 2u64)
+        snack.server.workers.tick_swarm(swarm, metrics, "/tmp/bite-snack-ownership-test", t, 100u64, 3600u64, 2u64)
         for _ in 0u64..40u64 {
             t += 100u64
-            ex_snack.server.workers.tick_swarm(swarm, metrics, "/tmp/bite-snack-ownership-test", t, 100u64, 3600u64, 2u64)
+            snack.server.workers.tick_swarm(swarm, metrics, "/tmp/bite-snack-ownership-test", t, 100u64, 3600u64, 2u64)
         }
         let _ = swarm.into_inner()
 
@@ -455,10 +455,10 @@ test "Snack production hardening: private DMs, per-user reactions & saves, CSRF,
         sql.sqlite.Memory,
         http.SseHub.Memory(http.SseHubConfig { max_pending_per_conn: 1024u64, max_topics: 1024u64, max_topics_per_conn: 64u64 }),
         SnackStore.Sqlite(2u64),
-        ex_snack.routes.api.channels.Channels.Live,
-        ex_snack.routes.api.messages.Messages.Live,
-        ex_snack.routes.api.threads.Thread.Live,
-        ex_snack.routes.api.SnackApi.Live,
+        snack.routes.api.channels.Channels.Live,
+        snack.routes.api.messages.Messages.Live,
+        snack.routes.api.threads.Thread.Live,
+        snack.routes.api.SnackApi.Live,
         SnackAppRoutes(0u64, 0u64, 0u64, 2u64, "/tmp/bite-snack-prod-test", "https://snack.example.test", metrics),
         bite.server.DevWatch.Live(cfg.clone()),
         bite.server.BiteExchange(cfg),
@@ -532,7 +532,7 @@ test "Snack production hardening: private DMs, per-user reactions & saves, CSRF,
         )
         assert r_dm.status == 200u16
         let dm_line = r_dm.body_text()?
-        let dm_id = ex_snack.common.parse_u64_default(dm_line.split("\t")[1u64], 0u64)
+        let dm_id = snack.common.parse_u64_default(dm_line.split("\t")[1u64], 0u64)
         assert dm_id > 7u64
 
         // Bob sees Alice's name on his DM channel list; Eve does not see the DM at all
@@ -550,7 +550,7 @@ test "Snack production hardening: private DMs, per-user reactions & saves, CSRF,
         assert r_dm_msg.status == 200u16
         let dm_msg_line = r_dm_msg.body_text()?
         let dm_mp = dm_msg_line.trim().split("\t")
-        let dm_mid = ex_snack.common.parse_u64_default(dm_mp[1u64], 0u64)
+        let dm_mid = snack.common.parse_u64_default(dm_mp[1u64], 0u64)
         assert dm_mp[4u64] != "now" && dm_mp[4u64].contains(":")
 
         // Duplicate nonce returns identical message ID without creating a second message
@@ -560,7 +560,7 @@ test "Snack production hardening: private DMs, per-user reactions & saves, CSRF,
                 .body_text("${dm_id}\tdm-n1\tAlice Prod\tConfidential acquisition numbers xylophone99"),
         )
         assert r_dm_dup.status == 200u16
-        assert ex_snack.common.parse_u64_default(r_dm_dup.body_text()?.split("\t")[1u64], 0u64) == dm_mid
+        assert snack.common.parse_u64_default(r_dm_dup.body_text()?.split("\t")[1u64], 0u64) == dm_mid
 
         // Bob can read and search the DM; Eve is blocked on every DM route and gets zero leaks in search/overview/changes
         assert srv.call(http.TestReq.get("/api/snack/messages?channel=${dm_id}").header("Authorization", "Bearer ${tok_b}")).body_text()?.contains("xylophone99")
@@ -583,7 +583,7 @@ test "Snack production hardening: private DMs, per-user reactions & saves, CSRF,
                 .header("Authorization", "Bearer ${tok_a}")
                 .body_text("1\tpub-1\tAlice Prod\tPublic release notes quartz77"),
         )
-        let pub_mid = ex_snack.common.parse_u64_default(r_pub.body_text()?.split("\t")[1u64], 0u64)
+        let pub_mid = snack.common.parse_u64_default(r_pub.body_text()?.split("\t")[1u64], 0u64)
 
         let rx_a = srv.call(http.TestReq.post("/api/snack/react").header("Authorization", "Bearer ${tok_a}").body_text("1\t${pub_mid}\t🚀"))
         assert rx_a.status == 200u16 && rx_a.body_text()?.contains("🚀:1:1")
@@ -612,7 +612,7 @@ test "Snack production hardening: private DMs, per-user reactions & saves, CSRF,
                 .body_text("1\t${pub_mid}\tAlice Prod\tInitial reply garnet44\t0"),
         )
         assert r_rep.status == 200u16
-        let rep_id = ex_snack.common.parse_u64_default(r_rep.body_text()?.split("\t")[3u64], 0u64)
+        let rep_id = snack.common.parse_u64_default(r_rep.body_text()?.split("\t")[3u64], 0u64)
         assert rep_id > 0u64
         // Bob cannot edit or delete Alice's reply
         assert srv.call(http.TestReq.put("/api/snack/replies/${rep_id}").header("Authorization", "Bearer ${tok_b}").body_text("1\t${pub_mid}\tHijacked")).status == 403u16

@@ -1,7 +1,7 @@
-namespace ex_snack.client
+namespace snack.client
 
 pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is_live: bool) -> bool {
-    let line = ex_snack.common.trim_cr(raw_line)
+    let line = snack.common.trim_cr(raw_line)
     if line.is_empty() { return false }
     let p = line.split("\t")
     if p.is_empty() { return false }
@@ -25,10 +25,10 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
             let last_tok = p[p.len() - 1u64]
             if last_tok.starts_with("c") {
                 a.client_id = last_tok.clone()
-                let seq = ex_snack.common.parse_u64_default(p[p.len() - 2u64], 0u64)
+                let seq = snack.common.parse_u64_default(p[p.len() - 2u64], 0u64)
                 if seq > a.sse_sync.last_event_id { a.sse_sync.last_event_id = seq }
             } else {
-                let seq = ex_snack.common.parse_u64_default(last_tok, 0u64)
+                let seq = snack.common.parse_u64_default(last_tok, 0u64)
                 if seq > a.sse_sync.last_event_id { a.sse_sync.last_event_id = seq }
             }
         }
@@ -38,7 +38,7 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
     }
 
     if bite.str_eq(tag, "change") && p.len() >= 5u64 {
-        let seq = ex_snack.common.parse_u64_default(p[1u64], 0u64)
+        let seq = snack.common.parse_u64_default(p[1u64], 0u64)
         if a.sse_sync.on_event(seq) {
             // Reconstruct inner payload after the 4th tab
             let inner = std.bytes.Bytes.with_capacity(line.len())
@@ -52,14 +52,14 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
     }
 
     if bite.str_eq(tag, "ch") && p.len() >= 8u64 {
-        let id = ex_snack.common.parse_u64_default(p[1u64], 0u64)
+        let id = snack.common.parse_u64_default(p[1u64], 0u64)
         if id == 0u64 { return false }
-        let lr = if p.len() >= 9u64 { ex_snack.common.parse_u64_default(p[8u64], 0u64) } else { 0u64 }
+        let lr = if p.len() >= 9u64 { snack.common.parse_u64_default(p[8u64], 0u64) } else { 0u64 }
         let mu = p.len() >= 10u64 && p[9u64] == "1"
-        let pc = if p.len() >= 11u64 { ex_snack.common.parse_u64_default(p[10u64], 0u64).to_u32() } else { 0u32 }
+        let pc = if p.len() >= 11u64 { snack.common.parse_u64_default(p[10u64], 0u64).to_u32() } else { 0u32 }
         let ch = Channel {
             id, slug: p[2u64].clone(), kind: p[3u64].clone(), name: p[4u64].clone(),
-            topic: p[5u64].clone(), unread: ex_snack.common.parse_u64_default(p[6u64], 0u64).to_u32(),
+            topic: p[5u64].clone(), unread: snack.common.parse_u64_default(p[6u64], 0u64).to_u32(),
             presence: p[7u64].clone(), last_read_id: lr, marked_unread: mu, pin_count: pc,
         }
         a.channels.put(mut cx, id, move ch)
@@ -67,7 +67,7 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
     }
 
     if bite.str_eq(tag, "ch_edit") && p.len() >= 7u64 {
-        let id = ex_snack.common.parse_u64_default(p[1u64], 0u64)
+        let id = snack.common.parse_u64_default(p[1u64], 0u64)
         if a.channels.peek(id) is .Some(c0) {
             let c1 = Channel {
                 id, slug: p[2u64].clone(), kind: p[3u64].clone(), name: p[4u64].clone(),
@@ -85,7 +85,7 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
     }
 
     if bite.str_eq(tag, "meta") && p.len() >= 4u64 {
-        let cid = ex_snack.common.parse_u64_default(p[1u64], 1u64)
+        let cid = snack.common.parse_u64_default(p[1u64], 1u64)
         a.active_ch.set(mut cx, cid)
         if a.sse_ch != cid { a.start_sse(mut cx, cid) }
         if a.clear_on_feed_res {
@@ -96,11 +96,11 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
             a.has_more.set(mut cx, p[2u64] == "1")
             let has_n = p.len() >= 5u64 && p[4u64] == "1"
             a.has_newer.set(mut cx, has_n)
-            a.oldest_id = ex_snack.common.parse_u64_default(p[3u64], 0u64)
-            if p.len() >= 6u64 { a.newest_id = ex_snack.common.parse_u64_default(p[5u64], 0u64) }
+            a.oldest_id = snack.common.parse_u64_default(p[3u64], 0u64)
+            if p.len() >= 6u64 { a.newest_id = snack.common.parse_u64_default(p[5u64], 0u64) }
         } else {
-            let old = ex_snack.common.parse_u64_default(p[3u64], 0u64)
-            let new_id = if p.len() >= 6u64 { ex_snack.common.parse_u64_default(p[5u64], 0u64) } else { 0u64 }
+            let old = snack.common.parse_u64_default(p[3u64], 0u64)
+            let new_id = if p.len() >= 6u64 { snack.common.parse_u64_default(p[5u64], 0u64) } else { 0u64 }
             if a.loading_newer.peek() {
                 let has_n = p.len() >= 5u64 && p[4u64] == "1"
                 a.has_newer.set(mut cx, has_n)
@@ -114,8 +114,8 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
     }
 
     if bite.str_eq(tag, "msg") && p.len() >= 10u64 {
-        let id = ex_snack.common.parse_u64_default(p[1u64], 0u64)
-        let cid = ex_snack.common.parse_u64_default(p[2u64], 1u64)
+        let id = snack.common.parse_u64_default(p[1u64], 0u64)
+        let cid = snack.common.parse_u64_default(p[2u64], 1u64)
         if id == 0u64 { return false }
         let nonce = p[8u64].clone()
         // Remove optimistic placeholder with matching nonce
@@ -135,10 +135,10 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
         let edited = p.len() >= 11u64 && p[10u64] == "1"
         let pinned = p.len() >= 12u64 && p[11u64] == "1"
         let deleted = p.len() >= 13u64 && p[12u64] == "1"
-        let bcast_root = if p.len() >= 14u64 { ex_snack.common.parse_u64_default(p[13u64], 0u64) } else { 0u64 }
+        let bcast_root = if p.len() >= 14u64 { snack.common.parse_u64_default(p[13u64], 0u64) } else { 0u64 }
         let bcast_prev = if p.len() >= 15u64 { p[14u64].clone() } else { "" }
         let atts = if p.len() >= 16u64 { parse_attachments(p[15u64]) } else { [] }
-        let author_id = if p.len() >= 17u64 { ex_snack.common.parse_u64_default(p[16u64], 0u64) } else { 0u64 }
+        let author_id = if p.len() >= 17u64 { snack.common.parse_u64_default(p[16u64], 0u64) } else { 0u64 }
         let me_name = a.me_display_name.peek()
         let is_mine = if a.me_logged_in.peek() && author_id != 0u64 {
             author_id == a.me_id.peek()
@@ -180,7 +180,7 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
         let msg = ChatMsg {
             id, channel: cid, author_id, author: author.clone(), time: p[4u64].clone(),
             reactions: parse_reactions(p[5u64]),
-            replies: ex_snack.common.parse_u64_default(p[6u64], 0u64).to_u32(),
+            replies: snack.common.parse_u64_default(p[6u64], 0u64).to_u32(),
             saved: p[7u64] == "1", nonce, pending: false,
             text: unescape_wire_text(p[9u64]),
             edited, pinned, deleted, broadcast_root_id: bcast_root,
@@ -242,7 +242,7 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
     }
 
     if bite.str_eq(tag, "edit") && p.len() >= 4u64 {
-        let mid = ex_snack.common.parse_u64_default(p[2u64], 0u64)
+        let mid = snack.common.parse_u64_default(p[2u64], 0u64)
         if a.messages.peek(mid) is .Some(m0) {
             let next_atts = if p.len() >= 5u64 { parse_attachments(p[4u64]) } else { m0.attachments.clone() }
             let m1 = ChatMsg {
@@ -259,7 +259,7 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
     }
 
     if bite.str_eq(tag, "delete") && p.len() >= 3u64 {
-        let mid = ex_snack.common.parse_u64_default(p[2u64], 0u64)
+        let mid = snack.common.parse_u64_default(p[2u64], 0u64)
         if a.messages.peek(mid) is .Some(m0) {
             let m1 = ChatMsg {
                 id: m0.id, channel: m0.channel, author_id: m0.author_id, author: m0.author.clone(), time: m0.time.clone(),
@@ -273,8 +273,8 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
     }
 
     if bite.str_eq(tag, "pin") && p.len() >= 4u64 {
-        let cid = ex_snack.common.parse_u64_default(p[1u64], 0u64)
-        let mid = ex_snack.common.parse_u64_default(p[2u64], 0u64)
+        let cid = snack.common.parse_u64_default(p[1u64], 0u64)
+        let mid = snack.common.parse_u64_default(p[2u64], 0u64)
         let is_pin = p[3u64] == "1"
         if a.messages.peek(mid) is .Some(m0) {
             let changed = m0.pinned != is_pin
@@ -303,7 +303,7 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
     }
 
     if bite.str_eq(tag, "react") && p.len() >= 4u64 {
-        let mid = ex_snack.common.parse_u64_default(p[2u64], 0u64)
+        let mid = snack.common.parse_u64_default(p[2u64], 0u64)
         if a.messages.peek(mid) is .Some(m0) {
             let next_rx = parse_reactions_merging(p[3u64], m0.reactions.clone())
             let m1 = ChatMsg {
@@ -320,7 +320,7 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
     }
 
     if bite.str_eq(tag, "save") && p.len() >= 4u64 {
-        let mid = ex_snack.common.parse_u64_default(p[2u64], 0u64)
+        let mid = snack.common.parse_u64_default(p[2u64], 0u64)
         if a.messages.peek(mid) is .Some(m0) {
             let m1 = ChatMsg {
                 id: m0.id, channel: m0.channel, author_id: m0.author_id, author: m0.author.clone(), time: m0.time.clone(),
@@ -336,14 +336,14 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
     }
 
     if bite.str_eq(tag, "reply") && p.len() >= 8u64 {
-        let cid = ex_snack.common.parse_u64_default(p[1u64], 1u64)
-        let pid = ex_snack.common.parse_u64_default(p[2u64], 0u64)
+        let cid = snack.common.parse_u64_default(p[1u64], 1u64)
+        let pid = snack.common.parse_u64_default(p[2u64], 0u64)
         if is_live && cid != a.active_ch.peek() && pid != a.thread_parent.peek() {
             return true
         }
-        let rid = ex_snack.common.parse_u64_default(p[3u64], 0u64)
-        let total = ex_snack.common.parse_u64_default(p[6u64], 1u64).to_u32()
-        let raid = if p.len() >= 9u64 { ex_snack.common.parse_u64_default(p[8u64], 0u64) } else { 0u64 }
+        let rid = snack.common.parse_u64_default(p[3u64], 0u64)
+        let total = snack.common.parse_u64_default(p[6u64], 1u64).to_u32()
+        let raid = if p.len() >= 9u64 { snack.common.parse_u64_default(p[8u64], 0u64) } else { 0u64 }
         let red = p.len() >= 10u64 && p[9u64] == "1"
         let rdel = p.len() >= 11u64 && p[10u64] == "1"
         let rep = Reply {
@@ -366,8 +366,8 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
     }
 
     if bite.str_eq(tag, "reply_edit") && p.len() >= 5u64 {
-        let pid = ex_snack.common.parse_u64_default(p[2u64], 0u64)
-        let rid = ex_snack.common.parse_u64_default(p[3u64], 0u64)
+        let pid = snack.common.parse_u64_default(p[2u64], 0u64)
+        let rid = snack.common.parse_u64_default(p[3u64], 0u64)
         if a.replies.peek(rid) is .Some(r0) {
             let r1 = Reply {
                 id: r0.id, channel: r0.channel, parent_id: pid, author_id: r0.author_id,
@@ -380,8 +380,8 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
     }
 
     if bite.str_eq(tag, "reply_delete") && p.len() >= 4u64 {
-        let pid = ex_snack.common.parse_u64_default(p[2u64], 0u64)
-        let rid = ex_snack.common.parse_u64_default(p[3u64], 0u64)
+        let pid = snack.common.parse_u64_default(p[2u64], 0u64)
+        let rid = snack.common.parse_u64_default(p[3u64], 0u64)
         if a.replies.peek(rid) is .Some(r0) {
             let r1 = Reply {
                 id: r0.id, channel: r0.channel, parent_id: pid, author_id: r0.author_id,
@@ -394,7 +394,7 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
     }
 
     if bite.str_eq(tag, "typing") && p.len() >= 4u64 {
-        let cid = ex_snack.common.parse_u64_default(p[1u64], 0u64)
+        let cid = snack.common.parse_u64_default(p[1u64], 0u64)
         let who = p[2u64].clone()
         let on = p[3u64] == "1"
         if cid == a.active_ch.peek() && !bite.str_eq(who, a.me_display_name.peek()) {
@@ -410,11 +410,11 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
     }
 
     if bite.str_eq(tag, "read") && p.len() >= 4u64 {
-        let cid = ex_snack.common.parse_u64_default(p[1u64], 0u64)
-        let lr = ex_snack.common.parse_u64_default(p[2u64], 0u64)
+        let cid = snack.common.parse_u64_default(p[1u64], 0u64)
+        let lr = snack.common.parse_u64_default(p[2u64], 0u64)
         let mu = p[3u64] == "1"
         let has_cnt = p.len() >= 5u64
-        let cnt = if has_cnt { ex_snack.common.parse_u64_default(p[4u64], 0u64).to_u32() } else if mu { 1u32 } else { 0u32 }
+        let cnt = if has_cnt { snack.common.parse_u64_default(p[4u64], 0u64).to_u32() } else if mu { 1u32 } else { 0u32 }
         if a.channels.peek(cid) is .Some(c0) {
             let c1 = Channel {
                 id: c0.id, slug: c0.slug.clone(), kind: c0.kind.clone(), name: c0.name.clone(),
@@ -443,7 +443,7 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
     // Real-time multi-device OT draft frame from a sibling device logged into the same account!
     if bite.str_eq(tag, "draft_op") && p.len() >= 6u64 {
         let scope = p[1u64].clone()
-        let rev = ex_snack.common.parse_u64_default(p[2u64], 0u64)
+        let rev = snack.common.parse_u64_default(p[2u64], 0u64)
         let src_cid = p[3u64].clone()
         let op_wire = p[4u64].clone()
         let preview_txt = unescape_wire_text(p[5u64])

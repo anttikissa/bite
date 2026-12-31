@@ -1,5 +1,5 @@
 /// Snack `/api/snack/messages` routes using `@derive(http.Query)`, `@derive(http.Api)`, and `http.SseHub`.
-namespace ex_snack.routes.api.messages
+namespace snack.routes.api.messages
 
 @derive(http.Query)
 pub struct FeedQuery {
@@ -22,12 +22,12 @@ pub service Messages {
 
     @http.post(path: "/")
     @http.raw_body(raw)
-    fn send(raw: [u8]) -> str fails { ex_snack.server.SnackErr }
+    fn send(raw: [u8]) -> str fails { snack.server.SnackErr }
 }
 
-pub layer Messages.Live: Messages needs { ex_snack.server.SnackStore, sql.Db, std.sys.Clock, http.SseHub } {
+pub layer Messages.Live: Messages needs { snack.server.SnackStore, sql.Db, std.sys.Clock, http.SseHub } {
     fn list(q: FeedQuery) -> str {
-        ex_snack.server.SnackStore.list_messages_window(
+        snack.server.SnackStore.list_messages_window(
             q.user,
             q.channel,
             q.slug,
@@ -39,15 +39,15 @@ pub layer Messages.Live: Messages needs { ex_snack.server.SnackStore, sql.Db, st
         )
     }
 
-    fn send(raw: [u8]) -> str fails { ex_snack.server.SnackErr } {
+    fn send(raw: [u8]) -> str fails { snack.server.SnackErr } {
         let body = std.text.from_utf8_lossy(raw)
         let parts = body.split("\t")
         if parts.len() < 4u64 {
-            fail ex_snack.server.SnackErr.BadInput { reason: "Expected channel\\tnonce\\tauthor\\ttext[\\tattachments]" }
+            fail snack.server.SnackErr.BadInput { reason: "Expected channel\\tnonce\\tauthor\\ttext[\\tattachments]" }
         }
-        let ch_id = ex_snack.common.parse_u64_default(parts[0u64], 1u64)
+        let ch_id = snack.common.parse_u64_default(parts[0u64], 1u64)
         let att_wire = if parts.len() >= 5u64 { parts[4u64] } else { "" }
-        let (_, line) = ex_snack.server.post_message_rich(ch_id, 1u64, parts[1u64], parts[2u64], parts[3u64], att_wire)?
+        let (_, line) = snack.server.post_message_rich(ch_id, 1u64, parts[1u64], parts[2u64], parts[3u64], att_wire)?
         "${line}\n"
     }
 }

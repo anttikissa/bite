@@ -2,7 +2,7 @@
 /// - `BiteBot`: replies immediately when a human or agent posts a message (including procedural canvas images).
 /// - 100-bot MMO swarm: simulates 100 teammates producing ~100 live changes/sec (messages, reactions,
 ///   thread replies, message edits, typing indicators) across the workspace, with scheduled hourly reset.
-namespace ex_snack.server.workers
+namespace snack.server.workers
 
 pub struct BotState {
     pub last_post_ms: u64
@@ -183,7 +183,7 @@ priv fn pick_recent_bot_message_id(ch_id: u64, offset: u64) -> u64 needs { sql.D
 
 priv fn run_one_swarm_action(
     seq: u64,
-    metrics: std.sync.Shared<std.sync.Mutex<ex_snack.server.MetricsState>>,
+    metrics: std.sync.Shared<std.sync.Mutex<snack.server.MetricsState>>,
     blobs_dir: str,
 ) needs { sql.Db, std.sys.Fs, std.sys.Clock, http.SseHub } {
     let h = swarm_hash(seq.wrapping_mul(0x517cc1b727220a95u64).wrapping_add(1337u64))
@@ -197,13 +197,13 @@ priv fn run_one_swarm_action(
         let text = swarm_short_msg(seq)
         let att_wire = ""
         if (seq % 4000u64) < 100u64 && ((h >> 40u64) % 4u64) == 0u64 {
-            let (bytes, mime, fname, _, _) = ex_snack.server.generate_bot_art(seq / 100u64)
-            if (try ex_snack.server.store_media_blob(blobs_dir, bytes, mime, fname, true)).ok() is .Some(v) {
+            let (bytes, mime, fname, _, _) = snack.server.generate_bot_art(seq / 100u64)
+            if (try snack.server.store_media_blob(blobs_dir, bytes, mime, fname, true)).ok() is .Some(v) {
                 att_wire = "${v.0}|${fname}|Live chart #${seq / 100u64}"
             }
         }
-        if (try ex_snack.server.post_bot_message_rich(ch_id, author, text, att_wire)).ok() is .Some((_, line)) {
-            ex_snack.server.metrics_record_sse(metrics, line.len() + 12u64, true)
+        if (try snack.server.post_bot_message_rich(ch_id, author, text, att_wire)).ok() is .Some((_, line)) {
+            snack.server.metrics_record_sse(metrics, line.len() + 12u64, true)
         }
         return
     }
@@ -215,8 +215,8 @@ priv fn run_one_swarm_action(
         let em = emojis[(h >> 32u64) % emojis.len()].clone()
         let mid = pick_recent_message_id(ch_id, off)
         if mid > 0u64 {
-            if (try ex_snack.server.add_bot_reaction(ch_id, mid, em)).ok() is .Some(line) {
-                ex_snack.server.metrics_record_sse(metrics, line.len() + 12u64, true)
+            if (try snack.server.add_bot_reaction(ch_id, mid, em)).ok() is .Some(line) {
+                snack.server.metrics_record_sse(metrics, line.len() + 12u64, true)
             }
         }
         return
@@ -228,8 +228,8 @@ priv fn run_one_swarm_action(
         let mid = pick_recent_bot_message_id(ch_id, off)
         if mid > 0u64 {
             let next_txt = "${swarm_short_msg(seq)}${swarm_edit_suffix(seq)}"
-            if (try ex_snack.server.edit_bot_message_rich(ch_id, mid, next_txt)).ok() is .Some(eline) {
-                ex_snack.server.metrics_record_sse(metrics, eline.len() + 12u64, true)
+            if (try snack.server.edit_bot_message_rich(ch_id, mid, next_txt)).ok() is .Some(eline) {
+                snack.server.metrics_record_sse(metrics, eline.len() + 12u64, true)
             }
         }
         return
@@ -241,8 +241,8 @@ priv fn run_one_swarm_action(
         let mid = pick_recent_message_id(ch_id, off)
         if mid > 0u64 {
             let reply_txt = swarm_reply_line(seq)
-            if (try ex_snack.server.add_reply_rich(2u64, ch_id, mid, author, reply_txt, false)).ok() is .Some((rline, _)) {
-                ex_snack.server.metrics_record_sse(metrics, rline.len() + 12u64, true)
+            if (try snack.server.add_reply_rich(2u64, ch_id, mid, author, reply_txt, false)).ok() is .Some((rline, _)) {
+                snack.server.metrics_record_sse(metrics, rline.len() + 12u64, true)
             }
         }
         return
@@ -250,14 +250,14 @@ priv fn run_one_swarm_action(
 
     // Typing indicator (lightweight SSE-only pulse)
     let frame_str = "typing\t${ch_id}\t${author}\t1"
-    let _ = http.SseHub.publish(ex_snack.server.sse_topic(ch_id), http.SseFrame.data(frame_str.clone()))
-    ex_snack.server.metrics_record_sse(metrics, frame_str.len() + 12u64, true)
+    let _ = http.SseHub.publish(snack.server.sse_topic(ch_id), http.SseFrame.data(frame_str.clone()))
+    snack.server.metrics_record_sse(metrics, frame_str.len() + 12u64, true)
 }
 
 /// Drives the 100-bot MMO swarm (~`bot_count` changes/sec) and periodic hourly workspace reset.
 pub fn tick_swarm(
     st: std.sync.Mutex<SwarmState>,
-    metrics: std.sync.Shared<std.sync.Mutex<ex_snack.server.MetricsState>>,
+    metrics: std.sync.Shared<std.sync.Mutex<snack.server.MetricsState>>,
     blobs_dir: str,
     now_ms: u64,
     bot_count: u64,
@@ -300,7 +300,7 @@ pub fn tick_swarm(
     })
 
     if do_reset {
-        ex_snack.server.reset_workspace_to_seed(blobs_dir, seed_users)
+        snack.server.reset_workspace_to_seed(blobs_dir, seed_users)
         return
     }
 
@@ -309,7 +309,7 @@ pub fn tick_swarm(
     }
 
     if do_gc {
-        let _ = ex_snack.server.run_retention_gc(blobs_dir, 30u64)
+        let _ = snack.server.run_retention_gc(blobs_dir, 30u64)
     }
 }
 
@@ -351,8 +351,8 @@ pub fn reply_to_user_message(
 
     let att_wire = ""
     let reply_text = if wants_image_reply(lower) {
-        let (bytes, mime, fname, _, _) = ex_snack.server.generate_bot_art(seq)
-        match try ex_snack.server.store_media_blob(blobs_dir, bytes, mime, fname, true) {
+        let (bytes, mime, fname, _, _) = snack.server.generate_bot_art(seq)
+        match try snack.server.store_media_blob(blobs_dir, bytes, mime, fname, true) {
             .Ok { value } => {
                 att_wire = "${value.0}|${fname}|Generated canvas artwork #${seq}"
                 "Hey *${clean_author}* — rendered `${fname}` (${value.2}×${value.3}, SHA-256 `${value.0[0u64..8u64]}`) directly in pure Blood!"
@@ -366,11 +366,11 @@ pub fn reply_to_user_message(
     } else if trimmed.is_empty() {
         "Nice image upload, *${clean_author}*! Click it to open the swipe/arrow lightbox, or click *Edit* on your message to reorder or add more images."
     } else {
-        let snippet = ex_snack.server.truncate_utf8(trimmed, 61u64)
+        let snippet = snack.server.truncate_utf8(trimmed, 61u64)
         "Heard you, *${clean_author}*: _\"${snippet}\"_ — logged to SQLite and broadcast live over SSE."
     }
 
-    match try ex_snack.server.post_bot_message_rich(ch_id, "BiteBot", reply_text, att_wire) {
+    match try snack.server.post_bot_message_rich(ch_id, "BiteBot", reply_text, att_wire) {
         .Ok { .. } => {}
         .Err { error } => {
             std.sys.Stdio.eprintln("[worker:bot] immediate reply failed: ${std.text.show(error)}")
@@ -409,15 +409,15 @@ pub fn tick_bot_with_blobs(
         let ch_id: u64 = if (seq % 3u64) == 0u64 { 1u64 } else if (seq % 3u64) == 1u64 { 2u64 } else { 3u64 }
         let att_wire = ""
         if (seq % 2u64) == 0u64 {
-            let (bytes, mime, fname, _, _) = ex_snack.server.generate_bot_art(seq)
-            match try ex_snack.server.store_media_blob(blobs_dir, bytes, mime, fname, true) {
+            let (bytes, mime, fname, _, _) = snack.server.generate_bot_art(seq)
+            match try snack.server.store_media_blob(blobs_dir, bytes, mime, fname, true) {
                 .Ok { value } => {
                     att_wire = "${value.0}|${fname}|BiteBot canvas #${seq}"
                 }
                 .Err { .. } => {}
             }
         }
-        match try ex_snack.server.post_bot_message_rich(ch_id, "BiteBot", text, att_wire) {
+        match try snack.server.post_bot_message_rich(ch_id, "BiteBot", text, att_wire) {
             .Ok { .. } => {}
             .Err { error } => {
                 std.sys.Stdio.eprintln("[worker:bot] failed to post: ${std.text.show(error)}")
@@ -426,7 +426,7 @@ pub fn tick_bot_with_blobs(
     }
 
     if do_gc {
-        let (pm, pb) = ex_snack.server.run_retention_gc(blobs_dir, 30u64)
+        let (pm, pb) = snack.server.run_retention_gc(blobs_dir, 30u64)
         if pm > 0u64 || pb > 0u64 {
             std.sys.Stdio.eprintln("[worker:gc] purged ${pm} old messages and ${pb} orphan blobs")
         }

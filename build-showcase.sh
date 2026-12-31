@@ -28,7 +28,7 @@ blood lint
 step "Building Bite showcase server"
 blood build bite_server.main --lto full -o dist/bite-server
 step "Building Snack server"
-blood build ex_snack.server.main --lto full -o dist/examples/snack-server
+blood build snack.server.main --lto full -o dist/examples/snack-server
 step "Building Auth server"
 blood build auth.server.main --lto full -o dist/examples/auth-server
 step "Building Sigma server"
@@ -38,7 +38,7 @@ TARGETS="
 todo.root:dist/examples/todo
 kanban.root:dist/examples/kanban
 editor.root:dist/examples/editor
-ex_snack.client.main:dist/examples/snack
+snack.client.main:dist/examples/snack
 auth.client.main:dist/examples/auth
 bench.root:dist/examples/bench
 kanban_stats.root:dist/examples/kanban_stats
