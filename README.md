@@ -235,7 +235,7 @@ If you read the fields only on submit, the snapshot has no record of what you ty
 
 Open `http://127.0.0.1:4177`.
 
-Run `./build.sh` to build only Bite. Run `./build-showcase.sh` to build Bite and all examples with fast defaults (thin LTO for WebAssembly without `wasm-opt`, `--opt 1` without LTO for native servers; `brotli` is optional). Run `./build-slow.sh` for a full-LTO build of Bite (pass `--showcase` to also run full LTO and `wasm-opt` on all examples).
+Run `./build.sh` to build only Bite. Run `./build-showcase.sh` to build Bite and all examples with fast defaults (thin LTO for WebAssembly without `wasm-opt`, `--opt 1` without LTO for native servers; `brotli` is optional). Both skip programs whose source, compiler, and build flags have not changed; delete `dist/.stamps` to rebuild everything. Run `./build-slow.sh` for a full-LTO build of Bite (pass `--showcase` to also run full LTO and `wasm-opt` on all examples).
 
 To test and build Bite:
 
