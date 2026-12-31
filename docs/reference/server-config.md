@@ -2,7 +2,7 @@
 
 Project configuration (`bite.toml`) and server entry points in `pkg/bite.server`, built on [Blood's first-party `http` package](https://blood-lang.org).
 
-> **Zero JS runtime:** `pkg/bite.server` compiles to a standalone native Blood binary that idles around 2.8 MB RAM and handles tens of thousands of concurrent HTTP/SSE connections on a single core (see [Benchmarks](/benchmarks)).
+> **Zero JS runtime:** `pkg/bite.server` compiles to a standalone native Blood binary that idles around 2.9 MB RAM and handles tens of thousands of concurrent HTTP/SSE connections on a single core (see [Benchmarks](/benchmarks)).
 
 ## `bite.toml` reference
 
