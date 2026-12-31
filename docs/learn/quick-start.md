@@ -20,7 +20,7 @@ Every Bite app is a normal [Blood package](https://blood-lang.org):
 ```sh
 blood new counter
 cd counter
-blood pkg add github:anttikissa/bite@v0.0.28.9 --path pkg/bite
+blood pkg add github:anttikissa/bite@v0.0.28.10 --path pkg/bite
 ```
 
 Open `package.blood` and expose Bite's WASM exports with `ffi`:
@@ -41,7 +41,7 @@ Package {
 
 ## 3. Write your first component
 
-Create `client/main.blood`:
+Create `client/main.blood` (you can place files in any folder you choose; `bite.toml` points Bite at your Blood entry):
 
 ```blood
 namespace counter
@@ -115,7 +115,7 @@ bite build
 bite serve
 ```
 
-`bite build` compiles your WASM module with size optimization, verifies that it has zero WASM imports via `check_wasm_bytes`, and prepares `dist/apps/app.wasm`.
+`bite build` compiles your WASM module with size optimization, verifies that it has zero WASM imports via `check_wasm_bytes`, and prepares `dist/apps/app.wasm`. The default build is quick. Run `bite build --full` for a slower build with full link-time optimization.
 
 ## Next steps
 

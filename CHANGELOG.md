@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.28.10 — 2026-12-31
+
+- Breaking: `Store` is now `Collection`, and `ids.store()` is `ids.collection()`. It works as before. Solid 2 uses the name `Store` for something else.
+- Clearing a collection or group now updates views that show removed records.
+- Old documentation addresses redirect to the renamed pages.
+- Faster default production builds, with thin LTO for WebAssembly and no LTO for native binaries. Pass `--full` to `bite build` for full LTO.
+
 ## 0.0.28.9 — 2026-12-31
 
 - Breaking: explicit `bite.toml` project configuration replaces implicit folder rules and `app.blood`, with `server`, `workers`, `[settings]`, `[app]` or `[apps.<name>]`, extra WASM modules, and static files.
