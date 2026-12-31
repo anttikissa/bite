@@ -296,6 +296,22 @@ test "sidebar lists channels by name and places a new channel in order" {
     assert app.sidebar_order(mut cx).ch_ids == [3u64, 504u64, 2u64]
 }
 
+test "quick switcher lists recent channels first, then sidebar order" {
+    let app = SnackApp.new()
+    let cx = bite.Cx.new(0u32, 0u32, bite.LocalStore.new())
+    let _ = app.apply_record(mut cx, "ch\t2\tc2\tch\tproduct\t\t0\t\t0\t0\t0", false)
+    let _ = app.apply_record(mut cx, "ch\t3\tc3\tch\tengineering\t\t0\t\t0\t0\t0", false)
+    let _ = app.apply_record(mut cx, "ch\t4\tc4\tch\tdesign\t\t0\t\t0\t0\t0", false)
+    let _ = app.apply_record(mut cx, "ch\t5\td5\tdm\tAino\t\t0\tonline\t0\t0\t0", false)
+    app.set_recent_channels(mut cx, [3u64, 2u64], [5u64, 3u64, 99u64])
+    assert app.recent_chs.untrack() == [3u64, 2u64, 5u64, 99u64]
+    // The open channel (3) drops back to its sidebar place; unknown ids are skipped.
+    app.active_ch.set(mut cx, 3u64)
+    assert app.switcher_matches(mut cx) == [2u64, 5u64, 4u64, 3u64]
+    app.switcher_query.set(mut cx, "DES")
+    assert app.switcher_matches(mut cx) == [4u64]
+}
+
 test "slack mrkdwn uses *bold* and _italic_ and cleanly toggles mixed selections" {
     assert render_slack_inline_html("hello *world* and _stuff_ ~old~ `x`")
         == "hello <strong>world</strong> and <em>stuff</em> <del>old</del> <code>x</code>"

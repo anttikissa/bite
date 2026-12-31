@@ -27,6 +27,54 @@ pub fn SnackApp.sidebar_order(a: SnackApp, mut cx: bite.Cx) -> SidebarLists {
     })
 }
 
+/// Remembers opened channels, newest first, in this browser.
+pub fn SnackApp.set_recent_channels(mut a: SnackApp, mut cx: bite.Cx, newest: Vec<u64>, older: Vec<u64>) {
+    let out: Vec<u64> = []
+    for ids in [newest.clone(), older.clone()] {
+        for cid in ids {
+            if cid > 0u64 && !out.contains(cid) && out.len() < 20u64 { out.push(cid) }
+        }
+    }
+    let saved = ""
+    for cid in out { saved = if saved.is_empty() { "${cid}" } else { "${saved},${cid}" } }
+    a.recent_chs.set(mut cx, move out)
+    bite.storage_set(mut cx, "snack.recent", saved)
+}
+
+pub fn SnackApp.on_recent_res(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) {
+    if ev is .Js { kind: .Done, data, .. } {
+        let stored: Vec<u64> = []
+        for s in bite.bytes_to_str(data).split(",") { stored.push(snack.common.parse_u64_default(s, 0u64)) }
+        a.set_recent_channels(mut cx, a.recent_chs.untrack(), stored)
+    }
+}
+
+/// Quick Switcher results: recently opened channels, then the sidebar order.
+/// The open channel is not listed as recent, so Enter jumps to the previous one.
+pub fn SnackApp.switcher_matches(a: SnackApp, mut cx: bite.Cx) -> Vec<u64> {
+    let ql = a.switcher_query.get(mut cx).trim().lower()
+    let active = a.active_ch.get(mut cx)
+    let lists = a.sidebar_order(mut cx)
+    let order: Vec<u64> = []
+    for cid in a.recent_chs.get(mut cx) {
+        if cid != active { order.push(cid) }
+    }
+    for ids in [lists.ch_ids, lists.dm_ids] {
+        for cid in ids {
+            if !order.contains(cid) { order.push(cid) }
+        }
+    }
+    let matched: Vec<u64> = []
+    for cid in order {
+        if matched.len() >= 18u64 { break }
+        let .Some(c) = a.channels.get(mut cx, cid) else { continue }
+        if ql.is_empty() || c.name.lower().contains(ql) || c.topic.lower().contains(ql) {
+            matched.push(cid)
+        }
+    }
+    matched
+}
+
 pub fn SnackApp.on_open_channel_modal(mut a: SnackApp, mut cx: bite.Cx, mode: u8) {
     a.ch_modal_open.set(mut cx, true)
     a.ch_modal_mode.set(mut cx, mode)
