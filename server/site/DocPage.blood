@@ -118,6 +118,32 @@ priv fn view_prev_next(current_path: str, entries: [DocEntry]) -> bite.View {
     """
 }
 
+/// Canonical browser `<title>` shared by HTML pages, Markdown negotiation, and sitemap.
+pub fn doc_page_title(entry: DocEntry) -> str {
+    if entry.path == "/docs" {
+        "Documentation — Bite"
+    } else if entry.path == "/docs/reference" {
+        "API Reference — Bite"
+    } else if entry.tab == "reference" {
+        "${entry.title} — Bite Reference"
+    } else {
+        "${entry.title} — Bite"
+    }
+}
+
+/// Clean link-preview title (without redundant site suffix under `og:site_name: Bite`).
+pub fn doc_preview_title(entry: DocEntry) -> str {
+    if entry.path == "/docs" {
+        "Bite Documentation"
+    } else if entry.path == "/docs/reference" {
+        "Bite API Reference"
+    } else if entry.tab == "reference" {
+        "${entry.title} — API Reference"
+    } else {
+        entry.title.clone()
+    }
+}
+
 pub fn render_doc_page(spec: DocPageSpec) -> str {
     let cur_path = spec.entry.path.clone()
     let doc = render_markdown_doc_linked(
@@ -187,19 +213,23 @@ pub fn render_doc_page(spec: DocPageSpec) -> str {
     </div>
     """
 
-    let page_title = if spec.entry.path == "/docs" {
-        "Documentation — Bite"
-    } else if spec.entry.tab == "reference" && spec.entry.path != "/docs/reference" {
-        "${spec.entry.title} — Bite Reference"
-    } else {
-        "${spec.entry.title} — Bite"
-    }
+    let page_title = doc_page_title(spec.entry)
+    let preview_title = doc_preview_title(spec.entry)
+    let is_ref = spec.entry.tab == "reference"
+    let card_url = if is_ref { "${PUBLIC_ORIGIN}/cards/reference.png" } else { "${PUBLIC_ORIGIN}/cards/docs.png" }
+    let card_alt = if is_ref { "Bite API Reference" } else { "Bite Documentation" }
 
     render_document(DocMeta {
         title: page_title,
+        og_title: preview_title,
         description: spec.entry.description.clone(),
+        og_type: "article",
         canonical_url: "${PUBLIC_ORIGIN}${spec.entry.path}",
-        image_url: "${PUBLIC_ORIGIN}/logo.png",
+        image_url: card_url,
+        image_alt: card_alt,
+        image_width: 1200u32,
+        image_height: 630u32,
+        twitter_card: "summary_large_image",
         robots: "index,follow",
         surface: "dark",
         theme: "#09090b",

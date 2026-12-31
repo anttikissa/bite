@@ -525,3 +525,54 @@ test "check_same_origin blocks cross-site, same-site, mismatched Origin, null Or
         }
     }
 }
+
+test "app.head injects fragment with app.base, serves webmanifest MIME, and rejects html+head" {
+    provide { std.sys.Host } {
+        let bad = parse_project_toml("""
+[app]
+entry = "demo.root"
+html = "index.html"
+head = "head.html"
+""")
+        assert bad is .Err { .. }
+
+        let root = "/tmp/hal-92-eel-head-server-test"
+        let _ = try std.sys.Fs.make_dir_all("${root}/out/apps/synth")
+        std.sys.Fs.write("${root}/head.html", std.bytes.of_str("""
+<title>Synth</title>
+<meta name="theme-color" content="#18191e">
+<link rel="manifest" href="{{app.base}}/app.webmanifest">
+"""))?
+        std.sys.Fs.write("${root}/app.webmanifest", std.bytes.of_str("{\"name\":\"Synth\"}"))?
+
+        let .Ok { value: proj } = parse_project_toml("""
+out_dir = "out"
+[apps.synth]
+url = "/synth"
+entry = "demo.root"
+head = "head.html"
+files = ["app.webmanifest"]
+""") else { assert false; return }
+
+        let cfg = Config { root: root.clone(), prod: false, project: proj.config }
+        assert project_problem(root, cfg.project) is .None
+        provide {
+            http.SseHub.Memory(http.SseHubConfig { max_pending_per_conn: 128u64, max_topics: 128u64, max_topics_per_conn: 8u64 }),
+            AppRoutes.Static,
+            DevWatch.Live(cfg.clone()),
+            BiteExchange(cfg),
+        } {
+            let srv = http.TestServer.new()?
+            let page = srv.get("/synth")
+            assert page.status == 200u16
+            let html = page.body_text()?
+            assert html.contains("<title>Synth</title>")
+            assert html.contains("href=\"/synth/app.webmanifest\"")
+            assert html.contains("import { mountModule, connectHmr } from \"/bite.js\"")
+
+            let mf = srv.get("/synth/app.webmanifest")
+            assert mf.status == 200u16
+            assert (mf.header("content-type") ?? "") == "application/manifest+json; charset=utf-8"
+        }
+    }
+}

@@ -1,0 +1,543 @@
+/// Document `<head>` tag collection and Solid 2-compatible deduplication for both
+/// native SSR (`bite.Head` + `head.use_head`) and mounted browser apps (`cx.use_head`).
+namespace bite
+
+/// One `<head>` element (`title`, `meta`, `link`, `style`, `script`, or `base`).
+pub struct HeadTag {
+    pub tag: str
+    pub attrs: Vec<(str, str)>
+    pub text: str = ""
+    pub key: str = ""
+}
+
+priv struct HeadGroup {
+    owner: u32
+    seq: u64
+    tags: Vec<HeadTag>
+}
+
+/// Collects `<head>` tags from a document layout, routes, or mounted components and
+/// resolves duplicates with Solid 2's identity rules (last active group wins per identity).
+pub struct Head {
+    priv groups: Vec<HeadGroup>
+    priv next_seq: u64
+}
+
+pub fn Head.new() -> Head {
+    Head { groups: [], next_seq: 1u64 }
+}
+
+pub fn Head.is_empty(h: Head) -> bool {
+    h.groups.is_empty()
+}
+
+/// Registers head tags rendered from a `bite.html` view (e.g. `<title>`, `<meta>`, `<link>`).
+pub fn Head.use_head(mut h: Head, view: View) {
+    if (try render_html(view)).ok() is .Some(html) {
+        h.use_head_html(html)
+    }
+}
+
+/// Registers head tags parsed from an HTML fragment (such as a static `head.html` file).
+pub fn Head.use_head_html(mut h: Head, html: str) {
+    let tags = parse_head_html(html)
+    if tags.is_empty() { return }
+    let seq = h.next_seq
+    h.next_seq += 1u64
+    h.groups.push(HeadGroup { owner: std.u32.MAX, seq, tags: tags.clone() })
+}
+
+/// Registers pre-constructed `HeadTag` values as one group.
+pub fn Head.use_head_tags(mut h: Head, tags: Vec<HeadTag>) {
+    if tags.is_empty() { return }
+    let seq = h.next_seq
+    h.next_seq += 1u64
+    h.groups.push(HeadGroup { owner: std.u32.MAX, seq, tags: tags.clone() })
+}
+
+/// Merges all groups from `other` into `h` after `h`'s existing groups.
+pub fn Head.merge(mut h: Head, other: Head) {
+    for g in other.groups {
+        if g.tags.is_empty() { continue }
+        let seq = h.next_seq
+        h.next_seq += 1u64
+        h.groups.push(HeadGroup { owner: g.owner, seq, tags: g.tags.clone() })
+    }
+}
+
+/// Replaces or inserts the active head group for a mounted runtime owner.
+pub fn Head.set_owner_tags(mut h: Head, owner: u32, seq: u64, move tags: Vec<HeadTag>) {
+    for i in 0..h.groups.len() {
+        if h.groups[i].owner == owner {
+            h.groups[i].seq = seq
+            h.groups[i].tags = move tags
+            return
+        }
+    }
+    h.groups.push(HeadGroup { owner, seq, tags })
+}
+
+/// Removes an owner's head group when it unmounts or stops calling `use_head`.
+pub fn Head.remove_owner(mut h: Head, owner: u32) -> bool {
+    for i in 0..h.groups.len() {
+        if h.groups[i].owner == owner {
+            let _ = h.groups.try_remove(i)
+            return true
+        }
+    }
+    false
+}
+
+/// Registers `<head>` tags for the current component render (`Ui.view`).
+/// Tags update reactively on rerender and restore previous defaults on unmount or HMR.
+pub fn Cx.use_head(mut cx: Cx, view: View) {
+    let .Some(html) = (try render_html(view)).ok() else { return }
+    if html.is_empty() { return }
+    cx.head_html = if cx.head_html.is_empty() { html } else { "${cx.head_html}\n${html}" }
+}
+
+/// Registers pre-constructed `HeadTag` values for the current component render.
+pub fn Cx.use_head_tags(mut cx: Cx, tags: Vec<HeadTag>) {
+    let h = Head.new()
+    h.use_head_tags(tags)
+    let html = h.render_html()
+    if html.is_empty() { return }
+    cx.head_html = if cx.head_html.is_empty() { html } else { "${cx.head_html}\n${html}" }
+}
+
+priv fn head_attr(t: HeadTag, name: str) -> Option<str> {
+    for a in t.attrs {
+        if a.0 == name { return .Some(a.1.clone()) }
+    }
+    .None
+}
+
+priv fn head_tag_eq(a: HeadTag, b: HeadTag) -> bool {
+    if a.tag != b.tag || a.text != b.text || a.key != b.key || a.attrs.len() != b.attrs.len() {
+        return false
+    }
+    for i in 0..a.attrs.len() {
+        if a.attrs[i].0 != b.attrs[i].0 || a.attrs[i].1 != b.attrs[i].1 { return false }
+    }
+    true
+}
+
+pub fn head_tags_eq(a: [HeadTag], b: [HeadTag]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if !head_tag_eq(a[i], b[i]) { return false }
+    }
+    true
+}
+
+priv fn ascii_lower_str(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        out.push_byte(if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b })
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn head_tag_identity(t: HeadTag, unique_idx: u64) -> str {
+    if t.tag == "title" { return "title" }
+    if t.tag == "base" { return "base" }
+    if t.tag == "meta" && head_attr(t, "charset") is .Some(_) { return "charset" }
+    if !t.key.is_empty() { return "${t.tag}:key:${t.key}" }
+    if t.tag == "meta" {
+        let media = match head_attr(t, "media") {
+            .Some(m) => ":media=${m}"
+            .None => ""
+        }
+        if head_attr(t, "name") is .Some(v) { return "meta:name:${ascii_lower_str(v)}${media}" }
+        if head_attr(t, "property") is .Some(v) { return "meta:property:${ascii_lower_str(v)}${media}" }
+        if head_attr(t, "http-equiv") is .Some(v) { return "meta:http-equiv:${ascii_lower_str(v)}${media}" }
+        return "u:${unique_idx}"
+    }
+    if t.tag == "link" {
+        let rel = match head_attr(t, "rel") {
+            .Some(v) => ascii_lower_str(v.trim())
+            .None => ""
+        }
+        if rel == "canonical" || rel == "manifest" { return "link:${rel}" }
+        if rel == "icon" || rel == "shortcut icon" || rel == "apple-touch-icon" {
+            let sizes = head_attr(t, "sizes") ?? ""
+            let typ = head_attr(t, "type") ?? ""
+            return "link:${rel}:sizes=${sizes}:type=${typ}"
+        }
+        let href = head_attr(t, "href") ?? ""
+        return "link:${rel}:${href}"
+    }
+    "u:${unique_idx}"
+}
+
+priv struct IdBucket {
+    id: str
+    tags: Vec<HeadTag>
+}
+
+/// Resolves all active groups in sequence order, returning the final winning tags.
+/// Same-identity tags inside one group coexist (e.g. multiple `og:image` tags), while
+/// a later group replaces an earlier group's tags for that identity wholesale.
+pub fn Head.resolved(h: Head) -> Vec<HeadTag> {
+    if h.groups.is_empty() { return [] }
+    // Collect group indices sorted by ascending `seq`.
+    let order: Vec<u64> = []
+    for i in 0..h.groups.len() {
+        let pos = order.len()
+        while pos > 0u64 && h.groups[order[pos - 1u64]].seq > h.groups[i].seq {
+            pos -= 1u64
+        }
+        order.push(i)
+        let k = order.len() - 1u64
+        while k > pos {
+            order.swap(k, k - 1u64)
+            k -= 1u64
+        }
+    }
+
+    let winners: Vec<IdBucket> = []
+    let uniq = 0u64
+    for gi in order {
+        let g = h.groups[gi]
+        let local: Vec<IdBucket> = []
+        for t in g.tags {
+            uniq += 1u64
+            let id = head_tag_identity(t, uniq)
+            let found = for li in 0..local.len() {
+                if local[li].id == id {
+                    local[li].tags.push(t.clone())
+                    break true
+                }
+            } else {
+                false
+            }
+            if !found {
+                local.push(IdBucket { id, tags: [t.clone()] })
+            }
+        }
+        for b in local {
+            let next_tags: Vec<HeadTag> = if b.id == "title" {
+                [b.tags[b.tags.len() - 1u64].clone()]
+            } else {
+                b.tags.clone()
+            }
+            let win_idx: Option<u64> = .None
+            for wi in 0..winners.len() {
+                if winners[wi].id == b.id { win_idx = .Some(wi); break }
+            }
+            match win_idx {
+                .Some(wi) => winners[wi].tags = move next_tags
+                .None => winners.push(IdBucket { id: b.id.clone(), tags: move next_tags })
+            }
+        }
+    }
+
+    let out: Vec<HeadTag> = []
+    for w in winners {
+        for t in w.tags { out.push(t.clone()) }
+    }
+    out
+}
+
+priv fn is_head_void_tag(tag: str) -> bool {
+    tag == "meta" || tag == "link" || tag == "base"
+}
+
+priv fn is_head_eligible_tag(tag: str) -> bool {
+    tag == "title" || tag == "meta" || tag == "link" || tag == "style" || tag == "script" || tag == "base"
+}
+
+priv fn is_head_space(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 || b == 12u8
+}
+
+priv fn is_head_alpha(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
+}
+
+priv fn is_valid_attr_name(name: str) -> bool {
+    if name.is_empty() { return false }
+    let first = name.byte(0u64)
+    if !is_head_alpha(first) && first != 95u8 { return false }
+    for i in 1..name.len() {
+        let b = name.byte(i)
+        let ok = is_head_alpha(b) || (b >= 48u8 && b <= 57u8) || b == 95u8 || b == 58u8 || b == 46u8 || b == 45u8
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn is_blocked_head_attr(lower: str) -> bool {
+    lower.starts_with("on") || lower == "srcdoc"
+}
+
+priv fn is_head_url_attr(lower: str) -> bool {
+    lower == "href" || lower == "src"
+}
+
+priv fn is_safe_head_url(raw: str) -> bool {
+    let scheme = std.bytes.Bytes.new()
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if b <= 32u8 || b == 127u8 { continue }
+        if b == 47u8 || b == 63u8 || b == 35u8 { return true }
+        if b == 58u8 {
+            let sc = std.text.from_utf8_lossy(scheme.view_of())
+            return sc == "https" || sc == "http" || sc == "mailto" || sc == "tel" || sc == "blob"
+        }
+        let lo = if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+        scheme.push_byte(lo)
+    }
+    true
+}
+
+priv fn is_bool_head_attr(name: str) -> bool {
+    name == "async" || name == "defer" || name == "nomodule" || name == "crossorigin"
+}
+
+priv fn is_json_script_type(typ: str) -> bool {
+    let lo = ascii_lower_str(typ.trim())
+    lo == "importmap" || lo == "speculationrules" || lo == "application/json" || lo == "text/json" || lo.contains("+json")
+}
+
+priv fn push_escaped_text(mut out: std.bytes.Bytes, s: str) {
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == 38u8 { out.push_str("&amp;") }
+        else if c == 60u8 { out.push_str("&lt;") }
+        else if c == 62u8 { out.push_str("&gt;") }
+        else { out.push_byte(c) }
+    }
+}
+
+priv fn push_escaped_attr(mut out: std.bytes.Bytes, s: str) {
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == 38u8 { out.push_str("&amp;") }
+        else if c == 60u8 { out.push_str("&lt;") }
+        else if c == 62u8 { out.push_str("&gt;") }
+        else if c == 34u8 { out.push_str("&quot;") }
+        else if c == 39u8 { out.push_str("&#39;") }
+        else { out.push_byte(c) }
+    }
+}
+
+priv fn push_escaped_json_script(mut out: std.bytes.Bytes, s: str) {
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == 60u8 { out.push_str("\\u003C") }
+        else { out.push_byte(c) }
+    }
+}
+
+priv fn decode_head_entities(s: str) -> str {
+    if !s.contains("&") { return s.clone() }
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i = 0u64
+    let n = s.len()
+    while i < n {
+        if s.byte(i) == 38u8 {
+            let rest = s[i..n]
+            if rest.starts_with("&amp;") { out.push_byte(38u8); i += 5u64; continue }
+            if rest.starts_with("&lt;") { out.push_byte(60u8); i += 4u64; continue }
+            if rest.starts_with("&gt;") { out.push_byte(62u8); i += 4u64; continue }
+            if rest.starts_with("&quot;") { out.push_byte(34u8); i += 6u64; continue }
+            if rest.starts_with("&#39;") || rest.starts_with("&apos;") {
+                out.push_byte(39u8)
+                i += if rest.starts_with("&#39;") { 5u64 } else { 6u64 }
+                continue
+            }
+            if rest.starts_with("&#x27;") || rest.starts_with("&#X27;") {
+                out.push_byte(39u8)
+                i += 6u64
+                continue
+            }
+        }
+        out.push_byte(s.byte(i))
+        i += 1u64
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Finds the byte offset of a case-insensitive `</tag>` closing tag starting at `from`.
+priv fn find_close_tag(html: str, from: u64, tag: str) -> Option<(u64, u64)> {
+    let n = html.len()
+    let tlen = tag.len()
+    let i = from
+    while i + 2u64 + tlen < n {
+        if html.byte(i) == 60u8 && html.byte(i + 1u64) == 47u8 {
+            let ok = for k in 0..tlen {
+                let b = html.byte(i + 2u64 + k)
+                let lo = if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+                if lo != tag.byte(k) { break false }
+            } else {
+                true
+            }
+            if ok {
+                let j = i + 2u64 + tlen
+                while j < n && is_head_space(html.byte(j)) { j += 1u64 }
+                if j < n && html.byte(j) == 62u8 {
+                    return .Some((i, j + 1u64))
+                }
+            }
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// Parses an HTML fragment into validated `HeadTag` values (`title`, `meta`, `link`, `style`, `script`, `base`).
+pub fn parse_head_html(html: str) -> Vec<HeadTag> {
+    let out: Vec<HeadTag> = []
+    let n = html.len()
+    let i = 0u64
+    while i < n {
+        if html.byte(i) != 60u8 {
+            i += 1u64
+            continue
+        }
+        // Skip comments `<!-- ... -->`
+        if i + 3u64 < n && html[i..n].starts_with("<!--") {
+            let end = i + 4u64
+            while end + 2u64 < n {
+                if html[end..n].starts_with("-->") { end += 3u64; break }
+                end += 1u64
+            }
+            i = if end <= n { end } else { n }
+            continue
+        }
+        // Skip closing tags or non-alpha tags
+        if i + 1u64 >= n || !is_head_alpha(html.byte(i + 1u64)) {
+            i += 1u64
+            continue
+        }
+        let name_start = i + 1u64
+        let j = name_start
+        while j < n {
+            let b = html.byte(j)
+            if is_head_space(b) || b == 62u8 || b == 47u8 { break }
+            j += 1u64
+        }
+        let tag = ascii_lower_str(html[name_start..j])
+        let attrs: Vec<(str, str)> = []
+        let key = ""
+        let unsafe_url = false
+        let self_closing = false
+
+        while j < n {
+            while j < n && is_head_space(html.byte(j)) { j += 1u64 }
+            if j >= n { break }
+            if html.byte(j) == 62u8 { j += 1u64; break }
+            if html.byte(j) == 47u8 {
+                if j + 1u64 < n && html.byte(j + 1u64) == 62u8 {
+                    self_closing = true
+                    j += 2u64
+                    break
+                }
+                j += 1u64
+                continue
+            }
+            let a_start = j
+            while j < n {
+                let b = html.byte(j)
+                if is_head_space(b) || b == 61u8 || b == 62u8 || b == 47u8 { break }
+                j += 1u64
+            }
+            let aname = ascii_lower_str(html[a_start..j])
+            while j < n && is_head_space(html.byte(j)) { j += 1u64 }
+            let aval = ""
+            if j < n && html.byte(j) == 61u8 {
+                j += 1u64
+                while j < n && is_head_space(html.byte(j)) { j += 1u64 }
+                if j < n && (html.byte(j) == 34u8 || html.byte(j) == 39u8) {
+                    let quote = html.byte(j)
+                    j += 1u64
+                    let v_start = j
+                    while j < n && html.byte(j) != quote { j += 1u64 }
+                    aval = decode_head_entities(html[v_start..j].clone())
+                    if j < n { j += 1u64 }
+                } else {
+                    let v_start = j
+                    while j < n && !is_head_space(html.byte(j)) && html.byte(j) != 62u8 {
+                        if html.byte(j) == 47u8 && j + 1u64 < n && html.byte(j + 1u64) == 62u8 { break }
+                        j += 1u64
+                    }
+                    aval = decode_head_entities(html[v_start..j].clone())
+                }
+            }
+            if !is_valid_attr_name(aname) || is_blocked_head_attr(aname) { continue }
+            if aname == "data-key" {
+                key = aval
+                continue
+            }
+            if is_head_url_attr(aname) && !is_safe_head_url(aval) {
+                unsafe_url = true
+                continue
+            }
+            attrs.push((aname, aval))
+        }
+
+        let text = ""
+        if is_head_eligible_tag(tag) && !is_head_void_tag(tag) && !self_closing {
+            match find_close_tag(html, j, tag) {
+                .Some((close_start, close_end)) => {
+                    let raw = html[j..close_start].clone()
+                    text = if tag == "title" { decode_head_entities(raw) } else { raw }
+                    j = close_end
+                }
+                .None => {}
+            }
+        }
+        i = j
+
+        if !is_head_eligible_tag(tag) || unsafe_url { continue }
+        out.push(HeadTag { tag, attrs, text, key })
+    }
+    out
+}
+
+/// Serializes all resolved head tags to clean, escaped HTML.
+pub fn Head.render_html(h: Head) -> str {
+    let resolved = h.resolved()
+    if resolved.is_empty() { return "" }
+    let out = std.bytes.Bytes.with_capacity(512u64)
+    for idx in 0..resolved.len() {
+        let t = resolved[idx]
+        if !is_head_eligible_tag(t.tag) { continue }
+        if idx > 0u64 { out.push_str("\n  ") }
+        out.push_byte(60u8)
+        out.push_str(t.tag)
+        for a in t.attrs {
+            if !is_valid_attr_name(a.0) || is_blocked_head_attr(a.0) { continue }
+            if is_head_url_attr(a.0) && !is_safe_head_url(a.1) { continue }
+            out.push_byte(32u8)
+            out.push_str(a.0)
+            if !a.1.is_empty() || !is_bool_head_attr(a.0) {
+                out.push_str("=\"")
+                push_escaped_attr(mut out, a.1)
+                out.push_byte(34u8)
+            }
+        }
+        out.push_byte(62u8)
+        if !is_head_void_tag(t.tag) {
+            if t.tag == "title" {
+                push_escaped_text(mut out, t.text)
+            } else if t.tag == "script" && is_json_script_type(head_attr(t, "type") ?? "") {
+                push_escaped_json_script(mut out, t.text)
+            } else {
+                out.push_str(t.text)
+            }
+            out.push_str("</")
+            out.push_str(t.tag)
+            out.push_byte(62u8)
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Returns the resolved head tags as a `bite.View` for embedding in `<head>${head.view()}</head>`.
+pub fn Head.view(h: Head) -> View {
+    let html = h.render_html()
+    if html.is_empty() { none() } else { bite.html"${raw_html(html)}" }
+}

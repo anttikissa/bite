@@ -114,7 +114,7 @@ priv fn build_showcase_pages(root: str, build_id: str, asset_base: str) -> (Vec<
             title: "Bite — Squeeze every last drop of performance out of your web app",
             description: "Solid-style reactive DOM framework and native SSR for Blood WebAssembly. Write your UI, browser compute, and real-time server in one language.",
             kind: "home",
-            image: "/logo.png",
+            image: "/cards/home.png",
             markdown: home_md,
             html: render_landing_page(version, apps, asset_base),
         },
@@ -124,10 +124,10 @@ priv fn build_showcase_pages(root: str, build_id: str, asset_base: str) -> (Vec<
         let md = read_repo_file(root, entry.file, "# ${entry.title}\n")
         pages.push(bite.server.PublicPage {
             path: entry.path.clone(),
-            title: "${entry.title} — Bite",
+            title: doc_page_title(entry),
             description: entry.description.clone(),
             kind: "doc",
-            image: "/logo.png",
+            image: "/cards/docs.png",
             markdown: md.clone(),
             html: render_doc_page(DocPageSpec {
                 version: version.clone(),
@@ -143,10 +143,10 @@ priv fn build_showcase_pages(root: str, build_id: str, asset_base: str) -> (Vec<
         let md = read_repo_file(root, entry.file, "# ${entry.title}\n")
         pages.push(bite.server.PublicPage {
             path: entry.path.clone(),
-            title: "${entry.title} — Bite Reference",
+            title: doc_page_title(entry),
             description: entry.description.clone(),
             kind: "doc",
-            image: "/logo.png",
+            image: "/cards/reference.png",
             markdown: md.clone(),
             html: render_doc_page(DocPageSpec {
                 version: version.clone(),
@@ -169,7 +169,7 @@ priv fn build_showcase_pages(root: str, build_id: str, asset_base: str) -> (Vec<
         title: "Examples — Bite",
         description: "Interactive Blood WebAssembly examples built with Bite, from team chat and vector design to synth audio, spreadsheets, and SQLite auth.",
         kind: "doc",
-        image: "/logo.png",
+        image: "/cards/examples.png",
         index: true,
         markdown: std.text.from_utf8_lossy(examples_md.view_of()),
         html: render_examples_index_page(apps, version, asset_base),
@@ -242,6 +242,12 @@ priv const SYNTH_JS: u32 = 1001u32
 priv const SYNTH_WORKLET: u32 = 1002u32
 priv const SYNTH_CSS: u32 = 1003u32
 priv const SYNTH_ENGINE_WASM: u32 = 1011u32
+priv const SYNTH_MANIFEST: u32 = 1013u32
+priv const SYNTH_ICON_180: u32 = 1014u32
+priv const SYNTH_ICON_192: u32 = 1015u32
+priv const SYNTH_ICON_512: u32 = 1016u32
+priv const SYNTH_PREVIEW: u32 = 1017u32
+priv const SHOWCASE_CARD: u32 = 1018u32
 priv const SNACK_BRIDGE_JS: u32 = 1004u32
 priv const DEVICE_BRIDGE_JS: u32 = 1012u32
 priv const SHOWCASE_JS: u32 = 1005u32
@@ -272,6 +278,7 @@ priv fn release_mime(path: str) -> str {
     else if path.ends_with(".ico") { "image/x-icon" }
     else if path.ends_with(".svg") { "image/svg+xml" }
     else if path.ends_with(".ttf") { "font/ttf" }
+    else if path.ends_with(".webmanifest") { "application/manifest+json; charset=utf-8" }
     else { "" }
 }
 
@@ -328,6 +335,12 @@ priv layer ShowcaseRoutes(root: str, prod: bool, releases_dir: str): bite.server
         b.add(.Get, "/bite-106/worklet.js", SYNTH_WORKLET)?
         b.add(.Get, "/bite-106/Synth.css", SYNTH_CSS)?
         b.add(.Get, "/bite-106/engine.wasm", SYNTH_ENGINE_WASM)?
+        b.add(.Get, "/bite-106/app.webmanifest", SYNTH_MANIFEST)?
+        b.add(.Get, "/bite-106/icon-180.png", SYNTH_ICON_180)?
+        b.add(.Get, "/bite-106/icon-192.png", SYNTH_ICON_192)?
+        b.add(.Get, "/bite-106/icon-512.png", SYNTH_ICON_512)?
+        b.add(.Get, "/bite-106/preview.png", SYNTH_PREVIEW)?
+        b.add(.Get, "/cards/{file}", SHOWCASE_CARD)?
         b.add(.Get, "/snack/bridge.js", SNACK_BRIDGE_JS)?
         b.add(.Get, "/device/bridge.js", DEVICE_BRIDGE_JS)?
         b.add(.Get, "/showcase.js", SHOWCASE_JS)?
@@ -368,6 +381,32 @@ priv layer ShowcaseRoutes(root: str, prod: bool, releases_dir: str): bite.server
         if rid == SYNTH_ENGINE_WASM {
             let path = bite.server.join_path(root, "dist/examples/bite-106-engine.wasm")
             return .Reply(bite.server.serve_cached_file(assets, prod, req, path, "application/wasm", cc, true))
+        }
+        if rid == SYNTH_MANIFEST {
+            let path = bite.server.join_path(root, "examples/bite-106/app.webmanifest")
+            return .Reply(bite.server.serve_cached_file(assets, prod, req, path, "application/manifest+json; charset=utf-8", cc, false))
+        }
+        if rid == SYNTH_ICON_180 || rid == SYNTH_ICON_192 || rid == SYNTH_ICON_512 || rid == SYNTH_PREVIEW {
+            let file = if rid == SYNTH_ICON_180 { "icon-180.png" }
+                else if rid == SYNTH_ICON_192 { "icon-192.png" }
+                else if rid == SYNTH_ICON_512 { "icon-512.png" }
+                else { "preview.png" }
+            let path = bite.server.join_path(root, "examples/bite-106/${file}")
+            let img_cc = if prod { "public, max-age=3600" } else { "no-store" }
+            return .Reply(bite.server.serve_cached_file(assets, prod, req, path, "image/png", img_cc, false))
+        }
+        if rid == SHOWCASE_CARD {
+            let file = req.param(0u64) ?? ""
+            if !bite.server.is_safe_leaf(file, ".png") {
+                return .Reply(http.Response.text(404u16, "Not found"))
+            }
+            let base = bite.server.join_path(root, "server/site/cards")
+            let p = bite.server.join_path(base, file)
+            if !bite.server.is_contained_file(base, p) {
+                return .Reply(http.Response.text(404u16, "Not found"))
+            }
+            let img_cc = if prod { "public, max-age=3600" } else { "no-store" }
+            return .Reply(bite.server.serve_cached_file(assets, prod, req, p, "image/png", img_cc, false))
         }
         if rid == SNACK_BRIDGE_JS {
             let path = bite.server.join_path(root, "examples/snack/client/bridge.js")

@@ -439,6 +439,9 @@ export async function mountModule(url, rootEl, opts = {}) {
     sources: new Map(),
     timers: new Map(),
     pendingUploads: new Map(),
+    headGroups: new Map(),
+    headNodes: [],
+    headTitle: null,
     uploadSeq: 1,
     lastEventEl: null,
     scrollPending: new Set(),
@@ -1013,6 +1016,7 @@ export async function mountModule(url, rootEl, opts = {}) {
 
     const deferredProps = [];
     const deferredJs = [];
+    let headDirty = false;
     const queries = [];
 
     const insts = state.insts;
@@ -1487,6 +1491,13 @@ export async function mountModule(url, rootEl, opts = {}) {
           str();
           break;
         }
+        case 29: { // OP_HEAD
+          const owner = u(), seq = u(), html = str();
+          if (html) state.headGroups.set(owner, { seq, html });
+          else state.headGroups.delete(owner);
+          headDirty = true;
+          break;
+        }
       }
     }
 
@@ -1502,6 +1513,7 @@ export async function mountModule(url, rootEl, opts = {}) {
       }
     }
 
+    if (headDirty) syncHead();
     for (const call of deferredJs) runJsCall(...call);
 
     return (flags & FLAG_NEED_QUERY) ? queries : [];
@@ -1816,6 +1828,77 @@ export async function mountModule(url, rootEl, opts = {}) {
   // Hot reload keeps the document listeners and mount handle object alive,
   // but no network callbacks, timers or buffers may outlive their WASM heap.
   // Portals live outside rootEl, so clearing the root alone would leak them.
+  function headId(el, u) {
+    const tag = el.tagName.toLowerCase(), attr = (k) => el.getAttribute(k);
+    if (tag === "title") return tag;
+    const key = attr("data-key");
+    if (key) return `${tag}:k:${key}`;
+    if (tag === "meta") {
+      const m = attr("media");
+      for (const a of ["name", "property", "http-equiv"]) {
+        const v = attr(a);
+        if (v != null) return `m:${a}:${v.toLowerCase()}${m != null ? ":" + m : ""}`;
+      }
+      return u;
+    }
+    if (tag === "link") {
+      const r = (attr("rel") || "").trim().toLowerCase();
+      if (r === "canonical" || r === "manifest") return `l:${r}`;
+      if (r === "icon" || r === "shortcut icon" || r === "apple-touch-icon") return `l:${r}:${attr("sizes") || ""}:${attr("type") || ""}`;
+      return `l:${r}:${attr("href") || ""}`;
+    }
+    return u;
+  }
+
+  function syncHead() {
+    if (state.headTitle === null) state.headTitle = document.title;
+    for (const el of state.headNodes) el.remove();
+    state.headNodes = [];
+    const winners = new Map(), parser = new DOMParser();
+    let u = 0;
+    for (const g of [...state.headGroups.values()].sort((a, b) => a.seq - b.seq)) {
+      const local = new Map();
+      for (const src of parser.parseFromString(`<head>${g.html}</head>`, "text/html").head.children) {
+        const tag = src.tagName.toLowerCase();
+        if (!/^(title|meta|link|style|script)$/.test(tag) || (tag === "meta" && src.hasAttribute("charset"))) continue;
+        const id = headId(src, ++u), list = local.get(id) || [];
+        list.push(src);
+        local.set(id, list);
+      }
+      for (const [id, list] of local) winners.set(id, id === "title" ? [list.at(-1)] : list);
+    }
+    let title = null;
+    for (const list of winners.values()) {
+      for (const src of list) {
+        const tag = src.tagName.toLowerCase();
+        if (tag === "title") { title = src.textContent || ""; continue; }
+        const el = document.createElement(tag);
+        let bad = false;
+        for (const a of src.attributes) {
+          const k = a.name.toLowerCase();
+          if (k === "data-key" || k === "srcdoc" || k.startsWith("on")) continue;
+          if ((k === "href" || k === "src") && !safeUrl(a.value)) { bad = true; break; }
+          el.setAttribute(k, a.value);
+        }
+        if (bad) continue;
+        if (src.textContent) el.textContent = src.textContent;
+        document.head.appendChild(el);
+        state.headNodes.push(el);
+      }
+    }
+    document.title = title ?? state.headTitle;
+  }
+
+  function clearHead() {
+    state.headGroups.clear();
+    for (const el of state.headNodes) el.remove();
+    state.headNodes = [];
+    if (state.headTitle !== null) {
+      document.title = state.headTitle;
+      state.headTitle = null;
+    }
+  }
+
   function closeModule() {
     onPageHide();
     clearMap(state.timers, clearTimeout);
@@ -1823,6 +1906,7 @@ export async function mountModule(url, rootEl, opts = {}) {
     state.scrollRaf = 0;
     state.scrollPending.clear();
     clearPortals();
+    clearHead();
     if (state.handle) state.ex.bite_close(state.handle);
     state.handle = 0n;
     if (state.outPtr) state.ex.blood_free(state.outPtr, state.outCap);
@@ -1840,6 +1924,7 @@ export async function mountModule(url, rootEl, opts = {}) {
     const ex = instance.exports;
     ex.__wasm_call_ctors?.();
     clearPortals();
+    clearHead();
     state.ex = ex;
     state.outPtr = 0;
     state.outCap = 0;

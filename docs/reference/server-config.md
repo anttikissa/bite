@@ -20,7 +20,8 @@ entry = "myapp.client.main"           # required browser WASM entry
 url = "/"                             # optional URL prefix (default "/")
 css = "client/styles.css"             # optional base stylesheet
 js = "client/bridge.js"               # optional JS module (served at <url>/app.js)
-html = "index.html"                   # optional custom HTML shell
+html = "index.html"                   # optional full custom HTML shell (replaces default page)
+head = "head.html"                    # optional <head> fragment inserted into Bite's generated page
 files = ["client/worklet.js"]         # optional static files (served at <url>/<filename>)
 
 [app.wasm.engine]                     # optional extra WASM (served at <url>/engine.wasm)
@@ -88,8 +89,10 @@ pub fn serve_static(move cfg: Config) needs {
 
 ## Built-in routes
 
-For each configured app at `<url>`, `BiteExchange` serves its HTML page, `<url>/app.wasm`, `<url>/styles.css` (base CSS plus tree-shaken colocated component CSS), `<url>/app.js`, extra `[app.wasm.*]` modules, and `files`, plus `/bite.js`, `/bite-web.js`, `/__hmr` (dev SSE), your `AppRoutes`, and any `ProxyRule` prefixes.
+For each configured app at `<url>`, `BiteExchange` serves its HTML page, `<url>/app.wasm`, `<url>/styles.css` (base CSS plus tree-shaken colocated component CSS), `<url>/app.js`, extra `[app.wasm.*]` modules, and `files` (`.webmanifest` files get `application/manifest+json; charset=utf-8`), plus `/bite.js`, `/bite-web.js`, `/__hmr` (dev SSE), your `AppRoutes`, and any `ProxyRule` prefixes.
+
+Set `head = "head.html"` to add titles, link previews, manifests, and touch icons without losing Bite's generated CSS, WASM preload, JS bridge, or HMR wiring (`{{app.base}}` expands to `""` at `/` or the app's URL prefix). An app cannot set both `html` and `head`. Custom Blood servers can also call `bite.server.render_app_shell(cfg, app, has_styles, head, shell_html)` directly.
 
 ## Related
 
-- `PublicPage`, `AppRoutes`, `bite.render_html`, `ProxyRule`, `ProcessSpec`
+- `Head`, `PublicPage`, `AppRoutes`, `bite.render_html`, `ProxyRule`, `ProcessSpec`

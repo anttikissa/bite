@@ -89,7 +89,7 @@ priv fn effective_targets(cfg: Config) -> Vec<WasmTarget> {
 pub fn project_problem(root: str, project: bite.Config) -> Option<str> needs { std.sys.Fs } {
     if project.problem() is .Some(problem) { return .Some(problem) }
     for app in project.apps {
-        let paths: Vec<str> = [app.css.clone(), app.js.clone(), app.html.clone()]
+        let paths: Vec<str> = [app.css.clone(), app.js.clone(), app.html.clone(), app.head.clone()]
         for f in app.files { paths.push(f.path.clone()) }
         for p in paths {
             if !p.is_empty() && !file_exists(join_path(root, p)) {
@@ -141,7 +141,11 @@ priv fn serve_app_file(
     }
     for f in app.files {
         if f.url == name {
-            let mime = std.mime.from_path(f.path) ?? "application/octet-stream"
+            let mime = if f.path.ends_with(".webmanifest") {
+                "application/manifest+json; charset=utf-8"
+            } else {
+                std.mime.from_path(f.path) ?? "application/octet-stream"
+            }
             return .Some(serve_cached_file(cache, cfg.prod, req, join_path(cfg.root, f.path), mime, cc, cfg.prod))
         }
     }
@@ -159,20 +163,35 @@ priv fn js_list(items: [str]) -> str {
     std.text.from_utf8_lossy(out.view_of())
 }
 
-/// Bite's own page for an app without `html`.
-priv fn default_app_html(cfg: Config, app: bite.App, has_styles: bool, is_private: bool) -> str {
+priv fn app_base(app: bite.App) -> str {
+    if app.url == "/" { "" } else { app.url.clone() }
+}
+
+priv fn expand_app_base(text: str, app: bite.App) -> str {
+    if !text.contains("{{app.base}}") { return text.clone() }
+    let base = app_base(app)
+    let out = std.bytes.Bytes.with_capacity(text.len() + 32u64)
+    let parts = text.split("{{app.base}}")
+    for i in 0..parts.len() {
+        if i > 0u64 { out.push_str(base) }
+        out.push_str(parts[i])
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Renders Bite's standard app document (CSS, WASM preload, bridge, mount, and HMR)
+/// with custom `<head>` tags from `head` and optional initial `#root` HTML `shell`.
+pub fn render_app_shell(
+    cfg: Config,
+    app: bite.App,
+    has_styles: bool,
+    head: bite.Head,
+    shell_html: str,
+) -> str {
     let wasm_route = app.file_url("app.wasm")
     let wasm_url = "${wasm_route}?v=${cfg.build_id}"
-    let paged = !cfg.pages.is_empty() && !is_private
-    let title_tag = if paged { "\n  <title>{{page.title}}</title>" } else { "" }
-    let has_image = for p in cfg.pages {
-        if !p.image.is_empty() { break true }
-    } else { false }
-    let og_image = if has_image { "\n  <meta property=\"og:image\" content=\"{{page.image}}\">" } else { "" }
-    let meta_tags = if paged {
-        "\n  <meta name=\"description\" content=\"{{page.description}}\">\n  <meta name=\"robots\" content=\"{{page.robots}}\">\n  <link rel=\"canonical\" href=\"{{page.url}}\">\n  <meta property=\"og:title\" content=\"{{page.title}}\">\n  <meta property=\"og:description\" content=\"{{page.description}}\">\n  <meta property=\"og:url\" content=\"{{page.url}}\">${og_image}"
-    } else { "" }
-    let shell = if paged { "<h1>{{page.title}}</h1><p>{{page.description}}</p>" } else { "" }
+    let head_str = head.render_html()
+    let head_block = if head_str.is_empty() { "" } else { "\n  ${head_str}" }
     let css_href = app.file_url("styles.css")
     let css_tag = if has_styles { "\n  <link rel=\"stylesheet\" href=\"${css_href}\">" } else { "" }
     let js_imp = if app.js.is_empty() { "" } else { "\n    import * as bridge from \"${app.file_url("app.js")}\";" }
@@ -180,7 +199,33 @@ priv fn default_app_html(cfg: Config, app: bite.App, has_styles: bool, is_privat
     let extra: Vec<str> = []
     for w in app.wasms { extra.push(app.file_url(w.url)) }
     let options = "{ ${js_opt}base: \"${json_escape(app.url)}\", nested: ${js_list(cfg.project.nested_urls(app))} }"
-    "<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\">${title_tag}${meta_tags}${css_tag}\n  <link rel=\"preload\" href=\"${wasm_url}\" as=\"fetch\" type=\"application/wasm\" crossorigin>\n</head>\n<body>\n  <main id=\"root\">${shell}</main>\n  <div id=\"err-overlay\" hidden style=\"position:fixed;inset:16px;z-index:9999;padding:16px;border-radius:10px;background:#261217;color:#fda4af;border:1px solid #692e3f;font:13px/1.5 ui-monospace,monospace;white-space:pre-wrap;overflow:auto;\"></div>\n  <script type=\"module\">\n    import { mountModule, connectHmr } from \"/bite.js\";${js_imp}\n    const root = document.getElementById(\"root\");\n    const err = document.getElementById(\"err-overlay\");\n    const showErr = (m) => { err.hidden = !m; err.textContent = m || \"\"; };\n    const extraModules = ${js_list(extra)};\n    let handle = await mountModule(\"${wasm_url}\", root, ${options});\n    window.__bite = handle;\n    connectHmr(async (msg) => {\n      if (msg.type === \"error\") { showErr(msg.message); return; }\n      if (msg.type === \"css\") {\n        showErr(\"\");\n        for (const href of msg.files) {\n          let link = document.querySelector('link[rel=\"stylesheet\"][href^=\"' + href + '\"]');\n          if (link) {\n            link.href = href + \"?t=\" + msg.ts;\n          } else if (href === \"${css_href}\") {\n            link = document.createElement(\"link\");\n            link.rel = \"stylesheet\";\n            link.href = href + \"?t=\" + msg.ts;\n            document.head.appendChild(link);\n          }\n        }\n        return;\n      }\n      if (msg.type === \"wasm\" && handle) {\n        showErr(\"\");\n        if (msg.targets.some((url) => extraModules.includes(url))) location.reload();\n        else if (msg.targets.includes(\"${wasm_route}\")) await handle.hotReload(\"${wasm_route}?v=\" + msg.version);\n      }\n    });\n  </script>\n</body>\n</html>\n"
+    "<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\">${head_block}${css_tag}\n  <link rel=\"preload\" href=\"${wasm_url}\" as=\"fetch\" type=\"application/wasm\" crossorigin>\n</head>\n<body>\n  <main id=\"root\">${shell_html}</main>\n  <div id=\"err-overlay\" hidden style=\"position:fixed;inset:16px;z-index:9999;padding:16px;border-radius:10px;background:#261217;color:#fda4af;border:1px solid #692e3f;font:13px/1.5 ui-monospace,monospace;white-space:pre-wrap;overflow:auto;\"></div>\n  <script type=\"module\">\n    import { mountModule, connectHmr } from \"/bite.js\";${js_imp}\n    const root = document.getElementById(\"root\");\n    const err = document.getElementById(\"err-overlay\");\n    const showErr = (m) => { err.hidden = !m; err.textContent = m || \"\"; };\n    const extraModules = ${js_list(extra)};\n    let handle = await mountModule(\"${wasm_url}\", root, ${options});\n    window.__bite = handle;\n    connectHmr(async (msg) => {\n      if (msg.type === \"error\") { showErr(msg.message); return; }\n      if (msg.type === \"css\") {\n        showErr(\"\");\n        for (const href of msg.files) {\n          let link = document.querySelector('link[rel=\"stylesheet\"][href^=\"' + href + '\"]');\n          if (link) {\n            link.href = href + \"?t=\" + msg.ts;\n          } else if (href === \"${css_href}\") {\n            link = document.createElement(\"link\");\n            link.rel = \"stylesheet\";\n            link.href = href + \"?t=\" + msg.ts;\n            document.head.appendChild(link);\n          }\n        }\n        return;\n      }\n      if (msg.type === \"wasm\" && handle) {\n        showErr(\"\");\n        if (msg.targets.some((url) => extraModules.includes(url))) location.reload();\n        else if (msg.targets.includes(\"${wasm_route}\")) await handle.hotReload(\"${wasm_route}?v=\" + msg.version);\n      }\n    });\n  </script>\n</body>\n</html>\n"
+}
+
+/// Bite's own page for an app without `html`.
+priv fn default_app_html(cfg: Config, app: bite.App, has_styles: bool, is_private: bool, head_html: str) -> str {
+    let paged = !cfg.pages.is_empty() && !is_private
+    let head = bite.Head.new()
+    if !head_html.is_empty() {
+        head.use_head_html(expand_app_base(head_html, app))
+    }
+    if paged {
+        let has_image = for p in cfg.pages {
+            if !p.image.is_empty() { break true }
+        } else { false }
+        let og_image = if has_image { "\n<meta property=\"og:image\" content=\"{{page.image}}\">" } else { "" }
+        head.use_head_html("""
+<title>{{page.title}}</title>
+<meta name="description" content="{{page.description}}">
+<meta name="robots" content="{{page.robots}}">
+<link rel="canonical" href="{{page.url}}">
+<meta property="og:title" content="{{page.title}}">
+<meta property="og:description" content="{{page.description}}">
+<meta property="og:url" content="{{page.url}}">${og_image}
+""")
+    }
+    let shell = if paged { "<h1>{{page.title}}</h1><p>{{page.description}}</p>" } else { "" }
+    render_app_shell(cfg, app, has_styles, head, shell)
 }
 
 /// The app's page before any placeholders are filled in: the author's `html`, or Bite's own page.
@@ -202,7 +247,17 @@ priv fn app_page(
     }
     let text = if app.html.is_empty() {
         let (css, _) = bundle_component_css(cfg.root, app)
-        default_app_html(cfg, app, !css.is_empty(), is_private)
+        let head_html = if app.head.is_empty() {
+            ""
+        } else {
+            let head_path = join_path(cfg.root, app.head)
+            try {
+                std.text.from_utf8_lossy(std.sys.Fs.read(head_path)?.view_of())
+            } catch {
+                std.sys.IoError { kind, .. } => return .Err { error: "Could not read ${app.head}: ${std.text.show(kind)}" },
+            }
+        }
+        default_app_html(cfg, app, !css.is_empty(), is_private, head_html)
     } else {
         let html_path = join_path(cfg.root, app.html)
         try {

@@ -380,6 +380,7 @@ pub struct Owner {
     pub orphan: bool
     pub orphan_src_inst: u32
     pub orphan_src_slot: u32
+    pub head_html: str
 }
 
 pub struct Want {
@@ -612,6 +613,7 @@ priv fn Runtime.alloc_owner(
         orphan: false
         orphan_src_inst: 0u32
         orphan_src_slot: 0u32
+        head_html: ""
     }
     if fresh { rt.owners.push(move owner) } else { rt.owners[id.to_u64()] = move owner }
     rt.stat_mounts += 1u64
@@ -772,6 +774,10 @@ priv fn Runtime.dispose_owner_opts(mut rt: Runtime, id: u32, emit_remove: bool) 
     if !rt.owners[i].live { return }
     rt.unlink_deps(id)
     let old_gen = rt.owners[i].gen
+    if !rt.owners[i].head_html.is_empty() {
+        rt.owners[i].head_html = ""
+        rt.ops.head(id, 0u32, "")
+    }
     rt.locals.drop_owner(id, old_gen)
     for entry in rt.pending_async {
         if entry.1.owner == id && entry.1.gen == old_gen { rt.ops.abort(entry.0) }
@@ -1202,6 +1208,10 @@ priv fn Runtime.run_owner<S: Ui<N>, N: bind.Pack>(mut rt: Runtime, a: S, id: u32
     rt.url = move cx.cur_url
     rt.locals = move cx.locals
     rt.memos = move cx.memos
+    if !str_eq(rt.owners[i].head_html, cx.head_html) {
+        rt.owners[i].head_html = cx.head_html.clone()
+        rt.ops.head(id, rt.owners[i].mount_seq.to_u32(), cx.head_html)
+    }
     rt.stat_renders += 1u64
 
     rt.owners[i].memo_epochs.clear()

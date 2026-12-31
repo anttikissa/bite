@@ -1,0 +1,148 @@
+namespace bite
+
+test "Head resolves title, meta, canonical, manifest, icons, and group replacement" {
+    let head = Head.new()
+    head.use_head(bite.html"""
+      <title>Default - Bite</title>
+      <meta name="description" content="Default desc">
+      <meta property="og:site_name" content="Bite">
+      <meta property="og:title" content="Default">
+      <meta property="og:image" content="https://bite.kissa.dev/a.png">
+      <meta property="og:image" content="https://bite.kissa.dev/b.png">
+      <link rel="canonical" href="https://bite.kissa.dev/">
+      <link rel="manifest" href="/a.webmanifest">
+      <link rel="icon" type="image/png" sizes="32x32" href="/icon-32.png">
+      <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
+    """)
+    head.use_head(bite.html"""
+      <title>Signal&lt;T&gt; - Bite Reference</title>
+      <meta name="description" content="Reactive cell for &quot;fine&quot; updates">
+      <meta property="og:title" content="Signal<T>">
+      <meta property="og:image" content="https://bite.kissa.dev/ref.png">
+      <link rel="canonical" href="https://bite.kissa.dev/docs/reference/signal">
+      <link rel="manifest" href="/b.webmanifest">
+      <link rel="icon" type="image/png" sizes="32x32" href="/new-32.png">
+    """)
+
+    let out = head.render_html()
+    assert out.contains("<title>Signal&lt;T&gt; - Bite Reference</title>")
+    assert !out.contains("Default - Bite")
+    assert out.contains("content=\"Reactive cell for &quot;fine&quot; updates\"")
+    assert out.contains("property=\"og:site_name\" content=\"Bite\"")
+    assert out.contains("property=\"og:title\" content=\"Signal&lt;T&gt;\"")
+    assert out.contains("https://bite.kissa.dev/ref.png")
+    assert !out.contains("https://bite.kissa.dev/a.png")
+    assert !out.contains("https://bite.kissa.dev/b.png")
+    assert out.contains("rel=\"canonical\" href=\"https://bite.kissa.dev/docs/reference/signal\"")
+    assert !out.contains("href=\"https://bite.kissa.dev/\"")
+    assert out.contains("rel=\"manifest\" href=\"/b.webmanifest\"")
+    assert !out.contains("/a.webmanifest")
+    assert out.contains("href=\"/new-32.png\"")
+    assert out.contains("href=\"/icon-192.png\"")
+    assert !out.contains("href=\"/icon-32.png\"")
+}
+
+test "Head keeps multiple og:image tags in one group and supports data-key" {
+    let head = Head.new()
+    head.use_head(bite.html"""
+      <meta property="og:image" content="https://example.com/1.png">
+      <meta property="og:image" content="https://example.com/2.png">
+      <link rel="stylesheet" data-key="theme" href="/light.css">
+    """)
+    head.use_head(bite.html"""
+      <link rel="stylesheet" data-key="theme" href="/dark.css">
+    """)
+    let out = head.render_html()
+    assert out.contains("https://example.com/1.png")
+    assert out.contains("https://example.com/2.png")
+    assert out.contains("href=\"/dark.css\"")
+    assert !out.contains("href=\"/light.css\"")
+    assert !out.contains("data-key")
+}
+
+test "Head blocks unsafe URLs, event attrs, and escapes JSON-LD script" {
+    let head = Head.new()
+    head.use_head_html("""
+      <link rel="icon" href="javascript:alert(1)">
+      <meta name="description" content="Safe" onclick="evil()">
+      <script type="application/ld+json">{"name":"<x>"}</script>
+    """)
+    head.use_head_tags([HeadTag {
+        tag: "script",
+        attrs: [("type", "application/ld+json")],
+        text: "{\"close\":\"</script>\"}",
+    }])
+    let out = head.render_html()
+    assert !out.contains("javascript:")
+    assert !out.contains("onclick")
+    assert out.contains("content=\"Safe\"")
+    assert out.contains("\\u003Cx>")
+    assert out.contains("\\u003C/script>")
+}
+
+@derive(Copy, Eq, bind.Pack)
+priv enum HeadTestNode { Root, Child }
+
+priv struct HeadTestApp {
+    show_child: Signal<bool>
+    title: Signal<str>
+}
+
+impl Ui<HeadTestNode> for HeadTestApp {
+    fn view(a: Self, n: HeadTestNode, mut cx: Cx) -> View {
+        match n {
+            .Root => {
+                cx.use_head(bite.html"<title>Root Title</title><meta name=\"description\" content=\"Root\">")
+                let show = a.show_child.get(mut cx)
+                let body = if show { child(HeadTestNode.Child) } else { empty() }
+                bite.html"<main>${body}</main>"
+            }
+            .Child => {
+                let t = a.title.get(mut cx)
+                cx.use_head(bite.html"<title>${t}</title>")
+                bite.html"<p>${t}</p>"
+            }
+        }
+    }
+    fn on(mut _a: Self, _n: HeadTestNode, _msg: [u8], _ev: Event, mut _cx: Cx) {}
+}
+
+test "render_app_with_head collects cx.use_head and Runtime restores on unmount" {
+    let ids = Ids.new()
+    let app = HeadTestApp { show_child: ids.signal(true), title: ids.signal("Child <1>") }
+    let head = Head.new()
+    head.use_head(bite.html"<meta property=\"og:site_name\" content=\"Site\">")
+    let body = render_app_with_head<HeadTestApp, HeadTestNode>(app, HeadTestNode.Root, "/", mut head)?
+    assert body.contains("<p>Child &lt;1&gt;</p>")
+    let h = head.render_html()
+    assert h.contains("<title>Child &lt;1&gt;</title>")
+    assert h.contains("content=\"Root\"")
+    assert h.contains("content=\"Site\"")
+
+    let rt = Runtime.new()
+    let _ = rt.mount_root<HeadTestApp, HeadTestNode>(app, HeadTestNode.Root)
+    let h1 = Head.new()
+    for i in 0..rt.owners.len() {
+        if rt.owners[i].live && !rt.owners[i].head_html.is_empty() {
+            h1.set_owner_tags(i.to_u32(), rt.owners[i].mount_seq, parse_head_html(rt.owners[i].head_html))
+        }
+    }
+    let r1 = h1.resolved()
+    assert r1.len() == 2u64
+    assert r1[0u64].tag == "title"
+    assert r1[0u64].text == "Child <1>"
+
+    let cx = Cx.new(0u32, 1u32, LocalStore.new())
+    app.show_child.set(mut cx, false)
+    rt.wake(cx.writes.view_of())
+    rt.flush<HeadTestApp, HeadTestNode>(app)
+    let h2 = Head.new()
+    for i in 0..rt.owners.len() {
+        if rt.owners[i].live && !rt.owners[i].head_html.is_empty() {
+            h2.set_owner_tags(i.to_u32(), rt.owners[i].mount_seq, parse_head_html(rt.owners[i].head_html))
+        }
+    }
+    let r2 = h2.resolved()
+    assert r2.len() == 2u64
+    assert r2[0u64].text == "Root Title"
+}

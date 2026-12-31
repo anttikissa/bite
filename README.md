@@ -98,8 +98,8 @@ Bite was born on 2026-12-28. Because version numbers track Blood compiler releas
 
 Bite separates server-side HTML rendering from interactive WebAssembly mounting. You choose one mode per page, with no hydration layer and no mismatch bugs.
 
-- **Pure SSR (`bite.render_html` and `bite.render_app`):** Render Bite views or initialized `bite.Ui` apps straight to HTML on the server at native Blood speed. Content and documentation pages ship complete HTML with zero JavaScript and zero WebAssembly.
-- **Interactive WebAssembly:** Interactive pages can show a complete Bite SSR page first and mount a fresh WebAssembly app on tap (or directly on deep routes), replacing `#root` wholesale with zero hydration markers.
+- **Pure SSR (`bite.render_html`, `bite.render_app`, and `bite.Head`):** Render Bite views or initialized `bite.Ui` apps straight to HTML on the server at native Blood speed, with Solid 2-style `use_head` tag deduplication across layouts, nested routes, and live WebAssembly views (`cx.use_head`). Content and documentation pages ship complete HTML with zero JavaScript and zero WebAssembly.
+- **Interactive WebAssembly & Home Screen (PWA):** Interactive pages can show a complete Bite SSR page first and mount a fresh WebAssembly app on tap (or directly on deep routes), replacing `#root` wholesale with zero hydration markers. Serverless apps can set `head = "head.html"` in `bite.toml` to add titles, Open Graph previews, and web app manifests while keeping automatic CSS bundling, WASM boot, and dev HMR.
 
 Attach rendered documents to `bite.server.Config` using `PublicPage.html` and `Config.missing_html`:
 

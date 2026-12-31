@@ -36,6 +36,9 @@ pub enum Event {
 
 ## Key `Cx` methods
 
+### Document head
+- `cx.use_head(view)` / `cx.use_head_tags(tags)` — registers `<title>`, `<meta>`, `<link>`, `<style>`, or `<script>` tags for the current render (`Ui.view`). Updates reactively and restores previous tags on unmount or HMR. See [Head & use_head](/docs/reference/head).
+
 ### Events & modifiers
 - `cx.on(msg)` — creates an owner-stamped `Handler` for `on:*=${...}` or async callbacks.
 - `cx.prevent_default()` / `cx.stop_propagation()` — controls browser event propagation.
@@ -72,4 +75,4 @@ pub enum Event {
 
 ## Related
 
-- `Ui<N>`, `Url`, `DomRef`, `Query<K, T>`, `LineFramer`
+- `Ui<N>`, `Head`, `Url`, `DomRef`, `Query<K, T>`, `LineFramer`

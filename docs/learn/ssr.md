@@ -70,3 +70,24 @@ let cfg = bite.server.Config {
 - `/llms.txt` and `Accept: text/markdown` responses for agents without duplicating H1 headings.
 
 For request-dependent SSR routes inside `AppRoutes`, return `bite.server.html_page_response`.
+
+## Managing `<head>` tags, link previews, and Home Screen icons
+
+Use `bite.Head` when your outer layout renders `<html>` and individual routes decide their own `<title>`, description, Open Graph cards, canonical URL, or manifest:
+
+```blood
+let head = bite.Head.new()
+head.use_head(bite.html"<meta property=\"og:site_name\" content=\"My Site\">")
+head.use_head(bite.html"""
+  <title>Guide — My Site</title>
+  <meta name="description" content="How to build with Bite.">
+  <meta property="og:title" content="Guide">
+  <link rel="canonical" href="https://example.com/guide">
+""")
+```
+
+Render `${head.view()}` inside `<head>`. Later `use_head` calls replace earlier tags with the same identity (such as `<title>`, `<meta name="description">`, or `<link rel="canonical">`).
+
+- **Stateful SSR apps:** Call `bite.render_app_with_head(app, root, url, mut head)` to collect any `cx.use_head(...)` calls from mounted components.
+- **Running WASM apps:** Call `cx.use_head(...)` inside `Ui.view` to update the browser tab title when views change.
+- **Serverless apps:** Set `head = "head.html"` in `bite.toml` and list `app.webmanifest` and PNG icons in `files`. Bite injects your `<head>` fragment (expanding `{{app.base}}`) while keeping automatic CSS, WASM boot, and HMR. See the [Head & use_head reference](/docs/reference/head).

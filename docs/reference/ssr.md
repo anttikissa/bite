@@ -11,12 +11,14 @@ pub struct RenderError { pub message: str }
 
 pub fn render_html(view: View) -> str fails { RenderError }
 pub fn render_app<S: Ui<N>, N: bind.Pack>(app: S, root: N, url: str) -> str fails { RenderError }
+pub fn render_app_with_head<S: Ui<N>, N: bind.Pack>(app: S, root: N, url: str, mut head: Head) -> str fails { RenderError }
 ```
 
 ## Functions
 
 - `bite.render_html(view)` — renders a stateless `View` (including nested `View`s and `bite.for_each_view` lists) straight to escaped HTML. Fails with `RenderError` if `view` contains stateful child owners (`bite.for_each`, `bite.child`), `bite.portal`, `Loading`, or `Errored` (use `bite.render_app` for those).
 - `bite.render_app(app, root, url)` — mounts an initialized `Ui<N>` application synchronously inside a native `Runtime` with `cx.url()` set to `url`, resolves all child owners, `Memo<T>`, `Loading`, and `Errored` states, and serializes the rendered tree to clean HTML. Never executes boot messages, timers, or network commands.
+- `bite.render_app_with_head(app, root, url, mut head)` — same as `bite.render_app`, and merges any `cx.use_head(...)` tags registered by mounted components into `head`.
 
 ## Directive parity with `host/bite.js`
 
@@ -46,4 +48,4 @@ let html = bite.render_html(bite.html"""
 
 ## Related
 
-- `PublicPage`, `bite.html`, `Ui<N>`, `Loading`, `Errored`, `bite.for_each_view`
+- `Head`, `PublicPage`, `bite.html`, `Ui<N>`, `Loading`, `Errored`, `bite.for_each_view`
