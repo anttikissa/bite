@@ -1359,7 +1359,6 @@ priv fn Runtime.emit_cmds(mut rt: Runtime, cmds: [Cmd]) {
                 rt.pending_async.push((req_id, on_fire.clone()))
                 rt.ops.timer(req_id, ms)
             }
-            .PostParent { tag, payload } => rt.ops.post_parent(tag, payload)
             .Navigate { url, replace } => rt.ops.navigate(url, replace)
             .ViewTransition { .. } => {}
             .Js { req_id, ref_id, name, data, reply } => {
@@ -1585,15 +1584,15 @@ pub fn Runtime.fire_slot<S: Ui<N>, N: bind.Pack>(
 }
 
 /// Only the application call needs the owner's context. Move the local store and
-/// URL back before handling writes, commands or forwarded messages. Measurements
-/// target the previous event's owner without changing who receives later replies.
+/// URL back before handling writes and commands. Measurements target the previous
+/// event's owner without changing who receives later replies.
 priv fn Runtime.run_handler<S: Ui<N>, N: bind.Pack>(
     mut rt: Runtime, mut a: S, h: Handler, ev: Event, measure: bool, mut pending_cmds: Vec<Cmd>
-) -> Option<Vec<Handler>> {
-    if h.owner.to_u64() >= rt.owners.len() { return .None }
+) -> bool {
+    if h.owner.to_u64() >= rt.owners.len() { return false }
     let o = rt.owners[h.owner.to_u64()]
-    if !o.live || o.gen != h.gen { return .None }
-    let .Some(node) = unpack<N>(o.props) else { return .None }
+    if !o.live || o.gen != h.gen { return false }
+    let .Some(node) = unpack<N>(o.props) else { return false }
     if !measure { rt.last_event_owner = h.owner }
     let locals = move rt.locals
     let memos = move rt.memos
@@ -1608,12 +1607,11 @@ priv fn Runtime.run_handler<S: Ui<N>, N: bind.Pack>(
     if cx.prevent_def { rt.ops.flags = rt.ops.flags | FLAG_PREVENT_DEFAULT }
     if cx.stop_prop { rt.ops.flags = rt.ops.flags | FLAG_STOP_PROPAGATION }
     for cmd in move cx.cmds { pending_cmds.push(move cmd) }
-    .Some(move cx.sends)
+    true
 }
 
-/// Process sends in FIFO order before a single render flush, then emit all
-/// collected commands after the DOM patch so refs mounted in this event exist
-/// before `focus`, `set_selection`, `set_scroll`, `animate`, or `js` run.
+/// Dispatch one handler, flush DOM updates, then emit collected commands so
+/// refs mounted in this event exist before `focus`, `set_selection`, `set_scroll`, or `js` run.
 pub fn Runtime.dispatch_handler<S: Ui<N>, N: bind.Pack>(
     mut rt: Runtime,
     mut a: S,
@@ -1621,15 +1619,7 @@ pub fn Runtime.dispatch_handler<S: Ui<N>, N: bind.Pack>(
     move first_ev: Event
 ) {
     let pending_cmds: Vec<Cmd> = []
-    let queue = rt.run_handler<S, N>(mut a, first, first_ev, false, mut pending_cmds) ?? []
-    let idx = 0u64
-    while idx < queue.len() {
-        let sends = rt.run_handler<S, N>(mut a, queue[idx], Event.None, false, mut pending_cmds)
-        idx += 1u64
-        if sends is .Some(more) {
-            for s in move more { queue.push(move s) }
-        }
-    }
+    if !rt.run_handler<S, N>(mut a, first, first_ev, false, mut pending_cmds) { return }
     rt.emit_pre_flush_cmds(pending_cmds.view_of())
     rt.flush<S, N>(a)
     rt.emit_cmds(pending_cmds.view_of())
@@ -1680,16 +1670,7 @@ pub fn Runtime.resume_measure<S: Ui<N>, N: bind.Pack>(mut rt: Runtime, mut a: S,
     let h = Handler { owner: target, gen: rt.owners[target.to_u64()].gen, msg: [] }
     let ev = Event.Measure { rects: rects.clone() }
     let pending_cmds: Vec<Cmd> = []
-    let .Some(sends) = rt.run_handler<S, N>(mut a, h, ev, true, mut pending_cmds) else { return }
-    let idx = 0u64
-    let queue = move sends
-    while idx < queue.len() {
-        let more = rt.run_handler<S, N>(mut a, queue[idx], Event.None, false, mut pending_cmds)
-        idx += 1u64
-        if more is .Some(ms) {
-            for s in move ms { queue.push(move s) }
-        }
-    }
+    if !rt.run_handler<S, N>(mut a, h, ev, true, mut pending_cmds) { return }
     rt.emit_pre_flush_cmds(pending_cmds.view_of())
     rt.flush<S, N>(a)
     rt.emit_cmds(pending_cmds.view_of())

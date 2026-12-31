@@ -255,32 +255,3 @@ pub fn CanvasCmds.bytes(c: CanvasCmds) -> [u8] {
 pub fn Cx.canvas_draw(mut cx: Cx, r: DomRef, cmds: CanvasCmds) {
     cx.post_js(.Some(r), "web.canvas.draw", cmds.bytes())
 }
-
-/// Start an audio session and keep its request ID for parameter updates. The
-/// adapter creates the context during the user gesture, then loads the named
-/// worklet, optionally supplies a WASM module and connects the microphone when
-/// requested. Aborting the ID or disposing its owner stops the tracks and context.
-pub fn audio_start(
-    mut cx: Cx,
-    worklet_url: str,
-    processor_name: str,
-    wasm_url: str,
-    use_mic: bool,
-    reply: Handler
-) -> u32 {
-    let b = std.bytes.Bytes.with_capacity(13u64 + worklet_url.len() + processor_name.len() + wasm_url.len())
-    b.push_byte(if use_mic { 1u8 } else { 0u8 })
-    push_field(mut b, worklet_url)
-    push_field(mut b, processor_name)
-    push_field(mut b, wasm_url)
-    queue_js(mut cx, 0u32, "web.audio.start", std.bytes.Bytes.into_vec(move b), .Some(reply.clone()))
-}
-
-/// Sends a parameter update `(name, value)` to an active AudioWorklet session by its `session_req_id`.
-pub fn audio_param(mut cx: Cx, session_req_id: u32, param_name: str, value: f32) {
-    let b = std.bytes.Bytes.with_capacity(12u64 + param_name.len())
-    b.push_u32_le(session_req_id)
-    b.push_u32_le(std.f32.to_bits(value))
-    push_field(mut b, param_name)
-    let _ = queue_js(mut cx, 0u32, "web.audio.param", std.bytes.Bytes.into_vec(move b), .None)
-}

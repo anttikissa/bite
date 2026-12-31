@@ -38,7 +38,6 @@ pub enum Event {
 
 ### Events & modifiers
 - `cx.on(msg)` — creates an owner-stamped `Handler` for `on:*=${...}` or async callbacks.
-- `cx.send(handler)` — dispatches another handler synchronously in the current turn.
 - `cx.prevent_default()` / `cx.stop_propagation()` — controls browser event propagation.
 - Keyboard modifier bitflags on `Event.Key.mods`: `MOD_CTRL`, `MOD_META`, `MOD_SHIFT`, `MOD_ALT`, `MOD_EDITING`.
 
@@ -57,7 +56,6 @@ pub enum Event {
 - `cx.timer(ms, on_fire)` — schedules a one-shot timer; returns `req_id`.
 - `cx.abort(req_id)` — cancels an active fetch, stream, SSE, timer, or JS request.
 - `cx.js(name, data, reply)` / `cx.js_at(r, name, data, reply)` / `cx.post_js(r, name, data)` — invokes a custom JS bridge adapter in `host/bite-web.js` or `bridge.js`.
-- `cx.post_parent(tag, payload)` — invokes the embedding host's `opts.onParentMessage(tag, payload)` callback.
 
 ## Example
 

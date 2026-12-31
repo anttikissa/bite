@@ -284,100 +284,6 @@ function canvasDraw({ el, data }) {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Low-latency AudioWorklet DSP (`web.audio.*`)
-// ---------------------------------------------------------------------------
-
-const audioSessions = new Map();
-
-function audioStart({ reqId, data, signal, emit, fail }) {
-  const AudioCtx = window.AudioContext || window.webkitAudioContext;
-  if (!AudioCtx) throw new Error("WebAudio unavailable");
-  if (data.length < 13) throw new Error("Invalid audio config");
-  const useMic = !!data[0];
-  const [workletUrl, o1] = readU32Str(data, 1);
-  const [procName, o2] = readU32Str(data, o1);
-  const [wasmUrl] = readU32Str(data, o2);
-
-  // Create AudioContext synchronously inside user gesture activation.
-  const ac = new AudioCtx({ latencyHint: "interactive" });
-  let stream = null;
-  let source = null;
-  let node = null;
-  let closed = false;
-
-  const cleanup = () => {
-    if (closed) return;
-    closed = true;
-    audioSessions.delete(reqId);
-    try { if (node) node.disconnect(); } catch {}
-    try { if (source) source.disconnect(); } catch {}
-    if (stream) for (const t of stream.getTracks()) t.stop();
-    ac.close().catch(() => {});
-  };
-
-  (async () => {
-    try {
-      if (ac.state === "suspended") await ac.resume();
-      await ac.audioWorklet.addModule(workletUrl || "/bite-audio-worklet.js");
-      if (closed || signal.aborted) { cleanup(); return; }
-      let wasmBytes = null;
-      if (wasmUrl) {
-        const res = await fetch(wasmUrl);
-        if (!res.ok) throw new Error(`Failed to fetch DSP wasm (${res.status})`);
-        wasmBytes = await res.arrayBuffer();
-      }
-      if (closed || signal.aborted) { cleanup(); return; }
-      node = new AudioWorkletNode(ac, procName || "bite-dsp", {
-        numberOfInputs: useMic ? 1 : 0,
-        numberOfOutputs: 1,
-        outputChannelCount: [2],
-        processorOptions: wasmBytes ? { wasmBytes } : undefined,
-      }, ...(wasmBytes ? [] : []));
-      node.port.onmessage = (ev) => {
-        if (closed || signal.aborted) return;
-        const d = ev.data;
-        if (d instanceof Uint8Array) emit(d);
-        else if (d instanceof ArrayBuffer) emit(new Uint8Array(d));
-        else if (typeof d === "string") emit(d);
-        else if (d !== undefined) emit(JSON.stringify(d));
-      };
-      if (useMic) {
-        stream = await navigator.mediaDevices.getUserMedia({
-          audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
-        });
-        if (closed || signal.aborted) { cleanup(); return; }
-        source = ac.createMediaStreamSource(stream);
-        source.connect(node);
-      }
-      node.connect(ac.destination);
-      audioSessions.set(reqId, { ac, node });
-      emit(`ready:${ac.sampleRate}`);
-    } catch (err) {
-      cleanup();
-      if (!signal.aborted) fail(String((err && err.message) || err));
-    }
-  })();
-
-  return cleanup;
-}
-
-function audioParam({ data }) {
-  if (data.length < 12) return;
-  const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
-  const reqId = dv.getUint32(0, true);
-  const value = dv.getFloat32(4, true);
-  const [name] = readU32Str(data, 8);
-  const sess = audioSessions.get(reqId);
-  if (!sess || !sess.node) return;
-  const param = sess.node.parameters && sess.node.parameters.get(name);
-  if (param) {
-    param.setTargetAtTime(value, sess.ac.currentTime, 0.01);
-  } else {
-    sess.node.port.postMessage({ type: "param", name, value });
-  }
-}
-
 function envPlatform() {
   return TE.encode(navigator.platform || navigator.userAgent || "");
 }
@@ -397,8 +303,6 @@ export const bridge = {
   "web.dom.intersect": domIntersect,
   "web.dom.call": domCall,
   "web.canvas.draw": canvasDraw,
-  "web.audio.start": audioStart,
-  "web.audio.param": audioParam,
 };
 
 export default bridge;

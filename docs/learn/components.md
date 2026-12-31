@@ -5,7 +5,7 @@ In Bite, an app's component tree is defined by a typed `Node` enum and an `impl 
 > **Compared to Solid 2, React, and Svelte:**
 > - Instead of JS function components with closure trees, Bite uses one typed `Node` enum (packed with `bind.Pack`). Each mounted `Node` is an independent reactive owner.
 > - `bite.html` uses [Blood's `@interpolator`](https://blood-lang.org) — no JSX transpiler or build plugin is required.
-> - `bite.each` corresponds to [Solid `<For>`](https://docs.solidjs.com/reference/solid-js/components-jsx/for) (or React `.map` with `key`). `bite.index` corresponds to [Solid `<Index>`](https://docs.solidjs.com/reference/solid-js/components-jsx/index). `bite.repeat` corresponds to [Solid `<Repeat>`](https://docs.solidjs.com/reference/solid-js/components-jsx/repeat).
+> - `bite.each` corresponds to [Solid `<For>`](https://docs.solidjs.com/reference/solid-js/components-jsx/for) (or React `.map` with `key`).
 
 ## Defining components with `Ui<Node>`
 
@@ -51,11 +51,9 @@ impl bite.Ui<Node> for TodoApp {
 
 ## Rendering lists
 
-Bite gives you four list primitives so you can pick the exact ownership model you need:
+Bite gives you two list primitives so you can pick the ownership model you need:
 
 - `bite.each` — **Keyed child owners** (best for dynamic lists, tables, and reorderable boards). Uses a Longest Increasing Subsequence (LIS) algorithm to perform the minimum number of DOM moves.
-- `bite.index` — **Positional child owners** (best for lists of primitive strings or inputs where slot position stays fixed while values change).
-- `bite.repeat` — **Counted child owners** (`0..n`, best for skeletons, pagination buttons, or fixed grids).
 - `bite.each_view` — **Inline `ViewList`** without child owners (best for small static or SSR lists where parent-level updates are cheaper than per-item owners).
 
 ## Mounting single children and portals

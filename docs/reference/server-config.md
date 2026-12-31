@@ -66,7 +66,7 @@ pub fn serve_static(move cfg: Config) needs {
 
 ## Built-in routes
 
-`BiteExchange` serves `/`, `/bite.js`, `/bite-web.js`, `/bite-audio-worklet.js`, `/logo.png`, `/__hmr` (dev SSE), `/app.wasm`, `/styles.css` (tree-shaken colocated CSS bundle), `/bridge.js`, `/client/{file}`, your `AppRoutes`, any `ProxyRule` prefixes, and the `PublicPage` / SPA fallback.
+`BiteExchange` serves `/`, `/bite.js`, `/bite-web.js`, `/logo.png`, `/__hmr` (dev SSE), `/app.wasm`, `/styles.css` (tree-shaken colocated CSS bundle), `/bridge.js`, `/client/{file}`, your `AppRoutes`, any `ProxyRule` prefixes, and the `PublicPage` / SPA fallback.
 
 ## Example
 

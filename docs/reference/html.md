@@ -27,7 +27,7 @@ You can place any of these directly inside `${...}`:
 - `View` (nested `bite.html` fragment) and `ViewList` (from `bite.each_view`)
 - `Handler` (from `cx.on(...)` inside `on:*=`)
 - `DomRef` (inside an opening tag)
-- `Hole` (`bite.empty()`, `bite.raw_html(...)`, `bite.child(...)`, `bite.each(...)`, `bite.index(...)`, `bite.repeat(...)`, `bite.portal(...)`, `DomRef.attach(...)`)
+- `Hole` (`bite.empty()`, `bite.raw_html(...)`, `bite.child(...)`, `bite.each(...)`, `bite.portal(...)`, `DomRef.attach(...)`)
 
 ## Directives
 

@@ -67,7 +67,6 @@ pub enum Cmd {
     Fetch { req_id: u32, method: u8, url: str, body: str, on_res: Handler }
     Abort { req_id: u32 }
     Timer { req_id: u32, ms: u32, on_fire: Handler }
-    PostParent { tag: str, payload: str }
     Navigate { url: str, replace: bool }
     ViewTransition { name: str }
     Js { req_id: u32, ref_id: u32, name: str, data: Vec<u8>, reply: Option<Handler> }
@@ -82,7 +81,6 @@ pub struct Cx {
     pub in_handler: bool
     pub reads: Vec<Dep>
     pub writes: Vec<Dep>
-    pub sends: Vec<Handler>
     pub cmds: Vec<Cmd>
     pub prevent_def: bool
     pub stop_prop: bool
@@ -111,7 +109,6 @@ pub fn Cx.new_with_req(
         in_handler
         reads: []
         writes: []
-        sends: []
         cmds: []
         prevent_def: false
         stop_prop: false
@@ -143,10 +140,6 @@ pub fn Cx.wrote(mut cx: Cx, d: Dep) {
 
 pub fn Cx.on<M: bind.Pack>(cx: Cx, m: M) -> Handler {
     Handler { owner: cx.owner, gen: cx.gen, msg: pack(m) }
-}
-
-pub fn Cx.send(mut cx: Cx, h: Handler) {
-    cx.sends.push(h.clone())
 }
 
 pub fn Cx.prevent_default(mut cx: Cx) { cx.prevent_def = true }
@@ -229,11 +222,6 @@ pub fn Cx.timer(mut cx: Cx, ms: u32, on_fire: Handler) -> u32 {
     let req_id = cx.alloc_req()
     cx.cmds.push(Cmd.Timer { req_id, ms, on_fire: on_fire.clone() })
     req_id
-}
-
-/// Invokes the embedding host's `opts.onParentMessage(tag, payload)` callback.
-pub fn Cx.post_parent(mut cx: Cx, tag: str, payload: str) {
-    cx.cmds.push(Cmd.PostParent { tag: tag.clone(), payload: payload.clone() })
 }
 
 /// A reply needs an ID so the runtime can keep a callback until completion or

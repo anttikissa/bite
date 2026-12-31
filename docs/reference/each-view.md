@@ -43,4 +43,4 @@ bite.html"""
 
 ## Related
 
-- `bite.each`, `bite.index`, `bite.repeat`, `bite.html`, `bite.render_html`
+- `bite.each`, `bite.html`, `bite.render_html`

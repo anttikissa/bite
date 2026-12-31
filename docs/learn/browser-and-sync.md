@@ -30,7 +30,6 @@ In `on()`, queue imperative commands that execute after the DOM flush:
 - **Observers:** `DomRef.observe_resize` and `DomRef.observe_intersect` (automatically cleaned up when the element unmounts).
 - **Geolocation:** `geo_current`, `geo_watch`, `decode_geo_pos`.
 - **Batched Canvas 2D:** build a binary draw buffer with `CanvasCmds` (`fill_rect`, `stroke_rect`, `line`, `circle`, `text`, `translate`, `scale`, `save`, `restore`) and submit in one call with `cx.canvas_draw`.
-- **Web Audio worklets:** `audio_start` and `audio_param`.
 
 ## Text editing and Operational Transformation (OT)
 

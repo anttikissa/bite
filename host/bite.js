@@ -1397,11 +1397,6 @@ export async function mountModule(url, rootEl, opts = {}) {
           }, ms));
           break;
         }
-        case 23: { // OP_POST_PARENT
-          const tag = str(), payload = str();
-          opts.onParentMessage?.(tag, payload);
-          break;
-        }
         case 24: { // OP_NAVIGATE
           const replace = !!bytes[p++], nextUrl = str();
           if (nextUrl) {

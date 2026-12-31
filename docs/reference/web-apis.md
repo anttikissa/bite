@@ -1,6 +1,6 @@
 # Browser APIs (bite-web)
 
-Typed Blood wrappers in `pkg/bite/web.blood` for browser platform APIs executed by `host/bite-web.js`: localStorage, IndexedDB, Geolocation, ResizeObserver, IntersectionObserver, batched Canvas 2D drawing, and Web Audio worklets.
+Typed Blood wrappers in `pkg/bite/web.blood` for browser platform APIs executed by `host/bite-web.js`: localStorage, IndexedDB, Geolocation, ResizeObserver, IntersectionObserver, and batched Canvas 2D drawing.
 
 > **Why a binary protocol?** Bite WASM modules have zero WASM imports. Every call encodes a compact binary payload via `cx.js` / `DomRef.attach`, so your Blood code stays pure, portable, and testable without JS glue.
 
@@ -66,13 +66,6 @@ pub fn CanvasCmds.restore(mut c: CanvasCmds)
 pub fn CanvasCmds.translate(mut c: CanvasCmds, x: f32, y: f32)
 pub fn CanvasCmds.scale(mut c: CanvasCmds, sx: f32, sy: f32)
 pub fn Cx.canvas_draw(mut cx: Cx, r: DomRef, cmds: CanvasCmds)
-```
-
-## Web Audio worklets
-
-```blood
-pub fn audio_start(mut cx: Cx, worklet_url: str, processor_name: str, wasm_url: str, reply: Handler) -> u32
-pub fn audio_param(mut cx: Cx, session_req_id: u32, param_name: str, value: f32)
 ```
 
 ## Example

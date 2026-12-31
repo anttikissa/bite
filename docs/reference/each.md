@@ -46,4 +46,4 @@ When a card moves from column 0 to column 2 via `Store.move_grouped`, column 0's
 
 ## Related
 
-- `bite.index`, `bite.repeat`, `bite.each_view`, `Store<T>`, `Local<T>`, `Selector`
+- `bite.each_view`, `Store<T>`, `Local<T>`, `Selector`

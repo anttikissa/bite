@@ -363,38 +363,26 @@ pub fn portal<N: bind.Pack>(target: str, n: N) -> Hole {
     Hole.Portal { target: target.clone(), node: pack(n) }
 }
 
-/// Pack the list into a single byte buffer. Each end offset is also the next
-/// node's start, so matching needs no individual allocations. Explicit keys can
-/// follow a node between slots; positional lists only retain owners in place.
-priv fn children<N: bind.Pack>(n: u64, keyed: bool, key: u64 -> u64, item: u64 -> N) -> Hole {
+/// Pack the keyed list into a single byte buffer. Each end offset is also the
+/// next node's start, so matching needs no individual allocations.
+pub fn each<T, N: bind.Pack>(xs: [T], key: T -> u64, item: T -> N) -> Hole {
+    let n = xs.len()
     let keys: Vec<u64> = Vec.with_capacity(n)
     let node_ends: Vec<u32> = Vec.with_capacity(n)
     let w = std.buf.new<u8>()
     for i in 0..n {
-        keys.push(key(i))
-        item(i).pack(mut w)
+        keys.push(key(xs[i]))
+        item(xs[i]).pack(mut w)
         node_ends.push(w.len().to_u32())
     }
     let nodes_data = bind.derive.vec_from_buf<u8>(move w)
-    Hole.Kids { keys, nodes_data, node_ends, keyed }
-}
-
-pub fn each<T, N: bind.Pack>(xs: [T], key: T -> u64, item: T -> N) -> Hole {
-    children<N>(xs.len(), true, { i => key(xs[i]) }, { i => item(xs[i]) })
+    Hole.Kids { keys, nodes_data, node_ends, keyed: true }
 }
 
 pub fn each_view<T>(xs: [T], item: T -> View) -> ViewList {
     let items: Vec<View> = Vec.with_capacity(xs.len())
     for x in xs { items.push(item(x)) }
     ViewList { items }
-}
-
-pub fn index<T, N: bind.Pack>(xs: [T], item: (u64, T) -> N) -> Hole {
-    children<N>(xs.len(), false, { i => i }, { i => item(i, xs[i]) })
-}
-
-pub fn repeat<N: bind.Pack>(n: u64, item: u64 -> N) -> Hole {
-    children<N>(n, false, { i => i }, item)
 }
 
 pub struct LoadingOpts { pub fallback: View }
