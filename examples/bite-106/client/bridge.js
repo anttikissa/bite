@@ -9,7 +9,7 @@ export function audio({ el, emit, signal, fail }) {
   if (navigator.audioSession) navigator.audioSession.type = "playback";
   const ac = new AudioContext({ latencyHint: "interactive" });
   const wake = () => { if (ac.state !== "running") ac.resume().catch(fail); };
-  for (const type of ["pointerdown", "pointerup", "keydown"]) {
+  for (const type of ["pointerdown", "pointerup", "touchstart", "keydown"]) {
     window.addEventListener(type, wake, { capture: true, signal });
   }
   wake();
@@ -77,30 +77,118 @@ function scope(canvas, analyser) {
 }
 
 export function drag({ el, signal, emit }) {
-  const live = new Map();
-  const send = (phase, ev) => {
-    const r = live.get(ev.pointerId);
+  const isKeys = el.classList.contains("Keys");
+  const isFader = el.classList.contains("fader");
+  const useTouch = isKeys && ("ontouchstart" in window || navigator.maxTouchPoints > 0);
+  const pointers = new Map();
+  const touches = new Map();
+  let nextPid = 1;
+
+  const send = (phase, pid, x, y, r) => {
     const out = new Uint8Array(21), dv = new DataView(out.buffer);
     out[0] = phase;
-    dv.setUint32(1, ev.pointerId >>> 0, true);
-    [ev.clientX - r.left, ev.clientY - r.top, r.width, r.height].forEach((v, i) => dv.setFloat32(5 + i * 4, v, true));
+    dv.setUint32(1, pid >>> 0, true);
+    [x - r.left, y - r.top, r.width, r.height].forEach((v, i) => dv.setFloat32(5 + i * 4, v, true));
     emit(out);
   };
+
+  const releaseAll = () => {
+    for (const { pid, r } of pointers.values()) send(3, pid, r.left, r.top, r);
+    pointers.clear();
+    for (const { pid, r } of touches.values()) send(3, pid, r.left, r.top, r);
+    touches.clear();
+  };
+
+  // Use TouchEvents on touch-capable keyboards so every touch event reconciles
+  // against ev.touches (the active fingers on glass) instead of relying on
+  // WebKit's setPointerCapture/pointerup, which can drop releases on iPadOS.
+  if (useTouch) {
+    const reconcile = (ev) => {
+      if (!touches.size) return;
+      for (const [id, entry] of touches) {
+        let alive = false;
+        for (let i = 0; i < ev.touches.length; i++) {
+          if (ev.touches[i].identifier === id) { alive = true; break; }
+        }
+        if (!alive) {
+          touches.delete(id);
+          send(3, entry.pid, entry.r.left, entry.r.top, entry.r);
+        }
+      }
+    };
+    el.addEventListener("touchstart", (ev) => {
+      let handled = false;
+      reconcile(ev);
+      const r = el.getBoundingClientRect();
+      for (const t of ev.changedTouches) {
+        if (t.touchType === "stylus") continue;
+        handled = true;
+        const prev = touches.get(t.identifier);
+        if (prev) send(3, prev.pid, prev.r.left, prev.r.top, prev.r);
+        const entry = { pid: nextPid++, r };
+        touches.set(t.identifier, entry);
+        send(0, entry.pid, t.clientX, t.clientY, r);
+      }
+      if (handled) ev.preventDefault();
+    }, { passive: false, signal });
+    window.addEventListener("touchstart", reconcile, { passive: true, signal });
+    window.addEventListener("touchmove", (ev) => {
+      for (const t of ev.changedTouches) {
+        const entry = touches.get(t.identifier);
+        if (entry) send(1, entry.pid, t.clientX, t.clientY, entry.r);
+      }
+      reconcile(ev);
+    }, { passive: true, signal });
+    for (const [type, phase] of [["touchend", 2], ["touchcancel", 3]]) {
+      window.addEventListener(type, (ev) => {
+        for (const t of ev.changedTouches) {
+          const entry = touches.get(t.identifier);
+          if (!entry) continue;
+          touches.delete(t.identifier);
+          send(phase, entry.pid, t.clientX, t.clientY, entry.r);
+        }
+        reconcile(ev);
+      }, { passive: true, signal });
+    }
+  }
+
   el.addEventListener("pointerdown", (ev) => {
     if (ev.button) return;
-    live.set(ev.pointerId, el.getBoundingClientRect());
-    if (ev.pointerType !== "touch" || ev.target !== el || !el.classList.contains("fader")) el.setPointerCapture(ev.pointerId);
-    send(0, ev);
+    if (useTouch && ev.pointerType === "touch") return;
+    const prev = pointers.get(ev.pointerId);
+    if (prev) send(3, prev.pid, prev.r.left, prev.r.top, prev.r);
+    const entry = { pid: nextPid++, r: el.getBoundingClientRect() };
+    pointers.set(ev.pointerId, entry);
+    if (ev.pointerType !== "touch" || ev.target !== el || !isFader) {
+      try { el.setPointerCapture(ev.pointerId); } catch {}
+    }
+    send(0, entry.pid, ev.clientX, ev.clientY, entry.r);
   }, { signal });
-  el.addEventListener("pointermove", (ev) => { if (live.has(ev.pointerId)) send(1, ev); }, { signal });
-  for (const [type, phase] of [["pointerup", 2], ["pointercancel", 3], ["lostpointercapture", 3]]) {
-    el.addEventListener(type, (ev) => {
-      if (!live.has(ev.pointerId)) return;
-      send(phase, ev);
-      live.delete(ev.pointerId);
-    }, { signal });
-  }
-  return () => live.clear();
+
+  window.addEventListener("pointermove", (ev) => {
+    const entry = pointers.get(ev.pointerId);
+    if (!entry) return;
+    if (ev.pointerType === "mouse" && ev.buttons === 0) {
+      pointers.delete(ev.pointerId);
+      send(2, entry.pid, ev.clientX, ev.clientY, entry.r);
+      return;
+    }
+    send(1, entry.pid, ev.clientX, ev.clientY, entry.r);
+  }, { signal });
+
+  const endPointer = (phase) => (ev) => {
+    const entry = pointers.get(ev.pointerId);
+    if (!entry) return;
+    pointers.delete(ev.pointerId);
+    send(phase, entry.pid, ev.clientX, ev.clientY, entry.r);
+  };
+  window.addEventListener("pointerup", endPointer(2), { signal });
+  window.addEventListener("pointercancel", endPointer(3), { signal });
+  el.addEventListener("lostpointercapture", endPointer(3), { signal });
+  window.addEventListener("blur", releaseAll, { signal });
+  window.addEventListener("pagehide", releaseAll, { signal });
+  document.addEventListener("visibilitychange", () => { if (document.hidden) releaseAll(); }, { signal });
+  return () => { pointers.clear(); touches.clear(); };
 }
 
 // Reports the listed physical keys (KeyboardEvent.code, one per line) as

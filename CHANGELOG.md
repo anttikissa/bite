@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.28.16 — 2026-12-31
+
+- Fixed stuck keys on iPad and touchscreens in Bite-106 by reconciling active touches against the live touch list and releasing held notes on cancel or window blur.
+- Removed `apple-mobile-web-app-status-bar-style` and added the top status strip so iOS 26 and iPadOS 26 Home Screen apps render without a blurred top edge.
+
 ## 0.0.28.15 — 2026-12-31
 
 - Page metadata and `<head>` tags for server-rendered pages, running browser apps, and `bite.toml` apps via `head = "head.html"`.

@@ -107,13 +107,13 @@ files = ["app.webmanifest", "icon-180.png", "icon-192.png", "icon-512.png"]
 <title>My App</title>
 <meta name="description" content="Short description for previews and search.">
 <meta name="theme-color" content="#18191e">
-<meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="{{app.base}}/app.webmanifest">
 <link rel="apple-touch-icon" sizes="180x180" href="{{app.base}}/icon-180.png">
 ```
 
 `{{app.base}}` expands to `""` when `url = "/"` and `"/subpath"` when mounted at a subpath. Files ending in `.webmanifest` are served with `Content-Type: application/manifest+json; charset=utf-8`. Use relative URLs (`"id": "./"`, `"start_url": "./"`, `"scope": "./"`) inside `app.webmanifest` so the same manifest works at any mount path.
+
+Do not set `apple-mobile-web-app-status-bar-style`: on iOS 26 and iPadOS 26, `black-translucent` causes a blurred top edge in Home Screen apps. Bite's default shell includes `<div class="status-strip" aria-hidden="true"></div>` first in `<body>`; in standalone WebKit, style it as a fixed 11 px strip at the top in your page background color with `background-clip: text` and keep page content below `env(safe-area-inset-top)`.
 
 ## Related
 
