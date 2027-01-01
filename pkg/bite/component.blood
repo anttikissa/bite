@@ -22,10 +22,8 @@ pub struct NoArgs {}
 /// A click or other event handler: the function's number and its arguments.
 pub struct ActionCall<A> { pub number: u64, pub args: A }
 
-/// A component to draw: the function's number and its arguments. `ctx.on` takes
-/// only values that state can hold. The function field makes it refuse a component,
-/// and `child` refuses an action because an action has no `bite.Schema`.
-pub struct ComponentCall<A> { pub number: u64, pub args: A, pub not_an_action: fn() -> bool }
+/// A component to draw: the function's number and its arguments.
+pub struct ComponentCall<A> { pub number: u64, pub args: A }
 
 impl<A: bind.Pack> bind.Pack for ActionCall<A> {
     fn pack(x: Self, mut out: buf<u8>) { push_number(x.number, mut out); x.args.pack(mut out) }
@@ -37,29 +35,22 @@ impl<A: bind.Pack> bind.Pack for ComponentCall<A> {
     fn unpack(_bytes: [u8], mut r: bind.Reader) -> Self fails { std.Malformed } { fail std.Malformed { at: r.at } }
 }
 
-impl<A: bind.Pack> Schema for ComponentCall<A> { fn schema_hash() -> u64 { 0u64 } }
-
-/// A packed call whose arguments only its own function can read.
-@derive(Eq)
-pub struct PackedCall { pub bytes: Vec<u8> }
-
-impl bind.Pack for PackedCall {
-    fn pack(x: Self, mut out: buf<u8>) { for b in x.bytes { out.push(b) } }
-    fn unpack(bytes: [u8], mut r: bind.Reader) -> Self fails { std.Malformed } {
-        let call = PackedCall { bytes: slice_copy_range(bytes, r.at, bytes.len()) }
-        r.at = bytes.len()
-        call
-    }
-}
-
-/// Where an app starts: its first state and its outermost component.
+/// Where an app starts: its first state and its outermost component. `boot` runs once
+/// when the app opens. `navigate` runs each time the browser's URL changes.
 pub struct Parts<S> {
     pub state: fn() -> S
     pub view: ComponentCall<NoArgs>
+    pub boot: Option<ActionCall<NoArgs>> = .None
+    pub navigate: Option<ActionCall<NoArgs>> = .None
+}
+
+/// The packed call, or nothing when the app has no such action.
+pub fn pack_optional(call: Option<ActionCall<NoArgs>>) -> Vec<u8> {
+    match call { .Some(c) => pack(c), .None => [] }
 }
 
 pub fn action_call<M: Numbered, A>(move args: A) -> ActionCall<A> { ActionCall { number: M.number(), args } }
-pub fn component_call<M: Numbered, A>(move args: A) -> ComponentCall<A> { ComponentCall { number: M.number(), args, not_an_action: { => true } } }
+pub fn component_call<M: Numbered, A>(move args: A) -> ComponentCall<A> { ComponentCall { number: M.number(), args } }
 
 /// The function that a packed call names. The build's code runs the function with that number.
 pub fn call_number(call: [u8]) -> u64 {

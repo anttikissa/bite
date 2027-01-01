@@ -43,20 +43,23 @@ impl Numbered for test_measure_mark { fn number() -> u64 { 3u64 } }
 impl Numbered for test_measured_mark { fn number() -> u64 { 4u64 } }
 impl Numbered for test_view_row_mark { fn number() -> u64 { 5u64 } }
 impl Numbered for test_view_mark { fn number() -> u64 { 6u64 } }
-impl Ui<PackedCall> for TestState {
-    fn draw(a: Self, call: [u8], mut cx: Cx) -> Option<View> {
-        match call_number(call) {
+impl Ui for TestState {
+    fn root() -> Vec<u8> { pack(test_view.with()) }
+    fn draw(a: Self, call: [u8], mut cx: Cx) -> View {
+        let drawn = match call_number(call) {
             5u64 => test_view_row.run(a, mut cx, call)
             6u64 => test_view.run(a, mut cx, call)
-            _ => .None
+            _ => Option<View>.None
         }
+        drawn ?? none()
     }
-    fn act(mut a: Self, call: [u8], ev: Event, mut cx: Cx) -> bool {
-        match call_number(call) {
+    fn act(mut a: Self, call: [u8], ev: Event, mut cx: Cx) {
+        let done = match call_number(call) {
             3u64 => test_measure.run(mut a, mut cx, ev, call)
             4u64 => test_measured.run(mut a, mut cx, ev, call)
             _ => false
         }
+        assert done
     }
 }
 
@@ -88,12 +91,12 @@ test "a component call renders its view" {
 test "each handler receives the measurements it asked for" {
     let s = test_state(0u64)
     let rt = Runtime.new()
-    let _ = rt.mount_root<TestState, PackedCall>(s, PackedCall { bytes: pack(test_view.with()) })
+    let _ = rt.mount_root<TestState>(s)
     let ask = Handler { owner: 0u32, gen: rt.owners[0u64].gen, msg: pack(test_measure.with()) }
-    rt.dispatch_handler<TestState, PackedCall>(mut s, ask, Event.None)
-    rt.resume_measure<TestState, PackedCall>(mut s, [rect(7u32), rect(8u32), rect(9u32)])
+    rt.dispatch_handler<TestState>(mut s, ask, Event.None)
+    rt.resume_measure<TestState>(mut s, [rect(7u32), rect(8u32), rect(9u32)])
     assert s.n == 1103u64
-    rt.resume_measure<TestState, PackedCall>(mut s, [rect(7u32)])
+    rt.resume_measure<TestState>(mut s, [rect(7u32)])
     assert s.n == 1103u64
 }
 

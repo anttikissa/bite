@@ -1701,7 +1701,7 @@ export async function mountModule(url, rootEl, opts = {}) {
         state.lastEventEl = el;
         dispatchDom(entry, EV_KEY, encodeKeyPayload(ev), ev, "globalkey");
       }
-    } else if (evName === "click" && opts.router !== false && state.ex.bite_navigate) {
+    } else if (evName === "click" && opts.router !== false && state.routes) {
       followLink(ev);
     }
   }
@@ -1735,7 +1735,7 @@ export async function mountModule(url, rootEl, opts = {}) {
   // the application transition in that case and on boot. Recheck readiness
   // in the callback because a hot reload may have closed the module meanwhile.
   function deliverNavigate(nextUrl, nativeTransition = false, transition = null) {
-    if (!ready() || !state.ex.bite_navigate) return;
+    if (!ready() || !state.routes) return;
     const targetUrl = nextUrl || "/";
     const prevUrl = lastUrl;
     lastUrl = targetUrl;
@@ -1929,6 +1929,7 @@ export async function mountModule(url, rootEl, opts = {}) {
     state.refBinds.clear();
     rootEl.textContent = "";
     state.handle = ex.bite_open();
+    state.routes = !!ex.bite_routes?.();
     state.reloading = false;
     state.crashed = false;
     if (savedState && savedState.length) {

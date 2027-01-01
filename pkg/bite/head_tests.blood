@@ -88,13 +88,15 @@ priv struct HeadTestApp {
     title: Signal<str>
 }
 
-impl Ui<HeadTestNode> for HeadTestApp {
-    fn view(a: Self, n: HeadTestNode, mut cx: Cx) -> View {
+impl Ui for HeadTestApp {
+    fn root() -> Vec<u8> { pack(test_call(HeadTestNode.Root)) }
+    fn draw(a: Self, call: [u8], mut cx: Cx) -> View {
+        let .Some(n) = test_args<HeadTestNode>(call) else { return none() }
         match n {
             .Root => {
                 cx.use_head(bite.html"<title>Root Title</title><meta name=\"description\" content=\"Root\">")
                 let show = a.show_child.get(mut cx)
-                let body = if show { child(HeadTestNode.Child) } else { empty() }
+                let body = if show { child(test_node(HeadTestNode.Child)) } else { empty() }
                 bite.html"<main>${body}</main>"
             }
             .Child => {
@@ -104,7 +106,7 @@ impl Ui<HeadTestNode> for HeadTestApp {
             }
         }
     }
-    fn on(mut _a: Self, _n: HeadTestNode, _msg: [u8], _ev: Event, mut _cx: Cx) {}
+    fn act(mut _a: Self, _msg: [u8], _ev: Event, mut _cx: Cx) {}
 }
 
 test "render_app_with_head collects cx.use_head and Runtime restores on unmount" {
@@ -112,7 +114,7 @@ test "render_app_with_head collects cx.use_head and Runtime restores on unmount"
     let app = HeadTestApp { show_child: ids.signal(true), title: ids.signal("Child <1>") }
     let head = Head.new()
     head.use_head(bite.html"<meta property=\"og:site_name\" content=\"Site\">")
-    let body = render_app_with_head<HeadTestApp, HeadTestNode>(app, HeadTestNode.Root, "/", mut head)?
+    let body = render_app_with_head<HeadTestApp>(app, "/", mut head)?
     assert body.contains("<p>Child &lt;1&gt;</p>")
     let h = head.render_html()
     assert h.contains("<title>Child &lt;1&gt;</title>")
@@ -120,7 +122,7 @@ test "render_app_with_head collects cx.use_head and Runtime restores on unmount"
     assert h.contains("content=\"Site\"")
 
     let rt = Runtime.new()
-    let _ = rt.mount_root<HeadTestApp, HeadTestNode>(app, HeadTestNode.Root)
+    let _ = rt.mount_root<HeadTestApp>(app)
     let h1 = Head.new()
     for i in 0..rt.owners.len() {
         if rt.owners[i].live && !rt.owners[i].head_html.is_empty() {
@@ -135,7 +137,7 @@ test "render_app_with_head collects cx.use_head and Runtime restores on unmount"
     let cx = Cx.new(0u32, 1u32, LocalStore.new())
     app.show_child.set(mut cx, false)
     rt.wake(cx.writes.view_of())
-    rt.flush<HeadTestApp, HeadTestNode>(app)
+    rt.flush<HeadTestApp>(app)
     let h2 = Head.new()
     for i in 0..rt.owners.len() {
         if rt.owners[i].live && !rt.owners[i].head_html.is_empty() {

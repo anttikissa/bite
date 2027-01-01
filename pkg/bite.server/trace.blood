@@ -329,8 +329,9 @@ priv fn collect_pkg_blood_files_rec(
     pkg_root: str,
     skip_out: str,
     mut out: Vec<BloodFile>,
+    mut problems: Vec<str>,
 ) needs { std.sys.Fs } {
-    let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return }
+    let entries = try { std.sys.Fs.list(dir)? } catch { err => { problems.push("could not read ${dir}: ${std.text.show(err)}"); return } }
     let dirs: Vec<str> = []
     let files: Vec<str> = []
     for e in entries {
@@ -350,7 +351,7 @@ priv fn collect_pkg_blood_files_rec(
     sort_strings(mut dirs)
     for name in files {
         let full = join_path(dir, name)
-        let raw = try { std.sys.Fs.read(full)? } catch { std.sys.IoError { .. } => continue }
+        let raw = try { std.sys.Fs.read(full)? } catch { err => { problems.push("could not read ${full}: ${std.text.show(err)}"); continue } }
         let code = strip_blood_noncode(std.text.from_utf8_lossy(raw.view_of()))
         let ns = parse_namespace_decl(code)
         let exports = parse_decl_names(code)
@@ -374,16 +375,24 @@ priv fn collect_pkg_blood_files_rec(
         })
     }
     for d in dirs {
-        collect_pkg_blood_files_rec(join_path(dir, d), pkg_root, skip_out, mut out)
+        collect_pkg_blood_files_rec(join_path(dir, d), pkg_root, skip_out, mut out, mut problems)
     }
 }
 
 /// Scans all `.blood` source files in the package rooted at `pkg_dir`.
 pub fn scan_package_blood_files(pkg_dir: str, skip_out: str) -> Vec<BloodFile> needs { std.sys.Fs } {
     let out: Vec<BloodFile> = []
-    let src_dir = package_src_dir(pkg_dir)
-    collect_pkg_blood_files_rec(src_dir, pkg_dir, skip_out, mut out)
+    let problems: Vec<str> = []
+    collect_pkg_blood_files_rec(package_src_dir(pkg_dir), pkg_dir, skip_out, mut out, mut problems)
     out
+}
+
+/// Like `scan_package_blood_files`, but fails when a folder or file cannot be read.
+pub fn read_package_blood_files(pkg_dir: str, skip_out: str) -> Result<Vec<BloodFile>, str> needs { std.sys.Fs } {
+    let out: Vec<BloodFile> = []
+    let problems: Vec<str> = []
+    collect_pkg_blood_files_rec(package_src_dir(pkg_dir), pkg_dir, skip_out, mut out, mut problems)
+    if problems.is_empty() { .Ok { value: out } } else { .Err { error: problems[0u64].clone() } }
 }
 
 priv fn resolve_start_namespace(files: [BloodFile], entry: str) -> (str, str) {

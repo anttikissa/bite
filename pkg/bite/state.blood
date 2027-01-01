@@ -72,7 +72,7 @@ pub enum Cmd {
     Js { req_id: u32, ref_id: u32, name: str, data: Vec<u8>, reply: Option<Handler> }
 }
 
-/// Execution context passed into `Ui.view` and `Ui.on`.
+/// Execution context passed into components and actions.
 pub struct Cx {
     pub owner: u32
     pub gen: u32
@@ -140,8 +140,9 @@ pub fn Cx.wrote(mut cx: Cx, d: Dep) {
     }
 }
 
-pub fn Cx.on<M: bind.Pack + std.Storable>(cx: Cx, m: M) -> Handler {
-    Handler { owner: cx.owner, gen: cx.gen, msg: pack(m) }
+/// Connects an event or a reply to an action: `ctx.on(save.with(id))`.
+pub fn Cx.on<A: bind.Pack>(cx: Cx, call: ActionCall<A>) -> Handler {
+    Handler { owner: cx.owner, gen: cx.gen, msg: pack(call) }
 }
 
 pub fn Cx.prevent_default(mut cx: Cx) { cx.prevent_def = true }
@@ -769,14 +770,15 @@ pub fn Ids.memo<T>(mut ids: Ids) -> Memo<T> {
     Memo.new<T>(ids.alloc())
 }
 
-/// Component rendering and event dispatch interface implemented by every Bite app.
-/// An app written with a node type implements `view` and `on`. For an app written with
-/// `@derive(bite.Component)` functions, the build implements `draw` and `act`.
-pub trait Ui<N> {
-    fn view(_a: Self, _node: N, mut _cx: Cx) -> View { none() }
-    fn on(mut _a: Self, _node: N, _msg: [u8], _ev: Event, mut _cx: Cx) {}
-    /// Draws the component that a packed call names. `.None` means the app uses `view`.
-    fn draw(_a: Self, _call: [u8], mut _cx: Cx) -> Option<View> { .None }
-    /// Runs the action that a packed call names. `false` means the app uses `on`.
-    fn act(mut _a: Self, _call: [u8], _ev: Event, mut _cx: Cx) -> bool { false }
+/// Connects an app to the runtime. The Bite build writes this for every app, from its
+/// `parts()` function and its `@derive(bite.Component)` and `@derive(bite.Action)` functions.
+pub trait Ui {
+    /// The packed calls of the outermost component, the first action and the navigation action.
+    fn root() -> Vec<u8>
+    fn boot() -> Vec<u8> { [] }
+    fn navigate() -> Vec<u8> { [] }
+    /// Draws the component that a packed call names.
+    fn draw(a: Self, call: [u8], mut cx: Cx) -> View
+    /// Runs the action that a packed call names.
+    fn act(mut a: Self, call: [u8], ev: Event, mut cx: Cx)
 }

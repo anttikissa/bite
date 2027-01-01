@@ -3,6 +3,11 @@
 /// routing, streaming, text editing and synchronization without a browser.
 namespace bite
 
+/// The test apps draw and act on plain values. These wrap a value the way `with` does.
+priv fn test_node<A>(move args: A) -> ComponentCall<A> { ComponentCall { number: 0u64, args } }
+priv fn test_call<A>(move args: A) -> ActionCall<A> { ActionCall { number: 0u64, args } }
+priv fn test_args<A: bind.Pack>(call: [u8]) -> Option<A> { unpack<A>(call[1u64..call.len()]) }
+
 @derive(Copy, Eq, bind.Pack, bite.Schema)
 priv enum TNode {
     Board
@@ -53,16 +58,18 @@ priv fn TApp.new() -> TApp {
     }
 }
 
-impl Ui<TNode> for TApp {
-    fn view(a: Self, node: TNode, mut cx: Cx) -> View {
+impl Ui for TApp {
+    fn root() -> Vec<u8> { pack(test_call(TNode.Board)) }
+    fn draw(a: Self, call: [u8], mut cx: Cx) -> View {
+        let .Some(node) = test_args<TNode>(call) else { return none() }
         match node {
             .Board => {
                 let n = a.count.get(mut cx)
                 bite.html"""
                 <div class="board" data-n=${n}>
-                  ${bite.child(TNode.Col { col: 0u32 })}
-                  ${bite.child(TNode.Col { col: 1u32 })}
-                  ${bite.child(TNode.Col { col: 2u32 })}
+                  ${bite.child(test_node(TNode.Col { col: 0u32 }))}
+                  ${bite.child(test_node(TNode.Col { col: 1u32 }))}
+                  ${bite.child(test_node(TNode.Col { col: 2u32 }))}
                 </div>
                 """
             }
@@ -70,7 +77,7 @@ impl Ui<TNode> for TApp {
                 let ids = a.cards.group_ids(mut cx, col.to_u64())
                 bite.html"""
                 <section class="col">
-                  ${bite.for_each(ids, { id => id }, { id => TNode.Card { id } })}
+                  ${bite.for_each(ids, { id => id }, { id => test_node(TNode.Card { id }) })}
                 </section>
                 """
             }
@@ -83,8 +90,8 @@ impl Ui<TNode> for TApp {
                 bite.html"""
                 <li class="card">
                   <span>${title}</span>
-                  <button on:click=${cx.on(TMsg.Bump)}>${clicks}</button>
-                  ${bite.child(TNode.Menu { card_id: id })}
+                  <button on:click=${cx.on(test_call(TMsg.Bump))}>${clicks}</button>
+                  ${bite.child(test_node(TNode.Menu { card_id: id }))}
                 </li>
                 """
             }
@@ -92,9 +99,9 @@ impl Ui<TNode> for TApp {
                 let open = a.menu_open.of(mut cx)
                 bite.html"""
                 <div class="menu" data-card=${card_id}>
-                  <button on:click=${cx.on(TMsg.ToggleMenu)}>Menu</button>
+                  <button on:click=${cx.on(test_call(TMsg.ToggleMenu))}>Menu</button>
                   ${if open {
-                      bite.html"<div class='pop' on:click=${cx.on(TMsg.PickClose)}>Open</div>"
+                      bite.html"<div class='pop' on:click=${cx.on(test_call(TMsg.PickClose))}>Open</div>"
                   } else { bite.none() }}
                 </div>
                 """
@@ -102,8 +109,8 @@ impl Ui<TNode> for TApp {
         }
     }
 
-    fn on(mut a: Self, node: TNode, msg: [u8], _ev: Event, mut cx: Cx) {
-        let .Some(m) = unpack<TMsg>(msg) else { return }
+    fn act(mut a: Self, msg: [u8], _ev: Event, mut cx: Cx) {
+        let .Some(m) = test_args<TMsg>(msg) else { return }
         match m {
             .MoveCard { id, to } => {
                 if a.cards.untrack(id) is .Some(c) {
@@ -112,7 +119,7 @@ impl Ui<TNode> for TApp {
             }
             .MoveAndEdit { id, to, title } => {
                 a.cards.put_grouped(mut cx, id, to.to_u64(), TCard { title: "Edited-${title}", col: to })
-                if node is .Menu { .. } {
+                if cx.owner != 0u32 {
                     a.menu_open.set(mut cx, false)
                 }
             }
@@ -132,7 +139,7 @@ impl Ui<TNode> for TApp {
 }
 
 priv fn find_owner(rt: Runtime, node: TNode) -> Option<u32> {
-    let want = pack(node)
+    let want = pack(test_call(node))
     for i in 0..rt.owners.len() {
         if rt.owners[i].live && rt.owners[i].props == want {
             return .Some(i.to_u32())
@@ -161,7 +168,7 @@ test "flat view contiguous and sub template diff" {
 test "bidirectional cross column adoption and dirty adopted rerun" {
     let app = TApp.new()
     let rt = Runtime.new()
-    let root_id = rt.mount_root<TApp, TNode>(app, TNode.Board)
+    let root_id = rt.mount_root<TApp>(app)
 
     let .Some(card10) = find_owner(rt, TNode.Card { id: 10u64 }) else { assert(false); return }
     let .Some(card20) = find_owner(rt, TNode.Card { id: 20u64 }) else { assert(false); return }
@@ -170,16 +177,16 @@ test "bidirectional cross column adoption and dirty adopted rerun" {
     let card20_inst = rt.owners[card20.to_u64()].root_inst
 
     // Set Local<u64> on Card 10 and open its nested Menu.
-    rt.dispatch_handler<TApp, TNode>(mut app, Handler { owner: card10, gen: rt.owners[card10.to_u64()].gen, msg: pack(TMsg.Bump) }, Event.None)
-    rt.dispatch_handler<TApp, TNode>(mut app, Handler { owner: menu10, gen: rt.owners[menu10.to_u64()].gen, msg: pack(TMsg.ToggleMenu) }, Event.None)
+    rt.dispatch_handler<TApp>(mut app, Handler { owner: card10, gen: rt.owners[card10.to_u64()].gen, msg: pack(test_call(TMsg.Bump)) }, Event.None)
+    rt.dispatch_handler<TApp>(mut app, Handler { owner: menu10, gen: rt.owners[menu10.to_u64()].gen, msg: pack(test_call(TMsg.ToggleMenu)) }, Event.None)
 
     // Move Card 10 RIGHT (Col 0 -> Col 2): must adopt with 1 move, 0 mounts, 0 disposes, preserving Local + Menu.
     let m0 = rt.stat_mounts
     let d0 = rt.stat_disposes
     let a0 = rt.stat_adoptions
-    rt.dispatch_handler<TApp, TNode>(
+    rt.dispatch_handler<TApp>(
         mut app,
-        Handler { owner: root_id, gen: rt.owners[root_id.to_u64()].gen, msg: pack(TMsg.MoveCard { id: 10u64, to: 2u32 }) },
+        Handler { owner: root_id, gen: rt.owners[root_id.to_u64()].gen, msg: pack(test_call(TMsg.MoveCard { id: 10u64, to: 2u32 })) },
         Event.None
     )
     assert(rt.stat_adoptions == a0 + 1u64)
@@ -196,9 +203,9 @@ test "bidirectional cross column adoption and dirty adopted rerun" {
     let m1 = rt.stat_mounts
     let d1 = rt.stat_disposes
     let r1 = rt.stat_renders
-    rt.dispatch_handler<TApp, TNode>(
+    rt.dispatch_handler<TApp>(
         mut app,
-        Handler { owner: root_id, gen: rt.owners[root_id.to_u64()].gen, msg: pack(TMsg.MoveAndEdit { id: 20u64, to: 0u32, title: 99u32 }) },
+        Handler { owner: root_id, gen: rt.owners[root_id.to_u64()].gen, msg: pack(test_call(TMsg.MoveAndEdit { id: 20u64, to: 0u32, title: 99u32 })) },
         Event.None
     )
     assert(rt.stat_adoptions == a1 + 1u64)
@@ -212,9 +219,9 @@ test "bidirectional cross column adoption and dirty adopted rerun" {
     assert(same_hole_val(rt.insts[card20_inst.to_u64()].holes[0u64], Hole.Text { s: "Edited-99" }))
 
     // Move Card 10 LEFT (Col 2 -> Col 0) from its nested Menu while closing the menu AND editing title in one event!
-    rt.dispatch_handler<TApp, TNode>(
+    rt.dispatch_handler<TApp>(
         mut app,
-        Handler { owner: menu10, gen: rt.owners[menu10.to_u64()].gen, msg: pack(TMsg.MoveAndEdit { id: 10u64, to: 0u32, title: 77u32 }) },
+        Handler { owner: menu10, gen: rt.owners[menu10.to_u64()].gen, msg: pack(test_call(TMsg.MoveAndEdit { id: 10u64, to: 0u32, title: 77u32 })) },
         Event.None
     )
     assert(find_owner(rt, TNode.Card { id: 10u64 }) == .Some(card10))
@@ -273,7 +280,7 @@ test "utf16 emoji offsets and inverse edit" {
 test "recycle stability 1000 cycles" {
     let app = TApp.new()
     let rt = Runtime.new()
-    let root_id = rt.mount_root<TApp, TNode>(app, TNode.Board)
+    let root_id = rt.mount_root<TApp>(app)
     let base_owners = rt.live_owners()
     let base_insts = rt.live_insts()
 
@@ -283,13 +290,13 @@ test "recycle stability 1000 cycles" {
         app.cards.put_grouped(mut cx, id, 1u64, TCard { title: "Tmp", col: 1u32 })
         rt.locals = move cx.locals
         rt.wake(cx.writes)
-        rt.flush<TApp, TNode>(app)
+        rt.flush<TApp>(app)
 
         // Write a Local value on the temporary card so we verify LocalStore stays clean on disposal.
         if find_owner(rt, TNode.Card { id }) is .Some(cid) {
-            rt.dispatch_handler<TApp, TNode>(
+            rt.dispatch_handler<TApp>(
                 mut app,
-                Handler { owner: cid, gen: rt.owners[cid.to_u64()].gen, msg: pack(TMsg.Bump) },
+                Handler { owner: cid, gen: rt.owners[cid.to_u64()].gen, msg: pack(test_call(TMsg.Bump)) },
                 Event.None
             )
         }
@@ -298,7 +305,7 @@ test "recycle stability 1000 cycles" {
         app.cards.remove(mut cx2, id)
         rt.locals = move cx2.locals
         rt.wake(cx2.writes)
-        rt.flush<TApp, TNode>(app)
+        rt.flush<TApp>(app)
     }
 
     assert(rt.live_owners() == base_owners)
@@ -312,7 +319,7 @@ test "query auto-aborts on key switch, drops stale responses, and sanitizes on p
     let ids = Ids.new()
     let q: Query<u32, str> = ids.query()
     let cx = Cx.new(0u32, 1u32, LocalStore.new())
-    let h = cx.on(TMsg.Bump)
+    let h = cx.on(test_call(TMsg.Bump))
 
     // Start query for channel 1 -> req_id 1
     let r1 = q.fetch_get(mut cx, 1u32, "/api/ch/1", h)
@@ -398,14 +405,14 @@ test "store put_grouped_sorted inserts in order and single row update avoids gro
 test "owner disposal auto-aborts pending async requests" {
     let app = TApp.new()
     let rt = Runtime.new()
-    let root_id = rt.mount_root<TApp, TNode>(app, TNode.Board)
+    let root_id = rt.mount_root<TApp>(app)
     let .Some(card10) = find_owner(rt, TNode.Card { id: 10u64 }) else { assert(false); return }
     let gen10 = rt.owners[card10.to_u64()].gen
 
     // Register a pending fetch owned by card10
     let req_id = rt.next_req_id
     rt.next_req_id += 1u32
-    rt.pending_async.push((req_id, Handler { owner: card10, gen: gen10, msg: pack(TMsg.Bump) }))
+    rt.pending_async.push((req_id, Handler { owner: card10, gen: gen10, msg: pack(test_call(TMsg.Bump)) }))
     assert(rt.pending_async.len() == 1u64)
 
     // Remove card10 -> flush disposes card10 -> pending_async must empty and emit OP_ABORT
@@ -414,7 +421,7 @@ test "owner disposal auto-aborts pending async requests" {
     app.cards.remove(mut cx, 10u64)
     rt.locals = move cx.locals
     rt.wake(cx.writes)
-    rt.flush<TApp, TNode>(app)
+    rt.flush<TApp>(app)
 
     assert(rt.pending_async.is_empty())
     // Verify OP_ABORT (20) was written into ops stream
@@ -434,12 +441,14 @@ enum TOrderNode { List, Item { id: u64 } }
 @derive(bind.Pack, Schema)
 struct TOrderApp { items: Collection<u8> }
 
-impl Ui<TOrderNode> for TOrderApp {
-    fn view(a: Self, node: TOrderNode, mut cx: Cx) -> View {
+impl Ui for TOrderApp {
+    fn root() -> Vec<u8> { pack(test_call(TOrderNode.List)) }
+    fn draw(a: Self, call: [u8], mut cx: Cx) -> View {
+        let .Some(node) = test_args<TOrderNode>(call) else { return none() }
         match node {
             .List => {
                 let ids = a.items.ids(mut cx)
-                html"<div>${for_each(ids, { id => id }, { id => TOrderNode.Item { id } })}</div>"
+                html"<div>${for_each(ids, { id => id }, { id => test_node(TOrderNode.Item { id }) })}</div>"
             }
             .Item { id } => {
                 let kind = a.items.get(mut cx, id) ?? 0u8
@@ -447,7 +456,7 @@ impl Ui<TOrderNode> for TOrderApp {
             }
         }
     }
-    fn on(mut _a: Self, _n: TOrderNode, _m: [u8], _e: Event, mut _cx: Cx) {}
+    fn act(mut _a: Self, _m: [u8], _e: Event, mut _cx: Cx) {}
 }
 
 test "owner root template swap mounts before next sibling, preserving list order" {
@@ -458,11 +467,11 @@ test "owner root template swap mounts before next sibling, preserving list order
     items.put(mut cx0, 2u64, 0u8)
     let app = TOrderApp { items }
     let rt = Runtime.new()
-    let _ = rt.mount_root<TOrderApp, TOrderNode>(app, TOrderNode.List)
+    let _ = rt.mount_root<TOrderApp>(app)
     let item1: u32 = 0u32
     let item2: u32 = 0u32
-    let p1 = pack(TOrderNode.Item { id: 1u64 })
-    let p2 = pack(TOrderNode.Item { id: 2u64 })
+    let p1 = pack(test_call(TOrderNode.Item { id: 1u64 }))
+    let p2 = pack(test_call(TOrderNode.Item { id: 2u64 }))
     for i in 0..rt.owners.len() {
         if rt.owners[i].live && bytes_eq(rt.owners[i].props, p1) { item1 = i.to_u32() }
         if rt.owners[i].live && bytes_eq(rt.owners[i].props, p2) { item2 = i.to_u32() }
@@ -476,7 +485,7 @@ test "owner root template swap mounts before next sibling, preserving list order
     app.items.put(mut cx, 1u64, 0u8)
     rt.locals = move cx.locals
     rt.wake(cx.writes)
-    rt.flush<TOrderApp, TOrderNode>(app)
+    rt.flush<TOrderApp>(app)
 
     let item1_inst = rt.owners[item1.to_u64()].root_inst
     // Scan ops stream for OP_MOUNT_INST(item1_inst, _, _, _, before_inst == item2_inst).
@@ -504,19 +513,21 @@ priv struct TRouterApp {
     last_nav: Signal<str>
 }
 
-impl Ui<TRouterNode> for TRouterApp {
-    fn view(a: Self, _node: TRouterNode, mut cx: Cx) -> View {
+impl Ui for TRouterApp {
+    fn root() -> Vec<u8> { pack(test_call(TRouterNode.Root)) }
+    fn navigate() -> Vec<u8> { pack(test_call(TRouterMsg.OnNav)) }
+    fn draw(a: Self, _call: [u8], mut cx: Cx) -> View {
         let u = cx.url()
         let last = a.last_nav.get(mut cx)
         html"<main data-path=${u.path}>${last}</main>"
     }
 
-    fn on(mut a: Self, _node: TRouterNode, msg: [u8], ev: Event, mut cx: Cx) {
+    fn act(mut a: Self, msg: [u8], ev: Event, mut cx: Cx) {
         if ev is .Navigate { url } {
             a.last_nav.set(mut cx, url.raw.clone())
             return
         }
-        let .Some(m) = unpack<TRouterMsg>(msg) else { return }
+        let .Some(m) = test_args<TRouterMsg>(msg) else { return }
         match m {
             .Go { path } => cx.navigate(path)
             .OnNav => {}
@@ -545,10 +556,10 @@ test "router parses paths, params, wildcards, query strings, and wakes cx.url su
     let ids = Ids.new()
     let app = TRouterApp { last_nav: ids.signal("") }
     let rt = Runtime.new()
-    let _ = rt.mount_root<TRouterApp, TRouterNode>(app, TRouterNode.Root)
+    let _ = rt.mount_root<TRouterApp>(app)
     let renders_before = rt.stat_renders
     rt.ops.clear()
-    rt.navigate<TRouterApp, TRouterNode>(mut app, "/channels/2?thread=7", pack(TRouterMsg.OnNav))
+    rt.navigate<TRouterApp>(mut app, "/channels/2?thread=7")
     assert rt.url == "/channels/2?thread=7"
     assert app.last_nav.untrack() == "/channels/2?thread=7"
     assert rt.stat_renders > renders_before
@@ -566,12 +577,14 @@ priv struct TSelApp {
     sel: Projection
 }
 
-impl Ui<TSelNode> for TSelApp {
-    fn view(a: Self, node: TSelNode, mut cx: Cx) -> View {
+impl Ui for TSelApp {
+    fn root() -> Vec<u8> { pack(test_call(TSelNode.List)) }
+    fn draw(a: Self, call: [u8], mut cx: Cx) -> View {
+        let .Some(node) = test_args<TSelNode>(call) else { return none() }
         match node {
             .List => {
                 let ids = a.rows.ids(mut cx)
-                html"<tbody>${for_each(ids, { id => id }, { id => TSelNode.Row { id } })}</tbody>"
+                html"<tbody>${for_each(ids, { id => id }, { id => test_node(TSelNode.Row { id }) })}</tbody>"
             }
             .Row { id } => {
                 let active = a.sel.is_selected(mut cx, id)
@@ -581,7 +594,7 @@ impl Ui<TSelNode> for TSelApp {
             }
         }
     }
-    fn on(mut _a: Self, _n: TSelNode, _m: [u8], _e: Event, mut _cx: Cx) {}
+    fn act(mut _a: Self, _m: [u8], _e: Event, mut _cx: Cx) {}
 }
 
 test "mixed keyed edits retain the right owners and move only the displaced row" {
@@ -591,7 +604,7 @@ test "mixed keyed edits retain the right owners and move only the displaced row"
     for i in 1..13u64 { rows.put(mut cx, i, TRow { label: "r-${i}" }) }
     let app = TSelApp { rows, sel: ids.projection() }
     let rt = Runtime.new()
-    let _ = rt.mount_root<TSelApp, TSelNode>(app, TSelNode.List)
+    let _ = rt.mount_root<TSelApp>(app)
     let root = rt.owners[0u64].root_inst.to_u64()
     let old = rt.insts[root].kid_owners[0u64].1.clone()
     let changes = Cx.new(0u32, 0u32, LocalStore.new())
@@ -599,7 +612,7 @@ test "mixed keyed edits retain the right owners and move only the displaced row"
     app.rows.put(mut changes, 13u64, TRow { label: "new" })
     app.rows.swap_order(mut changes, 1u64, 11u64)
     rt.wake(changes.writes)
-    rt.flush<TSelApp, TSelNode>(app)
+    rt.flush<TSelApp>(app)
     let kids = rt.insts[root].kid_owners[0u64].1
     assert kids[0u64] == old[0u64]
     assert kids[11u64] == old[2u64]
@@ -618,7 +631,7 @@ test "selector O(1) wake, store swap/modify/clear, and OP_CLEAR_SLOT" {
     }
     let app = TSelApp { rows, sel }
     let rt = Runtime.new()
-    let _ = rt.mount_root<TSelApp, TSelNode>(app, TSelNode.List)
+    let _ = rt.mount_root<TSelApp>(app)
     assert rt.live_owners() == 21u64
 
     // Select row 5: must render ONLY 1 row (row 5), NOT all 20!
@@ -627,7 +640,7 @@ test "selector O(1) wake, store swap/modify/clear, and OP_CLEAR_SLOT" {
     app.sel.set(mut cx1, .Some(5u64))
     rt.locals = move cx1.locals
     rt.wake(cx1.writes)
-    rt.flush<TSelApp, TSelNode>(app)
+    rt.flush<TSelApp>(app)
     assert rt.stat_renders == r0 + 1u64
 
     // Switch selection 5 -> 12: must render ONLY 2 rows (5 and 12)!
@@ -636,7 +649,7 @@ test "selector O(1) wake, store swap/modify/clear, and OP_CLEAR_SLOT" {
     app.sel.set(mut cx2, .Some(12u64))
     rt.locals = move cx2.locals
     rt.wake(cx2.writes)
-    rt.flush<TSelApp, TSelNode>(app)
+    rt.flush<TSelApp>(app)
     assert rt.stat_renders == r1 + 2u64
 
     // Collection.modify row 3 in-place: must render ONLY 1 row (row 3), NOT List!
@@ -645,7 +658,7 @@ test "selector O(1) wake, store swap/modify/clear, and OP_CLEAR_SLOT" {
     app.rows.modify(mut cx3, 3u64, { mut row => row.label.push("!") })
     rt.locals = move cx3.locals
     rt.wake(cx3.writes)
-    rt.flush<TSelApp, TSelNode>(app)
+    rt.flush<TSelApp>(app)
     assert rt.stat_renders == r2 + 1u64
 
     // Collection.swap_order(1, 18): 2-row swap fast path emits exactly 2 moves and 0 mounts/disposes!
@@ -656,7 +669,7 @@ test "selector O(1) wake, store swap/modify/clear, and OP_CLEAR_SLOT" {
     app.rows.swap_order(mut cx4, 1u64, 18u64)
     rt.locals = move cx4.locals
     rt.wake(cx4.writes)
-    rt.flush<TSelApp, TSelNode>(app)
+    rt.flush<TSelApp>(app)
     assert rt.stat_moves == mv0 + 2u64
     assert rt.stat_mounts == m0
     assert rt.stat_disposes == d0
@@ -667,7 +680,7 @@ test "selector O(1) wake, store swap/modify/clear, and OP_CLEAR_SLOT" {
     app.rows.clear(mut cx5)
     rt.locals = move cx5.locals
     rt.wake(cx5.writes)
-    rt.flush<TSelApp, TSelNode>(app)
+    rt.flush<TSelApp>(app)
     assert rt.live_owners() == 1u64
     assert rt.live_insts() == 1u64
     let ops_v = rt.ops.ops.view_of()
@@ -791,14 +804,16 @@ priv fn TBoundApp.new() -> TBoundApp {
     }
 }
 
-impl Ui<TBoundNode> for TBoundApp {
-    fn view(a: Self, node: TBoundNode, mut cx: Cx) -> View {
+impl Ui for TBoundApp {
+    fn root() -> Vec<u8> { pack(test_call(TBoundNode.Root)) }
+    fn draw(a: Self, call: [u8], mut cx: Cx) -> View {
+        let .Some(node) = test_args<TBoundNode>(call) else { return none() }
         match node {
             .Root => {
                 let show_a = a.show_attach.get(mut cx)
                 let cfg = a.attach_cfg.get(mut cx)
                 let attach_hole = if show_a {
-                    a.canvas_ref.attach("my.canvas", cfg, cx.on(TBoundMsg.AttachEv))
+                    a.canvas_ref.attach("my.canvas", cfg, cx.on(test_call(TBoundMsg.AttachEv)))
                 } else {
                     empty()
                 }
@@ -809,9 +824,9 @@ impl Ui<TBoundNode> for TBoundApp {
                 }
                 let body = bite.html"""
                 <div class="panes">
-                  ${child(TBoundNode.PaneA)}
-                  ${child(TBoundNode.PaneB)}
-                  ${child(TBoundNode.Inner)}
+                  ${child(test_node(TBoundNode.PaneA))}
+                  ${child(test_node(TBoundNode.PaneB))}
+                  ${child(test_node(TBoundNode.Inner))}
                 </div>
                 """
                 let guarded = a.loading.show(mut cx, body, bite.html"<div class='loading'>Loading...</div>")
@@ -819,7 +834,7 @@ impl Ui<TBoundNode> for TBoundApp {
                 <main>
                   <canvas ${attach_hole} ${post_hole}></canvas>
                   ${a.errored.show(mut cx, guarded, { err, mut cx =>
-                      bite.html"<div class='err'>${err}<button on:click=${cx.on(TBoundMsg.Retry)}>Retry</button></div>"
+                      bite.html"<div class='err'>${err}<button on:click=${cx.on(test_call(TBoundMsg.Retry))}>Retry</button></div>"
                   })}
                 </main>
                 """
@@ -829,7 +844,7 @@ impl Ui<TBoundNode> for TBoundApp {
                 let show_p = a.show_portal.get(mut cx)
                 await_view(st, { txt =>
                     bite.html"""
-                    <section class="a">${txt}${if show_p { portal("body", TBoundNode.Tip) } else { empty() }}</section>
+                    <section class="a">${txt}${if show_p { portal("body", test_node(TBoundNode.Tip)) } else { empty() }}</section>
                     """
                 })
             }
@@ -848,8 +863,8 @@ impl Ui<TBoundNode> for TBoundApp {
         }
     }
 
-    fn on(mut a: Self, _node: TBoundNode, msg: [u8], ev: Event, mut cx: Cx) {
-        let .Some(m) = unpack<TBoundMsg>(msg) else { return }
+    fn act(mut a: Self, msg: [u8], ev: Event, mut cx: Cx) {
+        let .Some(m) = test_args<TBoundMsg>(msg) else { return }
         match m {
             .Retry => {
                 a.a.set(mut cx, Async.Ready("recovered"))
@@ -867,7 +882,7 @@ impl Ui<TBoundNode> for TBoundApp {
                 }
             }
             .PostCmd => {
-                let _ = cx.js("web.storage.get", "theme", cx.on(TBoundMsg.JsReply))
+                let _ = cx.js("web.storage.get", "theme", cx.on(test_call(TBoundMsg.JsReply)))
                 cx.post_js(.Some(a.canvas_ref), "web.canvas.draw", [1u8, 2u8, 3u8])
             }
         }
@@ -935,7 +950,7 @@ test "a short host buffer preserves the full frame for retry" {
 test "Loading parks until all descendants settle; Errored latches and resets" {
     let app = TBoundApp.new()
     let rt = Runtime.new()
-    let _ = rt.mount_root<TBoundApp, TBoundNode>(app, TBoundNode.Root)
+    let _ = rt.mount_root<TBoundApp>(app)
 
     // Initial mount: both PaneA and PaneB are Pending -> outer boundary must park in ONE flush!
     assert rt.boundary_insts.len() == 3u64
@@ -956,7 +971,7 @@ test "Loading parks until all descendants settle; Errored latches and resets" {
     app.show_portal.set(mut cx1, true)
     rt.locals = move cx1.locals
     rt.wake(cx1.writes)
-    rt.flush<TBoundApp, TBoundNode>(app)
+    rt.flush<TBoundApp>(app)
     assert rt.insts[outer_inst.to_u64()].parked
     assert count_op_bytes(rt.ops.ops.view_of(), OP_PARK) == 1u32 // portal parked
 
@@ -966,7 +981,7 @@ test "Loading parks until all descendants settle; Errored latches and resets" {
     app.b.set(mut cx2, Async.Ready("B-ready"))
     rt.locals = move cx2.locals
     rt.wake(cx2.writes)
-    rt.flush<TBoundApp, TBoundNode>(app)
+    rt.flush<TBoundApp>(app)
     assert !rt.insts[outer_inst.to_u64()].parked
     assert count_op_bytes(rt.ops.ops.view_of(), OP_PARK) == 2u32 // boundary + portal unparked
 
@@ -976,7 +991,7 @@ test "Loading parks until all descendants settle; Errored latches and resets" {
     app.a.set(mut cx3, Async.Refreshing("A-ready"))
     rt.locals = move cx3.locals
     rt.wake(cx3.writes)
-    rt.flush<TBoundApp, TBoundNode>(app)
+    rt.flush<TBoundApp>(app)
     assert !rt.insts[outer_inst.to_u64()].parked
     assert count_op_bytes(rt.ops.ops.view_of(), OP_PARK) == 0u32
 
@@ -986,7 +1001,7 @@ test "Loading parks until all descendants settle; Errored latches and resets" {
         app.inner_src.set(mut cxp, if waits { Async<str>.Pending } else { Async<str>.Ready("ok") })
         rt.locals = move cxp.locals
         rt.wake(cxp.writes)
-        rt.flush<TBoundApp, TBoundNode>(app)
+        rt.flush<TBoundApp>(app)
         assert rt.insts[outer_inst.to_u64()].parked == waits
     }
 
@@ -996,7 +1011,7 @@ test "Loading parks until all descendants settle; Errored latches and resets" {
     app.inner_src.set(mut cx4, Async.Failed { err: "inner-boom", old: .None })
     rt.locals = move cx4.locals
     rt.wake(cx4.writes)
-    rt.flush<TBoundApp, TBoundNode>(app)
+    rt.flush<TBoundApp>(app)
     let cx_check = Cx.new(0u32, 1u32, move rt.locals)
     assert app.errored.error(mut cx_check) is .None
     rt.locals = move cx_check.locals
@@ -1007,15 +1022,15 @@ test "Loading parks until all descendants settle; Errored latches and resets" {
     app.a.set(mut cx5, Async.Failed { err: "network down", old: .None })
     rt.locals = move cx5.locals
     rt.wake(cx5.writes)
-    rt.flush<TBoundApp, TBoundNode>(app)
+    rt.flush<TBoundApp>(app)
     assert rt.live_owners() < owners_before_err
     let cx_err = Cx.new(0u32, 1u32, move rt.locals)
     assert app.errored.error(mut cx_err) == .Some("network down")
     rt.locals = move cx_err.locals
 
     // Reset boundary via Retry handler -> recovers and remounts body!
-    let retry_h = Handler { owner: 0u32, gen: 1u32, msg: pack(TBoundMsg.Retry) }
-    rt.dispatch_handler<TBoundApp, TBoundNode>(mut app, retry_h, Event.None)
+    let retry_h = Handler { owner: 0u32, gen: 1u32, msg: pack(test_call(TBoundMsg.Retry)) }
+    rt.dispatch_handler<TBoundApp>(mut app, retry_h, Event.None)
     let cx_rec = Cx.new(0u32, 1u32, move rt.locals)
     assert app.errored.error(mut cx_rec) is .None
     rt.locals = move cx_rec.locals
@@ -1025,7 +1040,7 @@ test "Loading parks until all descendants settle; Errored latches and resets" {
 test "declarative ref attach lifecycle, imperative js bridge, and web binary helpers" {
     let app = TBoundApp.new()
     let rt = Runtime.new()
-    let _ = rt.mount_root<TBoundApp, TBoundNode>(app, TBoundNode.Root)
+    let _ = rt.mount_root<TBoundApp>(app)
 
     // Re-rendering without changing attach config must NOT emit OP_JS or OP_ABORT!
     rt.ops.clear()
@@ -1034,14 +1049,14 @@ test "declarative ref attach lifecycle, imperative js bridge, and web binary hel
     app.b.set(mut cx0, Async.Ready("done"))
     rt.locals = move cx0.locals
     rt.wake(cx0.writes)
-    rt.flush<TBoundApp, TBoundNode>(app)
+    rt.flush<TBoundApp>(app)
     assert count_op_bytes(rt.ops.ops.view_of(), OP_JS) == 0u32
     assert count_op_bytes(rt.ops.ops.view_of(), OP_ABORT) == 0u32
 
     // Deliver streaming JS data to the first attachment (req_id == 1) -> retains handler!
-    rt.fire_async<TBoundApp, TBoundNode>(mut app, 1u32, ASYNC_JS_DATA, 0u32, "frame-1")
+    rt.fire_async<TBoundApp>(mut app, 1u32, ASYNC_JS_DATA, 0u32, "frame-1")
     assert app.js_count == 1u32 && app.last_js_kind == 1u8 && app.last_js_data == "frame-1"
-    rt.fire_async<TBoundApp, TBoundNode>(mut app, 1u32, ASYNC_JS_DATA, 0u32, "frame-2")
+    rt.fire_async<TBoundApp>(mut app, 1u32, ASYNC_JS_DATA, 0u32, "frame-2")
     assert app.js_count == 2u32 && app.last_js_data == "frame-2"
 
     // Changing attach_cfg aborts old req_id and starts a fresh OP_JS!
@@ -1050,7 +1065,7 @@ test "declarative ref attach lifecycle, imperative js bridge, and web binary hel
     app.attach_cfg.set(mut cx1, "v2")
     rt.locals = move cx1.locals
     rt.wake(cx1.writes)
-    rt.flush<TBoundApp, TBoundNode>(app)
+    rt.flush<TBoundApp>(app)
     assert count_op_bytes(rt.ops.ops.view_of(), OP_ABORT) == 1u32
     assert count_op_bytes(rt.ops.ops.view_of(), OP_JS) == 1u32
 
@@ -1060,16 +1075,16 @@ test "declarative ref attach lifecycle, imperative js bridge, and web binary hel
     app.show_attach.set(mut cx2, false)
     rt.locals = move cx2.locals
     rt.wake(cx2.writes)
-    rt.flush<TBoundApp, TBoundNode>(app)
+    rt.flush<TBoundApp>(app)
     assert count_op_bytes(rt.ops.ops.view_of(), OP_ABORT) == 2u32
 
     // Imperative cx.js + cx.post_js + Done reply retiring handler
     rt.ops.clear()
-    let post_h = Handler { owner: 0u32, gen: 1u32, msg: pack(TBoundMsg.PostCmd) }
-    rt.dispatch_handler<TBoundApp, TBoundNode>(mut app, post_h, Event.None)
+    let post_h = Handler { owner: 0u32, gen: 1u32, msg: pack(test_call(TBoundMsg.PostCmd)) }
+    rt.dispatch_handler<TBoundApp>(mut app, post_h, Event.None)
     assert count_op_bytes(rt.ops.ops.view_of(), OP_JS) == 2u32
     let req_id = rt.pending_async[0u64].0
-    rt.fire_async<TBoundApp, TBoundNode>(mut app, req_id, ASYNC_JS_DONE, 0u32, "dark")
+    rt.fire_async<TBoundApp>(mut app, req_id, ASYNC_JS_DONE, 0u32, "dark")
     assert app.last_js_kind == 2u8 && app.last_js_data == "dark"
     assert rt.pending_async.is_empty()
 
@@ -1099,8 +1114,9 @@ priv struct TFocusApp {
     input_ref: DomRef
 }
 
-impl Ui<TFocusNode> for TFocusApp {
-    fn view(a: Self, _n: TFocusNode, mut cx: Cx) -> View {
+impl Ui for TFocusApp {
+    fn root() -> Vec<u8> { pack(test_call(TFocusNode.Root)) }
+    fn draw(a: Self, _call: [u8], mut cx: Cx) -> View {
         let open = a.open.get(mut cx)
         html"""
         <div>
@@ -1108,8 +1124,8 @@ impl Ui<TFocusNode> for TFocusApp {
         </div>
         """
     }
-    fn on(mut a: Self, _n: TFocusNode, msg: [u8], _ev: Event, mut cx: Cx) {
-        if unpack<TFocusMsg>(msg) is .Some(.OpenModal) {
+    fn act(mut a: Self, msg: [u8], _ev: Event, mut cx: Cx) {
+        if test_args<TFocusMsg>(msg) is .Some(.OpenModal) {
             a.open.set(mut cx, true)
             cx.focus(a.input_ref)
         }
@@ -1120,11 +1136,11 @@ test "commands like focus run after flush so newly mounted refs exist" {
     let ids = Ids.new()
     let app = TFocusApp { open: ids.signal<bool>(false), input_ref: ids.dom_ref() }
     let rt = Runtime.new()
-    let _ = rt.mount_root<TFocusApp, TFocusNode>(app, TFocusNode.Root)
+    let _ = rt.mount_root<TFocusApp>(app)
 
     rt.ops.clear()
-    let h = Handler { owner: 0u32, gen: 1u32, msg: pack(TFocusMsg.OpenModal) }
-    rt.dispatch_handler<TFocusApp, TFocusNode>(mut app, h, Event.None)
+    let h = Handler { owner: 0u32, gen: 1u32, msg: pack(test_call(TFocusMsg.OpenModal)) }
+    rt.dispatch_handler<TFocusApp>(mut app, h, Event.None)
 
     // Walk the op stream: OP_HOLE_REF (binding the newly mounted input) must precede OP_FOCUS.
     let ops = rt.ops.ops.view_of()
@@ -1171,18 +1187,20 @@ priv struct TClearApp {
     value: Memo<u64>
 }
 
-impl Ui<TClearNode> for TClearApp {
-    fn view(a: Self, node: TClearNode, mut cx: Cx) -> View {
+impl Ui for TClearApp {
+    fn root() -> Vec<u8> { pack(test_call(TClearNode.Root)) }
+    fn draw(a: Self, call: [u8], mut cx: Cx) -> View {
+        let .Some(node) = test_args<TClearNode>(call) else { return none() }
         match node {
             .Root => {
                 let ids = a.rows.group_ids(mut cx, 1u64)
                 html"""
                 <main>
-                    ${child(TClearNode.Direct { id: 1u64 })}
-                    ${child(TClearNode.Direct { id: 2u64 })}
-                    ${child(TClearNode.MemoReader { id: 1u64 })}
-                    ${child(TClearNode.MemoReader { id: 2u64 })}
-                    ${for_each(ids, { id => id }, { id => TClearNode.Row { id } })}
+                    ${child(test_node(TClearNode.Direct { id: 1u64 }))}
+                    ${child(test_node(TClearNode.Direct { id: 2u64 }))}
+                    ${child(test_node(TClearNode.MemoReader { id: 1u64 }))}
+                    ${child(test_node(TClearNode.MemoReader { id: 2u64 }))}
+                    ${for_each(ids, { id => id }, { id => test_node(TClearNode.Row { id }) })}
                 </main>
                 """
             }
@@ -1201,14 +1219,14 @@ impl Ui<TClearNode> for TClearApp {
         }
     }
 
-    fn on(mut a: Self, _node: TClearNode, msg: [u8], _ev: Event, mut cx: Cx) {
-        if unpack<bool>(msg) ?? false { a.rows.clear_group(mut cx, 1u64) }
+    fn act(mut a: Self, msg: [u8], _ev: Event, mut cx: Cx) {
+        if test_args<bool>(msg) ?? false { a.rows.clear_group(mut cx, 1u64) }
         else { a.rows.clear(mut cx) }
     }
 }
 
 priv fn assert_clear_reader(rt: Runtime, node: TClearNode, value: i64) {
-    let want = pack(node)
+    let want = pack(test_call(node))
     for owner in rt.owners {
         if owner.live && bytes_eq(owner.props, want) {
             assert same_hole_val(rt.insts[owner.root_inst.to_u64()].holes[0u64], Hole.Int { n: value })
@@ -1224,13 +1242,13 @@ priv fn check_clear_reader(group_only: bool, memo: bool) {
     app.rows.seed_grouped(1u64, 1u64, 10u64)
     app.rows.seed_grouped(2u64, 2u64, 20u64)
     let rt = Runtime.new()
-    let root = rt.mount_root<TClearApp, TClearNode>(app, TClearNode.Root)
+    let root = rt.mount_root<TClearApp>(app)
     let removed = if memo { TClearNode.MemoReader { id: 1u64 } } else { TClearNode.Direct { id: 1u64 } }
     let other = if memo { TClearNode.MemoReader { id: 2u64 } } else { TClearNode.Direct { id: 2u64 } }
     assert_clear_reader(rt, removed, 10i64)
     assert_clear_reader(rt, other, 20i64)
-    let h = Handler { owner: root, gen: rt.owners[root.to_u64()].gen, msg: pack(group_only) }
-    rt.dispatch_handler<TClearApp, TClearNode>(mut app, h, Event.None)
+    let h = Handler { owner: root, gen: rt.owners[root.to_u64()].gen, msg: pack(test_call(group_only)) }
+    rt.dispatch_handler<TClearApp>(mut app, h, Event.None)
     assert_clear_reader(rt, removed, 0i64)
     assert_clear_reader(rt, other, if group_only { 20i64 } else { 0i64 })
 }
@@ -1306,8 +1324,10 @@ priv fn TMemoApp.eval_big(a: TMemoApp, mut cx: Cx) -> bool {
     a.is_big.get(mut cx, { mut cx => a.x.get(mut cx) > 10u64 })
 }
 
-impl Ui<TMemoNode> for TMemoApp {
-    fn view(a: Self, node: TMemoNode, mut cx: Cx) -> View {
+impl Ui for TMemoApp {
+    fn root() -> Vec<u8> { pack(test_call(TMemoNode.Root)) }
+    fn draw(a: Self, call: [u8], mut cx: Cx) -> View {
+        let .Some(node) = test_args<TMemoNode>(call) else { return none() }
         match node {
             .Root => {
                 let odd = a.eval_odd(mut cx)
@@ -1316,9 +1336,9 @@ impl Ui<TMemoNode> for TMemoApp {
                 let ids = a.rows.ids(mut cx)
                 html"""
                 <div data-odd=${odd} data-big=${big} data-other=${other}>
-                  ${child(TMemoNode.Child)}
-                  ${child(TMemoNode.DynReader)}
-                  ${for_each(ids, { id => id }, { id => TMemoNode.Row { id } })}
+                  ${child(test_node(TMemoNode.Child))}
+                  ${child(test_node(TMemoNode.DynReader))}
+                  ${for_each(ids, { id => id }, { id => test_node(TMemoNode.Row { id }) })}
                 </div>
                 """
             }
@@ -1341,8 +1361,8 @@ impl Ui<TMemoNode> for TMemoApp {
         }
     }
 
-    fn on(mut a: Self, _node: TMemoNode, msg: [u8], _ev: Event, mut cx: Cx) {
-        let .Some(m) = unpack<TMemoMsg>(msg) else { return }
+    fn act(mut a: Self, msg: [u8], _ev: Event, mut cx: Cx) {
+        let .Some(m) = test_args<TMemoMsg>(msg) else { return }
         match m {
             .SetX { v } => a.x.set(mut cx, v)
             .SetOther { v } => a.other.set(mut cx, v)
@@ -1361,7 +1381,7 @@ impl Ui<TMemoNode> for TMemoApp {
 }
 
 priv fn find_memo_owner(rt: Runtime, node: TMemoNode) -> Option<u32> {
-    let want = pack(node)
+    let want = pack(test_call(node))
     for i in 0..rt.owners.len() {
         if rt.owners[i].live && bytes_eq(rt.owners[i].props, want) { return .Some(i.to_u32()) }
     }
@@ -1369,14 +1389,14 @@ priv fn find_memo_owner(rt: Runtime, node: TMemoNode) -> Option<u32> {
 }
 
 priv fn dispatch_memo(mut rt: Runtime, mut app: TMemoApp, root_id: u32, m: TMemoMsg) {
-    let h = Handler { owner: root_id, gen: rt.owners[root_id.to_u64()].gen, msg: pack(m) }
-    rt.dispatch_handler<TMemoApp, TMemoNode>(mut app, h, Event.None)
+    let h = Handler { owner: root_id, gen: rt.owners[root_id.to_u64()].gen, msg: pack(test_call(m)) }
+    rt.dispatch_handler<TMemoApp>(mut app, h, Event.None)
 }
 
 test "memo caching, diamond equality cutoff, dynamic deps, read-after-write, keyed eviction, and HMR" {
     let app = TMemoApp.new()
     let rt = Runtime.new()
-    let root_id = rt.mount_root<TMemoApp, TMemoNode>(app, TMemoNode.Root)
+    let root_id = rt.mount_root<TMemoApp>(app)
 
     let .Some(child_id) = find_memo_owner(rt, TMemoNode.Child) else { assert false; return }
     let .Some(dyn_id) = find_memo_owner(rt, TMemoNode.DynReader) else { assert false; return }
@@ -1466,7 +1486,7 @@ test "memo caching, diamond equality cutoff, dynamic deps, read-after-write, key
     match import_snapshot<TMemoApp>(snap, h) {
         .Restored(restored) => {
             let rt2 = Runtime.new()
-            let _ = rt2.mount_root<TMemoApp, TMemoNode>(restored, TMemoNode.Root)
+            let _ = rt2.mount_root<TMemoApp>(restored)
             let .Some(d2) = find_memo_owner(rt2, TMemoNode.DynReader) else { assert false; return }
             let d2_inst = rt2.owners[d2.to_u64()].root_inst
             assert same_hole_val(rt2.insts[d2_inst.to_u64()].holes[0u64], Hole.Int { n: 300i64 })
@@ -1505,15 +1525,16 @@ priv struct TTransApp {
     pub count: Signal<u32>
 }
 
-impl Ui<TTransNode> for TTransApp {
-    fn view(a: Self, _n: TTransNode, mut cx: Cx) -> View {
+impl Ui for TTransApp {
+    fn root() -> Vec<u8> { pack(test_call(TTransNode.Root)) }
+    fn draw(a: Self, _call: [u8], mut cx: Cx) -> View {
         let u = cx.url()
         let n = a.count.get(mut cx)
         html"<main data-n=${n}>${u.path}</main>"
     }
 
-    fn on(mut a: Self, _n: TTransNode, msg: [u8], _ev: Event, mut cx: Cx) {
-        let .Some(m) = unpack<TTransMsg>(msg) else { return }
+    fn act(mut a: Self, msg: [u8], _ev: Event, mut cx: Cx) {
+        let .Some(m) = test_args<TTransMsg>(msg) else { return }
         match m {
             .GoSlide { path } => {
                 a.count.set(mut cx, a.count.untrack() + 1u32)
@@ -1530,11 +1551,11 @@ test "route transitions set FLAG_VIEW_TRANSITION, emit OP_TRANSITION first, and 
     let ids = Ids.new()
     let app = TTransApp { count: ids.signal(0u32) }
     let rt = Runtime.new()
-    let root_id = rt.mount_root<TTransApp, TTransNode>(app, TTransNode.Root)
+    let root_id = rt.mount_root<TTransApp>(app)
 
     rt.ops.clear()
-    let h1 = Handler { owner: root_id, gen: rt.owners[root_id.to_u64()].gen, msg: pack(TTransMsg.GoSlide { path: "/next" }) }
-    rt.dispatch_handler<TTransApp, TTransNode>(mut app, h1, Event.None)
+    let h1 = Handler { owner: root_id, gen: rt.owners[root_id.to_u64()].gen, msg: pack(test_call(TTransMsg.GoSlide { path: "/next" })) }
+    rt.dispatch_handler<TTransApp>(mut app, h1, Event.None)
     assert rt.url == "/next"
     assert (rt.ops.flags & FLAG_VIEW_TRANSITION) != 0u32
     let ops1 = rt.ops.ops.view_of()
@@ -1544,8 +1565,8 @@ test "route transitions set FLAG_VIEW_TRANSITION, emit OP_TRANSITION first, and 
     assert strs1.ends_with("/next")
 
     rt.ops.clear()
-    let h2 = Handler { owner: root_id, gen: rt.owners[root_id.to_u64()].gen, msg: pack(TTransMsg.ReplaceFade { path: "/done" }) }
-    rt.dispatch_handler<TTransApp, TTransNode>(mut app, h2, Event.None)
+    let h2 = Handler { owner: root_id, gen: rt.owners[root_id.to_u64()].gen, msg: pack(test_call(TTransMsg.ReplaceFade { path: "/done" })) }
+    rt.dispatch_handler<TTransApp>(mut app, h2, Event.None)
     assert rt.url == "/done"
     assert (rt.ops.flags & FLAG_VIEW_TRANSITION) != 0u32
     let ops2 = rt.ops.ops.view_of()
@@ -1568,17 +1589,18 @@ priv struct TGlobalAttachApp {
     count: u32
 }
 
-impl Ui<TGlobalAttachNode> for TGlobalAttachApp {
-    fn view(a: Self, _n: TGlobalAttachNode, mut cx: Cx) -> View {
+impl Ui for TGlobalAttachApp {
+    fn root() -> Vec<u8> { pack(test_call(TGlobalAttachNode.Root)) }
+    fn draw(a: Self, _call: [u8], mut cx: Cx) -> View {
         let on = a.active.get(mut cx)
         let t = a.tick.get(mut cx)
-        let h1 = if on { attach("midi", [1u8], cx.on(TGlobalAttachMsg.Ev)) } else { empty() }
+        let h1 = if on { attach("midi", [1u8], cx.on(test_call(TGlobalAttachMsg.Ev))) } else { empty() }
         let h2 = if on { attach_post("online", "watch") } else { empty() }
         html"<main data-t=${t} ${h1}>${h2}</main>"
     }
 
-    fn on(mut a: Self, _n: TGlobalAttachNode, msg: [u8], ev: Event, mut _cx: Cx) {
-        if unpack<TGlobalAttachMsg>(msg) is .Some(.Ev) {
+    fn act(mut a: Self, msg: [u8], ev: Event, mut _cx: Cx) {
+        if test_args<TGlobalAttachMsg>(msg) is .Some(.Ev) {
             if ev is .Js { kind: .Data, data, .. } {
                 a.count += 1u32
                 a.last = bytes_to_str(data)
@@ -1613,7 +1635,7 @@ test "bite.attach and bite.attach_post run lifecycle without a DomRef" {
     let ids = Ids.new()
     let app = TGlobalAttachApp { active: ids.signal(true), tick: ids.signal(0u32), last: "", count: 0u32 }
     let rt = Runtime.new()
-    let _ = rt.mount_root<TGlobalAttachApp, TGlobalAttachNode>(app, TGlobalAttachNode.Root)
+    let _ = rt.mount_root<TGlobalAttachApp>(app)
     assert count_op_bytes(rt.ops.ops.view_of(), OP_HOLE_REF) == 0u32
     assert count_op_bytes(rt.ops.ops.view_of(), OP_JS) == 2u32
 
@@ -1623,14 +1645,14 @@ test "bite.attach and bite.attach_post run lifecycle without a DomRef" {
     app.tick.set(mut cx0, 1u32)
     rt.locals = move cx0.locals
     rt.wake(cx0.writes)
-    rt.flush<TGlobalAttachApp, TGlobalAttachNode>(app)
+    rt.flush<TGlobalAttachApp>(app)
     assert count_op_bytes(rt.ops.ops.view_of(), OP_JS) == 0u32
     assert count_op_bytes(rt.ops.ops.view_of(), OP_ABORT) == 0u32
 
     // Streaming data reaches the handler and keeps the subscription alive.
-    rt.fire_async<TGlobalAttachApp, TGlobalAttachNode>(mut app, 1u32, ASYNC_JS_DATA, 0u32, "note-on")
+    rt.fire_async<TGlobalAttachApp>(mut app, 1u32, ASYNC_JS_DATA, 0u32, "note-on")
     assert app.count == 1u32 && app.last == "note-on"
-    rt.fire_async<TGlobalAttachApp, TGlobalAttachNode>(mut app, 1u32, ASYNC_JS_DATA, 0u32, "note-off")
+    rt.fire_async<TGlobalAttachApp>(mut app, 1u32, ASYNC_JS_DATA, 0u32, "note-off")
     assert app.count == 2u32 && app.last == "note-off"
 
     // Clearing both holes aborts both request IDs.
@@ -1639,7 +1661,7 @@ test "bite.attach and bite.attach_post run lifecycle without a DomRef" {
     app.active.set(mut cx1, false)
     rt.locals = move cx1.locals
     rt.wake(cx1.writes)
-    rt.flush<TGlobalAttachApp, TGlobalAttachNode>(app)
+    rt.flush<TGlobalAttachApp>(app)
     assert count_op_bytes(rt.ops.ops.view_of(), OP_ABORT) == 2u32
 }
 

@@ -4,18 +4,10 @@
 /// A mark that it misses gets no number, and then Blood refuses to build the app.
 namespace bite.server
 
-/// Browser features that cost download size. The build includes them all by default.
-@derive(Copy, Eq)
-pub struct DispatchFeatures { pub network: bool, pub measure: bool }
-
-pub const ALL_FEATURES: DispatchFeatures = DispatchFeatures { network: true, measure: true }
+/// A file that the build writes for one app.
+pub struct DispatchFile { pub name: str, pub source: str }
 
 pub struct MarkedFn { pub path: str, pub action: bool, pub app: str }
-
-priv fn last_name(path: str) -> str {
-    let (_, name) = split_entry(path)
-    if name.is_empty() { path.clone() } else { name }
-}
 
 /// Splits at the first `sep`. Without one, both parts are empty.
 priv fn halves(text: str, sep: str) -> (str, str) {
@@ -63,7 +55,8 @@ priv fn marks_in(f: BloodFile) -> Result<Vec<MarkedFn>, str> {
         }
         let end = 0u64
         while end < rest.len() && rest.byte(end) != 44u8 && rest.byte(end) != 41u8 { end += 1u64 }
-        let app = slice_str_b(rest, 0u64, end).trim()
+        let type_name = slice_str_b(rest, 0u64, end).trim()
+        let app = if type_name.contains(".") { type_name } else { "${f.ns}.${type_name}" }
         let full = "${f.ns}.${path}"
         found.push(MarkedFn { path: full, action, app })
     }
@@ -75,7 +68,7 @@ priv fn marks_in(f: BloodFile) -> Result<Vec<MarkedFn>, str> {
     .Ok { value: found }
 }
 
-/// Finds all marked functions of an app, sorted by name.
+/// Finds all marked functions of a package, sorted by name.
 pub fn find_marks(files: [BloodFile]) -> Result<Vec<MarkedFn>, str> {
     let found: Vec<MarkedFn> = []
     for f in files {
@@ -88,8 +81,8 @@ pub fn find_marks(files: [BloodFile]) -> Result<Vec<MarkedFn>, str> {
     .Ok { value: found }
 }
 
-/// The app type's full name, from its one `X.parts() -> bite.Parts<X>` function.
-priv fn find_app(files: [BloodFile]) -> Result<str, str> {
+/// The full names of the package's app types, one for each `X.parts() -> bite.Parts<X>`.
+priv fn find_apps(files: [BloodFile]) -> Vec<str> {
     let apps: Vec<str> = []
     for f in files {
         let pieces = f.code.split(".parts() -> bite.Parts<")
@@ -100,63 +93,54 @@ priv fn find_app(files: [BloodFile]) -> Result<str, str> {
             apps.push("${f.ns}.${slice_str_b(before, start, before.len())}")
         }
     }
-    if apps.len() != 1u64 { return .Err { error: "expected one `parts() -> bite.Parts<..>` function, found ${apps.len()}" } }
-    .Ok { value: apps[0u64].clone() }
+    apps.sort_by_key({ app => app.clone() })
+    apps
 }
 
-priv fn exports(app: str, features: DispatchFeatures) -> str {
-    let types = "<${app}, bite.PackedCall>"
-    let out: str = """
+/// Blood keeps only what the entry function reaches, so `root` names every export.
+priv fn exports(app: str) -> str {
+    """
         @export("bite_open")
         pub fn bite_open() -> u64 {
             let parts = ${app}.parts()
-            bite.host_open${types}((parts.state)(), bite.PackedCall { bytes: bite.pack(parts.view) }, ${app}.schema_hash())
+            bite.host_open<${app}>((parts.state)(), ${app}.schema_hash())
         }
 
         @export("bite_init")
-        pub fn bite_init(handle: u64, mut out: [u8]) -> u32 { bite.host_init${types}(handle, mut out) }
+        pub fn bite_init(handle: u64, mut out: [u8]) -> u32 { bite.host_init<${app}>(handle, mut out) }
 
         @export("bite_flush")
-        pub fn bite_flush(handle: u64, mut out: [u8]) -> u32 { bite.host_flush${types}(handle, mut out) }
+        pub fn bite_flush(handle: u64, mut out: [u8]) -> u32 { bite.host_flush<${app}>(handle, mut out) }
 
         @export("bite_event")
         pub fn bite_event(handle: u64, owner: u32, gen: u32, inst: u32, slot: u32, kind: u32, payload: [u8], mut out: [u8]) -> u32 {
-            bite.host_event${types}(handle, owner, gen, inst, slot, kind, payload, mut out)
+            bite.host_event<${app}>(handle, owner, gen, inst, slot, kind, payload, mut out)
         }
 
         @export("bite_export_state")
-        pub fn bite_export_state(handle: u64, mut out: [u8]) -> u32 { bite.host_export_state${types}(handle, mut out) }
+        pub fn bite_export_state(handle: u64, mut out: [u8]) -> u32 { bite.host_export_state<${app}>(handle, mut out) }
 
         @export("bite_import_state")
-        pub fn bite_import_state(handle: u64, data: [u8], mut out: [u8]) -> u32 { bite.host_import_state${types}(handle, data, mut out) }
+        pub fn bite_import_state(handle: u64, data: [u8], mut out: [u8]) -> u32 { bite.host_import_state<${app}>(handle, data, mut out) }
 
         @export("bite_close")
-        pub fn bite_close(handle: u64) -> u32 { bite.host_close${types}(handle) }
+        pub fn bite_close(handle: u64) -> u32 { bite.host_close<${app}>(handle) }
 
-        """
-    let extra_calls = ""
-    if features.measure {
-        let resume = """
-            @export("bite_resume")
-            pub fn bite_resume(handle: u64, payload: [u8], mut out: [u8]) -> u32 { bite.host_resume${types}(handle, payload, mut out) }
+        @export("bite_resume")
+        pub fn bite_resume(handle: u64, payload: [u8], mut out: [u8]) -> u32 { bite.host_resume<${app}>(handle, payload, mut out) }
 
-            """
-        out = "${out}\n${resume}"
-        extra_calls = "${extra_calls}        let _ = bite_resume(h, inp, mut out)\n"
-    }
-    if features.network {
-        let network = """
-            @export("bite_async")
-            pub fn bite_async(handle: u64, req_id: u32, kind: u32, status: u32, payload: [u8], mut out: [u8]) -> u32 {
-                bite.host_async${types}(handle, req_id, kind, status, payload, mut out)
-            }
+        @export("bite_async")
+        pub fn bite_async(handle: u64, req_id: u32, kind: u32, status: u32, payload: [u8], mut out: [u8]) -> u32 {
+            bite.host_async<${app}>(handle, req_id, kind, status, payload, mut out)
+        }
 
-            """
-        out = "${out}\n${network}"
-        extra_calls = "${extra_calls}        let _ = bite_async(h, 0u32, 0u32, 0u32, inp, mut out)\n"
-    }
-    // Blood keeps only what the entry function reaches, so the entry names every export.
-    let entry = """
+        @export("bite_navigate")
+        pub fn bite_navigate(handle: u64, url: [u8], mut out: [u8]) -> u32 { bite.host_navigate<${app}>(handle, url, mut out) }
+
+        /// 1 when the app has a `navigate` action and so handles its own links.
+        @export("bite_routes")
+        pub fn bite_routes() -> u32 { if ${app}.parts().navigate is .Some(_) { 1u32 } else { 0u32 } }
+
         @export("bite_root")
         pub fn root(flag: u32) -> u32 {
             if flag == 0x4b41_4e32u32 {
@@ -166,38 +150,29 @@ priv fn exports(app: str, features: DispatchFeatures) -> str {
                 let _ = bite_init(h, mut out)
                 let _ = bite_flush(h, mut out)
                 let _ = bite_event(h, 0u32, 0u32, 0u32, 0u32, 0u32, inp, mut out)
-
-        ${extra_calls}
+                let _ = bite_resume(h, inp, mut out)
+                let _ = bite_async(h, 0u32, 0u32, 0u32, inp, mut out)
+                let _ = bite_navigate(h, inp, mut out)
+                let _ = bite_routes()
                 let _ = bite_export_state(h, mut out)
                 let _ = bite_import_state(h, inp, mut out)
                 let _ = bite_close(h)
             }
             0x4b41_4e32u32
         }
-
         """
-    "${out}\n${entry}"
 }
 
-/// Turns an app's source files into the source of the connecting code.
-pub fn dispatch_source(files: [BloodFile], features: DispatchFeatures) -> Result<str, str> {
-    let app = match find_app(files) {
-        .Ok { value } => value
-        .Err { error } => return .Err { error }
-    }
-    let marks = match find_marks(files) {
-        .Ok { value } => value
-        .Err { error } => return .Err { error }
-    }
-    let (space, type_name) = split_entry(app)
+/// Writes the connecting code of one app. A function's number is its place in `marks`,
+/// which holds the whole package. So a call never fits a function of another app.
+priv fn app_source(app: str, marks: [MarkedFn]) -> Result<str, str> {
+    let (space, _) = split_entry(app)
     let numbers = ""
     let draws = ""
     let acts = ""
     for i in 0..marks.len() {
         let m = marks[i]
-        if last_name(m.app) != type_name {
-            return .Err { error: "${m.path}: its first parameter is `${m.app}`, but this app is `${type_name}`" }
-        }
+        if m.app != app { continue }
         numbers = "${numbers}impl bite.Numbered for ${m.path}_mark { fn number() -> u64 { ${i}u64 } }\n"
         if m.action {
             acts = "${acts}            ${i}u64 => ${m.path}.run(mut app_, mut ctx_, ev_, call_)\n"
@@ -205,46 +180,120 @@ pub fn dispatch_source(files: [BloodFile], features: DispatchFeatures) -> Result
             draws = "${draws}            ${i}u64 => ${m.path}.run(app_, mut ctx_, call_)\n"
         }
     }
-    if draws.is_empty() { return .Err { error: "no function is marked `@derive(bite.Component)`" } }
+    if draws.is_empty() { return .Err { error: "${app}: no function is marked `@derive(bite.Component)`" } }
     let code = """
         // Written by the Bite build. Changes here are lost.
         namespace ${space}
 
         ${numbers}
-        impl bite.Ui<bite.PackedCall> for ${app} {
-            fn draw(app_: Self, call_: [u8], mut ctx_: bite.Cx) -> Option<bite.View> {
-                let view_ = match bite.call_number(call_) {
+        impl bite.Ui for ${app} {
+            fn root() -> Vec<u8> { bite.pack(${app}.parts().view) }
+            fn boot() -> Vec<u8> { bite.pack_optional(${app}.parts().boot) }
+            fn navigate() -> Vec<u8> { bite.pack_optional(${app}.parts().navigate) }
+            fn draw(app_: Self, call_: [u8], mut ctx_: bite.Cx) -> bite.View {
+                let view_: Option<bite.View> = match bite.call_number(call_) {
 
         ${draws}
                     _ => .None
                 }
-                assert view_ is .Some(_)
-                view_
+                let .Some(drawn_) = move view_ else { assert false; return bite.none() }
+                drawn_
             }
-            fn act(mut app_: Self, call_: [u8], ev_: bite.Event, mut ctx_: bite.Cx) -> bool {
+            fn act(mut app_: Self, call_: [u8], ev_: bite.Event, mut ctx_: bite.Cx) {
                 let done_ = match bite.call_number(call_) {
 
         ${acts}
                     _ => false
                 }
                 assert done_
-                true
             }
         }
 
 
         """
-    .Ok { value: "${code}${exports(app, features)}" }
+    .Ok { value: "${code}${exports(app)}" }
 }
 
-/// Writes the connecting code for the app package in `dir` to `file`, only when it changed.
-pub fn write_dispatch(dir: str, file: str, features: DispatchFeatures) -> Result<(), str> needs { std.sys.Fs } {
-    let source = match dispatch_source(scan_package_blood_files(dir, ""), features) {
+/// Turns a package's source files into one connecting file for each app in it.
+pub fn dispatch_files(files: [BloodFile]) -> Result<Vec<DispatchFile>, str> {
+    let apps = find_apps(files)
+    let marks = match find_marks(files) {
         .Ok { value } => value
         .Err { error } => return .Err { error }
     }
-    let old = try { std.sys.Fs.read_text(file)? } catch { _ => "" }
-    if old == source { return .Ok { value: () } }
-    try { std.sys.Fs.write(file, std.bytes.of_str(source))? } catch { err => return .Err { error: "could not write ${file}: ${std.text.show(err)}" } }
+    for m in marks {
+        if !apps.contains(m.app) {
+            return .Err { error: "${m.path}: its first parameter is `${m.app}`, but this package has no `${m.app}.parts() -> bite.Parts<..>`" }
+        }
+    }
+    let out: Vec<DispatchFile> = []
+    for app in apps {
+        let (space, _) = split_entry(app)
+        let name = "${space}.blood"
+        if out.any({ f => f.name == name }) { return .Err { error: "${space}: put each app in its own namespace" } }
+        match app_source(app, marks) {
+            .Ok { value } => out.push(DispatchFile { name, source: value })
+            .Err { error } => return .Err { error }
+        }
+    }
+    .Ok { value: out }
+}
+
+/// Folders of the packages that `workspace.blood` in `dir` lists, and `dir` itself.
+priv fn package_dirs(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let dirs: Vec<str> = [dir.clone()]
+    let raw = try { std.sys.Fs.read_text(join_path(dir, "workspace.blood"))? } catch { _ => return dirs }
+    let (_, after) = halves(raw, "members:")
+    let (members, _) = halves(after, "]")
+    let names = members.split("\"")
+    for i in 0..names.len() { if i % 2u64 == 1u64 { dirs.push(join_path(dir, names[i])) } }
+    dirs
+}
+
+/// Writes the connecting code for `dir`: one package, or a workspace with all its packages.
+/// Every build runs this first.
+pub fn write_dispatch(dir: str) -> Result<(), str> needs { std.sys.Fs } {
+    for d in package_dirs(dir) {
+        if write_package_dispatch(d) is .Err { error } { return .Err { error } }
+    }
     .Ok { value: () }
+}
+
+/// Removes files of apps that are gone. Files that did not change stay untouched.
+priv fn write_package_dispatch(dir: str) -> Result<(), str> needs { std.sys.Fs } {
+    let files = match read_package_blood_files(dir, "") {
+        .Ok { value } => value
+        .Err { error } => return .Err { error }
+    }
+    let wanted = match dispatch_files(files) {
+        .Ok { value } => value
+        .Err { error } => return .Err { error }
+    }
+    let folder = join_path(package_src_dir(dir), "dist/dispatch")
+    if wanted.is_empty() && !file_exists(folder) { return .Ok { value: () } }
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+        // Git ignores the folder even when the project's own .gitignore does not name it.
+        if !file_exists(join_path(folder, ".gitignore")) { std.sys.Fs.write(join_path(folder, ".gitignore"), std.bytes.of_str("*\n"))? }
+        for f in wanted {
+            let path = join_path(folder, f.name)
+            let old = try { std.sys.Fs.read_text(path)? } catch { _ => "" }
+            if old != f.source { std.sys.Fs.write(path, std.bytes.of_str(f.source))? }
+        }
+        for e in std.sys.Fs.list(folder)? {
+            if e.name.ends_with(".blood") && !wanted.any({ f => f.name == e.name }) { std.sys.Fs.remove(join_path(folder, e.name))? }
+        }
+    } catch { err => return .Err { error: "could not write ${folder}: ${std.text.show(err)}" } }
+    .Ok { value: () }
+}
+
+/// `bite --write-dispatch DIR...` prepares packages for a plain `blood build`, `test` or `lint`.
+pub fn write_dispatch_dirs(dirs: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    for dir in dirs {
+        if write_dispatch(dir) is .Err { error } {
+            std.sys.Stdio.eprintln("bite: ${error}")
+            return 1u8
+        }
+    }
+    0u8
 }

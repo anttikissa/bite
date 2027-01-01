@@ -623,9 +623,9 @@ priv fn Runtime.alloc_owner(
     id
 }
 
-pub fn Runtime.mount_root<S: Ui<N>, N: bind.Pack>(mut rt: Runtime, a: S, root_node: N) -> u32 {
-    let id = rt.alloc_owner(0u64, pack(root_node), false, std.u32.MAX, 0u32, 0u32, "")
-    rt.flush<S, N>(a)
+pub fn Runtime.mount_root<S: Ui>(mut rt: Runtime, a: S) -> u32 {
+    let id = rt.alloc_owner(0u64, S.root(), false, std.u32.MAX, 0u32, 0u32, "")
+    rt.flush<S>(a)
     id
 }
 
@@ -1198,7 +1198,7 @@ priv fn Runtime.next_sibling_inst(rt: Runtime, id: u32) -> u32 {
 /// A render collects exactly the dependencies that this branch reads. Skip all
 /// subscription updates when they are unchanged. A different root template needs
 /// a new DOM instance, but it keeps the owner and its place among siblings.
-priv fn Runtime.run_owner<S: Ui<N>, N: bind.Pack>(
+priv fn Runtime.run_owner<S: Ui>(
     mut rt: Runtime, a: S, id: u32, mut wants: Vec<ListPatch>
 ) {
     let i = id.to_u64()
@@ -1206,9 +1206,7 @@ priv fn Runtime.run_owner<S: Ui<N>, N: bind.Pack>(
     let memos = move rt.memos
     let url = move rt.url
     let cx = Cx.new_with_req(id, rt.owners[i].gen, rt.next_req_id, move url, false, move locals, move memos)
-    let v = if a.draw(rt.owners[i].props, mut cx) is .Some(drawn) { drawn }
-        else if unpack<N>(rt.owners[i].props) is .Some(node) { a.view(node, mut cx) }
-        else { none() }
+    let v = a.draw(rt.owners[i].props, mut cx)
     rt.next_req_id = cx.next_req_id
     rt.url = move cx.cur_url
     rt.locals = move cx.locals
@@ -1492,7 +1490,7 @@ priv fn Runtime.step_boundaries(mut rt: Runtime, parking: bool) -> bool {
 /// were detached. Then link all pending lists against the same orphan pool and
 /// reschedule adopted owners. Repeat for newly mounted subtrees. Only after the
 /// last round can a whole slot be cleared or an unclaimed owner be disposed.
-priv fn Runtime.flush_pass<S: Ui<N>, N: bind.Pack>(mut rt: Runtime, a: S) {
+priv fn Runtime.flush_pass<S: Ui>(mut rt: Runtime, a: S) {
     let flush_start_seq = rt.next_mount_seq
     let wants: Vec<ListPatch> = []
     while !rt.dirty.is_empty() || !wants.is_empty() {
@@ -1512,7 +1510,7 @@ priv fn Runtime.flush_pass<S: Ui<N>, N: bind.Pack>(mut rt: Runtime, a: S) {
             {
                 continue
             }
-            rt.run_owner<S, N>(a, pick, mut wants)
+            rt.run_owner<S>(a, pick, mut wants)
         }
 
         if !wants.is_empty() {
@@ -1582,13 +1580,13 @@ priv fn Runtime.flush_pass<S: Ui<N>, N: bind.Pack>(mut rt: Runtime, a: S) {
 /// A fallback can itself suspend or fail, which changes an outer boundary on
 /// the next render. Bound the number of such renders in one event so a view that
 /// continually switches states cannot trap the host in a synchronous loop.
-pub fn Runtime.flush<S: Ui<N>, N: bind.Pack>(mut rt: Runtime, a: S) {
-    rt.flush_pass<S, N>(a)
+pub fn Runtime.flush<S: Ui>(mut rt: Runtime, a: S) {
+    rt.flush_pass<S>(a)
     if !rt.boundary_insts.is_empty() {
         let rounds: u32 = 0u32
         while rounds < 8u32 && rt.step_boundaries(false) {
             rounds += 1u32
-            rt.flush_pass<S, N>(a)
+            rt.flush_pass<S>(a)
         }
         let _ = rt.step_boundaries(true)
     }
@@ -1597,7 +1595,7 @@ pub fn Runtime.flush<S: Ui<N>, N: bind.Pack>(mut rt: Runtime, a: S) {
 /// The host knows an event's instance, slot and owner generation. Read the
 /// current message from the hole instead of capturing stale props in JavaScript.
 /// A delayed event from a disposed or rebound slot must not call the new owner.
-pub fn Runtime.fire_slot<S: Ui<N> + std.Storable, N: bind.Pack>(
+pub fn Runtime.fire_slot<S: Ui + std.Storable>(
     mut rt: Runtime,
     mut a: S,
     owner: u32,
@@ -1613,12 +1611,12 @@ pub fn Runtime.fire_slot<S: Ui<N> + std.Storable, N: bind.Pack>(
     let .On { h } = rt.insts[iu].holes[su] else { return }
     if h.owner != owner || h.gen != gen { return }
     let handler = h.clone()
-    rt.dispatch_handler<S, N>(mut a, handler, move ev)
+    rt.dispatch_handler<S>(mut a, handler, move ev)
 }
 
 /// Only the application call needs the owner's context. Move the local store and
 /// URL back before handling writes and commands.
-priv fn Runtime.run_handler<S: Ui<N> + std.Storable, N: bind.Pack>(
+priv fn Runtime.run_handler<S: Ui + std.Storable>(
     mut rt: Runtime, mut a: S, h: Handler, ev: Event, mut pending_cmds: Vec<Cmd>
 ) -> bool {
     if h.owner.to_u64() >= rt.owners.len() { return false }
@@ -1628,9 +1626,7 @@ priv fn Runtime.run_handler<S: Ui<N> + std.Storable, N: bind.Pack>(
     let memos = move rt.memos
     let url = move rt.url
     let cx = Cx.new_with_req(h.owner, o.gen, rt.next_req_id, move url, true, move locals, move memos)
-    if !a.act(h.msg, ev, mut cx) {
-        if unpack<N>(o.props) is .Some(node) { a.on(node, h.msg, ev, mut cx) }
-    }
+    a.act(h.msg, ev, mut cx)
     rt.next_req_id = cx.next_req_id
     rt.url = move cx.cur_url
     rt.locals = move cx.locals
@@ -1644,23 +1640,23 @@ priv fn Runtime.run_handler<S: Ui<N> + std.Storable, N: bind.Pack>(
 
 /// Dispatch one handler, flush DOM updates, then emit collected commands so
 /// refs mounted in this event exist before `focus`, `set_selection`, `set_scroll`, or `js` run.
-pub fn Runtime.dispatch_handler<S: Ui<N> + std.Storable, N: bind.Pack>(
+pub fn Runtime.dispatch_handler<S: Ui + std.Storable>(
     mut rt: Runtime,
     mut a: S,
     first: Handler,
     move first_ev: Event
 ) {
     let pending_cmds: Vec<Cmd> = []
-    if !rt.run_handler<S, N>(mut a, first, first_ev, mut pending_cmds) { return }
+    if !rt.run_handler<S>(mut a, first, first_ev, mut pending_cmds) { return }
     rt.emit_pre_flush_cmds(pending_cmds.view_of())
-    rt.flush<S, N>(a)
+    rt.flush<S>(a)
     rt.emit_cmds(pending_cmds.view_of())
 }
 
 /// Timer replies carry only an ID. Network replies also need an owned copy of
 /// the payload because the host reuses its input buffer after this call. Look up
 /// the callback first so abandoned requests require no copy.
-pub fn Runtime.fire_async<S: Ui<N> + std.Storable, N: bind.Pack>(
+pub fn Runtime.fire_async<S: Ui + std.Storable>(
     mut rt: Runtime,
     mut a: S,
     req_id: u32,
@@ -1686,13 +1682,13 @@ pub fn Runtime.fire_async<S: Ui<N> + std.Storable, N: bind.Pack>(
         let data = slice_copy_range(payload, 0u64, payload.len())
         Event.Net { req_id, kind: network, status: status.to_u16(), data: move data }
     }
-    rt.dispatch_handler<S, N>(mut a, h, move ev)
+    rt.dispatch_handler<S>(mut a, h, move ev)
 }
 
 /// The host measures layout after applying the event's DOM changes. Each handler gets
 /// the measurements it asked for together, or the root gets them if the handler's owner
 /// disappeared. This follow-up can issue commands before the browser paints.
-pub fn Runtime.resume_measure<S: Ui<N> + std.Storable, N: bind.Pack>(mut rt: Runtime, mut a: S, rects: Vec<Rect>) {
+pub fn Runtime.resume_measure<S: Ui + std.Storable>(mut rt: Runtime, mut a: S, rects: Vec<Rect>) {
     let asked = std.mem.take(mut rt.pending_measures)
     let pending_cmds: Vec<Cmd> = []
     while !asked.is_empty() {
@@ -1709,20 +1705,19 @@ pub fn Runtime.resume_measure<S: Ui<N> + std.Storable, N: bind.Pack>(mut rt: Run
             h.owner = 0u32
             h.gen = rt.owners[0u64].gen
         }
-        let _ = rt.run_handler<S, N>(mut a, h, Event.Measure { rects: answers }, mut pending_cmds)
+        let _ = rt.run_handler<S>(mut a, h, Event.Measure { rects: answers }, mut pending_cmds)
     }
     rt.emit_pre_flush_cmds(pending_cmds.view_of())
-    rt.flush<S, N>(a)
+    rt.flush<S>(a)
     rt.emit_cmds(pending_cmds.view_of())
 }
 
 /// Applies a browser URL navigation (`popstate`, `<a href>`, or initial URL), waking URL readers
-/// and optionally dispatching `nav_msg` to the root owner with `Event.Navigate`.
-pub fn Runtime.navigate<S: Ui<N> + std.Storable, N: bind.Pack>(
+/// and running the app's navigation action, if it has one, with `Event.Navigate`.
+pub fn Runtime.navigate<S: Ui + std.Storable>(
     mut rt: Runtime,
     mut a: S,
-    raw_url: str,
-    nav_msg: [u8]
+    raw_url: str
 ) {
     let next = if raw_url.is_empty() { "/" } else { raw_url }
     let changed = !str_eq(rt.url, next)
@@ -1730,12 +1725,12 @@ pub fn Runtime.navigate<S: Ui<N> + std.Storable, N: bind.Pack>(
     if changed {
         rt.wake([URL_DEP])
     }
-    if !nav_msg.is_empty() && !rt.owners.is_empty() && rt.owners[0u64].live {
-        let m = slice_copy_range(nav_msg, 0u64, nav_msg.len())
-        let h = Handler { owner: 0u32, gen: rt.owners[0u64].gen, msg: move m }
-        rt.dispatch_handler<S, N>(mut a, h, Event.Navigate { url: Url.parse(next) })
+    let msg = Ui.navigate<S>()
+    if !msg.is_empty() && !rt.owners.is_empty() && rt.owners[0u64].live {
+        let h = Handler { owner: 0u32, gen: rt.owners[0u64].gen, msg }
+        rt.dispatch_handler<S>(mut a, h, Event.Navigate { url: Url.parse(next) })
     } else if changed {
-        rt.flush<S, N>(a)
+        rt.flush<S>(a)
     }
 }
 
@@ -1769,119 +1764,66 @@ pub fn import_snapshot<S: bind.Pack>(bytes: [u8], expected_schema: u64) -> Resto
     }
 }
 
-/// Generic WASM host wrapper tying `App`, root `Node`, schema hash, and `Runtime` together.
-pub struct Host<S, N> {
+/// Generic WASM host wrapper tying `App`, schema hash, and `Runtime` together.
+pub struct Host<S> {
     pub app: S
-    pub root_node: N
-    pub boot_msg: Vec<u8>
-    pub nav_msg: Vec<u8>
     pub schema_hash: u64
     pub rt: Runtime
     pub last_snap: Vec<u8>
 }
 
-pub fn Host.new<S: Ui<N> + bind.Pack + std.Storable, N: bind.Pack + std.Clone>(
-    move app: S,
-    move root_node: N,
-    schema_hash: u64
-) -> Host<S, N> {
-    Host.new_routed<S, N>(move app, move root_node, [], [], schema_hash)
-}
-
-pub fn Host.new_boot<S: Ui<N> + bind.Pack + std.Storable, N: bind.Pack + std.Clone>(
-    move app: S,
-    move root_node: N,
-    move boot_msg: Vec<u8>,
-    schema_hash: u64
-) -> Host<S, N> {
-    Host.new_routed<S, N>(move app, move root_node, move boot_msg, [], schema_hash)
-}
-
-/// Both first mount and hot reload create an empty runtime before dispatching
-/// the boot message. Mounting first gives the message a live owner and makes its
-/// writes visible to all readers registered by the initial render.
-priv fn boot<S: Ui<N> + std.Storable, N: bind.Pack + std.Clone>(mut app: S, root_node: N, boot_msg: Vec<u8>) -> Runtime {
+/// Both first mount and hot reload create an empty runtime before running the app's
+/// first action. Mounting first gives the action a live owner and makes its writes
+/// visible to all readers registered by the initial render.
+priv fn boot<S: Ui + std.Storable>(mut app: S) -> Runtime {
     let rt = Runtime.new()
-    let _ = rt.mount_root<S, N>(app, root_node.clone())
-    if !boot_msg.is_empty() {
-        let h = Handler { owner: 0u32, gen: 1u32, msg: boot_msg.clone() }
-        rt.dispatch_handler<S, N>(mut app, h, Event.None)
+    let _ = rt.mount_root<S>(app)
+    let msg = Ui.boot<S>()
+    if !msg.is_empty() {
+        rt.dispatch_handler<S>(mut app, Handler { owner: 0u32, gen: 1u32, msg }, Event.None)
     }
     rt
 }
 
-pub fn Host.new_routed<S: Ui<N> + bind.Pack + std.Storable, N: bind.Pack + std.Clone>(
-    move app: S,
-    move root_node: N,
-    move boot_msg: Vec<u8>,
-    move nav_msg: Vec<u8>,
-    schema_hash: u64
-) -> Host<S, N> {
-    let rt = boot<S, N>(mut app, root_node, boot_msg)
-    Host { app, root_node, boot_msg, nav_msg, schema_hash, rt, last_snap: [] }
-}
-
-pub fn host_open<S: Ui<N> + bind.Pack + std.Storable, N: bind.Pack + std.Clone + std.Storable>(
-    move app: S,
-    move root_node: N,
-    schema_hash: u64
-) -> u64 {
-    std.hot.box_new(Host.new<S, N>(move app, move root_node, schema_hash))
-}
-
-pub fn host_open_boot<S: Ui<N> + bind.Pack + std.Storable, N: bind.Pack + std.Clone + std.Storable, M: bind.Pack>(
-    move app: S,
-    move root_node: N,
-    boot_msg: M,
-    schema_hash: u64
-) -> u64 {
-    std.hot.box_new(Host.new_boot<S, N>(move app, move root_node, pack(boot_msg), schema_hash))
-}
-
-pub fn host_open_routed<S: Ui<N> + bind.Pack + std.Storable, N: bind.Pack + std.Clone + std.Storable, M: bind.Pack>(
-    move app: S,
-    move root_node: N,
-    boot_msg: M,
-    nav_msg: M,
-    schema_hash: u64
-) -> u64 {
-    std.hot.box_new(Host.new_routed<S, N>(move app, move root_node, pack(boot_msg), pack(nav_msg), schema_hash))
+pub fn host_open<S: Ui + bind.Pack + std.Storable>(move app: S, schema_hash: u64) -> u64 {
+    let rt = boot<S>(mut app)
+    std.hot.box_new(Host { app, schema_hash, rt, last_snap: [] })
 }
 
 /// Each WASM entry point temporarily takes the host out of its box. Put it back
 /// even when the frame exceeds the output buffer: host_flush needs that same
 /// writer to return the saved bytes on retry, without rerunning the handler.
-priv fn finish_batch<S: std.Storable, N: std.Storable>(handle: u64, move h: Host<S, N>, mut out: [u8]) -> u32 {
+priv fn finish_batch<S: std.Storable>(handle: u64, move h: Host<S>, mut out: [u8]) -> u32 {
     let n = h.rt.ops.finish_into(mut out)
-    let _ = std.hot.try_box_put<Host<S, N>>(handle, move h)
+    let _ = std.hot.try_box_put<Host<S>>(handle, move h)
     n
 }
 
-pub fn host_navigate<S: Ui<N> + std.Storable, N: bind.Pack + std.Storable>(
+pub fn host_navigate<S: Ui + std.Storable>(
     handle: u64,
     raw_url: [u8],
     mut out: [u8]
 ) -> u32 {
-    let .Some(h) = std.hot.try_box_take<Host<S, N>>(handle) else { return 0u32 }
+    let .Some(h) = std.hot.try_box_take<Host<S>>(handle) else { return 0u32 }
     h.rt.ops.clear()
     let u = bytes_to_str(raw_url)
-    h.rt.navigate<S, N>(mut h.app, u, h.nav_msg.view_of())
-    finish_batch<S, N>(handle, move h, mut out)
+    h.rt.navigate<S>(mut h.app, u)
+    finish_batch<S>(handle, move h, mut out)
 }
 
-pub fn host_init<S: std.Storable, N: std.Storable>(handle: u64, mut out: [u8]) -> u32 {
-    let .Some(h) = std.hot.try_box_take<Host<S, N>>(handle) else { return 0u32 }
-    finish_batch<S, N>(handle, move h, mut out)
+pub fn host_init<S: std.Storable>(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(h) = std.hot.try_box_take<Host<S>>(handle) else { return 0u32 }
+    finish_batch<S>(handle, move h, mut out)
 }
 
-pub fn host_flush<S: std.Storable, N: std.Storable>(handle: u64, mut out: [u8]) -> u32 {
-    let .Some(h) = std.hot.try_box_take<Host<S, N>>(handle) else { return 0u32 }
+pub fn host_flush<S: std.Storable>(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(h) = std.hot.try_box_take<Host<S>>(handle) else { return 0u32 }
     let n = h.rt.ops.write_last(mut out)
-    let _ = std.hot.try_box_put<Host<S, N>>(handle, move h)
+    let _ = std.hot.try_box_put<Host<S>>(handle, move h)
     n
 }
 
-pub fn host_event<S: Ui<N> + std.Storable, N: bind.Pack + std.Storable>(
+pub fn host_event<S: Ui + std.Storable>(
     handle: u64,
     owner: u32,
     gen: u32,
@@ -1891,23 +1833,23 @@ pub fn host_event<S: Ui<N> + std.Storable, N: bind.Pack + std.Storable>(
     payload: [u8],
     mut out: [u8]
 ) -> u32 {
-    let .Some(h) = std.hot.try_box_take<Host<S, N>>(handle) else { return 0u32 }
+    let .Some(h) = std.hot.try_box_take<Host<S>>(handle) else { return 0u32 }
     h.rt.ops.clear()
     let ev = decode_event(ev_kind, payload)
-    h.rt.fire_slot<S, N>(mut h.app, owner, gen, inst_id, slot, move ev)
-    finish_batch<S, N>(handle, move h, mut out)
+    h.rt.fire_slot<S>(mut h.app, owner, gen, inst_id, slot, move ev)
+    finish_batch<S>(handle, move h, mut out)
 }
 
-pub fn host_resume<S: Ui<N> + std.Storable, N: bind.Pack + std.Storable>(handle: u64, payload: [u8], mut out: [u8]) -> u32 {
-    let .Some(h) = std.hot.try_box_take<Host<S, N>>(handle) else { return 0u32 }
+pub fn host_resume<S: Ui + std.Storable>(handle: u64, payload: [u8], mut out: [u8]) -> u32 {
+    let .Some(h) = std.hot.try_box_take<Host<S>>(handle) else { return 0u32 }
     h.rt.ops.clear()
     if decode_event(EV_MEASURE, payload) is .Measure { rects } {
-        h.rt.resume_measure<S, N>(mut h.app, rects)
+        h.rt.resume_measure<S>(mut h.app, rects)
     }
-    finish_batch<S, N>(handle, move h, mut out)
+    finish_batch<S>(handle, move h, mut out)
 }
 
-pub fn host_async<S: Ui<N> + std.Storable, N: bind.Pack + std.Storable>(
+pub fn host_async<S: Ui + std.Storable>(
     handle: u64,
     req_id: u32,
     kind: u32,
@@ -1915,35 +1857,35 @@ pub fn host_async<S: Ui<N> + std.Storable, N: bind.Pack + std.Storable>(
     payload: [u8],
     mut out: [u8]
 ) -> u32 {
-    let .Some(h) = std.hot.try_box_take<Host<S, N>>(handle) else { return 0u32 }
+    let .Some(h) = std.hot.try_box_take<Host<S>>(handle) else { return 0u32 }
     h.rt.ops.clear()
-    h.rt.fire_async<S, N>(mut h.app, req_id, kind, status, payload)
-    finish_batch<S, N>(handle, move h, mut out)
+    h.rt.fire_async<S>(mut h.app, req_id, kind, status, payload)
+    finish_batch<S>(handle, move h, mut out)
 }
 
-pub fn host_export_state<S: bind.Pack + std.Storable, N: std.Storable>(handle: u64, mut out: [u8]) -> u32 {
-    let .Some(h) = std.hot.try_box_take<Host<S, N>>(handle) else { return 0u32 }
+pub fn host_export_state<S: bind.Pack + std.Storable>(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(h) = std.hot.try_box_take<Host<S>>(handle) else { return 0u32 }
     let snap = export_snapshot(h.app, h.schema_hash)
     let n = snap.len()
     if n <= out.len() { copy_to(mut out, 0u64, snap) }
     h.last_snap = move snap
-    let _ = std.hot.try_box_put<Host<S, N>>(handle, move h)
+    let _ = std.hot.try_box_put<Host<S>>(handle, move h)
     n.to_u32()
 }
 
 /// The replacement module already recorded a clean mount when it opened.
 /// A successful restore supersedes that batch. On failure keep it and append
 /// a notice so the browser can still display the new application.
-pub fn host_import_state<S: Ui<N> + bind.Pack + std.Storable, N: bind.Pack + std.Clone + std.Storable>(
+pub fn host_import_state<S: Ui + bind.Pack + std.Storable>(
     handle: u64,
     data: [u8],
     mut out: [u8]
 ) -> u32 {
-    let .Some(h) = std.hot.try_box_take<Host<S, N>>(handle) else { return 0u32 }
+    let .Some(h) = std.hot.try_box_take<Host<S>>(handle) else { return 0u32 }
     match import_snapshot<S>(data, h.schema_hash) {
         .Restored(restored_app) => {
             h.app = move restored_app
-            h.rt = boot<S, N>(mut h.app, h.root_node, h.boot_msg)
+            h.rt = boot<S>(mut h.app, h.root_node, h.boot_msg)
         }
         .SchemaMismatch => {
             // Keep the clean initial mount ops already recorded by `Host.new` and append a visible notice.
@@ -1953,9 +1895,9 @@ pub fn host_import_state<S: Ui<N> + bind.Pack + std.Storable, N: bind.Pack + std
             h.rt.ops.hmr_notice("HMR snapshot unreadable — state reset cleanly.")
         }
     }
-    finish_batch<S, N>(handle, move h, mut out)
+    finish_batch<S>(handle, move h, mut out)
 }
 
-pub fn host_close<S: std.Storable, N: std.Storable>(handle: u64) -> u32 {
-    if std.hot.try_box_drop<Host<S, N>>(handle) { 1u32 } else { 0u32 }
+pub fn host_close<S: std.Storable>(handle: u64) -> u32 {
+    if std.hot.try_box_drop<Host<S>>(handle) { 1u32 } else { 0u32 }
 }
