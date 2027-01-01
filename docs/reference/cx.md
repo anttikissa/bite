@@ -1,15 +1,15 @@
 # Cx, Handler & Event
 
-`Cx` is the context passed into `Ui.view` and `Ui.on`. Inside `view`, it tracks reactive reads and builds event `Handler` values. Inside `on`, it queues DOM, network, timer, navigation, and JS bridge commands.
+`Cx` is the context that components and actions receive. In a component, it tracks reactive reads and builds event `Handler` values. In an action, it queues DOM, network, timer, navigation, and JS bridge commands.
 
 > **Compared to Solid 2, React, and Elm:**
-> - Inside `view`, `Cx` carries the reactive tracking scope (like Solid's implicit current observer, made explicit in Blood).
-> - Inside `on`, `Cx` queues side effects (like Elm `Cmd`), and commands such as `cx.focus`, `cx.set_selection`, and `cx.set_scroll` run automatically **after** Bite finishes updating the DOM.
+> - In a component, `Cx` carries the reactive tracking scope (like Solid's implicit current observer, made explicit in Blood).
+> - In an action, `Cx` queues side effects (like Elm `Cmd`), and commands such as `ctx.focus`, `ctx.set_selection`, and `ctx.set_scroll` run automatically **after** Bite finishes updating the DOM.
 
 ## Type signature
 
 ```blood
-pub struct Handler { pub owner: u32, pub gen: u32, pub msg: Vec<u8> }
+pub struct Handler
 
 pub fn pack<M: bind.Pack>(m: M) -> Vec<u8>
 pub fn unpack<T: bind.Pack>(b: [u8]) -> Option<T>
@@ -37,42 +37,41 @@ pub enum Event {
 ## Key `Cx` methods
 
 ### Document head
-- `cx.use_head(view)` / `cx.use_head_tags(tags)` — registers `<title>`, `<meta>`, `<link>`, `<style>`, or `<script>` tags for the current render (`Ui.view`). Updates reactively and restores previous tags on unmount or HMR. See [Head & use_head](/docs/reference/head).
+- `ctx.use_head(view)` / `ctx.use_head_tags(tags)` — registers `<title>`, `<meta>`, `<link>`, `<style>`, or `<script>` tags for the component that calls it. Updates reactively and restores previous tags on unmount or HMR. See [Head & use_head](/docs/reference/head).
 
 ### Events & modifiers
-- `cx.on(msg)` — creates an owner-stamped `Handler` for `on:*=${...}` or async callbacks.
-- `cx.prevent_default()` / `cx.stop_propagation()` — controls browser event propagation.
+- `ctx.on(save.with(id))` — makes a `Handler` from an action, for `on:*=${...}`, network replies, timers and measurements. It accepts only marked actions. You cannot save a `Handler` in the app's state.
+- `ctx.prevent_default()` / `ctx.stop_propagation()` — controls browser event propagation.
 - Keyboard modifier bitflags on `Event.Key.mods`: `MOD_CTRL`, `MOD_META`, `MOD_SHIFT`, `MOD_ALT`, `MOD_EDITING`.
 
 ### Post-flush DOM commands
-- `cx.focus(r)` / `cx.focus_no_scroll(r)` — focuses the element bound to `DomRef`.
-- `cx.set_selection(r, start_u16, end_u16)` — sets input/textarea selection in UTF-16 units.
-- `cx.splice_value(r, at_u16, del_u16, ins)` — splices input/textarea text without breaking browser undo.
-- `cx.set_scroll(r, top_px, left_px)` — sets scroll offsets directly (no `scrollIntoView`).
-- `cx.query_rect(id, r)` / `cx.query_caret_rect(id, r)` / `cx.query_viewport(id)` / `cx.query_target_rect(id)` — schedules a layout measurement delivered back as `Event.Measure { rects }`.
+- `ctx.focus(r)` / `ctx.focus_no_scroll(r)` — focuses the element bound to `DomRef`.
+- `ctx.set_selection(r, start_u16, end_u16)` — sets input/textarea selection in UTF-16 units.
+- `ctx.splice_value(r, at_u16, del_u16, ins)` — splices input/textarea text without breaking browser undo.
+- `ctx.set_scroll(r, top_px, left_px)` — sets scroll offsets directly (no `scrollIntoView`).
+- `ctx.query_rect(id, r, reply)` / `ctx.query_caret_rect(id, r, reply)` / `ctx.query_viewport(id, reply)` / `ctx.query_target_rect(id, reply)` — measures the layout and runs `reply` with `Event.Measure { rects }`. `reply` is a handler such as `ctx.on(placed.with())`.
 
 ### Network, timers & JS bridge
-- `cx.fetch(method, url, body, on_res)` — HTTP request (`0=GET`, `1=POST`, `2=PUT`, `3=DELETE`); returns `req_id`.
-- `cx.fetch_get(url, on_res)` / `cx.fetch_post(url, body, on_res)` — GET / POST shortcuts.
-- `cx.stream_get(url, on_res)` — incremental streaming HTTP GET.
-- `cx.sse(url, on_res)` — opens a Server-Sent Events (`EventSource`) stream.
-- `cx.timer(ms, on_fire)` — schedules a one-shot timer; returns `req_id`.
-- `cx.abort(req_id)` — cancels an active fetch, stream, SSE, timer, or JS request.
-- `cx.js(name, data, reply)` / `cx.js_at(r, name, data, reply)` / `cx.post_js(r, name, data)` — calls a function in the file that `js` in `bite.toml` names. See [Write a bridge](/docs/write-a-bridge).
+- `ctx.fetch(method, url, body, on_res)` — HTTP request (`0=GET`, `1=POST`, `2=PUT`, `3=DELETE`); returns `req_id`.
+- `ctx.fetch_get(url, on_res)` / `ctx.fetch_post(url, body, on_res)` — GET / POST shortcuts.
+- `ctx.stream_get(url, on_res)` — incremental streaming HTTP GET.
+- `ctx.sse(url, on_res)` — opens a Server-Sent Events (`EventSource`) stream.
+- `ctx.timer(ms, on_fire)` — schedules a one-shot timer; returns `req_id`.
+- `ctx.abort(req_id)` — cancels an active fetch, stream, SSE, timer, or JS request.
+- `ctx.js(name, data, reply)` / `ctx.js_at(r, name, data, reply)` / `ctx.post_js(r, name, data)` — calls a function in the file that `js` in `bite.toml` names. See [Write a bridge](/docs/write-a-bridge).
 
 ## Example
 
 ```blood
-.KeyDown => {
-    if ev is .Key { key, mods, composing } {
-        if !composing && key == "Enter" && (mods & bite.MOD_META != 0u8) {
-            cx.prevent_default()
-            submit_message(mut a, mut cx)
-        }
-    }
+@derive(bite.Action)
+fn key_down(mut app: App, mut ctx: bite.Cx, ev: bite.Event) {
+    let .Key { key, mods, composing } = ev else { return }
+    if composing || key != "Enter" || mods & bite.MOD_META == 0u8 { return }
+    ctx.prevent_default()
+    submit_message(mut app, mut ctx)
 }
 ```
 
 ## Related
 
-- `Ui<N>`, `Head`, `Url`, `DomRef`, `Query<K, T>`, `LineFramer`
+- `Parts<S>`, `Head`, `Url`, `DomRef`, `Query<K, T>`, `LineFramer`

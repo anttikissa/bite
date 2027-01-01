@@ -34,14 +34,14 @@ let html = bite.render_html(view)?
 
 ## Rendering stateful apps with `bite.render_app`
 
-When you want to server-render a full `Ui<N>` application (with `Signal<T>`, `Collection<T>`, `Memo<T>`, `bite.for_each`, and settled `Loading` and `Errored` fallbacks), call `bite.render_app`:
+When you want to server-render a full application (with `Signal<T>`, `Collection<T>`, `Memo<T>`, `bite.for_each`, and settled `Loading` and `Errored` fallbacks), call `bite.render_app`:
 
 ```blood
 let app = MyApp.with_server_data(rows)
-let html = bite.render_app<MyApp, Node>(app, Node.Root, "/board")?
+let html = bite.render_app<MyApp>(app, "/board")?
 ```
 
-`bite.render_app` mounts the app synchronously inside a native `Runtime`, resolves all child owners and boundaries, and serializes the resulting tree to clean HTML. It never runs boot messages or browser commands.
+`bite.render_app` mounts the app synchronously inside a native `Runtime`, resolves all child owners and boundaries, and serializes the resulting tree to clean HTML. It never runs the `boot` action or browser commands.
 
 ## Serving SSR pages with `bite.server`
 
@@ -90,6 +90,6 @@ head.use_head(bite.html"""
 
 Render `${head.view()}` inside `<head>`. Later `use_head` calls replace earlier tags with the same identity (such as `<title>`, `<meta name="description">`, or `<link rel="canonical">`).
 
-- **Stateful SSR apps:** Call `bite.render_app_with_head(app, root, url, mut head)` to collect any `cx.use_head(...)` calls from mounted components.
-- **Running WASM apps:** Call `cx.use_head(...)` inside `Ui.view` to update the browser tab title when views change.
+- **Stateful SSR apps:** Call `bite.render_app_with_head(app, url, mut head)` to collect any `ctx.use_head(...)` calls from mounted components.
+- **Running WASM apps:** Call `ctx.use_head(...)` inside a component to update the browser tab title when views change.
 - **Serverless apps:** Set `head = "head.html"` in `bite.toml` and list `app.webmanifest` and PNG icons in `files`. Bite injects your `<head>` fragment (expanding `{{app.base}}`) while keeping automatic CSS, WASM boot, and HMR. See the [Head & use_head reference](/docs/reference/head).

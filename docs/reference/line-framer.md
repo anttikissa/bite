@@ -2,7 +2,7 @@
 
 Streaming helpers for incremental newline-delimited data (`LineFramer`) and resilient Server-Sent Events reconnection (`SseSyncState`).
 
-> **Why these exist:** Browser `fetch` streams (`cx.stream_get`) deliver arbitrary byte chunks that split lines and multi-byte UTF-8 characters mid-stream. `LineFramer` buffers partial bytes per request ID and yields only complete UTF-8 lines. `SseSyncState` tracks your server's monotonic event cursor so reconnecting clients resume cleanly with `?since=<id>` and ignore duplicate replayed events.
+> **Why these exist:** Browser `fetch` streams (`ctx.stream_get`) deliver arbitrary byte chunks that split lines and multi-byte UTF-8 characters mid-stream. `LineFramer` buffers partial bytes per request ID and yields only complete UTF-8 lines. `SseSyncState` tracks your server's monotonic event cursor so reconnecting clients resume cleanly with `?since=<id>` and ignore duplicate replayed events.
 
 ## Type signature
 
@@ -46,19 +46,19 @@ pub fn SseSyncState.resume_url(s: SseSyncState, base: str) -> str
 // Streaming NDJSON logs with LineFramer:
 if ev is .Net { req_id, kind, data, .. } {
     if kind == .Data || kind == .Done {
-        let lines = a.framer.feed(req_id, data, kind == .Done)
-        for line in lines { push_log_line(mut a, line, mut cx) }
+        let lines = app.framer.feed(req_id, data, kind == .Done)
+        for line in lines { push_log_line(mut app, line, mut ctx) }
     }
 }
 
 // Reconnecting an SSE stream with SseSyncState:
 if kind == .Error {
-    let delay_ms = a.sync.on_disconnect()
-    let _ = cx.timer(delay_ms, cx.on(Msg.ReconnectSse))
+    let delay_ms = app.sync.on_disconnect()
+    let _ = ctx.timer(delay_ms, ctx.on(reconnect.with()))
 }
 // On timer fire:
-let url = a.sync.resume_url("/api/events")
-let _ = cx.sse(url, cx.on(Msg.SseEvent))
+let url = app.sync.resume_url("/api/events")
+let _ = ctx.sse(url, ctx.on(stream_event.with()))
 ```
 
 ## Related

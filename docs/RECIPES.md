@@ -43,7 +43,7 @@ Every real-time Bite server maintains an append-only `changes(seq INTEGER PRIMAR
 
 Never pin popovers to a fixed screen corner or rely on native `title` tooltips for interactive menus:
 
-1. Stamp the trigger with a `DomRef` or `data-anchor` ID and query its bounding rect + viewport rect (`cx.query_rect` / `cx.query_viewport`).
+1. Stamp the trigger with a `DomRef` or `data-anchor` ID and query its bounding rect + viewport rect (`ctx.query_rect` / `ctx.query_viewport`).
 2. In `Event.Measure`, call `bite.compute_popover_pos(anchor, popup_w, popup_h, viewport_w, viewport_h, prefer_above)`.
 3. It flips above/below when the preferred side overflows and clamps horizontally with a safe edge margin.
 
@@ -60,24 +60,24 @@ Bite answers `Accept: text/markdown` for every page listed in `bite.server.Confi
 Allocate `waiting: ids.loading()` and `errored: ids.errored()` on your `App` and wrap any subtree without adding wrapper DOM elements (safe inside `<table>` / `<tbody>` / flex / grid):
 
 ```blood
-let guarded = a.waiting.show(mut cx, body, loading_view)
-a.errored.show(mut cx, guarded, { err, mut cx =>
-    bite.html"<div class='error'>${err} <button on:click=${cx.on(Msg.Retry)}>Retry</button></div>"
+let guarded = app.waiting.show(mut ctx, body, loading_view)
+app.errored.show(mut ctx, guarded, { err, mut ctx =>
+    bite.html"<div class='error'>${err} <button on:click=${ctx.on(retry.with())}>Retry</button></div>"
 })
 ```
 
-- Descendants render `bite.await_view(query.state(mut cx), { data => ... })` or `bite.errored(msg)`.
+- Descendants render `bite.await_view(query.state(mut ctx), { data => ... })` or `bite.errored(msg)`.
 - While any descendant is `Pending`, `body` stays live in a parked `DocumentFragment` (`OP_PARK`) and `loading_view` displays until **all** descendants settle, then reveals atomically in one frame.
 - `Async.Refreshing(old)` keeps existing DOM visible without showing the `Loading` fallback.
-- Any `Failed { old: .None }` makes the nearest `Errored` remove its body and render its fallback until `a.errored.reset(mut cx)` is called.
+- Any `Failed { old: .None }` makes the nearest `Errored` remove its body and render its fallback until `app.errored.reset(mut ctx)` is called.
 
 ## 7. Zero-Bundler JS / Web API Interop & DOM Ref Lifecycle
 
 For your first bridge, follow [Write a bridge](/docs/write-a-bridge).
 
 - **Bring a piece of JS:** declare `js = "client/bridge.js"` in `bite.toml` (`bite.server` serves it at `<url>/app.js` and passes `{ bridge }` into `mountModule`). List helper scripts such as Web Workers or `AudioWorklet` processors in `files = [...]` so Bite serves them at `<url>/<filename>`.
-- **Declarative DOM ref lifecycle:** `<canvas ${a.canvas.attach("my.canvas", cfg, cx.on(Msg.CanvasEv))}>` binds the `DomRef`, calls `bridge["my.canvas"]({ el, data, signal, emit, fail, wasm })` after mount, and automatically runs its returned cleanup function on config change, unmount, bulk clear, or HMR.
-- **Zero-JS optional Web APIs (`pkg/bite/web.blood` + lazy `host/bite-web.js`):** `bite.storage_get`/`storage_set`, `bite.idb_get`/`idb_set`, `r.observe_resize`, `r.observe_intersect`, `cx.dom_call`, and binary `bite.CanvasCmds` (`cx.canvas_draw`). Minimal apps never download `bite-web.js`.
+- **Declarative DOM ref lifecycle:** `<canvas ${app.canvas.attach("my.canvas", cfg, ctx.on(canvas_event.with()))}>` binds the `DomRef`, calls `bridge["my.canvas"]({ el, data, signal, emit, fail, wasm })` after mount, and automatically runs its returned cleanup function on config change, unmount, bulk clear, or HMR.
+- **Zero-JS optional Web APIs (`pkg/bite/web.blood` + lazy `host/bite-web.js`):** `bite.storage_get`/`storage_set`, `bite.idb_get`/`idb_set`, `r.observe_resize`, `r.observe_intersect`, `ctx.dom_call`, and binary `bite.CanvasCmds` (`ctx.canvas_draw`). Minimal apps never download `bite-web.js`.
 
 ### Run Blood in a Web Worker
 
@@ -105,7 +105,7 @@ optimize = "speed"
 
 `bite dev` and `bite build` compile `compute.root` and serve it at `/compute.wasm` alongside `/compute.js` and `/sum.js`. If the app lives behind a non-root `url`, gate it with `AppRoutes.access`.
 
-In a Blood handler, call `cx.js("compute", [3u8, 5u8, 7u8], cx.on(Msg.Response))`. Keep the request ID so you can cancel with `cx.abort(id)`.
+In a Blood handler, call `ctx.js("compute", [3u8, 5u8, 7u8], ctx.on(computed.with()))`. Keep the request ID so you can cancel with `ctx.abort(id)`.
 
 `client/bridge.js` starts the workers on demand. Copy the input before transferring it because `data` can point into the app's WASM memory.
 
@@ -163,23 +163,23 @@ For an AudioWorklet, see the [app bridge](../examples/bite-106/client/bridge.js)
 Allocate `summary: ids.memo<Summary>()` on `App` (a small copyable ID, zero closures on `App`, full HMR compatibility) and evaluate with `get` or `get_key`:
 
 ```blood
-let sum = a.summary.get(mut cx, { mut cx =>
-    let flt = a.filter.get(mut cx)
-    let ids = a.items.ids(mut cx)
+let sum = app.summary.get(mut ctx, { mut ctx =>
+    let flt = app.filter.get(mut ctx)
+    let ids = app.items.ids(mut ctx)
     // Only reruns when `filter` or `items` change.
-    compute_summary(a, flt, ids, mut cx)
+    compute_summary(app, flt, ids, mut ctx)
 })
 ```
 
 - Automatically tracks every `Signal`, `Collection`, `Projection`, `Url`, and nested `Memo` read inside the closure.
 - Compares packed output bytes on recomputation; unchanged outputs skip downstream memos and soft-dirty owners.
-- Immediately invalidates on writes during `Ui.on`, so reading a memo right after `Signal.set` or `Collection.put` always returns the updated value.
-- Use `get_key(mut cx, key, ...)` for per-entity caches (such as filtered Kanban columns) and `evict_key(mut cx, key)` when dropping keys.
+- Immediately invalidates on writes during an action, so reading a memo right after `Signal.set` or `Collection.put` always returns the updated value.
+- Use `get_key(mut ctx, key, ...)` for per-entity caches (such as filtered Kanban columns) and `evict_key(mut ctx, key)` when dropping keys.
 
-## 9. Route Transitions (`data-transition`, `cx.navigate_transition`)
+## 9. Route Transitions (`data-transition`, `ctx.navigate_transition`)
 
 Bite integrates directly with the browser View Transitions API while respecting `prefers-reduced-motion` and native swipe-back (`ev.hasUAVisualTransition`):
 
 - **Declarative links:** add `data-transition="fade"` (or `data-transition=""` for the default crossfade, or `data-transition="none"` to opt out) to any `<a href="...">`.
-- **Imperative navigation:** call `cx.navigate_transition("/next", "slide-in")` or `cx.replace_url_transition("/done", "fade")` inside `Ui.on`, or `cx.view_transition("panel")` on any state update.
+- **Imperative navigation:** call `ctx.navigate_transition("/next", "slide-in")` or `ctx.replace_url_transition("/done", "fade")` inside an action, or `ctx.view_transition("panel")` on any state update.
 - While active, Bite sets `html[data-transition="<name>"]` so CSS can style `::view-transition-old(root)` and `::view-transition-new(root)`, then clears the attribute when the transition finishes.

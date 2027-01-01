@@ -28,11 +28,11 @@ priv fn App.new() -> App {
 Use `Signal.get` inside `view` or `Memo.get` to subscribe the current owner. Use `Signal.untrack` inside `on` event handlers when you want the current value without adding a subscription.
 
 ```blood
-// Inside view(): subscribes this owner to `a.count`
-let n = a.count.get(mut cx)
+// Inside view(): subscribes this owner to `app.count`
+let n = app.count.get(mut ctx)
 
-// Inside on(): updates `a.count` and notifies subscribers
-a.count.set(mut cx, a.count.untrack() + 1i64)
+// Inside on(): updates `app.count` and notifies subscribers
+app.count.set(mut ctx, app.count.untrack() + 1i64)
 ```
 
 ## Derived values with `Memo<T>`
@@ -40,10 +40,10 @@ a.count.set(mut cx, a.count.untrack() + 1i64)
 A `Memo<T>` caches a derived value and recomputes it only when a value it read changes. If the recomputed result equals the old value, downstream owners do not re-render at all.
 
 ```blood
-let sum = a.summary.get(mut cx, { mut cx =>
-    let ids = a.items.ids(mut cx)
+let sum = app.summary.get(mut ctx, { mut ctx =>
+    let ids = app.items.ids(mut ctx)
     // Expensive filter or aggregation here
-    compute_summary(a, ids, mut cx)
+    compute_summary(app, ids, mut ctx)
 })
 ```
 
@@ -51,15 +51,15 @@ Memos also support per-key caching with `Memo.get_key` and manual eviction with 
 
 ## O(1) active selection with `Projection`
 
-If 1,000 rows check `selected.get(mut cx) == Some(row_id)`, changing the active row wakes all 1,000 rows. Use `Projection` instead:
+If 1,000 rows check `selected.get(mut ctx) == Some(row_id)`, changing the active row wakes all 1,000 rows. Use `Projection` instead:
 
 ```blood
 // Inside Row view(): subscribes ONLY to changes affecting `id`
-let active = a.selected.is_selected(mut cx, id)
+let active = app.selected.is_selected(mut ctx, id)
 bite.html"<tr class:selected=${active}>...</tr>"
 ```
 
-When `a.selected.set(mut cx, .Some(new_id))` runs, Bite notifies only the previously selected row and the newly selected row — 2 updates instead of 1,000.
+When `app.selected.set(mut ctx, .Some(new_id))` runs, Bite notifies only the previously selected row and the newly selected row — 2 updates instead of 1,000.
 
 ## Per-instance state with `Local<T>`
 
@@ -67,16 +67,16 @@ App-level `Signal<T>` values are global across the app. When every mounted insta
 
 ```blood
 // Inside Card component: each mounted Card owner gets its own bool
-let open = a.menu_open.of(mut cx)
+let open = app.menu_open.of(mut ctx)
 
 // Toggle only this Card's local state
-a.menu_open.set(mut cx, !open)
+app.menu_open.set(mut ctx, !open)
 ```
 
 When a child component moves between columns via `Collection.move_grouped`, its `Local<T>` state travels with its DOM node. When the component unmounts, Bite drops its local state automatically.
 
 ## Common problems
 
-- **Reading a signal with `untrack()` inside `view()`:** The view renders once and does not update when the signal changes. Always use `.get(mut cx)` inside `view()`.
+- **Reading a signal with `untrack()` inside a component:** The view renders once and does not update when the signal changes. Always use `.get(mut ctx)` inside a component.
 - **Passing a borrowed `view` string straight into `bite.html`:** `Collection.get` returns `Option<view T>`. Clone owned fields (`it.text.clone()`) before passing them into `bite.html"""..."""`.
 - **Creating duplicate IDs manually:** Always allocate handles from one `Ids` instance instead of calling `Signal.new(1u32, ...)` by hand.

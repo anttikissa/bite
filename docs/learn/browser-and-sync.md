@@ -3,24 +3,24 @@
 Your Blood code never touches JS globals directly. Instead, `Cx` and `DomRef` queue typed binary commands executed by `host/bite.js` and `host/bite-web.js`.
 
 > **Compared to React, Solid, and Svelte:**
-> - `DomRef` corresponds to React `useRef` or Solid `ref`, except commands like `cx.focus(r)`, `cx.set_scroll(r, ...)`, and `cx.query_rect(...)` run automatically **after** Bite finishes updating the DOM.
+> - `DomRef` corresponds to React `useRef` or Solid `ref`, except commands like `ctx.focus(r)`, `ctx.set_scroll(r, ...)`, and `ctx.query_rect(...)` run automatically **after** Bite finishes updating the DOM.
 > - `DomRef.attach` works like [Svelte actions (`use:`)](https://svelte.dev/docs/svelte/use) or Solid 2 `ref={directive(options)}` factories — attaching a custom JS bridge observer or adapter with automatic unmount cleanup.
 
 ## Element references (`DomRef`) and commands
 
-Allocate a `DomRef` from `Ids` and place `${a.input_ref}` inside an opening tag:
+Allocate a `DomRef` from `Ids` and place `${app.input_ref}` inside an opening tag:
 
 ```blood
-<input type="text" ${a.input_ref} prop:value=${draft} on:input=${cx.on(Msg.Draft)}>
+<input type="text" ${app.input_ref} prop:value=${draft} on:input=${ctx.on(edit_draft.with())}>
 ```
 
 In `on()`, queue imperative commands that execute after the DOM flush:
 
-- `cx.focus(r)` / `cx.focus_no_scroll(r)` — move focus safely.
-- `cx.set_selection(r, start_u16, end_u16)` — set input/textarea selection in UTF-16 code units.
-- `cx.splice_value(r, at_u16, del_u16, ins)` — splice text in place while preserving browser undo stack and caret.
-- `cx.set_scroll(r, top_px, left_px)` — set scroll position without `scrollIntoView()`.
-- `cx.query_rect(id, r)` / `cx.query_caret_rect(id, r)` / `cx.query_viewport(id)` / `cx.query_target_rect(id)` — measure geometry synchronously in a two-beat layout pass, delivered back as `Event.Measure { rects }`.
+- `ctx.focus(r)` / `ctx.focus_no_scroll(r)` — move focus safely.
+- `ctx.set_selection(r, start_u16, end_u16)` — set input/textarea selection in UTF-16 code units.
+- `ctx.splice_value(r, at_u16, del_u16, ins)` — splice text in place while preserving browser undo stack and caret.
+- `ctx.set_scroll(r, top_px, left_px)` — set scroll position without `scrollIntoView()`.
+- `ctx.query_rect(id, r, reply)` / `ctx.query_caret_rect(id, r, reply)` / `ctx.query_viewport(id, reply)` / `ctx.query_target_rect(id, reply)` — measure geometry. Bite runs the action in `reply` with `Event.Measure { rects }`.
 
 ## Browser Web APIs (`bite-web.js`)
 
@@ -28,7 +28,7 @@ In `on()`, queue imperative commands that execute after the DOM flush:
 
 - **Storage & IndexedDB:** `storage_get`, `storage_set`, `storage_remove`, `idb_get`, `idb_set`, `idb_delete`, `idb_keys`.
 - **Observers:** `DomRef.observe_resize` and `DomRef.observe_intersect` (automatically cleaned up when the element unmounts).
-- **Batched Canvas 2D:** build a binary draw buffer with `CanvasCmds` (`fill_rect`, `stroke_rect`, `line`, `circle`, `text`, `translate`, `scale`, `save`, `restore`) and submit in one call with `cx.canvas_draw`.
+- **Batched Canvas 2D:** build a binary draw buffer with `CanvasCmds` (`fill_rect`, `stroke_rect`, `line`, `circle`, `text`, `translate`, `scale`, `save`, `restore`) and submit in one call with `ctx.canvas_draw`.
 
 For any other browser feature, such as location or the camera, [write a bridge](/docs/write-a-bridge).
 

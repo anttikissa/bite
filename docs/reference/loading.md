@@ -12,14 +12,14 @@ Shows one fallback while anything inside a subtree waits for data. The subtree s
 pub struct Loading { pub source: u32 }
 
 pub fn Loading.new(source: u32) -> Loading
-pub fn Loading.show(l: Loading, mut cx: Cx, body: View, fallback: View) -> View
-pub fn Loading.is_pending(l: Loading, mut cx: Cx) -> bool
+pub fn Loading.show(l: Loading, mut ctx: Cx, body: View, fallback: View) -> View
+pub fn Loading.is_pending(l: Loading, mut ctx: Cx) -> bool
 ```
 
 ## Methods
 
-- `l.show(mut cx, body, fallback)` — renders `body`. While any descendant emits `bite.suspend()`, hides `body` and shows `fallback`.
-- `l.is_pending(mut cx)` — returns whether a descendant is waiting, and subscribes this owner to changes.
+- `l.show(mut ctx, body, fallback)` — renders `body`. While any descendant emits `bite.suspend()`, hides `body` and shows `fallback`.
+- `l.is_pending(mut ctx)` — returns whether a descendant is waiting, and subscribes this owner to changes.
 
 ## Example
 
@@ -27,14 +27,14 @@ pub fn Loading.is_pending(l: Loading, mut cx: Cx) -> bool
 // In App.new:
 waiting: ids.loading(),
 
-// Inside Ui.view:
+// In a component:
 let body = bite.html"""
 <div class="Panels">
-  ${bite.child(Node.PaneA)}
-  ${bite.child(Node.PaneB)}
+  ${bite.child(view_pane_a.with())}
+  ${bite.child(view_pane_b.with())}
 </div>
 """
-a.waiting.show(mut cx, body, bite.html"<p class='loading'>Loading panels...</p>")
+app.waiting.show(mut ctx, body, bite.html"<p class='loading'>Loading panels...</p>")
 ```
 
 Both panes load at the same time. The fallback disappears when both are ready.

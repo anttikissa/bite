@@ -19,19 +19,26 @@ The text below was AI-written, and you can probably ignore most of it. It contai
 A reactive DOM framework for [Blood](https://github.com/anomalyco/blood) WebAssembly. Live showcase: [bite.kissa.dev](https://bite.kissa.dev).
 
 ```blood
-.Row { id } => {
-    let .Some(it) = a.items.get(mut cx, id) else { return bite.none() }
-    let text = it.text.clone()
-    let done = it.done
+@derive(bite.Action)
+fn toggle(mut app: TodoApp, mut ctx: bite.Cx, id: u64) { app.items.modify(mut ctx, id, { mut it => it.done = !it.done }) }
+
+@derive(bite.Action)
+fn remove(mut app: TodoApp, mut ctx: bite.Cx, id: u64) { app.items.remove(mut ctx, id) }
+
+@derive(bite.Component)
+fn view_row(app: TodoApp, mut ctx: bite.Cx, id: u64) -> bite.View {
+    let .Some(it) = app.items.get(mut ctx, id) else { return bite.none() }
     bite.html"""
-    <li class="item" class:done=${done}>
-      <input type="checkbox" prop:checked=${done} on:change=${cx.on(Msg.Toggle { id })}>
-      <span on:click=${cx.on(Msg.Toggle { id })}>${text}</span>
-      <button on:click=${cx.on(Msg.Delete { id })}>x</button>
+    <li class="TodoRow" class:done=${it.done}>
+      <input type="checkbox" prop:checked=${it.done} on:change=${ctx.on(toggle.with(id))}>
+      <span on:click=${ctx.on(toggle.with(id))}>${it.text.clone()}</span>
+      <button type="button" on:click=${ctx.on(remove.with(id))}>x</button>
     </li>
     """
 }
 ```
+
+Write functions, mark them, and refer to them by name. There is nothing to register.
 
 ## Why Bite and project goals
 
@@ -70,7 +77,7 @@ Bite was born on 2026-12-28. Because version numbers track Blood compiler releas
 |---|---|---|---|
 | **Phase 1: Feature parity** | Match modern React / Solid 2 app capabilities | Done | Core reactive UI, `Memo<T>`, routing with View Transitions, portals, HMR, `Loading`/`Errored`, DOM ref lifecycle, and zero-bundler JS interop all ship |
 | **Phase 2: Performance & footprint** | Within 10% of Solid 2 on DOM speed; less RAM than JS frameworks on real apps; < 50 KB Brotli hello-world transfer | Targets hit | Benchmarks on Blood `0.0.28` are clear across server load, DOM speed vs Solid 2, browser memory, and transfer size (45.1 KB Brotli hello world) |
-| **Phase 3: Ideal Blood DX** | Find the best way to express DOM UI in Blood | ~15% | Next up -- `bite.html"""..."""` is our current best bet, but expect breaking changes or a full rewrite if a cleaner design emerges |
+| **Phase 3: Ideal Blood DX** | Find the best way to express DOM UI in Blood | ~60% | In progress -- components and actions are now plain Blood functions, with no `Node` and `Msg` enums, no dispatch code, and no lists to maintain. All examples use them. The names and `bite.html"""..."""` can still change |
 
 ### Phase 1 checklist
 
@@ -79,26 +86,27 @@ Bite was born on 2026-12-28. Because version numbers track Blood compiler releas
 | Signals / reactive collections | Done | `Signal<T>`, `Collection<T>`, `Projection`, `Local<T>`, and computed `Memo<T>` |
 | Keyed lists & DOM adoption | Done | `for_each` with minimal-move reordering and cross-container state preservation |
 | Portals | Done | Render overlays (menus, dialogs) into `document.body` or any selector |
-| Routing & smart `<a href>` | Done | `cx.url()`, `match_path`, History API link interception, and View Transitions (`data-transition`, `cx.navigate_transition`, `cx.view_transition`) |
+| Routing & smart `<a href>` | Done | `ctx.url()`, `match_path`, History API link interception, and View Transitions (`data-transition`, `ctx.navigate_transition`, `ctx.view_transition`) |
 | Dev hot reloading (HMR) | Done | Auto-rebuild with `@derive(bite.Schema)` state preservation |
 | Async, streaming & loading | Done | `Query<K, T>`, `Async<T>`, `fetch`/`stream_get`/`sse`, auto-abort, `await_view`/`errored`, and wrapper-free `Loading` and `Errored` boundaries |
 | DOM refs | Done | `DomRef` supports focus, selection, scroll, animation, geometry queries, and declarative `.attach()` / `.observe_resize()` / `.observe_intersect()` / Canvas / element access |
-| Arbitrary JS / Web API interop | Done | Explicit `js` and `files` in `bite.toml`, binary `OP_JS` bridge (`cx.js`/`cx.js_at`/`cx.post_js`/`r.attach`), and lazy-loaded `bite-web.js` (`localStorage`, IndexedDB, Canvas 2D, `AudioWorklet` DSP) |
+| Arbitrary JS / Web API interop | Done | Explicit `js` and `files` in `bite.toml`, binary `OP_JS` bridge (`ctx.js`/`ctx.js_at`/`ctx.post_js`/`r.attach`), and lazy-loaded `bite-web.js` (`localStorage`, IndexedDB, Canvas 2D, `AudioWorklet` DSP) |
 
 ## How it works
 
+- **Components and actions are functions:** Mark a function with `@derive(bite.Component)` or `@derive(bite.Action)` and refer to it by name, such as `remove.with(id)`. Blood checks the arguments.
 - **Native HTML templates:** `bite.html"""..."""` runs on Blood's `@interpolator` and patches only changed bindings in the real DOM.
 - **Fine-grained reactive state:** `Signal<T>`, `Collection<T>`, `Projection`, `Local<T>`, `Memo<T>`, and `Query<K, T>` track which components read what, rerunning only affected owners.
-- **Code-first routing:** `cx.url()` subscribes to the browser URL, `url.match_path("/channels/:id")` parses typed params/queries, normal `<a href="/channels/2">` links navigate via History API, and `data-transition` or `cx.navigate_transition` runs View Transitions.
+- **Code-first routing:** `ctx.url()` subscribes to the browser URL, `url.match_path("/channels/:id")` parses typed params/queries, normal `<a href="/channels/2">` links navigate via History API, and `data-transition` or `ctx.navigate_transition` runs View Transitions.
 - **Keyed lists and portals:** Components can move across containers while keeping their DOM nodes and local state intact; portals render overlays (menus, dialogs) into `document.body`.
-- **Standalone WASM and thin JS host:** Apps compile to freestanding WebAssembly modules driven by `host/bite.js` in dev and pre-minified `host/bite.min.js` (`11.2 KB` Brotli) in prod, with zero JS runtime needed for users.
+- **Standalone WASM and thin JS host:** Apps compile to freestanding WebAssembly modules driven by `host/bite.js` in dev and pre-minified `host/bite.min.js` (`12.2 KB` Brotli) in prod, with zero JS runtime needed for users.
 - **Blood `pkg/http` dev/prod server:** `bite` runs on Blood's first-party `http` package with HMR, Brotli, `--proxy`, and SSE via `http.SseHub`.
 
 ## Native SSR without hydration
 
 Bite separates server-side HTML rendering from interactive WebAssembly mounting. You choose one mode per page, with no hydration layer and no mismatch bugs.
 
-- **Pure SSR (`bite.render_html`, `bite.render_app`, and `bite.Head`):** Render Bite views or initialized `bite.Ui` apps straight to HTML on the server at native Blood speed, with Solid 2-style `use_head` tag deduplication across layouts, nested routes, and live WebAssembly views (`cx.use_head`). Content and documentation pages ship complete HTML with zero JavaScript and zero WebAssembly.
+- **Pure SSR (`bite.render_html`, `bite.render_app`, and `bite.Head`):** Render Bite views or whole apps straight to HTML on the server at native Blood speed, with Solid 2-style `use_head` tag deduplication across layouts, nested routes, and live WebAssembly views (`ctx.use_head`). Content and documentation pages ship complete HTML with zero JavaScript and zero WebAssembly.
 - **Interactive WebAssembly & Home Screen (PWA):** Interactive pages can show a complete Bite SSR page first and mount a fresh WebAssembly app on tap (or directly on deep routes), replacing `#root` wholesale with zero hydration markers. Serverless apps can set `head = "head.html"` in `bite.toml` to add titles, Open Graph previews, and web app manifests while keeping automatic CSS bundling, WASM boot, and dev HMR.
 
 Attach rendered documents to `bite.server.Config` using `PublicPage.html` and `Config.missing_html`:
@@ -160,14 +168,14 @@ Or create an app inside an empty or fresh folder you already made (`mkdir myapp 
 
 Open `http://127.0.0.1:8173`. `bite dev` compiles WASM, traces your imports to watch Blood files and bundle colocated component CSS, serves a clean HTML shell (or your own `html`), and hot-reloads on save.
 
-Every Bite app is still a plain Blood package with explicit wiring in `bite.toml`, so you can also add Bite to any existing Blood package with `blood pkg add github:anttikissa/bite@v0.0.30.4 --path pkg/bite` and `ffi: Ffi { symbols: ["bite_*"] }`.
+Every Bite app is still a plain Blood package with explicit wiring in `bite.toml`, so you can also add Bite to any existing Blood package with `blood pkg add github:anttikissa/bite@v0.0.30.5 --path pkg/bite` and `ffi: Ffi { symbols: ["bite_*"] }`.
 
 ### Full-stack app (UI + server + workers in one project)
 
 Add `pkg/bite.server` to the same project:
 
 ```sh
-blood pkg add github:anttikissa/bite@v0.0.30.4 --path pkg/bite.server
+blood pkg add github:anttikissa/bite@v0.0.30.5 --path pkg/bite.server
 ```
 
 Declare the server, optional background workers, scheduled jobs, app settings, and browser apps in `bite.toml` (put your files in any folders you like):
@@ -183,7 +191,7 @@ reset_secs = 3600
 "0 3 * * *" = "myapp.cleanup.main"   # every night at 03:00
 
 [app]
-entry = "myapp.client.main"
+entry = "myapp.client.root"
 css = "client/styles.css"
 js = "client/bridge.js"
 ```
@@ -212,22 +220,21 @@ With `bite dev`, you can edit a form and see the result without reloading the pa
 Try typing a task in [Todo](examples/todo/client/main.blood) without submitting it. Change the button label in [TodoForm](examples/todo/client/components/TodoForm.blood) and save. The draft survives because `TodoApp` stores it in a `bite.Signal<str>`. The binding works in both directions:
 
 ```blood
-<input type="text" prop:value=${draft} on:input=${cx.on(Msg.Draft)}>
+<input type="text" prop:value=${draft} on:input=${ctx.on(edit_draft.with())}>
 ```
 
-`prop:value` displays the value read from `a.draft.get(mut cx)`. On each edit, `on:input` sends `Msg.Draft` to the handler, which copies the new text into the signal:
+`prop:value` displays the value read from `app.draft.get(mut ctx)`. On each edit, `on:input` runs the `edit_draft` action, which copies the new text into the signal:
 
 ```blood
-.Draft => {
-    if ev is .Input { text, .. } { a.draft.set(mut cx, text.clone()) }
-}
+@derive(bite.Action)
+fn edit_draft(mut app: TodoApp, mut ctx: bite.Cx, ev: bite.Event) { if ev is .Input { text, .. } { app.draft.set(mut ctx, text.clone()) } }
 ```
 
 If you read the fields only on submit, the snapshot has no record of what you typed. In a checkout form, for example, bind the name and payment method. The view can then show the card fields again when the restored payment method is credit card.
 
 ### Where it can bite you
 
-- **A schema change can reset the whole form.** Todo derives `bind.Pack` to serialize the app and `bite.Schema` to check compatibility. Its schema includes `TodoApp`, `Node` and `Msg`. Changing a validation rule can preserve your draft. Adding a field to `TodoApp` or a variant to `Msg` changes the schema, so Bite discards the entire snapshot and shows a notice.
+- **A schema change can reset the whole form.** Todo derives `bind.Pack` to serialize the app and `bite.Schema` to check compatibility. Its schema covers `TodoApp` and the types inside it. Changing a component or an action keeps your draft. Adding a field to `TodoApp` changes the schema, so Bite discards the entire snapshot and shows a notice.
 - **Typing can be interrupted.** Even a bound input can lose keystrokes after the snapshot. Bite doesn't restore focus, selection or browser undo history. Save important drafts separately.
 - **A missing confirmation doesn't mean the action failed.** A WASM swap cancels pending requests in the browser. The server may already have placed an order. Retrying blindly can place it twice. Check the order status first, or reuse the same order ID on retries and have the server reject duplicates.
 

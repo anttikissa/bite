@@ -35,7 +35,7 @@ pub struct TodoApp {
 }
 ```
 
-Pass `TodoApp.schema_hash()` when constructing `Host.new`, `Host.new_boot`, or `Host.new_routed`.
+Derive `bite.Schema` on the app struct and on every type inside it. Bite compares the hashes for you during a hot reload.
 
 ## Built-in implementations
 
@@ -43,4 +43,4 @@ Pass `TodoApp.schema_hash()` when constructing `Host.new`, `Host.new_boot`, or `
 
 ## Related
 
-- `Ui<N>`, `Ids`, `Signal<T>`, `Collection<T>`, `Async<T>`
+- `Parts<S>`, `Ids`, `Signal<T>`, `Collection<T>`, `Async<T>`

@@ -1,6 +1,6 @@
 # Local<T>
 
-Per-component-instance reactive state scoped to one mounted owner generation. Each mounted instance of a child `Node` gets its own independent value.
+Per-component-instance reactive state scoped to one mounted owner generation. Each mounted instance of a component gets its own independent value.
 
 > **Compared to React, Solid, and Vue:**
 > - [React `useState`](https://react.dev/reference/react/useState) inside a child component: every mounted instance gets private state that resets when unmounted.
@@ -12,14 +12,14 @@ Per-component-instance reactive state scoped to one mounted owner generation. Ea
 pub struct Local<T> { pub source: u32 }
 
 pub fn Local.new<T>(source: u32) -> Local<T>
-pub fn Local.of<T: bind.Pack + std.Default>(l: Local<T>, mut cx: Cx) -> T
-pub fn Local.set<T: bind.Pack>(l: Local<T>, mut cx: Cx, v: T)
+pub fn Local.of<T: bind.Pack + std.Default>(l: Local<T>, mut ctx: Cx) -> T
+pub fn Local.set<T: bind.Pack>(l: Local<T>, mut ctx: Cx, v: T)
 ```
 
 ## Methods
 
-- `l.of(mut cx)` — returns the current owner's value (or `Default.default()` on first read) and subscribes this owner.
-- `l.set(mut cx, v)` — updates only the current owner's value and wakes only this owner.
+- `l.of(mut ctx)` — returns the current owner's value (or `Default.default()` on first read) and subscribes this owner.
+- `l.set(mut ctx, v)` — updates only the current owner's value and wakes only this owner.
 
 ## Example
 
@@ -29,19 +29,20 @@ pub struct BoardApp {
     pub menu_open: bite.Local<bool>
 }
 
-// Inside Node.Card { id }:
-let open = a.menu_open.of(mut cx)
+// In a component:
+let open = app.menu_open.of(mut ctx)
 bite.html"""
 <article class="Card">
-  <button on:click=${cx.on(Msg.ToggleMenu)}>Menu</button>
+  <button on:click=${ctx.on(toggle_menu.with())}>Menu</button>
   ${if open { bite.html"<div class='dropdown'>Actions</div>" } else { bite.none() }}
 </article>
 """
 
-// Inside Ui.on:
-.ToggleMenu => {
-    let cur = a.menu_open.of(mut cx)
-    a.menu_open.set(mut cx, !cur)
+// In an action:
+@derive(bite.Action)
+fn toggle_menu(mut app: BoardApp, mut ctx: bite.Cx) {
+    let cur = app.menu_open.of(mut ctx)
+    app.menu_open.set(mut ctx, !cur)
 }
 ```
 

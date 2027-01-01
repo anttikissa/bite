@@ -1,41 +1,42 @@
 # bite.child
 
-Mounts a single child component owner (`Node`) at the interpolation position, giving it its own reactive subscription scope and `Local<T>` state.
+Shows one component, with its own updates and its own `Local<T>` state.
 
 > **Compared to Solid 2 and React:**
-> - Equivalent to rendering `<Sidebar />` as an independent component boundary in Solid or React, rather than inlining a helper function's markup into the parent's tracking scope.
+> - Equivalent to `<Sidebar />` in Solid or React. Calling a plain function that returns `View` is like inlining its markup: the parent runs again when that data changes.
 
 ## Type signature
 
 ```blood
-pub fn child<N: bind.Pack>(n: N) -> Hole
+pub fn child<A: bind.Pack>(call: ComponentCall<A>) -> Hole
 ```
 
 ## Parameters
 
-- `n: N` — the `Node` variant to mount as a child owner.
+- `call` — the component and its arguments, such as `view_panel.with(id)`.
 
 ## Example
 
 ```blood
-.Root => {
+@derive(bite.Component)
+fn view(app: App) -> bite.View {
     bite.html"""
     <div class="Shell">
-      ${bite.child(Node.Sidebar)}
-      ${bite.child(Node.Feed)}
-      ${bite.child(Node.Composer)}
+      ${bite.child(view_sidebar.with())}
+      ${bite.child(view_feed.with())}
+      ${bite.child(view_composer.with())}
     </div>
     """
 }
 ```
 
-In this example, typing in `Node.Composer` updates only `Composer` — `Root`, `Sidebar`, and `Feed` never rerun.
+Typing in `view_composer` updates only the composer. The shell, the sidebar and the feed do not run again.
 
 ## Caveats
 
-- If `n`'s packed bytes change (for example `Node.Panel { id: 1 }` -> `Node.Panel { id: 2 }`), the child owner updates in place with the new props.
-- Use plain functions returning `View` when you do not need an isolated reactive boundary or `Local<T>` state, and especially inside stateless `bite.render_html` views.
+- If the arguments change (for example `view_panel.with(1)` to `view_panel.with(2)`), the same component updates in place with the new arguments.
+- Use plain functions that return `View` when you do not need separate updates or `Local<T>` state, and inside `bite.render_html`.
 
 ## Related
 
-- `Ui<N>`, `bite.for_each`, `bite.portal`, `Local<T>`
+- `Parts<S>`, `bite.for_each`, `bite.portal`, `Local<T>`

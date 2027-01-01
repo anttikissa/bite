@@ -1,6 +1,6 @@
 # bite.for_each
 
-Renders a keyed list of child component owners (`Node`). When items are added, removed, or reordered, Bite computes the Longest Increasing Subsequence (LIS) to move the minimum number of DOM nodes while preserving each owner's DOM state and `Local<T>` state.
+Renders a keyed list of child components. When items are added, removed, or reordered, Bite computes the Longest Increasing Subsequence (LIS) to move the minimum number of DOM nodes while preserving each owner's DOM state and `Local<T>` state.
 
 > **Compared to Solid 2, React, Svelte, and Vue:**
 > - [Solid `<For>`](https://docs.solidjs.com/reference/solid-js/components-jsx/for): direct equivalent with explicit `u64` key extraction (`key: T -> u64`).
@@ -9,14 +9,14 @@ Renders a keyed list of child component owners (`Node`). When items are added, r
 ## Type signature
 
 ```blood
-pub fn each<T, N: bind.Pack>(xs: [T], key: T -> u64, item: T -> N) -> Hole
+pub fn for_each<T, A: bind.Pack>(xs: [T], key: T -> u64, item: T -> ComponentCall<A>) -> Hole
 ```
 
 ## Parameters
 
 - `xs: [T]` — slice or `Vec<T>` of items (commonly IDs from `Collection.ids` or `Collection.group_ids`).
 - `key: T -> u64` — extracts a stable unique `u64` identity key for each item.
-- `item: T -> N` — maps each item to the child `Node` enum value to mount.
+- `item: T -> ComponentCall<A>` — names the component for each item, such as `{ id => view_row.with(id) }`.
 
 ## Return value
 
@@ -26,10 +26,10 @@ Returns a `Hole` (`Hole.Kids`) to interpolate directly inside `bite.html"""...""
 
 ```blood
 // Mount one keyed Row owner per todo ID:
-let visible_ids = a.summary.get(mut cx, ...).visible
+let visible_ids = app.summary.get(mut ctx, ...).visible
 bite.html"""
 <ul class="list">
-  ${bite.for_each(visible_ids, { id => id }, { id => Node.Row { id } })}
+  ${bite.for_each(visible_ids, { id => id }, { id => view_row.with(id) })}
 </ul>
 """
 ```
@@ -41,8 +41,8 @@ When a card moves from column 0 to column 2 via `Collection.move_grouped`, colum
 ## Caveats & common problems
 
 - **Keys must be unique within a list:** Duplicate `u64` keys cause extra work and ambiguous adoption.
-- **Avoid packing huge structs into `Node`:** Pass only the `id: u64` (and small layout flags if needed) in `Node.Row { id }`, and read the row inside `Row` via `Collection.get`.
-- **Stateless SSR (`bite.render_html`):** `bite.for_each` creates child `Ui<N>` owners, so it requires `bite.render_app` (or `bite.for_each_view` for stateless HTML rendering).
+- **Pass small arguments:** Pass only the `id: u64` (and small layout flags if needed) to `view_row.with(id)`, and read the row inside `view_row` with `Collection.get`.
+- **Stateless SSR (`bite.render_html`):** `bite.for_each` shows separate components, so it requires `bite.render_app` (or `bite.for_each_view` for stateless HTML rendering).
 
 ## Related
 

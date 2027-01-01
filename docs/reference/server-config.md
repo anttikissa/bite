@@ -19,7 +19,7 @@ reset_secs = 3600
 "0 3 * * *" = "myapp.cleanup.main"    # every night at 03:00
 
 [app]                                 # single app (or use [apps.<name>] for multiple); optional with server
-entry = "myapp.client.main"           # required browser WASM entry
+entry = "myapp.client.root"           # required browser WASM entry
 url = "/"                             # optional URL prefix (default "/")
 css = "client/styles.css"             # optional base stylesheet
 js = "client/bridge.js"               # optional JS module (served at <url>/app.js)

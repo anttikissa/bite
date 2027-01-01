@@ -13,16 +13,16 @@ Cached derived computation that tracks every reactive read made inside its closu
 pub struct Memo<T>
 
 pub fn Memo.new<T>(source: u32) -> Memo<T>
-pub fn Memo.get<T: bind.Pack>(m: Memo<T>, mut cx: Cx, compute: (mut Cx) -> T) -> T
-pub fn Memo.get_key<T: bind.Pack>(m: Memo<T>, mut cx: Cx, key: u64, compute: (mut Cx) -> T) -> T
-pub fn Memo.evict_key<T>(m: Memo<T>, mut cx: Cx, key: u64)
+pub fn Memo.get<T: bind.Pack>(m: Memo<T>, mut ctx: Cx, compute: (mut Cx) -> T) -> T
+pub fn Memo.get_key<T: bind.Pack>(m: Memo<T>, mut ctx: Cx, key: u64, compute: (mut Cx) -> T) -> T
+pub fn Memo.evict_key<T>(m: Memo<T>, mut ctx: Cx, key: u64)
 ```
 
 ## Methods
 
-- `m.get(mut cx, compute)` — computes and caches a single value (`key = 0u64`), subscribing the caller to changes in its serialized output.
-- `m.get_key(mut cx, key, compute)` — computes and caches an independent derived value per `u64` key (for example, one layout summary per chat channel or kanban column).
-- `m.evict_key(mut cx, key)` — removes a cached entry for `key` to free memory when a key is no longer needed.
+- `m.get(mut ctx, compute)` — computes and caches a single value (`key = 0u64`), subscribing the caller to changes in its serialized output.
+- `m.get_key(mut ctx, key, compute)` — computes and caches an independent derived value per `u64` key (for example, one layout summary per chat channel or kanban column).
+- `m.evict_key(mut ctx, key)` — removes a cached entry for `key` to free memory when a key is no longer needed.
 
 ## Example
 
@@ -34,11 +34,11 @@ pub struct TodoSummary {
     pub done: u64
 }
 
-// Inside Ui.view:
-let sum = a.summary.get(mut cx, { mut cx =>
-    let flt = a.filter.get(mut cx)
-    let all_ids = a.items.ids(mut cx)
-    compute_summary(a, flt, all_ids, mut cx)
+// In a component:
+let sum = app.summary.get(mut ctx, { mut ctx =>
+    let flt = app.filter.get(mut ctx)
+    let all_ids = app.items.ids(mut ctx)
+    compute_summary(app, flt, all_ids, mut ctx)
 })
 ```
 

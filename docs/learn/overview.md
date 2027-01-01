@@ -1,6 +1,6 @@
 # Overview
 
-> **These docs cover Bite for Blood 0.0.30.** Bite is written in [Blood](https://blood-lang.org) and requires no Node.js, npm, or JavaScript bundler.
+> **These docs cover Bite for Blood 0.0.30.** Bite is written in [Blood](https://blood-lang.org) and requires no view_js.with(), npm, or JavaScript bundler.
 
 Bite is a web framework for [Blood](https://blood-lang.org). You write your user interface, browser compute, HTTP server, and background workers in one language.
 
@@ -19,7 +19,7 @@ If you are new to Bite, read these guides in order:
 1. [Quick start](/docs/quick-start) installs the `bite` CLI and walks through your first counter app with `bite.toml` and live hot reload.
 2. [Project shapes](/docs/project-shapes) shows how to configure full-stack apps with `server`, `workers`, `[settings]`, and multiple `[apps.<name>]`, browser-only demos, or pure SSR sites.
 3. [Reactivity & State](/docs/concepts/reactivity) covers `Ids`, `Signal<T>`, `Memo<T>`, `Projection`, and `Local<T>`.
-4. [Components & bite.html](/docs/concepts/components) covers `Ui<N>`, `bite.html`, directives, `bite.for_each`, and `bite.portal`.
+4. [Components & bite.html](/docs/concepts/components) covers `Parts<S>`, components, actions, `bite.html`, directives, `bite.for_each`, and `bite.portal`.
 5. [Collections](/docs/concepts/collections) covers keyed rows and grouped lists in `Collection<T>`.
 
 ## How these docs are organized

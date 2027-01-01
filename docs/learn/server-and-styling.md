@@ -40,7 +40,7 @@ bots = 50
 reset_secs = 3600
 
 [app]
-entry = "myapp.client.main"
+entry = "myapp.client.root"
 css = "client/styles.css"
 js = "client/bridge.js"
 ```

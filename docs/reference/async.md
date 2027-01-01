@@ -31,7 +31,7 @@ pub fn await_result<T, E, R: IntoHole>(res: Result<T, E>, fmt_err: E -> str, rea
 
 ## Helpers
 
-- `Async.is_pending(a)` — returns `true` for `.Pending` and `.Refreshing(_)`.
+- `Async.is_pending(app)` — returns `true` for `.Pending` and `.Refreshing(_)`.
 - `loading(src, LoadingOpts { fallback }, ready)` — local loading guard that does not affect an enclosing `Loading`. Keeps old data visible during `Refreshing` and `Failed { old: .Some(v) }`.
 - `await_view(src, ready)` — returns `ready(v)` for `Ready(v)` / `Refreshing(v)`, emits `suspend()` for `Pending`, renders nothing for `Idle`, and emits `errored(err)` for `Failed` (unless stale `old` data is available).
 - `await_result(res, fmt_err, ready)` — turns a Blood `Result<T, E>` into `ready(v)` or `errored(fmt_err(e))`.
@@ -41,7 +41,7 @@ pub fn await_result<T, E, R: IntoHole>(res: Result<T, E>, fmt_err: E -> str, rea
 ## Example
 
 ```blood
-let state = a.profile.state(mut cx)
+let state = app.profile.state(mut ctx)
 
 // Option 1: local fallback (no enclosing Loading required)
 let card = bite.loading(

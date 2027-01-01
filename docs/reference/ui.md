@@ -1,84 +1,93 @@
-# Ui<N> & Host
+# Parts, components & actions
 
-`Ui<N>` is the core trait every Bite application implements. `Host<S, N>` connects a `Ui<N>` app to the browser WASM ABI (`host/bite.js`) and handles initial mount, event dispatch, navigation, and state-preserving hot reload (HMR).
+`bite.Parts` says where an app starts. `@derive(bite.Component)` marks a function that draws, and `@derive(bite.Action)` marks a function that handles an event.
 
-> **Compared to Solid 2, React, and Elm:**
-> - Like [Elm's Model-View-Update](https://guide.elm-lang.org/architecture/), Bite separates pure rendering (`view`) from state mutation (`on`).
-> - Unlike Elm's full-tree virtual DOM diff, Bite tracks fine-grained dependencies per `Node` variant like [SolidJS 2.0](https://docs.solidjs.com), so only dirty `Node` owners re-run `view`.
+> **Compared to Solid 2 and React:**
+> - A component is a function, as in both. Like [SolidJS 2.0](https://docs.solidjs.com), Bite tracks which component read which data, so only those components run again.
+> - Event handlers are named functions with arguments instead of closures.
 
 ## Type signature
 
 ```blood
-pub trait Ui<N> {
-    fn view(a: Self, node: N, mut cx: Cx) -> View
-    fn on(mut a: Self, node: N, msg: [u8], ev: Event, mut cx: Cx)
+pub struct Parts<S> {
+    pub state: fn() -> S
+    pub view: ComponentCall<NoArgs>
+    pub boot: Option<ActionCall<NoArgs>> = .None
+    pub navigate: Option<ActionCall<NoArgs>> = .None
 }
-
-pub struct Host<S, N>
-
-pub fn Host.new<S: Ui<N> + bind.Pack, N: bind.Pack + std.Clone>(
-    move app: S,
-    move root_node: N,
-    schema_hash: u64
-) -> Host<S, N>
-
-pub fn Host.new_boot<S: Ui<N> + bind.Pack, N: bind.Pack + std.Clone>(
-    move app: S,
-    move root_node: N,
-    move boot_msg: Vec<u8>,
-    schema_hash: u64
-) -> Host<S, N>
-
-pub fn Host.new_routed<S: Ui<N> + bind.Pack, N: bind.Pack + std.Clone>(
-    move app: S,
-    move root_node: N,
-    move boot_msg: Vec<u8>,
-    move nav_msg: Vec<u8>,
-    schema_hash: u64
-) -> Host<S, N>
 ```
 
-## Parameters
+## Fields of `Parts`
 
-- `view(a, node, mut cx)` — renders one mounted component (`node`) into a `View`. Keep `view` free of side effects; read reactive state via `cx` and attach handlers via `cx.on(...)`.
-- `on(mut a, node, msg, ev, mut cx)` — receives packed message bytes (`bite.unpack<Msg>(msg)`) and the browser `Event` payload when a user event, timer, network reply, or navigation fires.
-- `Host.new` — creates a host without boot or route messages.
-- `Host.new_boot` — dispatches `boot_msg` to the root owner right after initial mount (and after HMR restore) so you can start initial fetches or SSE streams.
-- `Host.new_routed` — also dispatches `nav_msg` whenever the browser URL changes via History API navigation.
+- `state` — the function that makes the first state, such as `App.new`.
+- `view` — the outermost component.
+- `boot` — an action that runs once when the app opens, and again after a hot reload. Use it to load data or open a stream.
+- `navigate` — an action that runs when the URL changes. Set it when the app handles its own links. See [Url, Params & Routing](/docs/reference/router).
+
+## Marked functions
+
+- The first parameter is the app: `app: App` in a component, `mut app: App` in an action.
+- `mut ctx: bite.Cx` and `ev: bite.Event` are recognized by type and can be left out. Only actions can take an `Event`.
+- All other parameters are arguments, and their types need `bind.Pack`. `f.with(..)` takes them in the same order.
+- Keep components free of side effects. Change state in actions.
+
+Pass `view_row.with(id)` to `bite.child`, `bite.for_each` or `bite.portal`. Pass `remove.with(id)` to `ctx.on`.
 
 ## Example
 
 ```blood
-@derive(Copy, Eq, bind.Pack, bite.Schema)
-pub enum Node { Root, Row { id: u64 } }
+namespace counter
 
-@derive(Copy, Eq, bind.Pack, bite.Schema)
-pub enum Msg { Boot, Nav, Add }
-
-impl bite.Ui<Node> for MyApp {
-    fn view(a: Self, node: Node, mut cx: bite.Cx) -> bite.View {
-        match node {
-            .Root => view_root(a, mut cx)
-            .Row { id } => view_row(a, id, mut cx)
-        }
+pub fn App.parts() -> bite.Parts<App> {
+    bite.Parts {
+        state: App.new
+        view: view.with()
+        boot: .Some(boot.with())
     }
+}
 
-    fn on(mut a: Self, _node: Node, msg: [u8], ev: bite.Event, mut cx: bite.Cx) {
-        match bite.unpack<Msg>(msg) {
-            .Some(.Boot) => start_initial_load(mut a, mut cx)
-            .Some(.Nav) => on_route_change(mut a, ev, mut cx)
-            .Some(.Add) => add_item(mut a, mut cx)
-            .None => {}
-        }
-    }
+@derive(bind.Pack, bite.Schema)
+pub struct App {
+    pub count: bite.Signal<i64>
+}
+
+pub fn App.new() -> App {
+    let ids = bite.Ids.new()
+    App { count: ids.signal(0i64) }
+}
+
+@derive(bite.Action)
+fn boot(mut app: App, mut ctx: bite.Cx) { app.count.set(mut ctx, 10i64) }
+
+@derive(bite.Action)
+fn add(mut app: App, mut ctx: bite.Cx, n: i64) { app.count.set(mut ctx, app.count.untrack() + n) }
+
+@derive(bite.Component)
+fn view(app: App, mut ctx: bite.Cx) -> bite.View {
+    bite.html"<button type='button' on:click=${ctx.on(add.with(1i64))}>${app.count.get(mut ctx)}</button>"
 }
 ```
 
+## Builds
+
+Bite connects the marked functions to your app each time `bite dev` or `bite build` runs. You never list them. After you add, rename or remove a marked function, run `bite build` once before a plain `blood check` or `blood test`, or keep `bite dev` running.
+
+The build writes one file per app to `dist/dispatch`. Keep `dist` out of Git. Blood refuses to build an app if this file misses a marked function.
+
+Bite finds the functions in your source files. If one is missing because of how the mark is written, the build stops with an error that names the function.
+
+## Limits
+
+- An app cannot use a package that contains another app. Move the shared code into a package without an app.
+- A package can contain several apps if each has its own namespace. Put the namespaces side by side, such as `shop.cart` and `shop.admin`. One cannot be inside another.
+- A `Handler` cannot be saved in the app's state. Save the data, and create the handler in the component.
+- Marked functions take no type parameters.
+
 ## Testing & SSR
 
-- Use `Runtime.new()`, `Runtime.mount_root`, and `Runtime.dispatch_handler` to unit-test your entire `Ui<N>` app natively in Blood without a browser.
-- Use `bite.render_app` to render an initialized `Ui<N>` app directly to HTML on the server.
+- `bite.render_app<App>(App.new(), "/")` renders the app to HTML, in a test or on a server.
+- `Runtime.new()`, `Runtime.mount_root` and `Runtime.dispatch_handler` run an app and its actions in a test without a browser.
 
 ## Related
 
-- `bite.html`, `Cx`, `Event`, `bite.render_app`, `bite.Schema`
+- `bite.html`, `Cx`, `Event`, `bite.child`, `bite.for_each`, `bite.render_app`, `bite.Schema`

@@ -13,19 +13,20 @@ Allocate a `Query<K, T>` from `Ids`:
 
 ```blood
 // Start a keyed GET request (cancels any earlier in-flight request automatically)
-let req_id = a.feed.fetch_get(mut cx, channel_id, "/api/messages?ch=${channel_id}", cx.on(Msg.FeedNet))
+let req_id = app.feed.fetch_get(mut ctx, channel_id, "/api/messages?ch=${channel_id}", ctx.on(feed_loaded.with()))
 ```
 
 In `on()`, handle `Event.Net` chunks and call `Query.resolve` or `Query.fail`. Both return `false` and ignore the reply if a newer request has already superseded `req_id`:
 
 ```blood
-.FeedNet => {
+@derive(bite.Action)
+fn feed_loaded(mut app: App, mut ctx: bite.Cx, ev: bite.Event) {
     if ev is .Net { req_id, kind, status, data } {
         if kind == .Data && status == 200u16 {
             let parsed = decode_messages(data)
-            let _ = a.feed.resolve(mut cx, req_id, move parsed)
+            let _ = app.feed.resolve(mut ctx, req_id, move parsed)
         } else if kind == .Error {
-            let _ = a.feed.fail(mut cx, req_id, bite.bytes_to_str(data))
+            let _ = app.feed.fail(mut ctx, req_id, bite.bytes_to_str(data))
         }
     }
 }
@@ -33,12 +34,12 @@ In `on()`, handle `Event.Net` chunks and call `Query.resolve` or `Query.fail`. B
 
 ## Streaming NDJSON and SSE with `LineFramer` & `SseSyncState`
 
-HTTP responses from `cx.stream_get` and Server-Sent Events from `cx.sse` arrive as arbitrary byte chunks. Use `LineFramer` to split incoming chunks into complete newline-delimited lines across chunk boundaries without dropping partial UTF-8 bytes:
+HTTP responses from `ctx.stream_get` and Server-Sent Events from `ctx.sse` arrive as arbitrary byte chunks. Use `LineFramer` to split incoming chunks into complete newline-delimited lines across chunk boundaries without dropping partial UTF-8 bytes:
 
 ```blood
-let lines = a.framer.feed(req_id, data, kind == .Done)
+let lines = app.framer.feed(req_id, data, kind == .Done)
 for line in lines {
-    apply_ndjson_event(mut a, line, mut cx)
+    apply_ndjson_event(mut app, line, mut ctx)
 }
 ```
 
@@ -51,15 +52,15 @@ Wrap an async subtree in `Loading.show`, then in `Errored.show`:
 ```blood
 let body = bite.html"""
 <section>
-  ${bite.await_view(a.profile.state(mut cx), { p => view_profile(p) })}
-  ${bite.await_view(a.feed.state(mut cx), { f => view_feed(f) })}
+  ${bite.await_view(app.profile.state(mut ctx), { p => view_profile(p) })}
+  ${bite.await_view(app.feed.state(mut ctx), { f => view_feed(f) })}
 </section>
 """
-let workspace = a.waiting.show(mut cx, body, bite.html"<div class='spinner'>Loading workspace...</div>")
-a.errored.show(
-    mut cx,
+let workspace = app.waiting.show(mut ctx, body, bite.html"<div class='spinner'>Loading workspace...</div>")
+app.errored.show(
+    mut ctx,
     workspace,
-    { err, mut cx => bite.html"<div class='err'>${err} <button on:click=${cx.on(Msg.Retry)}>Retry</button></div>" },
+    { err, mut ctx => bite.html"<div class='err'>${err} <button on:click=${ctx.on(retry.with())}>Retry</button></div>" },
 )
 ```
 

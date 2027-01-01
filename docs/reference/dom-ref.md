@@ -45,7 +45,7 @@ Use `bite.attach("my.adapter", bytes, reply_handler)` or `bite.attach_post` for 
 
 ```blood
 // Bind a ref and ResizeObserver directly in bite.html:
-<div class="Card" ${a.card_ref.observe_resize(cx.on(Msg.Resized))}>
+<div class="Card" ${app.card_ref.observe_resize(ctx.on(card_resized.with()))}>
   ...
 </div>
 

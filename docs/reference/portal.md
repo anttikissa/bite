@@ -1,6 +1,6 @@
 # bite.portal
 
-Mounts a child component owner (`Node`) into another DOM container identified by a CSS selector (such as `"body"` or `"#modal-root"`), while keeping its logical parent for disposal and `Loading` and `Errored` coordination.
+Mounts a child component into another DOM container identified by a CSS selector (such as `"body"` or `"#modal-root"`), while keeping its logical parent for disposal and `Loading` and `Errored` coordination.
 
 > **Compared to Solid 2, React, and Vue:**
 > - [Solid `<Portal>`](https://docs.solidjs.com/reference/solid-web/components/portal), [React `createPortal`](https://react.dev/reference/react-dom/createPortal), and [Vue `<Teleport>`](https://vuejs.org/guide/built-ins/teleport.html): exact equivalent for modals, popovers, dropdown menus, and toasts that must escape `overflow: hidden` or stacking contexts.
@@ -8,25 +8,25 @@ Mounts a child component owner (`Node`) into another DOM container identified by
 ## Type signature
 
 ```blood
-pub fn portal<N: bind.Pack>(target: str, n: N) -> Hole
+pub fn portal<A: bind.Pack>(target: str, call: ComponentCall<A>) -> Hole
 ```
 
 ## Parameters
 
 - `target: str` — CSS selector resolved via `document.querySelector(target)` (commonly `"body"`).
-- `n: N` — child `Node` variant to mount inside `target`.
+- `call` — the component to show inside `target`, such as `view_menu.with(id)`.
 
 ## Example
 
 ```blood
 let menu_portal = if menu_open {
-    bite.portal("body", Node.PopoverMenu { card_id })
+    bite.portal("body", view_popover_menu.with(card_id))
 } else {
     bite.empty()
 }
 bite.html"""
 <article class="Card">
-  <button on:click=${cx.on(Msg.ToggleMenu)}>Options</button>
+  <button on:click=${ctx.on(toggle_menu.with())}>Options</button>
   ${menu_portal}
 </article>
 """

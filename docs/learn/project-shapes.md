@@ -15,7 +15,7 @@ bots = 50
 reset_secs = 3600
 
 [app]
-entry = "myapp.client.main"
+entry = "myapp.client.root"
 css = "client/styles.css"
 js = "client/bridge.js"
 ```
@@ -31,7 +31,7 @@ For apps with multiple independent browser bundles (such as a public app and an 
 server = "myapp.server.main"
 
 [apps.main]
-entry = "myapp.client.main"
+entry = "myapp.client.root"
 css = "client/styles.css"
 
 [apps.admin]

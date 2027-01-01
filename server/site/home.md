@@ -2,7 +2,7 @@ Bite is a web framework for [Blood](https://github.com/anomalyco/blood). You wri
 
 ## Start an app
 
-You need the Blood compiler. Apps do not need Node.js, npm, or a bundler.
+You need the Blood compiler. Apps do not need view_js.with(), npm, or a bundler.
 
 ```sh
 curl https://bite.kissa.dev/install.sh | sh
@@ -46,18 +46,25 @@ css = "client/styles.css"
 In the [live shopping cart](https://bite.kissa.dev/), the chosen coffee and the number of bags are separate signals. Shipping is free on orders of $30 or more. The total depends on both signals and on shipping, and it updates once per click.
 
 ```blood
-priv fn subtotal(a: Cart, mut cx: bite.Cx) -> i64 {
-    price(a.coffee.get(mut cx)) * a.bags.get(mut cx)
+priv fn price(coffee: Coffee) -> i64 {
+    match coffee {
+        .Monday => 9
+        .Friday => 14
+        .Sunday => 24
+    }
 }
 
-priv fn shipping(a: Cart, mut cx: bite.Cx) -> i64 {
-    if subtotal(a, mut cx) >= 30 { 0 } else { 5 }
-}
+priv fn subtotal(app: Cart, mut ctx: bite.Cx) -> i64 { price(app.coffee.get(mut ctx)) * app.bags.get(mut ctx) }
 
-priv fn total(a: Cart, mut cx: bite.Cx) -> i64 {
-    subtotal(a, mut cx) + shipping(a, mut cx)
-}
+priv fn shipping(app: Cart, mut ctx: bite.Cx) -> i64 { if subtotal(app, mut ctx) >= 30 { 0 } else { 5 } }
+
+priv fn total(app: Cart, mut ctx: bite.Cx) -> i64 { subtotal(app, mut ctx) + shipping(app, mut ctx) }
+
+@derive(bite.Action)
+fn set_bags(mut app: Cart, mut ctx: bite.Cx, bags: i64) { app.bags.set(mut ctx, bags) }
 ```
+
+A button runs the action: `<button on:click=${ctx.on(set_bags.with(bags + 1))}>+</button>`.
 
 ## Read next
 

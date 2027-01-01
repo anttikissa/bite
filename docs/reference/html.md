@@ -25,7 +25,7 @@ pub fn raw_html(html: str) -> Hole
 You can place any of these directly inside `${...}`:
 - `str`, `i64`, `u64`, `u32`, `bool`
 - `View` (nested `bite.html` fragment) and `ViewList` (from `bite.for_each_view`)
-- `Handler` (from `cx.on(...)` inside `on:*=`)
+- `Handler` (from `ctx.on(...)` inside `on:*=`)
 - `DomRef` (inside an opening tag)
 - `Hole` (`bite.empty()`, `bite.raw_html(...)`, `bite.child(...)`, `bite.for_each(...)`, `bite.portal(...)`, `DomRef.attach(...)`, `bite.attach(...)`)
 
@@ -47,7 +47,7 @@ You can place any of these directly inside `${...}`:
 ```blood
 bite.html"""
 <li class="Row" class:done=${done} style:opacity=${if muted { "0.5" } else { "" }}>
-  <input type="checkbox" prop:checked=${done} on:change=${cx.on(Msg.Toggle { id })}>
+  <input type="checkbox" prop:checked=${done} on:change=${ctx.on(toggle.with(id))}>
   <span class="label">${text}</span>
   ${if note_html.is_empty() { bite.none() } else { bite.html"<div class='note'>${bite.raw_html(note_html)}</div>" }}
 </li>
@@ -64,4 +64,4 @@ bite.html"""
 
 ## Related
 
-- `Ui<N>`, `bite.for_each`, `bite.for_each_view`, `bite.child`, `bite.portal`, `bite.render_html`
+- `Parts<S>`, `bite.for_each`, `bite.for_each_view`, `bite.child`, `bite.portal`, `bite.render_html`

@@ -54,48 +54,48 @@ Bite passes one object to the function. Take the fields you need:
 - `data`: the bytes from Blood. Copy them with `data.slice()` if you use them after an `await` or send them to a worker.
 - `emit` and `fail`: see the table.
 - `signal`: an `AbortSignal` that fires when the call is cancelled or fails. Pass it to `fetch` or `addEventListener`.
-- `el`: the element, if you called with `cx.js_at`.
+- `el`: the element, if you called with `ctx.js_at`.
 
 ## 3. Call them from Blood
 
-Add a message for each action and each answer:
+Write one action for each thing the user does, and one for each answer. Here `status` is a `Signal<str>` and `watch` is a `u32` field:
 
 ```blood
-pub enum Msg { Copy, Copied, Watch, Online, StopWatching }
-```
+@derive(bite.Action)
+fn copy(mut app: App, mut ctx: bite.Cx) { let _ = ctx.js("copy", "https://bite.kissa.dev", ctx.on(copied.with())) }
 
-Handle them in `on()`. Here `status` is a `Signal<str>` and `watch` is a `u32` field:
-
-```blood
-.Copy => { let _ = cx.js("copy", "https://bite.kissa.dev", cx.on(Msg.Copied)) }
-.Copied => {
-    if ev is .Js { kind, data, .. } {
-        match kind {
-            .Done => a.status.set(mut cx, bite.bytes_to_str(data)),
-            .Error => a.status.set(mut cx, "Not copied: ${bite.bytes_to_str(data)}"),
-            .Data => {}
-        }
+@derive(bite.Action)
+fn copied(mut app: App, mut ctx: bite.Cx, ev: bite.Event) {
+    let .Js { kind, data, .. } = ev else { return }
+    match kind {
+        .Done => app.status.set(mut ctx, bite.bytes_to_str(data))
+        .Error => app.status.set(mut ctx, "Not copied: ${bite.bytes_to_str(data)}")
+        .Data => {}
     }
 }
-.Watch => {
-    cx.abort(a.watch)
-    a.watch = cx.js("online", "", cx.on(Msg.Online))
+
+@derive(bite.Action)
+fn watch(mut app: App, mut ctx: bite.Cx) {
+    ctx.abort(app.watch)
+    app.watch = ctx.js("online", "", ctx.on(online_changed.with()))
 }
-.Online => {
-    if ev is .Js { data, .. } { a.status.set(mut cx, bite.bytes_to_str(data)) }
-}
-.StopWatching => cx.abort(a.watch)
+
+@derive(bite.Action)
+fn online_changed(mut app: App, mut ctx: bite.Cx, ev: bite.Event) { if ev is .Js { data, .. } { app.status.set(mut ctx, bite.bytes_to_str(data)) } }
+
+@derive(bite.Action)
+fn stop_watching(mut app: App, mut ctx: bite.Cx) { ctx.abort(app.watch) }
 ```
 
-`cx.js` returns the number of the call. Keep it if you want to stop the call. After `cx.abort`, no more answers arrive.
+`ctx.js` returns the number of the call. Keep it if you want to stop the call. After `ctx.abort`, no more answers arrive.
 
 Choose the call that fits:
 
 | Call | Use it when |
 |---|---|
-| `cx.js(name, data, reply)` | You want an answer. |
-| `cx.js_at(ref, name, data, reply)` | The function also needs an element, such as a `<video>`. |
-| `cx.post_js(.None, name, data)` | You do not need an answer. |
+| `ctx.js(name, data, reply)` | You want an answer. |
+| `ctx.js_at(ref, name, data, reply)` | The function also needs an element, such as a `<video>`. |
+| `ctx.post_js(.None, name, data)` | You do not need an answer. |
 | `${ref.attach(name, data, reply)}` in the HTML | The function must run for as long as the element is on the page. |
 
 To send several values, use JSON: `JSON.stringify` in JavaScript, and a struct with `@derive(std.Json)` and `std.json.decode` in Blood.

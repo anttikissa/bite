@@ -2,21 +2,21 @@
 
 Typed Blood wrappers in `pkg/bite/web.blood` for browser platform APIs executed by `host/bite-web.js`: localStorage, IndexedDB, ResizeObserver, IntersectionObserver, and batched Canvas 2D drawing.
 
-> **Why a binary protocol?** Every call encodes a compact binary payload via `cx.js` / `DomRef.attach`, so your Blood code stays pure, portable, and testable without JS glue.
+> **Why a binary protocol?** Every call encodes a compact binary payload via `ctx.js` / `DomRef.attach`, so your Blood code stays pure, portable, and testable without JS glue.
 
 For any other browser feature, such as location, [write a bridge](/docs/write-a-bridge) in your app.
 
 ## Storage & IndexedDB
 
 ```blood
-pub fn storage_get(mut cx: Cx, key: str, reply: Handler) -> u32
-pub fn storage_set(mut cx: Cx, key: str, val: str)
-pub fn storage_remove(mut cx: Cx, key: str)
+pub fn storage_get(mut ctx: Cx, key: str, reply: Handler) -> u32
+pub fn storage_set(mut ctx: Cx, key: str, val: str)
+pub fn storage_remove(mut ctx: Cx, key: str)
 
-pub fn idb_get(mut cx: Cx, db: str, key: str, reply: Handler) -> u32
-pub fn idb_set(mut cx: Cx, db: str, key: str, data: [u8], reply: Handler) -> u32
-pub fn idb_delete(mut cx: Cx, db: str, key: str, reply: Handler) -> u32
-pub fn idb_keys(mut cx: Cx, db: str, reply: Handler) -> u32
+pub fn idb_get(mut ctx: Cx, db: str, key: str, reply: Handler) -> u32
+pub fn idb_set(mut ctx: Cx, db: str, key: str, data: [u8], reply: Handler) -> u32
+pub fn idb_delete(mut ctx: Cx, db: str, key: str, reply: Handler) -> u32
+pub fn idb_keys(mut ctx: Cx, db: str, reply: Handler) -> u32
 ```
 
 Replies arrive as `Event.Js { req_id, kind, data }`.
@@ -32,7 +32,7 @@ pub struct IntersectInfo { pub intersecting: bool, pub ratio: f32 }
 pub fn DomRef.observe_intersect(r: DomRef, root_margin: str, reply: Handler) -> Hole
 pub fn decode_intersect(data: [u8]) -> Option<IntersectInfo>
 
-pub fn Cx.dom_call(mut cx: Cx, r: DomRef, method: str, arg: str)
+pub fn Cx.dom_call(mut ctx: Cx, r: DomRef, method: str, arg: str)
 ```
 
 ## Batched Canvas 2D (`CanvasCmds`)
@@ -57,7 +57,7 @@ pub fn CanvasCmds.save(mut c: CanvasCmds)
 pub fn CanvasCmds.restore(mut c: CanvasCmds)
 pub fn CanvasCmds.translate(mut c: CanvasCmds, x: f32, y: f32)
 pub fn CanvasCmds.scale(mut c: CanvasCmds, sx: f32, sy: f32)
-pub fn Cx.canvas_draw(mut cx: Cx, r: DomRef, cmds: CanvasCmds)
+pub fn Cx.canvas_draw(mut ctx: Cx, r: DomRef, cmds: CanvasCmds)
 ```
 
 ## Example
@@ -67,7 +67,7 @@ let cmds = bite.CanvasCmds.new()
 cmds.clear(0.0f32, 0.0f32, 400.0f32, 240.0f32)
 cmds.fill_style("#2563eb")
 cmds.circle(200.0f32, 120.0f32, 48.0f32, true)
-cx.canvas_draw(a.canvas_ref, cmds)
+ctx.canvas_draw(app.canvas_ref, cmds)
 ```
 
 ## Related

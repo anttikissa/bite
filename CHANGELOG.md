@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.0.30.5 — 2027-01-01
+
+**BREAKING:** Apps written for earlier versions must be changed. All examples use the new style.
+
+- Components and event handlers are now plain functions. Mark them with `@derive(bite.Component)` and `@derive(bite.Action)`, and refer to them by name: `bite.child(view_row.with(id))`, `ctx.on(remove.with(id))`.
+- `App.parts()` replaces the `Node` and `Msg` enums, `impl bite.Ui`, and the browser code at the end of each app. It names the first state, the outermost component, and optional `boot` and `navigate` actions.
+- In `bite.toml`, the entry of an app is its namespace plus `.root`, such as `myapp.client.root`.
+- `bite.render_app` takes only the app and the URL.
+- Layout measurements such as `ctx.query_rect` take the action that receives the result.
+- A `Handler` can no longer be saved in the app's state.
+
 ## 0.0.30.4 — 2027-01-01
 
 - `[cron]` in `bite.toml` runs programs at set times while `bite serve` is running.

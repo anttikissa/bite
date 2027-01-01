@@ -3,7 +3,7 @@
 Replaces a subtree with a fallback when anything inside it fails. The fallback stays until you call `reset`. No wrapper DOM element is added.
 
 > **Compared to Solid 2 and React:**
-> - [Solid `<Errored>`](https://docs.solidjs.com/reference/solid-js/components-jsx/errored): same role. Solid passes `reset` to the fallback. In Bite, the fallback sends a message and the handler calls `e.reset(mut cx)`.
+> - [Solid `<Errored>`](https://docs.solidjs.com/reference/solid-js/components-jsx/errored): same role. Solid passes `reset` to the fallback. In Bite, the fallback sends a message and the handler calls `e.reset(mut ctx)`.
 > - React: same role as an error boundary class component.
 
 ## Type signature
@@ -12,16 +12,16 @@ Replaces a subtree with a fallback when anything inside it fails. The fallback s
 pub struct Errored { pub source: u32 }
 
 pub fn Errored.new(source: u32) -> Errored
-pub fn Errored.show(e: Errored, mut cx: Cx, body: View, fallback: (str, mut Cx) -> View) -> View
-pub fn Errored.error(e: Errored, mut cx: Cx) -> Option<str>
-pub fn Errored.reset(e: Errored, mut cx: Cx)
+pub fn Errored.show(e: Errored, mut ctx: Cx, body: View, fallback: (str, mut Cx) -> View) -> View
+pub fn Errored.error(e: Errored, mut ctx: Cx) -> Option<str>
+pub fn Errored.reset(e: Errored, mut ctx: Cx)
 ```
 
 ## Methods
 
-- `e.show(mut cx, body, fallback)` — renders `body`. If any descendant emits `bite.errored(message)`, removes `body` and renders `fallback(message, mut cx)`.
-- `e.error(mut cx)` — returns the current error message, and subscribes this owner to changes.
-- `e.reset(mut cx)` — clears the error and mounts `body` again.
+- `e.show(mut ctx, body, fallback)` — renders `body`. If any descendant emits `bite.errored(message)`, removes `body` and renders `fallback(message, mut ctx)`.
+- `e.error(mut ctx)` — returns the current error message, and subscribes this owner to changes.
+- `e.reset(mut ctx)` — clears the error and mounts `body` again.
 
 ## Example
 
@@ -30,23 +30,24 @@ pub fn Errored.reset(e: Errored, mut cx: Cx)
 waiting: ids.loading(),
 errored: ids.errored(),
 
-// Inside Ui.view:
-let panels = a.waiting.show(mut cx, body, bite.html"<p class='loading'>Loading panels...</p>")
-a.errored.show(
-    mut cx,
+// In a component:
+let panels = app.waiting.show(mut ctx, body, bite.html"<p class='loading'>Loading panels...</p>")
+app.errored.show(
+    mut ctx,
     panels,
-    { err, mut cx => bite.html"""
+    { err, mut ctx => bite.html"""
         <div class="error">
           <p>${err}</p>
-          <button on:click=${cx.on(Msg.Retry)}>Retry</button>
+          <button on:click=${ctx.on(retry.with())}>Retry</button>
         </div>
     """ },
 )
 
-// Inside Ui.on:
-.Retry => {
-    a.errored.reset(mut cx)
-    retry_requests(mut a, mut cx)
+// In an action:
+@derive(bite.Action)
+fn retry(mut app: App, mut ctx: bite.Cx) {
+    app.errored.reset(mut ctx)
+    retry_requests(mut app, mut ctx)
 }
 ```
 

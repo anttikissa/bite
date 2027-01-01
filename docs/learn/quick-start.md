@@ -1,6 +1,6 @@
 # Quick start
 
-This guide installs the Bite CLI, creates a working Blood WebAssembly app, and starts live hot reload. You need the [Blood compiler](https://blood-lang.org) (`0.0.30`), Clang 18 or newer (16+ on x86_64), and `wasm-ld`. You do not need Node.js, Bun, npm, or Vite.
+This guide installs the Bite CLI, creates a working Blood WebAssembly app, and starts live hot reload. You need the [Blood compiler](https://blood-lang.org) (`0.0.30`), Clang 18 or newer (16+ on x86_64), and `wasm-ld`. You do not need view_js.with(), Bun, npm, or Vite.
 
 ## 1. Install the Bite CLI
 
@@ -34,7 +34,7 @@ You can also create an app inside a fresh directory you already made (`mkdir cou
 blood new counter
 cd counter
 rm main.blood
-blood pkg add github:anttikissa/bite@v0.0.30.4 --path pkg/bite
+blood pkg add github:anttikissa/bite@v0.0.30.5 --path pkg/bite
 ```
 
 Set `package.blood` to expose Bite's WASM exports via `ffi`:
@@ -44,7 +44,7 @@ Package {
     name: "counter"
     src: "."
     entry: "counter.root"
-    deps: [Dep { name: "bite", source: .Git { url: "https://github.com/anttikissa/bite.git", tag: "v0.0.30.4", path: "pkg/bite" }, caps: [] }]
+    deps: [Dep { name: "bite", source: .Git { url: "https://github.com/anttikissa/bite.git", tag: "v0.0.30.5", path: "pkg/bite" }, caps: [] }]
     caps: []
     test_caps: []
     ffi: Ffi { symbols: ["bite_*"] }
@@ -60,105 +60,50 @@ Create `client/main.blood` (you can place files in any folder you choose; `bite.
 ```blood
 namespace counter
 
-@derive(Copy, Eq, bind.Pack, bite.Schema)
-pub enum Node { Root }
-
-@derive(Copy, Eq, bind.Pack, bite.Schema)
-pub enum Msg { Inc, Dec, Reset }
+pub fn App.parts() -> bite.Parts<App> {
+    bite.Parts {
+        state: App.new
+        view: view.with()
+    }
+}
 
 @derive(bind.Pack, bite.Schema)
 pub struct App {
     pub count: bite.Signal<i64>
 }
 
-priv fn App.new() -> App {
+pub fn App.new() -> App {
     let ids = bite.Ids.new()
     App { count: ids.signal(0i64) }
 }
 
-impl bite.Ui<Node> for App {
-    fn view(a: Self, _n: Node, mut cx: bite.Cx) -> bite.View {
-        let n = a.count.get(mut cx)
-        bite.html"""
-        <main class="Counter">
-          <h1>Counter</h1>
-          <p class="value">${n}</p>
-          <div class="actions">
-            <button on:click=${cx.on(Msg.Dec)}>-1</button>
-            <button on:click=${cx.on(Msg.Inc)}>+1</button>
-            <button on:click=${cx.on(Msg.Reset)}>Reset</button>
-          </div>
-        </main>
-        """
-    }
+@derive(bite.Action)
+fn add(mut app: App, mut ctx: bite.Cx, n: i64) { app.count.set(mut ctx, app.count.untrack() + n) }
 
-    fn on(mut a: Self, _n: Node, msg: [u8], _ev: bite.Event, mut cx: bite.Cx) {
-        match bite.unpack<Msg>(msg) {
-            .Some(.Inc) => a.count.set(mut cx, a.count.untrack() + 1i64)
-            .Some(.Dec) => a.count.set(mut cx, a.count.untrack() - 1i64)
-            .Some(.Reset) => a.count.set(mut cx, 0i64)
-            .None => {}
-        }
-    }
+@derive(bite.Action)
+fn reset(mut app: App, mut ctx: bite.Cx) { app.count.set(mut ctx, 0i64) }
+
+@derive(bite.Component)
+fn view(app: App, mut ctx: bite.Cx) -> bite.View {
+    bite.html"""
+    <main class="Counter">
+      <h1>Counter</h1>
+      <p class="value">${app.count.get(mut ctx)}</p>
+      <div class="actions">
+        <button on:click=${ctx.on(add.with(-1i64))}>-1</button>
+        <button on:click=${ctx.on(add.with(1i64))}>+1</button>
+        <button on:click=${ctx.on(reset.with())}>Reset</button>
+      </div>
+    </main>
+    """
 }
 ```
 
-Add this code at the bottom of `client/main.blood`. It connects your app to the browser, and it is the same in every app except for the `App` and `Node` names:
+- `App.parts()` names the first state and the outermost component.
+- `@derive(bite.Component)` marks a function that draws.
+- `@derive(bite.Action)` marks a function that handles an event. `add.with(1i64)` names the action and its argument.
 
-```blood
-priv fn schema() -> u64 {
-    bite.combine_schema(App.schema_hash(), bite.combine_schema(Node.schema_hash(), Msg.schema_hash()))
-}
-
-@export("bite_open")
-pub fn bite_open() -> u64 { bite.host_open<App, Node>(App.new(), Node.Root, schema()) }
-
-@export("bite_init")
-pub fn bite_init(handle: u64, mut out: [u8]) -> u32 { bite.host_init<App, Node>(handle, mut out) }
-
-@export("bite_flush")
-pub fn bite_flush(handle: u64, mut out: [u8]) -> u32 { bite.host_flush<App, Node>(handle, mut out) }
-
-@export("bite_event")
-pub fn bite_event(handle: u64, owner: u32, gen: u32, inst: u32, slot: u32, kind: u32, payload: [u8], mut out: [u8]) -> u32 {
-    bite.host_event<App, Node>(handle, owner, gen, inst, slot, kind, payload, mut out)
-}
-
-@export("bite_resume")
-pub fn bite_resume(handle: u64, payload: [u8], mut out: [u8]) -> u32 {
-    bite.host_resume<App, Node>(handle, payload, mut out)
-}
-
-@export("bite_export_state")
-pub fn bite_export_state(handle: u64, mut out: [u8]) -> u32 {
-    bite.host_export_state<App, Node>(handle, mut out)
-}
-
-@export("bite_import_state")
-pub fn bite_import_state(handle: u64, data: [u8], mut out: [u8]) -> u32 {
-    bite.host_import_state<App, Node>(handle, data, mut out)
-}
-
-@export("bite_close")
-pub fn bite_close(handle: u64) -> u32 { bite.host_close<App, Node>(handle) }
-
-@export("bite_root")
-pub fn root(flag: u32) -> u32 {
-    if flag == 0x4245_4e43u32 {
-        let h = bite_open()
-        let inp: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
-        let out: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
-        let _ = bite_init(h, mut out)
-        let _ = bite_flush(h, mut out)
-        let _ = bite_event(h, 0u32, 0u32, 0u32, 0u32, 0u32, inp, mut out)
-        let _ = bite_resume(h, inp, mut out)
-        let _ = bite_export_state(h, mut out)
-        let _ = bite_import_state(h, inp, mut out)
-        let _ = bite_close(h)
-    }
-    0x4245_4e43u32
-}
-```
+Bite connects the marked functions to your app each time `bite dev` or `bite build` runs. You never list them. After you add, rename or remove a marked function, run `bite build` once before a plain `blood check` or `blood test`, or keep `bite dev` running.
 
 Create `bite.toml` in the project root:
 

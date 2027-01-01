@@ -27,8 +27,8 @@ pub fn Head.resolved(h: Head) -> Vec<HeadTag>
 pub fn Head.render_html(h: Head) -> str
 pub fn Head.view(h: Head) -> View
 
-pub fn Cx.use_head(mut cx: Cx, view: View)
-pub fn Cx.use_head_tags(mut cx: Cx, tags: Vec<HeadTag>)
+pub fn Cx.use_head(mut ctx: Cx, view: View)
+pub fn Cx.use_head_tags(mut ctx: Cx, tags: Vec<HeadTag>)
 ```
 
 ## Deduplication rules
@@ -79,15 +79,15 @@ pub fn render_article(title: str, desc: str, url: str) -> str fails { bite.Rende
 }
 ```
 
-For stateful SSR apps, call `bite.render_app_with_head(app, root, url, mut head)` to collect every `cx.use_head(...)` registered during the render.
+For stateful SSR apps, call `bite.render_app_with_head(app, url, mut head)` to collect every `ctx.use_head(...)` registered during the render.
 
-## Live updates in WebAssembly apps (`cx.use_head`)
+## Live updates in WebAssembly apps (`ctx.use_head`)
 
-Inside `Ui.view`, call `cx.use_head` to keep the browser tab title or head tags synchronized with the active view:
+Inside a component, call `ctx.use_head` to keep the browser tab title or head tags synchronized with the active view:
 
 ```blood
 let title = if is_dm { "${ch_name} — Snack" } else { "#${ch_name} — Snack" }
-cx.use_head(bite.html"<title>${title}</title>")
+ctx.use_head(bite.html"<title>${title}</title>")
 ```
 
 Bite preserves the initial server-rendered title as the fallback and restores it when the component unmounts or during hot reload. Because link-preview crawlers do not execute WebAssembly, always emit preview tags on the server or in `head.html`.
