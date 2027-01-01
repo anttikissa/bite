@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.0.30.6 — 2027-01-01
+
+- If an app uses a component or an action of another app, it stops with an error. Before, it could run the wrong function.
+- Several apps in one package now build correctly. Their namespaces must differ from the name of the package and its folder.
+- `@derive` marks can contain spaces, such as `@derive (bite.Action)`.
+- Layout measurements no longer get lost when an app asks for many of them at once.
+- After a hot reload, work left over from the old version of the app no longer runs in the new version.
+- `Memo` values that read many other values update faster.
+
 ## 0.0.30.5 — 2027-01-01
 
 **BREAKING:** Apps written for earlier versions must be changed. All examples use the new style.

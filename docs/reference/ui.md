@@ -22,7 +22,7 @@ pub struct Parts<S> {
 - `state` — the function that makes the first state, such as `App.new`.
 - `view` — the outermost component.
 - `boot` — an action that runs once when the app opens, and again after a hot reload. Use it to load data or open a stream.
-- `navigate` — an action that runs when the URL changes. Set it when the app handles its own links. See [Url, Params & Routing](/docs/reference/router).
+- `navigate` — an action that runs when the app opens, when the user follows a link inside the app, and after Back and Forward. It does not run after `ctx.navigate()` or `ctx.replace_url()`. Set it when the app handles its own links. See [Url, Params & Routing](/docs/reference/router).
 
 ## Marked functions
 
@@ -78,8 +78,8 @@ Bite finds the functions in your source files. If one is missing because of how 
 
 ## Limits
 
-- An app cannot use a package that contains another app. Move the shared code into a package without an app.
-- A package can contain several apps if each has its own namespace. Put the namespaces side by side, such as `shop.cart` and `shop.admin`. One cannot be inside another.
+- An app can run only its own marked functions. If it uses a component or an action of another app, it stops in the browser with an error. To share code between apps, write it as plain functions without marks.
+- A package can contain several apps if each has its own namespace. Put the namespaces side by side, such as `shop.cart` and `shop.admin`. One cannot be inside another, and none can have the same name as the package or its folder.
 - A `Handler` cannot be saved in the app's state. Save the data, and create the handler in the component.
 - Marked functions take no type parameters.
 

@@ -51,7 +51,7 @@ pub fn TodoApp.parts() -> bite.Parts<TodoApp> {
 }
 ```
 
-Two more fields are optional. `boot` names an action that runs once when the app opens. `navigate` names an action that runs when the URL changes. See [Parts, components & actions](/docs/reference/ui).
+Two more fields are optional. `boot` names an action that runs once when the app opens. `navigate` names an action that runs when the app opens, when the user follows a link inside the app, and after Back and Forward. See [Parts, components & actions](/docs/reference/ui).
 
 Bite connects the marked functions to your app each time `bite dev` or `bite build` runs. You never list them. After you add, rename or remove a marked function, run `bite build` once before a plain `blood check` or `blood test`, or keep `bite dev` running.
 

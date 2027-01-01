@@ -66,7 +66,7 @@ ctx.navigate_transition("/channel/design", "slide-in")
 
 ## Links and `data-native`
 
-Set `navigate` in [`Parts`](/docs/reference/ui) when your app shows different content for different URLs. Bite then handles clicks on links such as `<a href="/channel/design">`: it changes the URL without a page load, updates every component that read `ctx.url()`, and runs the `navigate` action. The action can be empty.
+Set `navigate` in [`Parts`](/docs/reference/ui) when your app shows different content for different URLs. Bite then handles clicks on links such as `<a href="/channel/design">`: it changes the URL without a page load, updates every component that read `ctx.url()`, and runs the `navigate` action. The action also runs when the app opens, and after Back and Forward. It does not run after `ctx.navigate()` or `ctx.replace_url()`. The action can be empty.
 
 Without `navigate`, links load the page as usual. `ctx.url()` still gives the current URL, also after Back and Forward.
 

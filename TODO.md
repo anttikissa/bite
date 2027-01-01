@@ -1,11 +1,10 @@
 # TODO
 
-## Catch up with the speed and size of 0.0.30.4
+## Make downloads smaller
 
-Version 0.0.30.5 made components and actions plain functions. Compared with the old style, CPU time grew by 1-3% in total in Kanban, Sheet, Sigma and Bite-106, and their WASM downloads grew by 1.5-3.0%.
+Version 0.0.30.5 made components and actions plain functions. Compared with 0.0.30.4, the WASM downloads of Kanban, Sheet, Sigma and Bite-106 are 1.4-3.8% larger in 0.0.30.6, and their total CPU time is 0.4-2.2% higher.
 
-- [ ] Kanban's "Move to top" takes 7.1% more CPU time (44.6 us instead of 41.8 us). It is the only measured action above our 5% limit.
-- [ ] Cart's total download grew by 4.8%, close to our 5% limit. Every app contains the code for layout measurements, network replies and URL changes, even when it does not use them.
+- [ ] Cart's total download is 4.95% larger, just below our 5% limit. Every app contains the code for layout measurements, network replies and URL changes, even when it does not use them. Leaving it out made Cart's WASM 4.7% smaller in a test. The build must know for certain that an app does not use a feature before it leaves the code out.
 
 ## Code splitting
 
