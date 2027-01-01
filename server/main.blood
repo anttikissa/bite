@@ -832,6 +832,7 @@ test "Showcase BiteExchange serves full Bite SSR site, docs, tap-to-launch apps,
             let home_html = r_idx.body_text()?
             assert home_html.contains("A web framework for Blood.")
             assert home_html.contains("<title>Bite - Web framework for Blood</title>")
+            assert home_html.contains("<link rel=\"service-doc\" href=\"/llms.txt\">")
             assert home_html.contains("application/ld+json")
             assert home_html.contains("\"name\":\"Bite\"")
             assert home_html.contains("href=\"/docs\"")
@@ -840,12 +841,15 @@ test "Showcase BiteExchange serves full Bite SSR site, docs, tap-to-launch apps,
             assert !home_html.contains("<script type=\"module\"")
             assert !home_html.contains("<script src=")
             assert (r_idx.header("vary") ?? "") == "Accept"
+            assert (r_idx.header("link") ?? "") == "</llms.txt>; rel=\"service-doc\""
 
             // Full Learn & Reference documentation pages rendered by Bite SSR with zero JS.
             let docs_res = srv.get("/docs")
             assert docs_res.status == 200u16
             let docs_html = docs_res.body_text()?
             assert docs_html.contains("<title>Learn Bite - Docs</title>")
+            assert docs_html.contains("<link rel=\"service-doc\" href=\"/llms.txt\">")
+            assert (docs_res.header("link") ?? "") == "</llms.txt>; rel=\"service-doc\""
             assert docs_html.contains("Overview")
             assert docs_html.contains("href=\"/docs/reference/signal\"")
             assert docs_html.contains("google-site-verification")
@@ -998,6 +1002,10 @@ test "Showcase BiteExchange serves full Bite SSR site, docs, tap-to-launch apps,
             assert r_404.status == 404u16
             assert r_404.body_text()?.contains("Page not found")
             assert !r_404.body_text()?.contains("<script")
+            assert (r_404.header("link") ?? "") == "</llms.txt>; rel=\"service-doc\""
+            let r_404_md = srv.call(http.TestReq.get("/nope").header("Accept", "text/markdown"))
+            assert r_404_md.status == 404u16
+            assert r_404_md.body_text()?.contains("/llms.txt")
             assert srv.get("/404").status == 404u16
             assert srv.get("/todo/nope").status == 404u16
             assert srv.get("/api/missing").status == 404u16

@@ -11,7 +11,15 @@ cd myapp
 bite dev
 ```
 
-The installer builds `~/.blood/bin/bite` and adds `~/.blood/bin` to your shell `PATH`. `bite new` scaffolds `package.blood`, `bite.toml`, `AGENTS.md`, and a starter app (`--template basic`, `bare`, or `fullstack`).
+For non-interactive shells or agents (check `command -v bite` or `~/.blood/bin/bite` first so you skip reinstalling when already present):
+
+```sh
+curl https://bite.kissa.dev/install.sh | sh -s -- -y
+bite new myapp -y   # or: bite new . -y inside an empty folder
+cd myapp && blood check && blood test && bite build
+```
+
+The installer builds `~/.blood/bin/bite` and adds `~/.blood/bin` to your shell `PATH`. `bite new` scaffolds `package.blood`, `bite.toml`, `AGENTS.md`, and a starter app (`--template basic`, `bare`, or `fullstack`). Read the generated `AGENTS.md` before writing app features.
 
 Every Bite app is a plain Blood package wired explicitly in `bite.toml`:
 

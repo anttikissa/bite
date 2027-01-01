@@ -2,7 +2,7 @@
 
 Registers public routes on `bite.server.Config` with native Bite SSR HTML, real HTTP 404s, `/robots.txt`, `/sitemap.xml`, `/llms.txt`, and automatic `Accept: text/markdown` content negotiation for AI agents.
 
-> **One source of truth:** People, search crawlers, and link previews all receive the exact same complete HTML document. Agents sending `Accept: text/markdown` receive the page's clean Markdown with `Vary: Accept`.
+> **One source of truth:** People, search crawlers, and link previews all receive the exact same complete HTML document. Agents sending `Accept: text/markdown` receive the page's clean Markdown with `Vary: Accept`. When a `"/"` page is registered, every HTML, Markdown, and 404 response also sends `Link: </llms.txt>; rel="service-doc"`.
 
 ## Type signature
 

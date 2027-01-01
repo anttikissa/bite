@@ -112,7 +112,14 @@ priv fn find_page(pages: [PublicPage], raw_path: str) -> Option<PublicPage> {
 }
 
 priv fn missing_page() -> PublicPage {
-    PublicPage { path: "/", title: "Page not found", description: "There is no page at this address.", kind: "missing", index: false }
+    PublicPage {
+        path: "/",
+        title: "Page not found",
+        description: "There is no page at this address.",
+        kind: "missing",
+        index: false,
+        markdown: "There is no page at this address.\n\n- [Agent guide](/llms.txt)\n- [Home](/)",
+    }
 }
 
 priv fn page_value(page: PublicPage, cfg: Config, name: str) -> str {
@@ -184,8 +191,16 @@ priv fn page_reply(prod: bool, status: u16, content_type: str, extra_headers: st
     }
 }
 
+priv fn page_headers(cfg: Config) -> str {
+    if find_page_index(cfg.pages, "/") is .Some(_) {
+        "Vary: Accept\r\nLink: </llms.txt>; rel=\"service-doc\"\r\n"
+    } else {
+        "Vary: Accept\r\n"
+    }
+}
+
 priv fn markdown_reply(prod: bool, status: u16, page: PublicPage, cfg: Config) -> http.Response {
-    page_reply(prod, status, "text/markdown; charset=utf-8", "Vary: Accept\r\n", page_markdown(page, cfg))
+    page_reply(prod, status, "text/markdown; charset=utf-8", page_headers(cfg), page_markdown(page, cfg))
 }
 
 /// The page listed at exactly this address, ignoring aliases and subpaths. A proxied server
@@ -208,14 +223,15 @@ priv fn page_at(pages: [PublicPage], path: str) -> Option<PublicPage> {
 /// Serves a dynamically rendered Bite SSR document with matching Markdown negotiation and `Vary: Accept`.
 pub fn html_page_response(status: u16, page: PublicPage, cfg: Config, req: http.Request) -> http.Response {
     if wants_markdown(req) { return markdown_reply(false, status, page, cfg) }
-    page_reply(false, status, "text/html; charset=utf-8", "Vary: Accept\r\n", page.html)
+    page_reply(false, status, "text/html; charset=utf-8", page_headers(cfg), page.html)
 }
 
 priv fn page_template(cfg: Config, app: Option<bite.App>, cache: std.sync.Shared<std.sync.Mutex<Vec<CachedAsset>>>) -> str needs { std.sys.Fs } {
     if app is .Some(a) {
         if app_page(cfg, a, cache, false) is .Ok { value } { return value }
     }
-    "<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n  <title>{{page.title}}</title>\n</head>\n<body><h1>{{page.title}}</h1><p>{{page.description}}</p></body>\n</html>\n"
+    let service_link = if find_page_index(cfg.pages, "/") is .Some(_) { "\n  <link rel=\"service-doc\" href=\"/llms.txt\">" } else { "" }
+    "<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">${service_link}\n  <title>{{page.title}}</title>\n</head>\n<body><h1>{{page.title}}</h1><p>{{page.description}}</p></body>\n</html>\n"
 }
 
 /// Answers a page request from `cfg.pages`. Uses `page.html` directly when set,
@@ -234,24 +250,25 @@ priv fn serve_page(
     if path == "/llms.txt" && find_page_index(cfg.pages, "/") is .Some(home_i) {
         return markdown_reply(cfg.prod, 200u16, cfg.pages[home_i], cfg)
     }
+    let hdrs = page_headers(cfg)
     match find_page_index(cfg.pages, path) {
         .Some(idx) => {
             let page = cfg.pages[idx]
             if wants_markdown(req) { return markdown_reply(cfg.prod, 200u16, page, cfg) }
             if !page.html.is_empty() {
-                return page_reply(cfg.prod, 200u16, "text/html; charset=utf-8", "Vary: Accept\r\n", page.html)
+                return page_reply(cfg.prod, 200u16, "text/html; charset=utf-8", hdrs, page.html)
             }
             let tpl = page_template(cfg, app, prod_cache)
-            page_reply(cfg.prod, 200u16, "text/html; charset=utf-8", "Vary: Accept\r\n", render_page(tpl, page, cfg))
+            page_reply(cfg.prod, 200u16, "text/html; charset=utf-8", hdrs, render_page(tpl, page, cfg))
         }
         .None => {
             let mp = missing_page()
             if wants_markdown(req) { return markdown_reply(cfg.prod, 404u16, mp, cfg) }
             if !cfg.missing_html.is_empty() {
-                return page_reply(cfg.prod, 404u16, "text/html; charset=utf-8", "Vary: Accept\r\n", cfg.missing_html)
+                return page_reply(cfg.prod, 404u16, "text/html; charset=utf-8", hdrs, cfg.missing_html)
             }
             let tpl = page_template(cfg, app, prod_cache)
-            page_reply(cfg.prod, 404u16, "text/html; charset=utf-8", "Vary: Accept\r\n", render_page(tpl, mp, cfg))
+            page_reply(cfg.prod, 404u16, "text/html; charset=utf-8", hdrs, render_page(tpl, mp, cfg))
         }
     }
 }
