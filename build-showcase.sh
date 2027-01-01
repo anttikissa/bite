@@ -73,22 +73,29 @@ WASM_FILES=""
 
 jobs() {
   native="$NATIVE_OPT $NATIVE_LTO"
-  echo "snack.server.main dist/examples/snack-server $native examples/snack pkg"
-  echo "sigma.server.main dist/examples/sigma-server $native examples/sigma pkg"
-  echo "auth.server.main dist/examples/auth-server $native examples/auth pkg"
+  echo "snack.server.main dist/examples/snack-server $native examples/snack/package.blood examples/snack/server examples/snack/routes/api examples/snack/common pkg"
+  echo "sigma.server.main dist/examples/sigma-server $native examples/sigma/package.blood examples/sigma/server examples/sigma/common pkg"
+  echo "auth.server.main dist/examples/auth-server $native examples/auth/package.blood examples/auth/server examples/auth/common pkg"
   echo "bite_server.main dist/bite-server $native server pkg"
-  echo "snack.bots.main dist/examples/snack-bots $native examples/snack pkg"
-  echo "sigma.bots.main dist/examples/sigma-bots $native examples/sigma pkg"
+  echo "snack.bots.main dist/examples/snack-bots $native examples/snack/package.blood examples/snack/bots examples/snack/common pkg"
+  echo "sigma.bots.main dist/examples/sigma-bots $native examples/sigma/package.blood examples/sigma/bots examples/sigma/common pkg"
   for pair in $TARGETS; do
     entry="${pair%%:*}"
     base="${pair##*:}"
     opt=z
     dir=$(basename "$base")
     case "$entry" in
-      bite106_engine.root) opt=3 dir=bite-106 ;;
-      conduit.*) dir=conduit ;;
+      snack.client.main) deps="examples/snack/package.blood examples/snack/client examples/snack/routes examples/snack/common pkg/bite" ;;
+      sigma.root) deps="examples/sigma/package.blood examples/sigma/client examples/sigma/common pkg/bite" ;;
+      auth.client.main) deps="examples/auth/package.blood examples/auth/client examples/auth/routes examples/auth/common pkg/bite" ;;
+      bite106.root) deps="examples/bite-106/package.blood examples/bite-106/client pkg/bite" ;;
+      bite106_engine.root) opt=3 deps="examples/bite-106/engine" ;;
+      conduit.home.root) deps="examples/conduit/package.blood examples/conduit/home examples/conduit/common pkg/bite" ;;
+      conduit.article.root) deps="examples/conduit/package.blood examples/conduit/article examples/conduit/common pkg/bite" ;;
+      conduit.editor.root) deps="examples/conduit/package.blood examples/conduit/editor examples/conduit/common pkg/bite" ;;
+      *) deps="examples/$dir pkg/bite" ;;
     esac
-    echo "$entry $base.wasm $opt $WASM_LTO examples/$dir pkg/bite"
+    echo "$entry $base.wasm $opt $WASM_LTO $deps"
   done
 }
 
@@ -127,6 +134,7 @@ if command -v brotli >/dev/null 2>&1; then
   mkdir -p "$BR_CACHE"
   printf '%s\n' $ALL_FILES | xargs -P "$JOBS" -n 1 sh -c '
     cache="$1"; f="$2"
+    if [ -f "$f.br" ] && [ "$f.br" -nt "$f" ]; then exit 0; fi
     h=$(sha256sum "$f" | awk "{print \$1}")
     cached="$cache/$h.br"
     if [ ! -f "$cached" ]; then

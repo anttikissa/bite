@@ -26,7 +26,7 @@ if [ -n "${BITE_HASH_FILE:-}" ] && [ -r "$BITE_HASH_FILE" ]; then
     {
       p = $2
       for (i = 1; i <= n; i++) {
-        if (index(p, d[i] "/") == 1) { print; break }
+        if (p == d[i] || index(p, d[i] "/") == 1) { print; break }
       }
     }
   ' "$BITE_HASH_FILE")
