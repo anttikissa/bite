@@ -1,77 +1,77 @@
 namespace sigma
 
-priv fn number(label: str, field: str, value: f64, mut cx: bite.Cx) -> bite.View {
+priv fn number(label: str, field: str, value: f64, mut ctx: bite.Cx) -> bite.View {
     let shown = std.f64.round(value * 100.0) / 100.0
     bite.html"""
-    <label class="number" title=${label}><span class="tag">${label}</span><input type="number" step="any" aria-label=${label} prop:value=${"${shown}"} on:change=${cx.on(Msg.Change { field: field.clone() })}></label>
+    <label class="number" title=${label}><span class="tag">${label}</span><input type="number" step="any" aria-label=${label} prop:value=${"${shown}"} on:change=${ctx.on(change_field.with(field.clone()))}></label>
     """
 }
 
-priv fn icon_number(icon_id: str, label: str, field: str, value: f64, mut cx: bite.Cx) -> bite.View {
+priv fn icon_number(icon_id: str, label: str, field: str, value: f64, mut ctx: bite.Cx) -> bite.View {
     let shown = std.f64.round(value * 100.0) / 100.0
     bite.html"""
-    <label class="number" title=${label}>${icon(icon_id)}<input type="number" step="any" aria-label=${label} prop:value=${"${shown}"} on:change=${cx.on(Msg.Change { field: field.clone() })}></label>
+    <label class="number" title=${label}>${icon(icon_id)}<input type="number" step="any" aria-label=${label} prop:value=${"${shown}"} on:change=${ctx.on(change_field.with(field.clone()))}></label>
     """
 }
 
-priv fn seg_icon_set(id: u64, field: str, value: str, icon_id: str, title: str, active: bool, mut cx: bite.Cx) -> bite.View {
+priv fn seg_icon_set(id: u64, field: str, value: str, icon_id: str, title: str, active: bool, mut ctx: bite.Cx) -> bite.View {
     bite.html"""
-    <button class="seg" class:active=${active} title=${title} aria-label=${title} aria-pressed=${"${active}"} on:click=${cx.on(Msg.SetField { id, field: field.clone(), value: value.clone() })}>${icon(icon_id)}</button>
+    <button class="seg" class:active=${active} title=${title} aria-label=${title} aria-pressed=${"${active}"} on:click=${ctx.on(set_field.with(id, field.clone(), value.clone()))}>${icon(icon_id)}</button>
     """
 }
 
-priv fn seg_icon_toggle(id: u64, field: str, icon_id: str, title: str, active: bool, mut cx: bite.Cx) -> bite.View {
+priv fn seg_icon_toggle(id: u64, field: str, icon_id: str, title: str, active: bool, mut ctx: bite.Cx) -> bite.View {
     bite.html"""
-    <button class="seg" class:active=${active} title=${title} aria-label=${title} aria-pressed=${"${active}"} on:click=${cx.on(Msg.Toggle { id, field: field.clone(), next: !active })}>${icon(icon_id)}</button>
+    <button class="seg" class:active=${active} title=${title} aria-label=${title} aria-pressed=${"${active}"} on:click=${ctx.on(toggle_field.with(id, field.clone(), !active))}>${icon(icon_id)}</button>
     """
 }
 
-priv fn seg_text_toggle(id: u64, field: str, icon_id: str, label: str, title: str, active: bool, mut cx: bite.Cx) -> bite.View {
+priv fn seg_text_toggle(id: u64, field: str, icon_id: str, label: str, title: str, active: bool, mut ctx: bite.Cx) -> bite.View {
     bite.html"""
-    <button class="seg labeled" class:active=${active} title=${title} aria-pressed=${"${active}"} on:click=${cx.on(Msg.Toggle { id, field: field.clone(), next: !active })}>${icon(icon_id)}<span>${label}</span></button>
+    <button class="seg labeled" class:active=${active} title=${title} aria-pressed=${"${active}"} on:click=${ctx.on(toggle_field.with(id, field.clone(), !active))}>${icon(icon_id)}<span>${label}</span></button>
     """
 }
 
-priv fn typography(l: Layer, mut cx: bite.Cx) -> bite.View {
+priv fn typography(l: Layer, mut ctx: bite.Cx) -> bite.View {
     if l.kind != "text" { return bite.none() }
     let opentype = if l.face == "Fraunces" {
         bite.html"""
         <div class="segmented" role="group" aria-label="OpenType features">
-          ${seg_text_toggle(l.id, "liga", "ligatures", "Ligatures", "Standard ligatures (liga)", l.liga, mut cx)}
+          ${seg_text_toggle(l.id, "liga", "ligatures", "Ligatures", "Standard ligatures (liga)", l.liga, mut ctx)}
         </div>
         """
     } else {
         bite.html"""
         <div class="segmented" role="group" aria-label="OpenType features">
-          ${seg_text_toggle(l.id, "calt", "calt", "Contextual", "Contextual alternates (calt)", l.calt, mut cx)}
-          ${seg_text_toggle(l.id, "dlig", "dlig", "Discretionary", "Discretionary ligatures (dlig)", l.dlig, mut cx)}
+          ${seg_text_toggle(l.id, "calt", "calt", "Contextual", "Contextual alternates (calt)", l.calt, mut ctx)}
+          ${seg_text_toggle(l.id, "dlig", "dlig", "Discretionary", "Discretionary ligatures (dlig)", l.dlig, mut ctx)}
         </div>
         """
     }
     bite.html"""
     <section>
       <h3>Typography</h3>
-      <textarea aria-label="Text" rows="1" prop:value=${l.text} on:input=${cx.on(Msg.Change { field: "text" })}></textarea>
-      <select aria-label="Typeface" prop:value=${l.face} on:change=${cx.on(Msg.Change { field: "face" })}>
+      <textarea aria-label="Text" rows="1" prop:value=${l.text} on:input=${ctx.on(change_field.with("text"))}></textarea>
+      <select aria-label="Typeface" prop:value=${l.face} on:change=${ctx.on(change_field.with("face"))}>
         <option>Fraunces</option><option>Inter</option>
       </select>
       <div class="pair">
-        ${number("Size", "size", l.size, mut cx)}
-        ${number("Weight", "weight", l.weight, mut cx)}
+        ${number("Size", "size", l.size, mut ctx)}
+        ${number("Weight", "weight", l.weight, mut ctx)}
       </div>
       <div class="pair">
-        ${icon_number("line-height", "Line height %", "leading", l.leading, mut cx)}
-        ${icon_number("letter-spacing", "Letter spacing", "tracking", l.tracking, mut cx)}
+        ${icon_number("line-height", "Line height %", "leading", l.leading, mut ctx)}
+        ${icon_number("letter-spacing", "Letter spacing", "tracking", l.tracking, mut ctx)}
       </div>
       <div class="control-row">
         <div class="segmented" role="group" aria-label="Text alignment">
-          ${seg_icon_set(l.id, "align", "left", "text-align-left", "Align left", l.align == "left", mut cx)}
-          ${seg_icon_set(l.id, "align", "center", "text-align-center", "Align center", l.align == "center", mut cx)}
-          ${seg_icon_set(l.id, "align", "right", "text-align-right", "Align right", l.align == "right", mut cx)}
+          ${seg_icon_set(l.id, "align", "left", "text-align-left", "Align left", l.align == "left", mut ctx)}
+          ${seg_icon_set(l.id, "align", "center", "text-align-center", "Align center", l.align == "center", mut ctx)}
+          ${seg_icon_set(l.id, "align", "right", "text-align-right", "Align right", l.align == "right", mut ctx)}
         </div>
         <div class="segmented" role="group" aria-label="Text decoration">
-          ${seg_icon_toggle(l.id, "underline", "underline", "Underline", l.underline, mut cx)}
-          ${seg_icon_toggle(l.id, "strike", "strikethrough", "Strikethrough", l.strike, mut cx)}
+          ${seg_icon_toggle(l.id, "underline", "underline", "Underline", l.underline, mut ctx)}
+          ${seg_icon_toggle(l.id, "strike", "strikethrough", "Strikethrough", l.strike, mut ctx)}
         </div>
       </div>
       ${opentype}
@@ -79,12 +79,12 @@ priv fn typography(l: Layer, mut cx: bite.Cx) -> bite.View {
     """
 }
 
-priv fn color_var_select(label: str, var_field: str, var_val: str, active_theme: str, mut cx: bite.Cx) -> bite.View {
+priv fn color_var_select(label: str, var_field: str, var_val: str, active_theme: str, mut ctx: bite.Cx) -> bite.View {
     if active_theme.is_empty() && var_val.is_empty() { return bite.none() }
     bite.html"""
     <label class="token" title=${"${label} variable"}>
       ${icon("variable")}
-      <select aria-label=${"${label} variable"} prop:value=${var_val} on:change=${cx.on(Msg.Change { field: var_field.clone() })}>
+      <select aria-label=${"${label} variable"} prop:value=${var_val} on:change=${ctx.on(change_field.with(var_field.clone()))}>
         <option value="">Custom color</option>
         <option value="bg">bg</option>
         <option value="surface">surface</option>
@@ -99,13 +99,13 @@ priv fn color_var_select(label: str, var_field: str, var_val: str, active_theme:
     """
 }
 
-priv fn color(label: str, field: str, value: str, mut cx: bite.Cx) -> bite.View {
+priv fn color(label: str, field: str, value: str, mut ctx: bite.Cx) -> bite.View {
     bite.html"""
-    <label class="color"><input type="color" aria-label=${label} prop:value=${value} on:change=${cx.on(Msg.Change { field: field.clone() })}>${value}</label>
+    <label class="color"><input type="color" aria-label=${label} prop:value=${value} on:change=${ctx.on(change_field.with(field.clone()))}>${value}</label>
     """
 }
 
-priv fn frame_controls(l: Layer, mut cx: bite.Cx) -> bite.View {
+priv fn frame_controls(l: Layer, mut ctx: bite.Cx) -> bite.View {
     if l.kind != "frame" { return bite.none() }
     let is_none = l.theme.is_empty()
     let is_light = l.theme == "light"
@@ -113,8 +113,8 @@ priv fn frame_controls(l: Layer, mut cx: bite.Cx) -> bite.View {
     let flow_metrics = if l.layout == "row" || l.layout == "column" {
         bite.html"""
         <div class="pair">
-          ${icon_number("layout-padding", "Padding", "pad", l.pad, mut cx)}
-          ${icon_number("layout-gap", "Gap", "gap", l.gap, mut cx)}
+          ${icon_number("layout-padding", "Padding", "pad", l.pad, mut ctx)}
+          ${icon_number("layout-gap", "Gap", "gap", l.gap, mut ctx)}
         </div>
         """
     } else { bite.none() }
@@ -122,26 +122,27 @@ priv fn frame_controls(l: Layer, mut cx: bite.Cx) -> bite.View {
     <section>
       <h3>Auto layout</h3>
       <div class="segmented" role="group" aria-label="Auto layout direction">
-        ${seg_icon_set(l.id, "layout", "", "layout-free", "Freeform", l.layout.is_empty(), mut cx)}
-        ${seg_icon_set(l.id, "layout", "row", "layout-row", "Horizontal row", l.layout == "row", mut cx)}
-        ${seg_icon_set(l.id, "layout", "column", "layout-column", "Vertical column", l.layout == "column", mut cx)}
+        ${seg_icon_set(l.id, "layout", "", "layout-free", "Freeform", l.layout.is_empty(), mut ctx)}
+        ${seg_icon_set(l.id, "layout", "row", "layout-row", "Horizontal row", l.layout == "row", mut ctx)}
+        ${seg_icon_set(l.id, "layout", "column", "layout-column", "Vertical column", l.layout == "column", mut ctx)}
       </div>
       ${flow_metrics}
     </section>
     <section>
       <h3>Color mode</h3>
       <div class="segmented" role="group" aria-label="Frame color mode">
-        <button class="seg labeled" class:active=${is_none} aria-pressed=${"${is_none}"} on:click=${cx.on(Msg.SetField { id: l.id, field: "theme", value: "" })}><span>None</span></button>
-        <button class="seg labeled" class:active=${is_light} aria-pressed=${"${is_light}"} on:click=${cx.on(Msg.SetField { id: l.id, field: "theme", value: "light" })}>${icon("sun")}<span>Light</span></button>
-        <button class="seg labeled" class:active=${is_dark} aria-pressed=${"${is_dark}"} on:click=${cx.on(Msg.SetField { id: l.id, field: "theme", value: "dark" })}>${icon("moon")}<span>Dark</span></button>
+        <button class="seg labeled" class:active=${is_none} aria-pressed=${"${is_none}"} on:click=${ctx.on(set_field.with(l.id, "theme", ""))}><span>None</span></button>
+        <button class="seg labeled" class:active=${is_light} aria-pressed=${"${is_light}"} on:click=${ctx.on(set_field.with(l.id, "theme", "light"))}>${icon("sun")}<span>Light</span></button>
+        <button class="seg labeled" class:active=${is_dark} aria-pressed=${"${is_dark}"} on:click=${ctx.on(set_field.with(l.id, "theme", "dark"))}>${icon("moon")}<span>Dark</span></button>
       </div>
     </section>
     """
 }
 
-pub fn inspector(a: Workspace, mut cx: bite.Cx) -> bite.View {
-    let ids = a.selected.get(mut cx)
-    let delta = a.drag.get(mut cx)
+@derive(bite.Component)
+fn view_inspector(app: Workspace, mut ctx: bite.Cx) -> bite.View {
+    let ids = app.selected.get(mut ctx)
+    let delta = app.drag.get(mut ctx)
     if ids.len() > 1u64 {
         bite.html"""
         <aside class="Inspector">
@@ -159,30 +160,30 @@ pub fn inspector(a: Workspace, mut cx: bite.Cx) -> bite.View {
           </section>
         </aside>
         """
-    } else if a.doc.layers.get(mut cx, if ids.is_empty() { 0u64 } else { ids[0u64] }) is .Some(l) {
-        let active_theme = a.doc.active_theme(l.id)
+    } else if app.doc.layers.get(mut ctx, if ids.is_empty() { 0u64 } else { ids[0u64] }) is .Some(l) {
+        let active_theme = app.doc.active_theme(l.id)
         let bounds = if l.kind == "text" || l.kind == "group" { bite.none() } else {
             bite.html"""
-            <div class="pair">${number("W", "w", l.w, mut cx)}${number("H", "h", l.h, mut cx)}</div>
+            <div class="pair">${number("W", "w", l.w, mut ctx)}${number("H", "h", l.h, mut ctx)}</div>
             """
         }
         let appearance = if l.kind == "rectangle" || l.kind == "frame" {
             bite.html"""
             <div class="pair">
-              ${icon_number("corner-radius", "Corner radius", "radius", l.radius, mut cx)}
-              ${icon_number("opacity", "Opacity %", "opacity", l.opacity, mut cx)}
+              ${icon_number("corner-radius", "Corner radius", "radius", l.radius, mut ctx)}
+              ${icon_number("opacity", "Opacity %", "opacity", l.opacity, mut ctx)}
             </div>
             """
         } else {
-            icon_number("opacity", "Opacity %", "opacity", l.opacity, mut cx)
+            icon_number("opacity", "Opacity %", "opacity", l.opacity, mut ctx)
         }
         let stroke = if l.kind == "text" || l.kind == "group" { bite.none() } else {
             bite.html"""
             <section>
               <h3>Stroke</h3>
-              ${color("Stroke color", "stroke", l.stroke, mut cx)}
-              ${color_var_select("Stroke", "stroke_var", l.stroke_var, active_theme, mut cx)}
-              ${icon_number("stroke-width", "Stroke width", "thickness", l.thickness, mut cx)}
+              ${color("Stroke color", "stroke", l.stroke, mut ctx)}
+              ${color_var_select("Stroke", "stroke_var", l.stroke_var, active_theme, mut ctx)}
+              ${icon_number("stroke-width", "Stroke width", "thickness", l.thickness, mut ctx)}
             </section>
             """
         }
@@ -190,8 +191,8 @@ pub fn inspector(a: Workspace, mut cx: bite.Cx) -> bite.View {
             bite.html"""
             <section>
               <h3>Fill</h3>
-              ${color("Fill color", "fill", l.fill, mut cx)}
-              ${color_var_select("Fill", "fill_var", l.fill_var, active_theme, mut cx)}
+              ${color("Fill color", "fill", l.fill, mut ctx)}
+              ${color_var_select("Fill", "fill_var", l.fill_var, active_theme, mut ctx)}
             </section>
             """
         }
@@ -205,16 +206,16 @@ pub fn inspector(a: Workspace, mut cx: bite.Cx) -> bite.View {
           <h2>${icon(l.kind)}${l.name}</h2>
           <section>
             <h3>Layout</h3>
-            <div class="pair">${number("X", "x", l.x + delta.0, mut cx)}${number("Y", "y", l.y + delta.1, mut cx)}</div>
+            <div class="pair">${number("X", "x", l.x + delta.0, mut ctx)}${number("Y", "y", l.y + delta.1, mut ctx)}</div>
             ${bounds}
             ${appearance}
           </section>
-          ${frame_controls(l, mut cx)}
-          ${fill}${typography(l, mut cx)}${stroke}
+          ${frame_controls(l, mut ctx)}
+          ${fill}${typography(l, mut ctx)}${stroke}
           <section>
             <div class="pair">
               <button class="action-btn" data-command=${action}>${icon(action_icon)}<span>${label}</span></button>
-              <button class="action-btn" class:locked=${l.locked} aria-pressed=${"${l.locked}"} on:click=${cx.on(Msg.Toggle { id: l.id, field: "locked", next: !l.locked })}>${icon(lock_icon)}<span>${lock}</span></button>
+              <button class="action-btn" class:locked=${l.locked} aria-pressed=${"${l.locked}"} on:click=${ctx.on(toggle_field.with(l.id, "locked", !l.locked))}>${icon(lock_icon)}<span>${lock}</span></button>
             </div>
           </section>
         </aside>

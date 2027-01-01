@@ -1,19 +1,39 @@
 // Shows the MIDI connection and the octave range of the computer keyboard.
 namespace bite106
 
-pub fn midi_bar(status: str, octave: u32, mut cx: bite.Cx) -> bite.View {
+// Actions
+
+@derive(bite.Action)
+fn connect_midi(mut app: Synth, mut ctx: bite.Cx) {
+    if app.midi_req != 0u32 { ctx.abort(app.midi_req) }
+    app.midi_req = ctx.js("midi", [0u8], ctx.on(receive_midi.with()))
+}
+
+@derive(bite.Action)
+fn change_octave(mut app: Synth, mut ctx: bite.Cx, up: bool) {
+    let now = app.octave.untrack()
+    if up && now < 2u32 { app.octave.set(mut ctx, now + 1u32) }
+    if !up && now > 0u32 { app.octave.set(mut ctx, now - 1u32) }
+}
+
+// View
+
+@derive(bite.Component)
+fn view_midi_bar(app: Synth, mut ctx: bite.Cx) -> bite.View {
+    let status = app.midi_status.get(mut ctx)
+    let octave = app.octave.get(mut ctx)
     let first = 36u32 + 12u32 * octave
     bite.html"""
     <div class="MidiBar">
-      <button type="button" class="midi" title=${status} on:click=${cx.on(Msg.ConnectMidi)}>
+      <button type="button" class="midi" title=${status} on:click=${ctx.on(connect_midi.with())}>
         <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="10" cy="10" r="8.5"/><path d="M8 18v-3h4v3"/><path stroke-width="2.4" stroke-linecap="round" d="M5 10h0M6.5 6.6h0M10 5h0M13.5 6.6h0M15 10h0"/></svg>
         <span>${status}</span>
       </button>
       <div class="octave">
         <span>Computer keyboard</span>
-        <button type="button" aria-label="Octave down" disabled=${octave == 0u32} on:click=${cx.on(Msg.Octave { up: false })}>−</button>
+        <button type="button" aria-label="Octave down" disabled=${octave == 0u32} on:click=${ctx.on(change_octave.with(false))}>−</button>
         <output>${note_name(first)} – ${note_name(first + 31u32)}</output>
-        <button type="button" aria-label="Octave up" disabled=${octave == 2u32} on:click=${cx.on(Msg.Octave { up: true })}>+</button>
+        <button type="button" aria-label="Octave up" disabled=${octave == 2u32} on:click=${ctx.on(change_octave.with(true))}>+</button>
       </div>
     </div>
     """

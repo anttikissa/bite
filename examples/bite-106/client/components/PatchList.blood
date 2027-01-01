@@ -1,26 +1,53 @@
 // Shows the 64 patches in the selected bank.
 namespace bite106
 
-pub fn patch_list(a: Synth, mut cx: bite.Cx) -> bite.View {
-    let shown = a.shown.get(mut cx)
+// Actions
+
+@derive(bite.Action)
+fn toggle_list(mut app: Synth, mut ctx: bite.Cx) {
+    app.channel_mode.set(mut ctx, false)
+    app.shown.set(mut ctx, app.group.untrack())
+    app.list_open.set(mut ctx, !app.list_open.untrack())
+}
+
+@derive(bite.Action)
+fn close_on_escape(mut app: Synth, mut ctx: bite.Cx, ev: bite.Event) {
+    if ev is .Key { key, .. } && key == "Escape" { app.list_open.set(mut ctx, false) }
+}
+
+@derive(bite.Action)
+fn show_group(mut app: Synth, mut ctx: bite.Cx, group: u32) { app.shown.set(mut ctx, group) }
+
+@derive(bite.Action)
+fn pick_patch(mut app: Synth, mut ctx: bite.Cx, slot: u32) { app.choose(mut ctx, slot) }
+
+// View
+
+@derive(bite.Component)
+fn view_patch_list(app: Synth, mut ctx: bite.Cx) -> bite.View {
+    if !app.list_open.get(mut ctx) { return bite.none() }
+    let shown = app.shown.get(mut ctx)
     let slots: Vec<u32> = []
     for i in 0u32..64u32 { slots.push(shown * 64u32 + i) }
     bite.html"""
-    <section class="PatchList" role="dialog" aria-label="Choose a patch" on:keydown=${cx.on(Msg.ListKey)}>
+    <section class="PatchList" role="dialog" aria-label="Choose a patch" on:keydown=${ctx.on(close_on_escape.with())}>
       <header>
-        <button type="button" aria-pressed=${"${shown == 0u32}"} on:click=${cx.on(Msg.ShowGroup { group: 0u32 })}>Group A</button>
-        <button type="button" aria-pressed=${"${shown == 1u32}"} on:click=${cx.on(Msg.ShowGroup { group: 1u32 })}>Group B</button>
-        <button type="button" class="close" aria-label="Close patch list" on:click=${cx.on(Msg.ToggleList)}><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/></svg></button>
+        <button type="button" aria-pressed=${"${shown == 0u32}"} on:click=${ctx.on(show_group.with(0u32))}>Group A</button>
+        <button type="button" aria-pressed=${"${shown == 1u32}"} on:click=${ctx.on(show_group.with(1u32))}>Group B</button>
+        <button type="button" class="close" aria-label="Close patch list" on:click=${ctx.on(toggle_list.with())}><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/></svg></button>
       </header>
       <div class="grid">
-        ${bite.for_each(slots, { s => s.to_u64() }, { s => Node.PatchCell { slot: s } })}
+        ${bite.for_each(slots, { s => s.to_u64() }, { s => view_patch_cell.with(s) })}
       </div>
     </section>
     """
 }
 
-pub fn patch_cell(slot: u32, name: str, on: bool, mut cx: bite.Cx) -> bite.View {
+@derive(bite.Component)
+fn view_patch_cell(app: Synth, slot: u32, mut ctx: bite.Cx) -> bite.View {
+    let on = !app.manual.get(mut ctx) && app.slot(mut ctx) == slot
+    let name = app.name_of(mut ctx, slot)
     bite.html"""
-    <button type="button" class="cell" title=${name} aria-pressed=${"${on}"} on:click=${cx.on(Msg.Pick { slot })}><b>${slot_name(slot)}</b><span>${name}</span></button>
+    <button type="button" class="cell" title=${name} aria-pressed=${"${on}"} on:click=${ctx.on(pick_patch.with(slot))}><b>${slot_name(slot)}</b><span>${name}</span></button>
     """
 }

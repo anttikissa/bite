@@ -1,11 +1,42 @@
 namespace todo
 
-pub fn view_todo_form(draft: str, input_ref: bite.DomRef, mut cx: bite.Cx) -> bite.View {
+// Actions
+
+@derive(bite.Action)
+fn edit_draft(mut app: TodoApp, mut ctx: bite.Cx, ev: bite.Event) {
+    if ev is .Input { text, .. } { app.draft.set(mut ctx, text.clone()) }
+}
+
+@derive(bite.Action)
+fn submit(mut app: TodoApp, mut ctx: bite.Cx) {
+    ctx.prevent_default()
+    let cleaned = app.draft.untrack().trim()
+    if cleaned.is_empty() { return }
+    let id = app.next_id
+    app.next_id += 1u64
+    app.items.put(mut ctx, id, TodoItem { text: move cleaned, done: false })
+    app.draft.set(mut ctx, "")
+    ctx.focus(app.input_ref)
+}
+
+/// Marks every task done, or none when all were done already.
+@derive(bite.Action)
+fn toggle_all(mut app: TodoApp, mut ctx: bite.Cx) {
+    let ids = app.items.untrack_ids()
+    let next = ids.any({ id => app.items.untrack(id) is .Some(it) && !it.done })
+    for id in ids {
+        if app.items.untrack(id) is .Some(it) && it.done != next { app.items.modify(mut ctx, id, { mut it => it.done = next }) }
+    }
+}
+
+// View
+
+pub fn view_todo_form(app: TodoApp, mut ctx: bite.Cx) -> bite.View {
     bite.html"""
-    <form class="TodoForm" on:submit=${cx.on(Msg.Submit)}>
-      <button type="button" class="toggle" aria-label="Toggle all" on:click=${cx.on(Msg.ToggleAll)}>&#10003;</button>
+    <form class="TodoForm" on:submit=${ctx.on(submit.with())}>
+      <button type="button" class="toggle" aria-label="Toggle all" on:click=${ctx.on(toggle_all.with())}>&#10003;</button>
       <input class="field" type="text" placeholder="Add a task..." autocomplete="off"
-             ${input_ref} prop:value=${draft} on:input=${cx.on(Msg.Draft)}>
+             ${app.input_ref} prop:value=${app.draft.get(mut ctx)} on:input=${ctx.on(edit_draft.with())}>
       <button type="submit" class="submit">Add</button>
     </form>
     """

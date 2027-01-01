@@ -1,10 +1,51 @@
 namespace kanban
 
+// Actions
+
+@derive(bite.Action)
+fn edit_new_title(mut app: Kanban, mut ctx: bite.Cx, ev: bite.Event) {
+    if ev is .Input { text, .. } { app.draft.set(mut ctx, text.clone()) }
+}
+
+@derive(bite.Action)
+fn pick_new_prio(mut app: Kanban, mut ctx: bite.Cx, ev: bite.Event) {
+    if ev is .Change { text, .. } { app.draft_prio.set(mut ctx, parse_prio(text)) }
+}
+
+@derive(bite.Action)
+fn add_card(mut app: Kanban, mut ctx: bite.Cx) {
+    ctx.prevent_default()
+    let title = trim_ascii(app.draft.untrack())
+    if !title.is_empty() {
+        let id = app.next_id
+        app.next_id += 1u64
+        let prio = app.draft_prio.untrack()
+        app.cards.put_grouped(mut ctx, id, 0u64, Card { title: move title, owner: "You", prio, col: 0u32 })
+        app.draft.set(mut ctx, "")
+        ctx.focus(app.add_ref)
+    }
+}
+
+@derive(bite.Action)
+fn edit_search(mut app: Kanban, mut ctx: bite.Cx, ev: bite.Event) {
+    if ev is .Input { text, .. } { app.search.set(mut ctx, text.clone()) }
+}
+
+@derive(bite.Action)
+fn filter_prio(mut app: Kanban, mut ctx: bite.Cx, prio: u32) { app.prio_filter.set(mut ctx, prio) }
+
+// View
+
 priv fn prio_opt(val: str, label: str) -> bite.View {
     bite.html"<option value=${val}>${label}</option>"
 }
 
-pub fn kanban_header(draft: str, dp: u32, q: str, pf: u32, total: u64, add_ref: bite.DomRef, mut cx: bite.Cx) -> bite.View {
+fn view_header(app: Kanban, mut ctx: bite.Cx) -> bite.View {
+    let draft = app.draft.get(mut ctx)
+    let dp = app.draft_prio.get(mut ctx)
+    let q = app.search.get(mut ctx)
+    let pf = app.prio_filter.get(mut ctx)
+    let total = app.cards.len(mut ctx)
     let dp_str = "${dp}"
     let prio_opts = [
         prio_opt("0", "P0 Critical"),
@@ -18,27 +59,26 @@ pub fn kanban_header(draft: str, dp: u32, q: str, pf: u32, total: u64, add_ref: 
         <span class="count">${total} cards</span>
       </div>
       <div class="controls">
-        <form class="add" on:submit=${cx.on(Msg.AddCard)}>
+        <form class="add" on:submit=${ctx.on(add_card.with())}>
           <input class="field title" type="text" aria-label="New card title" placeholder="Add a card to Backlog..."
-                 autocomplete="off" ${add_ref} prop:value=${draft}
-                 on:input=${cx.on(Msg.Draft)}>
-          <select class="field prio" aria-label="Priority of the new card" prop:value=${dp_str} on:change=${cx.on(Msg.DraftPrio)}>
+                 autocomplete="off" ${app.add_ref} prop:value=${draft}
+                 on:input=${ctx.on(edit_new_title.with())}>
+          <select class="field prio" aria-label="Priority of the new card" prop:value=${dp_str} on:change=${ctx.on(pick_new_prio.with())}>
             ${bite.for_each_view(prio_opts, { v => v.clone() })}
           </select>
           <button type="submit" class="submit">Add</button>
         </form>
         <div class="filters">
           <input class="field search" type="search" aria-label="Search cards" placeholder="Search cards..."
-                 prop:value=${q} on:input=${cx.on(Msg.Search)}>
+                 prop:value=${q} on:input=${ctx.on(edit_search.with())}>
           <div class="group" role="group" aria-label="Filter priority">
-            <button type="button" class:active=${pf == 3u32} on:click=${cx.on(Msg.FilterPrio { prio: 3u32 })}>All</button>
-            <button type="button" class:active=${pf == 0u32} on:click=${cx.on(Msg.FilterPrio { prio: 0u32 })}>P0</button>
-            <button type="button" class:active=${pf == 1u32} on:click=${cx.on(Msg.FilterPrio { prio: 1u32 })}>P1</button>
-            <button type="button" class:active=${pf == 2u32} on:click=${cx.on(Msg.FilterPrio { prio: 2u32 })}>P2</button>
+            <button type="button" class:active=${pf == 3u32} on:click=${ctx.on(filter_prio.with(3u32))}>All</button>
+            <button type="button" class:active=${pf == 0u32} on:click=${ctx.on(filter_prio.with(0u32))}>P0</button>
+            <button type="button" class:active=${pf == 1u32} on:click=${ctx.on(filter_prio.with(1u32))}>P1</button>
+            <button type="button" class:active=${pf == 2u32} on:click=${ctx.on(filter_prio.with(2u32))}>P2</button>
           </div>
         </div>
       </div>
     </header>
     """
 }
-

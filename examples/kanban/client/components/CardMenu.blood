@@ -1,15 +1,31 @@
 namespace kanban
 
-priv fn move_item(id: u64, menu: str, col: u32, to: u32, mut cx: bite.Cx) -> bite.View {
+// Actions
+
+@derive(bite.Action)
+fn move_to_top(mut app: Kanban, mut ctx: bite.Cx, id: u64) {
+    if app.cards.untrack(id) is .Some(c) {
+        let col = c.col
+        let first = app.cards.untrack_group_ids(col.to_u64())[0u64]
+        if first != id { app.place(id, col, first, mut ctx) }
+    }
+}
+
+@derive(bite.Action)
+fn delete_card(mut app: Kanban, mut ctx: bite.Cx, id: u64) { app.cards.remove(mut ctx, id) }
+
+// View
+
+priv fn move_item(id: u64, menu: str, col: u32, to: u32, mut ctx: bite.Cx) -> bite.View {
     if to == col { return bite.none() }
     let name = col_name(to)
     bite.html"""
-    <button type="button" popovertarget=${menu} popovertargetaction="hide" on:click=${cx.on(Msg.MoveCard { id, to })}>Move to ${name}</button>
+    <button type="button" popovertarget=${menu} popovertargetaction="hide" on:click=${ctx.on(move_card.with(id, to))}>Move to ${name}</button>
     """
 }
 
 /// The browser opens the menu, and closes it on Escape or a press outside.
-pub fn card_menu(id: u64, col: u32, mut cx: bite.Cx) -> bite.View {
+pub fn card_menu(id: u64, col: u32, mut ctx: bite.Cx) -> bite.View {
     let menu = "card-menu-${id}"
     bite.html"""
     <div class="CardMenu">
@@ -17,12 +33,12 @@ pub fn card_menu(id: u64, col: u32, mut cx: bite.Cx) -> bite.View {
         <svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16" fill="currentColor"><circle cx="3" cy="8" r="1.4"/><circle cx="8" cy="8" r="1.4"/><circle cx="13" cy="8" r="1.4"/></svg>
       </button>
       <div class="menu" id=${menu} popover="auto">
-        <button type="button" popovertarget=${menu} popovertargetaction="hide" on:click=${cx.on(Msg.MoveToTop { id })}>Move to top</button>
-        ${move_item(id, menu, col, 0u32, mut cx)}
-        ${move_item(id, menu, col, 1u32, mut cx)}
-        ${move_item(id, menu, col, 2u32, mut cx)}
-        ${move_item(id, menu, col, 3u32, mut cx)}
-        <button type="button" class="danger" on:click=${cx.on(Msg.DeleteCard { id })}>Delete</button>
+        <button type="button" popovertarget=${menu} popovertargetaction="hide" on:click=${ctx.on(move_to_top.with(id))}>Move to top</button>
+        ${move_item(id, menu, col, 0u32, mut ctx)}
+        ${move_item(id, menu, col, 1u32, mut ctx)}
+        ${move_item(id, menu, col, 2u32, mut ctx)}
+        ${move_item(id, menu, col, 3u32, mut ctx)}
+        <button type="button" class="danger" on:click=${ctx.on(delete_card.with(id))}>Delete</button>
       </div>
     </div>
     """

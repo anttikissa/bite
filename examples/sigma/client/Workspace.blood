@@ -1,17 +1,6 @@
 namespace sigma
 
-@derive(Copy, Eq, bind.Pack, bite.Schema)
-pub enum Node { Root, Tree, Inspector, Header, History, Row { id: u64, depth: u64 } }
-
-@derive(Eq, bind.Pack, bite.Schema)
-pub enum Msg {
-    Canvas
-    Change { field: str }
-    Toggle { id: u64, field: str, next: bool }
-    SetField { id: u64, field: str, value: str }
-    History { redo: bool }
-    Collapse { id: u64 }
-}
+// State
 
 @derive(bind.Pack, bite.Schema)
 pub struct Workspace {
@@ -37,6 +26,8 @@ pub fn Workspace.new() -> Workspace {
     }
 }
 
+// View
+
 pub fn icon(id: str) -> bite.View {
     let source = "icons.svg#${id}"
     bite.html"""
@@ -44,28 +35,15 @@ pub fn icon(id: str) -> bite.View {
     """
 }
 
-impl bite.Ui<Node> for Workspace {
-    fn view(a: Self, node: Node, mut cx: bite.Cx) -> bite.View {
-        match node {
-            .Root => bite.html"""
-            <main class="Workspace">
-              ${bite.child(Node.Header)}
-              ${bite.child(Node.Tree)}
-              ${stage(a, mut cx)}
-              ${bite.child(Node.Inspector)}
-              ${activity()}
-            </main>
-            """
-            .Header => header(a, mut cx)
-            .History => history_controls(a, mut cx)
-            .Row { id, depth } => row(a, id, depth, mut cx)
-            .Tree => layers(a, mut cx)
-            .Inspector => inspector(a, mut cx)
-        }
-    }
-
-    fn on(mut a: Self, _node: Node, msg: [u8], ev: bite.Event, mut cx: bite.Cx) {
-        let .Some(m) = bite.unpack<Msg>(msg) else { return }
-        a.dispatch(m, ev, mut cx)
-    }
+@derive(bite.Component)
+fn view(app: Workspace, mut ctx: bite.Cx) -> bite.View {
+    bite.html"""
+    <main class="Workspace">
+      ${bite.child(view_header.with())}
+      ${bite.child(view_layers.with())}
+      ${view_stage(app, mut ctx)}
+      ${bite.child(view_inspector.with())}
+      ${activity()}
+    </main>
+    """
 }

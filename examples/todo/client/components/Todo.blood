@@ -1,0 +1,89 @@
+namespace todo
+
+// State
+
+@derive(Copy, Eq, bind.Pack, bite.Schema)
+pub enum Filter { All, Active, Done }
+
+@derive(Eq, bind.Pack, bite.Schema)
+pub struct TodoItem {
+    pub text: str
+    pub done: bool
+}
+
+@derive(Eq, bind.Pack, bite.Schema)
+pub struct TodoSummary {
+    pub visible: Vec<u64>
+    pub total: u64
+    pub rem: u64
+    pub done: u64
+}
+
+@derive(bind.Pack, bite.Schema)
+pub struct TodoApp {
+    pub items: bite.Collection<TodoItem>
+    pub draft: bite.Signal<str>
+    pub filter: bite.Signal<Filter>
+    pub summary: bite.Memo<TodoSummary>
+    pub next_id: u64
+    pub input_ref: bite.DomRef
+}
+
+priv fn matches_filter(done: bool, f: Filter) -> bool {
+    match f {
+        .All => true
+        .Active => !done
+        .Done => done
+    }
+}
+
+pub fn TodoApp.new() -> TodoApp {
+    let ids = bite.Ids.new()
+    let items: bite.Collection<TodoItem> = ids.collection()
+    let draft = ids.signal("")
+    let filter = ids.signal(Filter.All)
+    let summary: bite.Memo<TodoSummary> = ids.memo()
+    let input_ref = ids.dom_ref()
+    items.seed(1u64, TodoItem { text: "Compile Bite app to WASM", done: true })
+    items.seed(2u64, TodoItem { text: "Patch only changed holes with flat contiguous views", done: false })
+    items.seed(3u64, TodoItem { text: "Add, filter, and hot-reload tasks cleanly", done: false })
+    TodoApp { items, draft, filter, summary, next_id: 4u64, input_ref }
+}
+
+// Derived values
+
+priv fn TodoApp.get_summary(app: TodoApp, mut ctx: bite.Cx) -> TodoSummary {
+    app.summary.get(mut ctx, { mut ctx =>
+        let flt = app.filter.get(mut ctx)
+        let all_ids = app.items.ids(mut ctx)
+        let visible: Vec<u64> = []
+        let rem: u64 = 0u64
+        let done: u64 = 0u64
+        for id in all_ids {
+            if app.items.get(mut ctx, id) is .Some(it) {
+                if it.done { done += 1u64 } else { rem += 1u64 }
+                if matches_filter(it.done, flt) { visible.push(id) }
+            }
+        }
+        TodoSummary { visible, total: all_ids.len(), rem, done }
+    })
+}
+
+// View
+
+@derive(bite.Component)
+fn view(app: TodoApp, mut ctx: bite.Cx) -> bite.View {
+    let sum = app.get_summary(mut ctx)
+    let empty_msg = if sum.total == 0u64 { "Nothing here. Add a task above." } else { "No tasks match this filter." }
+    bite.html"""
+    <section class="Todo">
+      ${view_todo_header(sum.rem, sum.total)}
+      ${view_todo_form(app, mut ctx)}
+      ${if sum.visible.is_empty() { bite.html"<div class='empty'>${empty_msg}</div>" } else { bite.none() }}
+      <ul class="list">
+        ${bite.for_each(sum.visible, { id => id }, { id => view_row.with(id) })}
+      </ul>
+      ${view_todo_footer(app, sum.rem, sum.done, mut ctx)}
+    </section>
+    """
+}

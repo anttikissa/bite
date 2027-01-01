@@ -40,123 +40,128 @@ priv struct Patch {
     cursor: Selection = Selection {}
 }
 
-priv fn Workspace.publish(mut a: Workspace, changes: Vec<Change>, move cursor: Selection, mut cx: bite.Cx) {
+priv fn Workspace.publish(mut app: Workspace, changes: Vec<Change>, move cursor: Selection, mut ctx: bite.Cx) {
     let rows: Vec<Layer> = []
-    let ids = a.selected.untrack()
+    let ids = app.selected.untrack()
     let tree = false
     let stacks: Vec<Stack> = []
     for op in changes {
         if cursor.id != 0u64 { cursor.rebase(op) }
         if op.field == "create" || op.field == "parent" || op.field == "deleted" { tree = true }
         if !rows.is_empty() && rows[rows.len() - 1u64].id == op.id { continue }
-        if a.doc.layers.untrack(op.id) is .Some(l) {
+        if app.doc.layers.untrack(op.id) is .Some(l) {
             if (op.field == "parent" || op.field == "create") && !stacks.any({ s => s.parent == l.parent }) {
-                stacks.push(Stack { parent: l.parent, ids: a.doc.siblings(l.parent) })
+                stacks.push(Stack { parent: l.parent, ids: app.doc.siblings(l.parent) })
             }
             rows.push(l.to_owned())
         }
     }
     if tree {
         let count = ids.len()
-        ids.retain({ id => a.doc.visible(id) })
-        if count != ids.len() { a.selected.set(mut cx, ids.clone()) }
-        a.tree.set(mut cx, a.tree.untrack() + 1u64)
+        ids.retain({ id => app.doc.visible(id) })
+        if count != ids.len() { app.selected.set(mut ctx, ids.clone()) }
+        app.tree.set(mut ctx, app.tree.untrack() + 1u64)
     }
-    if !changes.is_empty() { a.revision.set(mut cx, a.revision.untrack() + 1u64) }
+    if !changes.is_empty() { app.revision.set(mut ctx, app.revision.untrack() + 1u64) }
     let patch = Patch { selected: move ids, layers: move rows, stacks: move stacks, cursor }
-    cx.post_js(.Some(a.canvas), "patch", std.json.encode(patch))
+    ctx.post_js(.Some(app.canvas), "patch", std.json.encode(patch))
 }
 
-priv fn Workspace.send_next(a: Workspace, mut cx: bite.Cx) {
-    let body = if a.doc.pending.is_empty() { "null" } else { std.json.encode(a.doc.pending[0u64]) }
-    cx.post_js(.Some(a.canvas), "outbox", body)
+priv fn Workspace.send_next(app: Workspace, mut ctx: bite.Cx) {
+    let body = if app.doc.pending.is_empty() { "null" } else { std.json.encode(app.doc.pending[0u64]) }
+    ctx.post_js(.Some(app.canvas), "outbox", body)
 }
 
-priv fn Workspace.edit(mut a: Workspace, changes: Vec<Change>, mode: str, mut cx: bite.Cx) {
-    let applied = if mode == "undo" || mode == "redo" { a.doc.history(mode == "redo", mut cx) }
-        else { a.doc.commit(changes, mode, mut cx) }
-    a.publish(applied, Selection {}, mut cx)
-    if a.doc.pending.len() == 1u64 { a.send_next(mut cx) }
+priv fn Workspace.edit(mut app: Workspace, changes: Vec<Change>, mode: str, mut ctx: bite.Cx) {
+    let applied = if mode == "undo" || mode == "redo" { app.doc.history(mode == "redo", mut ctx) }
+        else { app.doc.commit(changes, mode, mut ctx) }
+    app.publish(applied, Selection {}, mut ctx)
+    if app.doc.pending.len() == 1u64 { app.send_next(mut ctx) }
 }
 
-priv fn Workspace.type_text(mut a: Workspace, id: u64, text: str, mut cx: bite.Cx) {
-    let .Some(l) = a.doc.layers.untrack(id) else { return }
+priv fn Workspace.type_text(mut app: Workspace, id: u64, text: str, mut ctx: bite.Cx) {
+    let .Some(l) = app.doc.layers.untrack(id) else { return }
     let op = text_change(id, l.text, text)
-    a.edit([move op], "edit", mut cx)
+    app.edit([move op], "edit", mut ctx)
 }
 
-priv fn Workspace.gesture(mut a: Workspace, g: Gesture, mut cx: bite.Cx) {
+priv fn Workspace.gesture(mut app: Workspace, g: Gesture, mut ctx: bite.Cx) {
     match g.kind {
         "ready" => {
             let rows: Vec<Layer> = []
-            for id in a.doc.layers.untrack_ids() {
-                if a.doc.layers.untrack(id) is .Some(l) { rows.push(l.to_owned()) }
+            for id in app.doc.layers.untrack_ids() {
+                if app.doc.layers.untrack(id) is .Some(l) { rows.push(l.to_owned()) }
             }
-            let scene = Patch { selected: a.selected.untrack(), layers: move rows }
-            cx.post_js(.Some(a.canvas), "scene", std.json.encode(scene))
+            let scene = Patch { selected: app.selected.untrack(), layers: move rows }
+            ctx.post_js(.Some(app.canvas), "scene", std.json.encode(scene))
         }
         "select" => {
-            a.selected.set(mut cx, g.ids.clone())
-            a.publish([], Selection {}, mut cx)
+            app.selected.set(mut ctx, g.ids.clone())
+            app.publish([], Selection {}, mut ctx)
         }
-        "drag" => a.drag.set(mut cx, (g.x, g.y))
-        "text" => a.type_text(g.id, g.text, mut cx)
+        "drag" => app.drag.set(mut ctx, (g.x, g.y))
+        "text" => app.type_text(g.id, g.text, mut ctx)
         "reset" => {
             let rows = if g.layers.is_empty() { poster() } else { g.layers.clone() }
-            a.doc.reset(rows.clone(), mut cx)
-            let ids = a.selected.untrack()
-            ids.retain({ id => a.doc.visible(id) })
-            a.selected.set(mut cx, ids.clone())
-            a.tree.set(mut cx, a.tree.untrack() + 1u64)
-            a.revision.set(mut cx, a.revision.untrack() + 1u64)
+            app.doc.reset(rows.clone(), mut ctx)
+            let ids = app.selected.untrack()
+            ids.retain({ id => app.doc.visible(id) })
+            app.selected.set(mut ctx, ids.clone())
+            app.tree.set(mut ctx, app.tree.untrack() + 1u64)
+            app.revision.set(mut ctx, app.revision.untrack() + 1u64)
             let scene = Patch { selected: move ids, layers: move rows }
-            cx.post_js(.Some(a.canvas), "reset", std.json.encode(scene))
-            a.send_next(mut cx)
+            ctx.post_js(.Some(app.canvas), "reset", std.json.encode(scene))
+            app.send_next(mut ctx)
         }
         "edit" | "create" | "undo" | "redo" => {
-            a.drag.set(mut cx, (0.0f64, 0.0f64))
-            if g.kind == "create" { a.selected.set(mut cx, g.ids.clone()) }
-            a.edit(g.changes, g.kind, mut cx)
+            app.drag.set(mut ctx, (0.0f64, 0.0f64))
+            if g.kind == "create" { app.selected.set(mut ctx, g.ids.clone()) }
+            app.edit(g.changes, g.kind, mut ctx)
         }
         "remote" => {
-            let changes = a.doc.receive(g.changes, mut cx)
-            a.publish(changes, g.cursor, mut cx)
-            a.send_next(mut cx)
+            let changes = app.doc.receive(g.changes, mut ctx)
+            app.publish(changes, g.cursor, mut ctx)
+            app.send_next(mut ctx)
         }
-        "ack" => { a.doc.ack(g.id); a.send_next(mut cx) }
+        "ack" => { app.doc.ack(g.id); app.send_next(mut ctx) }
         _ => {}
     }
 }
 
-pub fn Workspace.dispatch(mut a: Workspace, m: Msg, ev: bite.Event, mut cx: bite.Cx) {
-    match m {
-        .Canvas => {
-            if ev is .Js { kind: .Data, data, .. } {
-                if (try std.json.decode<Gesture>(bite.bytes_to_str(data))).ok() is .Some(g) {
-                    a.gesture(g, mut cx)
-                }
-            }
+@derive(bite.Action)
+fn handle_canvas(mut app: Workspace, mut ctx: bite.Cx, ev: bite.Event) {
+    if ev is .Js { kind: .Data, data, .. } {
+        if (try std.json.decode<Gesture>(bite.bytes_to_str(data))).ok() is .Some(g) {
+            app.gesture(g, mut ctx)
         }
-        .Change { field } => {
-            let ids = a.selected.untrack()
-            if ids.is_empty() { return }
-            let id = ids[0u64]
-            if ev is .Input { text, .. } { a.type_text(id, text, mut cx) }
-            if ev is .Change { text, .. } {
-                let ops = a.doc.with_reflow(id, field, text.clone())
-                a.edit(ops, "edit", mut cx)
-            }
-        }
-        .Toggle { id, field, next } => a.edit([set(id, field, "${next}")], "edit", mut cx)
-        .SetField { id, field, value } => {
-            let ops = a.doc.with_reflow(id, field, value)
-            a.edit(ops, "edit", mut cx)
-        }
-        .Collapse { id } => {
-            let hidden = a.collapsed.untrack()
-            if hidden.contains(id) { hidden.retain({ x => x != id }) } else { hidden.push(id) }
-            a.collapsed.set(mut cx, move hidden)
-        }
-        .History { redo } => a.edit([], if redo { "redo" } else { "undo" }, mut cx)
     }
 }
+
+@derive(bite.Action)
+fn change_field(mut app: Workspace, mut ctx: bite.Cx, ev: bite.Event, field: str) {
+    let ids = app.selected.untrack()
+    if ids.is_empty() { return }
+    let id = ids[0u64]
+    if ev is .Input { text, .. } { app.type_text(id, text, mut ctx) }
+    if ev is .Change { text, .. } {
+        let ops = app.doc.with_reflow(id, field, text.clone())
+        app.edit(ops, "edit", mut ctx)
+    }
+}
+
+@derive(bite.Action)
+fn toggle_field(mut app: Workspace, mut ctx: bite.Cx, id: u64, field: str, next: bool) {
+    app.edit([set(id, field, "${next}")], "edit", mut ctx)
+}
+
+@derive(bite.Action)
+fn set_field(mut app: Workspace, mut ctx: bite.Cx, id: u64, field: str, value: str) {
+    let ops = app.doc.with_reflow(id, field, value)
+    app.edit(ops, "edit", mut ctx)
+}
+
+@derive(bite.Action)
+fn undo(mut app: Workspace, mut ctx: bite.Cx) { app.edit([], "undo", mut ctx) }
+
+@derive(bite.Action)
+fn redo(mut app: Workspace, mut ctx: bite.Cx) { app.edit([], "redo", mut ctx) }

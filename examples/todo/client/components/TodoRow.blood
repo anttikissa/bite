@@ -1,11 +1,23 @@
 namespace todo
 
-pub fn view_todo_row(id: u64, text: str, done: bool, mut cx: bite.Cx) -> bite.View {
+// Actions
+
+@derive(bite.Action)
+fn toggle(mut app: TodoApp, mut ctx: bite.Cx, id: u64) { app.items.modify(mut ctx, id, { mut it => it.done = !it.done }) }
+
+@derive(bite.Action)
+fn remove(mut app: TodoApp, mut ctx: bite.Cx, id: u64) { app.items.remove(mut ctx, id) }
+
+// View
+
+@derive(bite.Component)
+fn view_row(app: TodoApp, mut ctx: bite.Cx, id: u64) -> bite.View {
+    let .Some(it) = app.items.get(mut ctx, id) else { return bite.none() }
     bite.html"""
-    <li class="TodoRow" class:done=${done}>
-      <input class="check" type="checkbox" prop:checked=${done} on:change=${cx.on(Msg.Toggle { id })}>
-      <span class="label" on:click=${cx.on(Msg.Toggle { id })}>${text}</span>
-      <button type="button" class="remove" aria-label="Delete task" on:click=${cx.on(Msg.Delete { id })}>&times;</button>
+    <li class="TodoRow" class:done=${it.done}>
+      <input class="check" type="checkbox" prop:checked=${it.done} on:change=${ctx.on(toggle.with(id))}>
+      <span class="label" on:click=${ctx.on(toggle.with(id))}>${it.text.clone()}</span>
+      <button type="button" class="remove" aria-label="Delete task" on:click=${ctx.on(remove.with(id))}>&times;</button>
     </li>
     """
 }

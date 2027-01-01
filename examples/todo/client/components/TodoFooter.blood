@@ -1,17 +1,32 @@
 namespace todo
 
-pub fn view_todo_footer(rem: u64, done_cnt: u64, f: Filter, mut cx: bite.Cx) -> bite.View {
+// Actions
+
+@derive(bite.Action)
+fn set_filter(mut app: TodoApp, mut ctx: bite.Cx, f: Filter) { app.filter.set(mut ctx, f) }
+
+@derive(bite.Action)
+fn clear_done(mut app: TodoApp, mut ctx: bite.Cx) {
+    for id in app.items.untrack_ids() {
+        if app.items.untrack(id) is .Some(it) && it.done { app.items.remove(mut ctx, id) }
+    }
+}
+
+// View
+
+pub fn view_todo_footer(app: TodoApp, rem: u64, done: u64, mut ctx: bite.Cx) -> bite.View {
+    let f = app.filter.get(mut ctx)
     let rem_lbl = if rem == 1u64 { "1 item left" } else { "${rem} items left" }
     bite.html"""
     <footer class="TodoFooter">
       <span class="count">${rem_lbl}</span>
       <div class="filters" role="group" aria-label="Filter tasks">
-        <button type="button" class="tab" class:active=${f == Filter.All} on:click=${cx.on(Msg.SetFilter { f: Filter.All })}>All</button>
-        <button type="button" class="tab" class:active=${f == Filter.Active} on:click=${cx.on(Msg.SetFilter { f: Filter.Active })}>Active</button>
-        <button type="button" class="tab" class:active=${f == Filter.Done} on:click=${cx.on(Msg.SetFilter { f: Filter.Done })}>Completed</button>
+        <button type="button" class="tab" class:active=${f == Filter.All} on:click=${ctx.on(set_filter.with(Filter.All))}>All</button>
+        <button type="button" class="tab" class:active=${f == Filter.Active} on:click=${ctx.on(set_filter.with(Filter.Active))}>Active</button>
+        <button type="button" class="tab" class:active=${f == Filter.Done} on:click=${ctx.on(set_filter.with(Filter.Done))}>Completed</button>
       </div>
-      ${if done_cnt > 0u64 {
-          bite.html"<button type='button' class='clear' on:click=${cx.on(Msg.ClearDone)}>Clear done</button>"
+      ${if done > 0u64 {
+          bite.html"<button type='button' class='clear' on:click=${ctx.on(clear_done.with())}>Clear done</button>"
       } else { bite.none() }}
     </footer>
     """

@@ -1,5 +1,6 @@
 namespace bite
 
+@derive(bind.Pack)
 pub struct TestState { pub n: u64, pub box_ref: DomRef }
 
 priv fn test_state(n: u64) -> TestState { TestState { n, box_ref: DomRef { id: 1u32 } } }
@@ -110,4 +111,18 @@ test "large function numbers survive packing" {
     for n in [0u64, 127u64, 128u64, 255u64, 256u64, 32_767u64] {
         assert call_number(pack(ActionCall { number: n, args: NoArgs {} })) == n
     }
+}
+
+test "hot reload keeps the state and draws the root component again" {
+    let out: [u8; 4096] = [0u8; 4096]
+    let first = host_open<TestState>(test_state(7u64), 1u64)
+    assert host_init<TestState>(first, mut out) > 0u32
+    let n = host_export_state<TestState>(first, mut out).to_u64()
+    let saved = out[0u64..n].to_vec()
+    let second = host_open<TestState>(test_state(0u64), 1u64)
+    assert host_import_state<TestState>(second, saved, mut out) > 0u32
+    assert host_export_state<TestState>(second, mut out).to_u64() == n
+    assert out[0u64..n].to_vec() == saved
+    assert host_close<TestState>(first) == 1u32
+    assert host_close<TestState>(second) == 1u32
 }

@@ -1,13 +1,9 @@
 namespace cart
 
-@derive(Copy, Eq, bind.Pack, bite.Schema)
-pub enum Node { Root }
+// State
 
 @derive(Copy, Eq, bind.Pack, bite.Schema)
 pub enum Coffee { Monday, Friday, Sunday }
-
-@derive(Copy, Eq, bind.Pack, bite.Schema)
-pub enum Msg { Set { coffee: Coffee, bags: i64 } }
 
 @derive(bind.Pack, bite.Schema)
 pub struct Cart {
@@ -20,6 +16,8 @@ pub fn Cart.new() -> Cart {
     Cart { coffee: ids.signal(Coffee.Friday), bags: ids.signal(1i64) }
 }
 
+// Derived values
+
 priv fn price(coffee: Coffee) -> i64 {
     match coffee {
         .Monday => 9
@@ -28,23 +26,32 @@ priv fn price(coffee: Coffee) -> i64 {
     }
 }
 
-priv fn subtotal(a: Cart, mut cx: bite.Cx) -> i64 {
-    price(a.coffee.get(mut cx)) * a.bags.get(mut cx)
+priv fn subtotal(app: Cart, mut ctx: bite.Cx) -> i64 { price(app.coffee.get(mut ctx)) * app.bags.get(mut ctx) }
+
+priv fn shipping(app: Cart, mut ctx: bite.Cx) -> i64 { if subtotal(app, mut ctx) >= 30 { 0 } else { 5 } }
+
+priv fn total(app: Cart, mut ctx: bite.Cx) -> i64 { subtotal(app, mut ctx) + shipping(app, mut ctx) }
+
+// Actions
+
+@derive(bite.Action)
+fn pick_coffee(mut app: Cart, mut ctx: bite.Cx, coffee: Coffee) { app.coffee.set(mut ctx, coffee) }
+
+@derive(bite.Action)
+fn set_bags(mut app: Cart, mut ctx: bite.Cx, bags: i64) { app.bags.set(mut ctx, bags) }
+
+@derive(bite.Action)
+fn start_over(mut app: Cart, mut ctx: bite.Cx) {
+    app.coffee.set(mut ctx, Coffee.Friday)
+    app.bags.set(mut ctx, 1)
 }
 
-priv fn shipping(a: Cart, mut cx: bite.Cx) -> i64 {
-    if subtotal(a, mut cx) >= 30 { 0 } else { 5 }
-}
+// View
 
-priv fn total(a: Cart, mut cx: bite.Cx) -> i64 {
-    subtotal(a, mut cx) + shipping(a, mut cx)
-}
-
-priv fn view_coffee(a: Cart, coffee: Coffee, name: str, pitch: str, mut cx: bite.Cx) -> bite.View {
-    let picked = a.coffee.get(mut cx) == coffee
-    let pick = cx.on(Msg.Set { coffee, bags: a.bags.get(mut cx) })
+priv fn view_coffee(app: Cart, coffee: Coffee, name: str, pitch: str, mut ctx: bite.Cx) -> bite.View {
+    let picked = app.coffee.get(mut ctx) == coffee
     bite.html"""
-    <button class:picked=${picked} aria-pressed=${"${picked}"} on:click=${pick}>
+    <button class:picked=${picked} aria-pressed=${"${picked}"} on:click=${ctx.on(pick_coffee.with(coffee))}>
       <strong>${name}</strong>
       <span>&#36;${price(coffee)}</span>
       <small>${pitch}</small>
@@ -52,42 +59,30 @@ priv fn view_coffee(a: Cart, coffee: Coffee, name: str, pitch: str, mut cx: bite
     """
 }
 
-impl bite.Ui<Node> for Cart {
-    fn view(a: Self, _node: Node, mut cx: bite.Cx) -> bite.View {
-        let coffee = a.coffee.get(mut cx)
-        let bags = a.bags.get(mut cx)
-        let less = cx.on(Msg.Set { coffee, bags: bags - 1 })
-        let more = cx.on(Msg.Set { coffee, bags: bags + 1 })
-        let reset = cx.on(Msg.Set { coffee: Coffee.Friday, bags: 1 })
-        let untouched = coffee == Coffee.Friday && bags == 1
-        bite.html"""
-        <section class="Cart">
-          <div class="head">
-            <h3>Pick your coffee</h3>
-            <button disabled=${untouched} on:click=${reset}>Start over</button>
-          </div>
-          <div class="coffees">
-            ${view_coffee(a, Coffee.Monday, "Monday", "Gets you to lunch.", mut cx)}
-            ${view_coffee(a, Coffee.Friday, "Friday", "You will want a second cup.", mut cx)}
-            ${view_coffee(a, Coffee.Sunday, "Sunday", "Please do not add milk.", mut cx)}
-          </div>
-          <div class="bags">
-            <span>Bags</span>
-            <button aria-label="One less bag" disabled=${bags == 1} on:click=${less}>−</button>
-            <output>${bags}</output>
-            <button aria-label="One more bag" on:click=${more}>+</button>
-          </div>
-          <p>Free shipping on orders of &#36;30 or more</p>
-          <div class="shipping">Shipping <span>&#36;${shipping(a, mut cx)}</span></div>
-          <div class="total" aria-live="polite">Total <strong>&#36;${total(a, mut cx)}</strong></div>
-        </section>
-        """
-    }
-
-    fn on(mut a: Self, _node: Node, msg: [u8], _ev: bite.Event, mut cx: bite.Cx) {
-        if bite.unpack<Msg>(msg) is .Some(.Set { coffee, bags }) {
-            a.coffee.set(mut cx, coffee)
-            a.bags.set(mut cx, bags)
-        }
-    }
+@derive(bite.Component)
+fn view(app: Cart, mut ctx: bite.Cx) -> bite.View {
+    let bags = app.bags.get(mut ctx)
+    let untouched = app.coffee.get(mut ctx) == Coffee.Friday && bags == 1
+    bite.html"""
+    <section class="Cart">
+      <div class="head">
+        <h3>Pick your coffee</h3>
+        <button disabled=${untouched} on:click=${ctx.on(start_over.with())}>Start over</button>
+      </div>
+      <div class="coffees">
+        ${view_coffee(app, Coffee.Monday, "Monday", "Gets you to lunch.", mut ctx)}
+        ${view_coffee(app, Coffee.Friday, "Friday", "You will want a second cup.", mut ctx)}
+        ${view_coffee(app, Coffee.Sunday, "Sunday", "Please do not add milk.", mut ctx)}
+      </div>
+      <div class="bags">
+        <span>Bags</span>
+        <button aria-label="One less bag" disabled=${bags == 1} on:click=${ctx.on(set_bags.with(bags - 1))}>−</button>
+        <output>${bags}</output>
+        <button aria-label="One more bag" on:click=${ctx.on(set_bags.with(bags + 1))}>+</button>
+      </div>
+      <p>Free shipping on orders of &#36;30 or more</p>
+      <div class="shipping">Shipping <span>&#36;${shipping(app, mut ctx)}</span></div>
+      <div class="total" aria-live="polite">Total <strong>&#36;${total(app, mut ctx)}</strong></div>
+    </section>
+    """
 }
