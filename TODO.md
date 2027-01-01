@@ -33,7 +33,7 @@ To do:
 
 ## Cross-package hot reload
 
-Today `bite dev` watches only the `.blood` files inside the current package's own source folder. Changes to shared code in sibling packages (such as `../components/something.blood` or a local workspace dependency) do not trigger a rebuild or reload.
+Today `bite dev` watches only the `.blood` files inside the current package's own source folder. Editing `pkg/bite` or shared code in a sibling package while running `bite dev` on the main site (`bite.kissa.dev`) or inside an example such as `examples/snack` does not trigger a rebuild or reload.
 
 - [ ] Read local path and workspace dependencies from `package.blood` and `workspace.blood` in Bite's file watcher, and include their reachable source files in the watch set.
-- [ ] Remove the website server's manual `shared_watch_dirs` workaround for `pkg/bite` once automatic watching covers it.
+- [ ] Remove the main site server's manual `shared_watch_dirs` workaround for `pkg/bite` in `server/main.blood` once automatic watching covers it.
