@@ -231,6 +231,11 @@ main() {
       "https://bite.kissa.dev/api/installed?version=${tag#v}&os=$(uname -s)&arch=$(uname -m)" 2>/dev/null || true
   fi
 
+  has_new=""
+  if "$HOME/.blood/bin/bite" new --help >/dev/null 2>&1; then
+    has_new=1
+  fi
+
   echo
   if [ -n "$need_path" ]; then
     echo "Bite $tag is installed."
@@ -242,11 +247,21 @@ main() {
       echo "  $path_line"
     fi
     echo
-    echo "Add Bite to a Blood project with:"
-    echo "  blood pkg add github:anttikissa/bite@$tag --path pkg/bite"
+    if [ -n "$has_new" ]; then
+      echo "Create a new app with:"
+      echo "  bite new hello"
+    else
+      echo "Add Bite to a Blood project with:"
+      echo "  blood pkg add github:anttikissa/bite@$tag --path pkg/bite"
+    fi
   else
-    echo "Bite $tag is installed. Add it to a Blood project with:"
-    echo "  blood pkg add github:anttikissa/bite@$tag --path pkg/bite"
+    if [ -n "$has_new" ]; then
+      echo "Bite $tag is installed. Create a new app with:"
+      echo "  bite new hello"
+    else
+      echo "Bite $tag is installed. Add it to a Blood project with:"
+      echo "  blood pkg add github:anttikissa/bite@$tag --path pkg/bite"
+    fi
   fi
 }
 

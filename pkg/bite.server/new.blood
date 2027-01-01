@@ -1,0 +1,1603 @@
+/// `bite new`: interactive and scripted project scaffolder with fuzzy directory safety.
+namespace bite.server
+
+const FALLBACK_BITE_VERSION: str = "0.0.30.1"
+
+@derive(Copy, Eq)
+pub enum Template {
+    Basic
+    Bare
+    Fullstack
+}
+
+@derive(Copy, Eq)
+pub enum DirKind {
+    Missing
+    File
+    Empty
+    Fresh
+    Existing
+}
+
+pub struct DirProbe {
+    pub kind: DirKind
+    pub entries: Vec<str>
+    pub red_flags: Vec<str>
+    pub has_git: bool
+    pub git_commits: Option<u64>
+}
+
+pub struct NewFile {
+    pub path: str
+    pub content: str
+}
+
+pub struct NewPlan {
+    pub dir: str
+    pub create_dir: bool
+    pub pkg: str
+    pub title: str
+    pub template: Template
+}
+
+// ---------------------------------------------------------------------------
+// Stdio helpers
+// ---------------------------------------------------------------------------
+
+priv fn out_write(s: str) needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out(std.bytes.of_str(s).view_of())?
+    } catch {
+        err => std.sys.Stdio.eprintln("bite new: stdout error: ${std.text.show(err)}")
+    }
+}
+
+priv fn out_println(s: str) needs { std.sys.Stdio } {
+    out_write("${s}\n")
+}
+
+priv fn read_stdin_line() -> Option<str> needs { std.sys.Stdio } {
+    let out = std.bytes.Bytes.with_capacity(64u64)
+    let ch = std.bytes.Bytes.with_capacity(1u64)
+    let saw_any = false
+    loop {
+        ch.clear()
+        let n = try {
+            std.sys.Stdio.read_in_max(mut ch, 1u64)?
+        } catch {
+            std.sys.IoError { .. } => return .None,
+        }
+        if n == 0u64 {
+            if !saw_any { return .None }
+            break
+        }
+        saw_any = true
+        let b = ch.view_of()[0u64]
+        if b == 10u8 { break }
+        if b != 13u8 { out.push_byte(b) }
+    }
+    .Some(std.text.from_utf8_lossy(out.view_of()))
+}
+
+priv fn prompt_yes_no(question: str, default_yes: bool) -> bool needs { std.sys.Stdio } {
+    let hint = if default_yes { "[Y/n]" } else { "[y/N]" }
+    out_write("${question} ${hint} ")
+    let .Some(line) = read_stdin_line() else { return false }
+    let ans = std.text.ascii_lower_str(line.trim())
+    if ans.is_empty() { return default_yes }
+    ans == "y" || ans == "yes"
+}
+
+priv fn prompt_text(question: str, default_val: str) -> Option<str> needs { std.sys.Stdio } {
+    if default_val.is_empty() {
+        out_write("${question}: ")
+    } else {
+        out_write("${question} [${default_val}]: ")
+    }
+    let .Some(line) = read_stdin_line() else { return .None }
+    let trimmed = line.trim()
+    if trimmed.is_empty() {
+        if default_val.is_empty() { .None } else { .Some(default_val.clone()) }
+    } else {
+        .Some(trimmed.clone())
+    }
+}
+
+priv fn parse_template_name(raw: str) -> Option<Template> {
+    let s = std.text.ascii_lower_str(raw.trim())
+    if s == "basic" || s == "1" { return .Some(.Basic) }
+    if s == "bare" || s == "2" { return .Some(.Bare) }
+    if s == "fullstack" || s == "full" || s == "3" { return .Some(.Fullstack) }
+    .None
+}
+
+pub fn template_label(t: Template) -> str {
+    match t {
+        .Basic => "basic"
+        .Bare => "bare"
+        .Fullstack => "fullstack"
+    }
+}
+
+priv fn prompt_template() -> Option<Template> needs { std.sys.Stdio } {
+    out_write("Template (basic, bare, fullstack) [basic]: ")
+    let .Some(line) = read_stdin_line() else { return .None }
+    let trimmed = line.trim()
+    if trimmed.is_empty() { return .Some(.Basic) }
+    match parse_template_name(trimmed) {
+        .Some(t) => .Some(t)
+        .None => {
+            std.sys.Stdio.eprintln("Unknown template '${trimmed}'. Choose basic, bare, or fullstack.")
+            .None
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Name and path helpers
+// ---------------------------------------------------------------------------
+
+pub fn base_name(path: str) -> str {
+    let trimmed = path.trim()
+    while trimmed.len() > 1u64 && trimmed.ends_with("/") {
+        trimmed = trimmed[0..(trimmed.len() - 1u64)].clone()
+    }
+    let last_slash: Option<u64> = .None
+    for i in 0u64..trimmed.len() {
+        if trimmed.byte(i) == 47u8 { last_slash = .Some(i) }
+    }
+    match last_slash {
+        .Some(pos) => trimmed[(pos + 1u64)..trimmed.len()].clone()
+        .None => trimmed.clone()
+    }
+}
+
+priv fn is_blood_keyword(s: str) -> bool {
+    match s {
+        "as" | "break" | "catch" | "const" | "continue" | "defer" | "else" | "enum" |
+        "errdefer" | "fail" | "fails" | "false" | "fn" | "for" | "if" | "impl" | "in" |
+        "is" | "layer" | "let" | "loop" | "match" | "mod" | "move" | "mut" | "namespace" |
+        "needs" | "priv" | "provide" | "pub" | "return" | "self" | "Self" | "service" |
+        "static" | "struct" | "test" | "trait" | "true" | "try" | "type" | "use" | "while" => true
+        _ => false
+    }
+}
+
+pub fn sanitize_pkg_name(raw: str) -> str {
+    let lower = std.text.ascii_lower_str(raw.trim())
+    let out = std.bytes.Bytes.with_capacity(lower.len() + 8u64)
+    let prev_us = true
+    for i in 0u64..lower.len() {
+        let b = lower.byte(i)
+        let is_alnum = (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8)
+        if is_alnum {
+            out.push_byte(b)
+            prev_us = false
+        } else if (b == 45u8 || b == 95u8 || b == 32u8 || b == 46u8) && !prev_us {
+            out.push_byte(95u8)
+            prev_us = true
+        }
+    }
+    let s = std.text.from_utf8_lossy(out.view_of())
+    while s.ends_with("_") && !s.is_empty() {
+        s = s[0..(s.len() - 1u64)].clone()
+    }
+    if s.is_empty() { return "app" }
+    let first = s.byte(0u64)
+    if first >= 48u8 && first <= 57u8 { s = "app_${s}" }
+    if is_blood_keyword(s) { s = "${s}_app" }
+    s
+}
+
+pub fn default_title(raw: str) -> str {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() { return "App" }
+    let has_upper = false
+    for i in 0u64..trimmed.len() {
+        let b = trimmed.byte(i)
+        if b >= 65u8 && b <= 90u8 { has_upper = true }
+    }
+    if has_upper { return trimmed.clone() }
+    let out = std.bytes.Bytes.with_capacity(trimmed.len() + 4u64)
+    let cap_next = true
+    for i in 0u64..trimmed.len() {
+        let b = trimmed.byte(i)
+        if b == 45u8 || b == 95u8 || b == 32u8 {
+            if !out.is_empty() && !cap_next { out.push_byte(32u8) }
+            cap_next = true
+        } else if cap_next && b >= 97u8 && b <= 122u8 {
+            out.push_byte(b - 32u8)
+            cap_next = false
+        } else {
+            out.push_byte(b)
+            cap_next = false
+        }
+    }
+    let title = std.text.from_utf8_lossy(out.view_of()).trim()
+    if title.is_empty() { "App" } else { title }
+}
+
+priv fn display_dir(dir: str) -> str {
+    if dir == "." { return "./" }
+    if dir.starts_with("/") || dir.starts_with("./") || dir.starts_with("../") { return dir.clone() }
+    "./${dir}"
+}
+
+// ---------------------------------------------------------------------------
+// Fuzzy directory classification
+// ---------------------------------------------------------------------------
+
+priv fn is_ignored_entry(name: str) -> bool {
+    name == ".git" || name == ".DS_Store" || name == "Thumbs.db"
+}
+
+priv fn is_red_flag_entry(name: str, is_dir: bool) -> bool {
+    let lower = std.text.ascii_lower_str(name)
+    if is_dir {
+        return match lower {
+            "src" | "client" | "server" | "pkg" | "lib" | "app" | "apps" |
+            "packages" | "cmd" | "internal" | "tests" | "test" | "dist" | "node_modules" => true
+            _ => false
+        }
+    }
+    match lower {
+        "agents.md" | "claude.md" | "package.blood" | "workspace.blood" | "package.lock" |
+        "bite.toml" | "package.json" | "cargo.toml" | "go.mod" | "pyproject.toml" |
+        "requirements.txt" | "makefile" | "cmakelists.txt" | "gemfile" | "composer.json" => return true
+        _ => {}
+    }
+    lower.ends_with(".blood") || lower.ends_with(".ts") || lower.ends_with(".tsx") ||
+        lower.ends_with(".js") || lower.ends_with(".jsx") || lower.ends_with(".rs") ||
+        lower.ends_with(".go") || lower.ends_with(".py") || lower.ends_with(".c") ||
+        lower.ends_with(".cpp") || lower.ends_with(".h") || lower.ends_with(".java") ||
+        lower.ends_with(".rb") || lower.ends_with(".swift") || lower.ends_with(".zig") ||
+        lower.ends_with(".html") || lower.ends_with(".css")
+}
+
+priv fn git_commit_count(dir: str) -> Option<u64> needs { std.sys.Process } {
+    let cmd = std.sys.Command {
+        program: "git",
+        args: ["rev-list", "--count", "HEAD"],
+        cwd: dir.clone(),
+        stdout: .Capture,
+        stderr: .Capture,
+        timeout_ns: 0u64,
+    }
+    try {
+        let out = std.sys.Process.run(cmd)?
+        let trimmed = out.stdout.trim()
+        if trimmed.is_empty() { return .Some(0u64) }
+        .Some(parse_u64_default(trimmed, 0u64))
+    } catch {
+        // An unborn HEAD right after `git init` exits non-zero with 0 commits.
+        std.sys.Nonzero { .. } => .Some(0u64),
+        std.sys.IoError { .. } => .None,
+    }
+}
+
+pub fn classify_dir(dir: str) -> DirProbe needs { std.sys.Fs, std.sys.Process } {
+    let st = try {
+        std.sys.Fs.stat(dir)?
+    } catch {
+        std.sys.IoError { .. } => return DirProbe {
+            kind: .Missing,
+            entries: [],
+            red_flags: [],
+            has_git: false,
+            git_commits: .None,
+        },
+    }
+    if st.kind != std.sys.FileKind.Dir {
+        return DirProbe {
+            kind: .File,
+            entries: [],
+            red_flags: [],
+            has_git: false,
+            git_commits: .None,
+        }
+    }
+
+    let listed = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => [] }
+    let entries: Vec<str> = []
+    let red_flags: Vec<str> = []
+    let has_git = false
+    for i in 0u64..listed.len() {
+        let name = listed[i].name
+        let is_dir = listed[i].kind == std.sys.FileKind.Dir
+        if name == ".git" {
+            has_git = true
+            continue
+        }
+        if is_ignored_entry(name) { continue }
+        let shown = if is_dir { "${name}/" } else { name.clone() }
+        entries.push(shown.clone())
+        if is_red_flag_entry(name, is_dir) {
+            red_flags.push(shown)
+        }
+    }
+    entries.sort()
+    red_flags.sort()
+
+    let git_commits: Option<u64> = if has_git { git_commit_count(dir) } else { .None }
+    let many_commits = match git_commits {
+        .Some(n) => n > 3u64
+        .None => false
+    }
+
+    let kind = if !red_flags.is_empty() || entries.len() > 3u64 || many_commits {
+        DirKind.Existing
+    } else if entries.is_empty() {
+        DirKind.Empty
+    } else {
+        DirKind.Fresh
+    }
+    DirProbe { kind, entries, red_flags, has_git, git_commits }
+}
+
+pub fn describe_probe(label: str, p: DirProbe) -> str {
+    let git_note = match p.git_commits {
+        .Some(0u64) => "fresh git repo (0 commits)"
+        .Some(1u64) => "1 git commit"
+        .Some(n) => "${n} git commits"
+        .None => ""
+    }
+    match p.kind {
+        .Missing => "${label} does not exist yet."
+        .File => "${label} is an existing file."
+        .Empty => {
+            if !git_note.is_empty() {
+                "${label} is empty (with a ${git_note})."
+            } else {
+                "${label} is empty."
+            }
+        }
+        .Fresh => {
+            let names = std.text.join(p.entries, ", ")
+            if !git_note.is_empty() {
+                "${label} looks like a fresh folder (${names}; ${git_note})."
+            } else {
+                "${label} looks like a fresh folder (${names})."
+            }
+        }
+        .Existing => {
+            let parts: Vec<str> = []
+            if !p.red_flags.is_empty() {
+                let shown: Vec<str> = []
+                let limit = if p.red_flags.len() > 3u64 { 3u64 } else { p.red_flags.len() }
+                for i in 0u64..limit { shown.push(p.red_flags[i].clone()) }
+                parts.push("found ${std.text.join(shown, ", ")}")
+            }
+            if p.entries.len() == 1u64 {
+                parts.push("1 item")
+            } else if p.entries.len() > 1u64 {
+                parts.push("${p.entries.len()} items")
+            }
+            if !git_note.is_empty() {
+                parts.push(git_note)
+            }
+            let detail = if parts.is_empty() { "" } else { " (${std.text.join(parts, "; ")})" }
+            "${label} looks like an existing project${detail}."
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Version lookup
+// ---------------------------------------------------------------------------
+
+pub fn detect_bite_version() -> str needs { std.sys.Env, std.sys.Fs } {
+    let share_ver = join_path(installed_host_dir(), "VERSION")
+    let candidates: Vec<str> = [share_ver, "VERSION"]
+    for i in 0u64..candidates.len() {
+        let raw = try {
+            std.sys.Fs.read_text(candidates[i])?
+        } catch {
+            std.sys.IoError { .. } => continue,
+            std.Malformed { .. } => continue,
+        }
+        let v = raw.trim()
+        if v.starts_with("v") { v = v[1..v.len()].clone() }
+        if !v.is_empty() { return v }
+    }
+    FALLBACK_BITE_VERSION
+}
+
+// ---------------------------------------------------------------------------
+// Project templates
+// ---------------------------------------------------------------------------
+
+priv fn bite_client_dep(ver: str) -> str {
+    "Dep { name: \"bite\", source: .Git { url: \"https://github.com/anttikissa/bite.git\", tag: \"v${ver}\", path: \"pkg/bite\" }, caps: [] }"
+}
+
+priv fn bite_server_dep(ver: str, caps: str) -> str {
+    "Dep { name: \"bite.server\", source: .Git { url: \"https://github.com/anttikissa/bite.git\", tag: \"v${ver}\", path: \"pkg/bite.server\" }, caps: ${caps} }"
+}
+
+priv fn template_gitignore() -> str {
+    "dist/\n.bite/\n.blood/\n"
+}
+
+priv fn template_agents_md(pkg: str, title: str, tmpl: Template) -> str {
+    let shape = match tmpl {
+        .Basic => "This is a client-side Bite web app (`bite.toml` -> `client/main.blood`)."
+        .Bare => "This is a minimal client-side Bite web app (`bite.toml` -> `client/main.blood`)."
+        .Fullstack => "This is a full-stack Bite web app (`bite.toml` -> `server/main.blood` + `client/main.blood`)."
+    }
+    let server_note = match tmpl {
+        .Fullstack => """
+            ## Server & database
+            - The HTTP server lives in `server/main.blood` and implements `bite.server.AppRoutes`.
+            - Shared request/response models live in `common/models.blood` with `@derive(std.Json, sql.Row, Eq, bind.Pack, bite.Schema)`.
+            - Check `bite.server.check_same_origin(req)` on state-changing routes (`POST`, `PUT`, `DELETE`).
+            - Broadcast live updates with `http.SseHub.publish(topic, http.SseFrame.data(...))`; clients subscribe with `cx.sse("/api/events", cx.on(Msg.Events))`.
+            - SQLite uses Blood's `sql` + `sql.sqlite` packages (pass `?` parameters for all user values).
+            """
+        _ => """
+            ## Growing to full-stack
+            - Browser-only packages keep `caps: []` and ask the browser for effects through `bite.Cx`.
+            - To add a Blood HTTP server later, add `server = "${pkg}.server.main"` to `bite.toml` and add `bite.server` + `http` deps in `package.blood`.
+            """
+    }
+    """
+    # ${title}
+
+    ${shape}
+
+    ## Blood & Bite workflow
+    - This project uses [Blood](https://blood-lang.org) and [Bite](https://bite.kissa.dev).
+    - Before writing Blood helpers or guessing syntax, run:
+      - `blood guide` (language overview and core laws)
+      - `blood guide std` (typed stdlib signatures)
+      - `blood guide list` (all topics: ownership, effects, http, testing, etc.)
+      - `blood pkg search <keyword>` (check first-party Blood packages before hand-rolling)
+    - Development server with live WASM hot reload (preserves app state across edits):
+      - `bite dev`
+    - Verify edits:
+      - `blood check`
+      - `blood lint`
+      - `blood test`
+    - Production build & serve:
+      - `bite build`
+      - `bite serve`
+
+    ## Explicit wiring (`bite.toml`)
+    - Bite uses no hidden folder conventions. Every entry point, stylesheet, and server target is declared explicitly in `bite.toml` and `package.blood`.
+    - Client packages declare `ffi: Ffi { symbols: ["bite_*"] }` so the WASM host exports are preserved.
+
+    ## Bite reactive model (Solid 2 names)
+    - Allocate reactive handles with `bite.Ids.new()`:
+      - `ids.signal(initial)` -> `bite.Signal<T>` (`get(mut cx)`, `set(mut cx, v)`, `untrack()`)
+      - `ids.collection()` -> `bite.Collection<T>` (keyed record store by `u64` ID)
+      - `ids.projection()` -> `bite.Projection` (one active ID; only old and new rows update)
+      - `ids.memo()` -> `bite.Memo<T>` (cached derived computation)
+      - `ids.local(initial)` -> `bite.Local<T>` (per-owner component state)
+      - `ids.dom_ref()` -> `bite.DomRef` (attach with `ref=${"$"}{r}`, then `cx.focus(r)`, `cx.set_scroll(r, top, left)`)
+    - Derive `@derive(bind.Pack, bite.Schema)` on `App`, `Node`, and `Msg` so hot reload keeps live state intact.
+    - Implement `bite.Ui<Node>` on `App`:
+      - `view(a: Self, node: Node, mut cx: bite.Cx) -> bite.View` renders `bite.html` templates, `bite.for_each(...)`, `bite.for_each_view(...)`, `bite.child(...)`, `bite.none()`.
+      - `on(mut a: Self, node: Node, msg: [u8], ev: bite.Event, mut cx: bite.Cx)` handles events unpacked with `bite.unpack<Msg>(msg)` and queues commands on `cx` (`cx.fetch_get`, `cx.fetch_post`, `cx.fetch`, `cx.sse`, `cx.timer`, `cx.navigate`, `cx.focus`).
+    - Native server-side HTML rendering uses `bite.render_html(view)` or `bite.render_app(...)`.
+
+    ## Component & CSS rules
+    - Organize each UI piece as `<Name>.blood` + colocated `<Name>.css` with root class `.Name` (for example `.Counter` in `Counter.blood` + `Counter.css`).
+    - Use PascalCase ONLY for components; use lowercase for parts and modifiers (`.value`, `.actions`, `.active`).
+    - Scope all component rules with native CSS nesting and direct-child combinators (`>`) inside `.Name { > .part { ... } }` so rules never leak into child components.
+    - Avoid BEM/Tailwind/app prefixes (`app-btn`, `Counter-head`).
+
+    ${server_note}
+    ## Docs
+    - Bite Learn guides and API reference: https://bite.kissa.dev/docs
+    """
+}
+
+priv fn template_styles_css() -> str {
+    """
+    @layer tokens {
+      :where(:root) {
+        color-scheme: light;
+        --page: #f5f7fb;
+        --surface: #ffffff;
+        --surface-2: #edf2f8;
+        --border: rgb(15 23 42 / 0.12);
+        --text: #0f172a;
+        --muted: #475569;
+        --accent: #2563eb;
+        --accent-fg: #ffffff;
+        --accent-hover: #1d4ed8;
+        --danger-bg: #fef2f2;
+        --danger-fg: #b91c1c;
+        --danger-bd: #fecaca;
+        --font-sans: Inter, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+        --font-mono: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      }
+
+      :where(*) {
+        touch-action: manipulation;
+        box-sizing: border-box;
+      }
+
+      :where(body) {
+        margin: 0;
+        padding: 32px 20px;
+        background: var(--page);
+        color: var(--text);
+        font: 15px/1.5 var(--font-sans);
+        -webkit-font-smoothing: antialiased;
+      }
+    }
+
+    .App {
+      max-width: 560px;
+      margin: 0 auto;
+      padding: 28px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      box-shadow: 0 10px 30px rgb(15 23 42 / 0.06);
+
+      > h1 {
+        margin: 0 0 8px;
+        font-size: 24px;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+      }
+
+      > .sub {
+        margin: 0 0 20px;
+        color: var(--muted);
+        font-size: 14px;
+      }
+    }
+    """
+}
+
+priv fn template_counter_css() -> str {
+    """
+    .Counter {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 16px 18px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+
+      > .value {
+        font: 700 28px/1 var(--font-mono);
+        font-variant-numeric: tabular-nums;
+        color: var(--text);
+      }
+
+      > .actions {
+        display: flex;
+        gap: 8px;
+
+        > button {
+          min-height: 40px;
+          padding: 0 14px;
+          border-radius: 8px;
+          border: 1px solid var(--border);
+          background: var(--surface);
+          color: var(--text);
+          font: 600 14px/1 var(--font-sans);
+          cursor: pointer;
+
+          &:hover {
+            background: var(--page);
+          }
+
+          &.primary {
+            background: var(--accent);
+            border-color: var(--accent);
+            color: var(--accent-fg);
+
+            &:hover {
+              background: var(--accent-hover);
+            }
+          }
+        }
+      }
+    }
+    """
+}
+
+priv fn template_counter_blood(pkg: str) -> str {
+    """
+    namespace ${pkg}
+
+    pub fn view_counter(count: i64, mut cx: bite.Cx) -> bite.View {
+        bite.html\"\"\"
+        <div class="Counter">
+          <span class="value">${"$"}{count}</span>
+          <div class="actions">
+            <button type="button" on:click=${"$"}{cx.on(Msg.Dec)}>-1</button>
+            <button type="button" class="primary" on:click=${"$"}{cx.on(Msg.Inc)}>+1</button>
+            <button type="button" on:click=${"$"}{cx.on(Msg.Reset)}>Reset</button>
+          </div>
+        </div>
+        \"\"\"
+    }
+    """
+}
+
+priv fn wasm_exports_block(entry_fn: str, root_node: str) -> str {
+    """
+    priv fn schema() -> u64 {
+        bite.combine_schema(App.schema_hash(), bite.combine_schema(Node.schema_hash(), Msg.schema_hash()))
+    }
+
+    @export("bite_open")
+    pub fn bite_open() -> u64 { bite.host_open<App, Node>(App.new(), ${root_node}, schema()) }
+
+    @export("bite_init")
+    pub fn bite_init(handle: u64, mut out: [u8]) -> u32 { bite.host_init<App, Node>(handle, mut out) }
+
+    @export("bite_flush")
+    pub fn bite_flush(handle: u64, mut out: [u8]) -> u32 { bite.host_flush<App, Node>(handle, mut out) }
+
+    @export("bite_event")
+    pub fn bite_event(handle: u64, owner: u32, gen: u32, inst: u32, slot: u32, kind: u32, payload: [u8], mut out: [u8]) -> u32 {
+        bite.host_event<App, Node>(handle, owner, gen, inst, slot, kind, payload, mut out)
+    }
+
+    @export("bite_resume")
+    pub fn bite_resume(handle: u64, payload: [u8], mut out: [u8]) -> u32 {
+        bite.host_resume<App, Node>(handle, payload, mut out)
+    }
+
+    @export("bite_export_state")
+    pub fn bite_export_state(handle: u64, mut out: [u8]) -> u32 {
+        bite.host_export_state<App, Node>(handle, mut out)
+    }
+
+    @export("bite_import_state")
+    pub fn bite_import_state(handle: u64, data: [u8], mut out: [u8]) -> u32 {
+        bite.host_import_state<App, Node>(handle, data, mut out)
+    }
+
+    @export("bite_close")
+    pub fn bite_close(handle: u64) -> u32 { bite.host_close<App, Node>(handle) }
+
+    @export("bite_root")
+    pub fn ${entry_fn}(flag: u32) -> u32 {
+        if flag == 0x4249_5445u32 {
+            let h = bite_open()
+            let inp: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+            let out: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+            let _ = bite_init(h, mut out)
+            let _ = bite_flush(h, mut out)
+            let _ = bite_event(h, 0u32, 0u32, 0u32, 0u32, 0u32, inp, mut out)
+            let _ = bite_resume(h, inp, mut out)
+            let _ = bite_export_state(h, mut out)
+            let _ = bite_import_state(h, inp, mut out)
+            let _ = bite_close(h)
+        }
+        0x4249_5445u32
+    }
+    """
+}
+
+priv fn template_basic_main(pkg: str, title: str) -> str {
+    let exports = wasm_exports_block("root", "Node.Root")
+    """
+    namespace ${pkg}
+
+    @derive(Copy, Eq, bind.Pack, bite.Schema)
+    pub enum Node { Root }
+
+    @derive(Copy, Eq, bind.Pack, bite.Schema)
+    pub enum Msg { Inc, Dec, Reset }
+
+    @derive(bind.Pack, bite.Schema)
+    pub struct App {
+        pub count: bite.Signal<i64>
+    }
+
+    pub fn App.new() -> App {
+        let ids = bite.Ids.new()
+        App { count: ids.signal(0i64) }
+    }
+
+    impl bite.Ui<Node> for App {
+        fn view(a: Self, _node: Node, mut cx: bite.Cx) -> bite.View {
+            let n = a.count.get(mut cx)
+            let counter = view_counter(n, mut cx)
+            bite.html\"\"\"
+            <main class="App">
+              <h1>${title}</h1>
+              <p class="sub">Edit client/main.blood and save to see live hot reload.</p>
+              ${"$"}{counter}
+            </main>
+            \"\"\"
+        }
+
+        fn on(mut a: Self, _node: Node, msg: [u8], _ev: bite.Event, mut cx: bite.Cx) {
+            match bite.unpack<Msg>(msg) {
+                .Some(.Inc) => a.count.set(mut cx, a.count.untrack() + 1i64)
+                .Some(.Dec) => a.count.set(mut cx, a.count.untrack() - 1i64)
+                .Some(.Reset) => a.count.set(mut cx, 0i64)
+                .None => {}
+            }
+        }
+    }
+
+    ${exports}
+    test "counter starts at zero and renders" {
+        let html = bite.render_app<App, Node>(App.new(), Node.Root, "/")?
+        assert html.contains("${title}")
+        assert html.contains(">0<")
+    }
+    """
+}
+
+priv fn template_bare_main(pkg: str, title: str) -> str {
+    let exports = wasm_exports_block("root", "Node.Root")
+    """
+    namespace ${pkg}
+
+    @derive(Copy, Eq, bind.Pack, bite.Schema)
+    pub enum Node { Root }
+
+    @derive(Copy, Eq, bind.Pack, bite.Schema)
+    pub enum Msg { None }
+
+    @derive(Copy, bind.Pack, bite.Schema)
+    pub struct App {}
+
+    pub fn App.new() -> App { App {} }
+
+    impl bite.Ui<Node> for App {
+        fn view(_a: Self, _node: Node, mut _cx: bite.Cx) -> bite.View {
+            bite.html\"\"\"
+            <main class="App">
+              <h1>${title}</h1>
+            </main>
+            \"\"\"
+        }
+
+        fn on(mut _a: Self, _node: Node, _msg: [u8], _ev: bite.Event, mut _cx: bite.Cx) {}
+    }
+
+    ${exports}
+    test "app renders title" {
+        let html = bite.render_app<App, Node>(App.new(), Node.Root, "/")?
+        assert html.contains("${title}")
+    }
+    """
+}
+
+priv fn template_fullstack_models(pkg: str) -> str {
+    """
+    namespace ${pkg}.common
+
+    @derive(std.Json, sql.Row, Eq, bind.Pack, bite.Schema)
+    pub struct Note {
+        pub id: i64 = 0i64
+        pub text: str = ""
+    }
+
+    @derive(std.Json, Eq, bind.Pack, bite.Schema)
+    pub struct NewNote {
+        pub text: str = ""
+    }
+    """
+}
+
+priv fn template_fullstack_server(pkg: str) -> str {
+    """
+    namespace ${pkg}.server
+
+    const LIST_NOTES: u32 = 1001u32
+    const ADD_NOTE: u32 = 1002u32
+    const DELETE_NOTE: u32 = 1003u32
+    const EVENTS: u32 = 1004u32
+
+    pub fn initialize() needs { sql.Db } fails { sql.Error } {
+        let _ = sql.exec(
+            "CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL)",
+            [],
+        )?
+    }
+
+    pub fn register_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/api/notes", LIST_NOTES)?
+        b.add(.Post, "/api/notes", ADD_NOTE)?
+        b.add(.Delete, "/api/notes/{id}", DELETE_NOTE)?
+        b.add(.Get, "/api/events", EVENTS, http.RoutePolicy { route_kind: .Sse })?
+    }
+
+    priv fn dispatch(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs { sql.Db, http.SseHub } fails { sql.Error, std.json.Bad } {
+        let rid = meta.route_id
+        if rid == EVENTS {
+            if !http.SseHub.subscribe(meta.conn_id, "notes") {
+                return .Reply(http.Response.text(503u16, "Cannot subscribe."))
+            }
+            return .Sse { head: http.ResponseHead {} }
+        }
+        if rid == LIST_NOTES {
+            let rows = sql.query_as<${pkg}.common.Note>("SELECT id, text FROM notes ORDER BY id DESC", [])?
+            return .Reply(http.Response.json(200u16, rows))
+        }
+        if !bite.server.check_same_origin(req) {
+            return .Reply(http.Response.text(403u16, "Use the same site."))
+        }
+        if rid == ADD_NOTE {
+            let body = std.text.from_utf8_lossy(req.body_bytes())
+            let input = std.json.decode<${pkg}.common.NewNote>(body)?
+            let text = input.text.trim()
+            if text.is_empty() { return .Reply(http.Response.text(400u16, "Enter a note.")) }
+            let _ = sql.exec("INSERT INTO notes(text) VALUES(?)", [sql.text(text)])?
+            let _ = http.SseHub.publish("notes", http.SseFrame.data("changed"))
+            return .Reply(http.Response.text(200u16, ""))
+        }
+        if rid == DELETE_NOTE {
+            let id = req.param(0u64) ?? ""
+            let _ = sql.exec("DELETE FROM notes WHERE id = ?", [sql.text(id)])?
+            let _ = http.SseHub.publish("notes", http.SseFrame.data("changed"))
+            return .Reply(http.Response.text(200u16, ""))
+        }
+        .Reply(http.Response.text(404u16, "Not found."))
+    }
+
+    pub fn handle_api(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs { sql.Db, http.SseHub, std.sys.Stdio } {
+        let res = try { dispatch(meta, req)? } catch {
+            std.json.Bad { .. } => http.Outcome.Reply(http.Response.text(400u16, "Invalid JSON.")),
+            err => {
+                std.sys.Stdio.eprintln("[${pkg}] request error: ${"$"}{std.text.show(err)}")
+                http.Outcome.Reply(http.Response.text(500u16, "Server error."))
+            }
+        }
+        match move res {
+            .Reply(r) => http.Outcome.Reply(r.with_header("Cache-Control", "no-store")),
+            other => other,
+        }
+    }
+
+    pub layer AppRoutes: bite.server.AppRoutes needs { sql.Db, http.SseHub, std.sys.Stdio } {
+        fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { register_routes(mut b)? }
+        fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome { handle_api(meta, req) }
+        fn pull(_meta: http.RequestMeta, _flight: http.FlightId, mut _out: std.bytes.Bytes) -> http.PullStep { .Done }
+        fn on_tick(_now_ms: u64) {}
+        fn on_close(_meta: http.RequestMeta, _reason: http.StreamCloseReason) {}
+    }
+
+    pub fn main() -> u8 {
+        provide { std.sys.Host } {
+            let args = std.os.args()
+            let prod = false
+            let watch_wasm = true
+            let root = "."
+            let port: u16 = bite.server.parse_u64_default(std.sys.Env.var("BITE_PORT") ?? "4177", 4177u64).to_u16()
+            let db = ""
+            let i = 0u64
+            while i < args.len() {
+                let a = args[i]
+                if a == "--prod" { prod = true }
+                else if a == "--no-watch-wasm" { watch_wasm = false }
+                else if i + 1u64 < args.len() {
+                    let value = args[i + 1u64]
+                    if a == "--root" { root = value.clone() }
+                    else if a == "--db" { db = value.clone() }
+                    else if a == "--port" { port = bite.server.parse_u64_default(value, 4177u64).to_u16() }
+                }
+                i += 1u64
+            }
+            let loaded = match bite.server.load_active_project(root) {
+                .Ok { value } => value,
+                .Err { error } => {
+                    std.sys.Stdio.eprintln(error)
+                    return 1u8
+                }
+            }
+            let cfg = bite.server.Config {
+                prod,
+                port,
+                root: root.clone(),
+                project: loaded.config,
+                host_dir: bite.server.installed_host_dir(),
+                watch_wasm,
+            }
+            if db.is_empty() { db = bite.server.join_path(cfg.root, ".bite/${pkg}.db") }
+            bite.server.ensure_parent_dir(db.clone())
+            try {
+                provide {
+                    sql.sqlite.Open(db, sql.sqlite.OpenOptions { trusted: true }),
+                    http.SseHub.Memory(http.SseHubConfig { max_pending_per_conn: 128u64, max_topics: 1024u64, max_topics_per_conn: 2u64 }),
+                    AppRoutes,
+                } {
+                    initialize()?
+                    bite.server.serve(move cfg)?
+                }
+                0u8
+            } catch {
+                _ => {
+                    std.sys.Stdio.eprintln("${pkg} server failed to start.")
+                    1u8
+                }
+            }
+        }
+    }
+
+    test "notes table initializes and inserts" {
+        provide { std.sys.Host } {
+            let dir = std.r#test.TempDir.with_prefix("bite-new-")?
+            defer std.r#test.TempDir.close(move dir) ?? ()
+            let db_path = bite.server.join_path(dir.path(), "test.db")
+            provide { sql.sqlite.Open(db_path, sql.sqlite.OpenOptions { trusted: true }) } {
+                initialize()?
+                let _ = sql.exec("INSERT INTO notes(text) VALUES(?)", [sql.text("First note")])?
+                let rows = sql.query_as<${pkg}.common.Note>("SELECT id, text FROM notes", [])?
+                assert rows.len() == 1u64
+                assert rows[0u64].text == "First note"
+            }
+        }
+    }
+    """
+}
+
+priv fn template_fullstack_note_row_css() -> str {
+    """
+    .NoteRow {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 14px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+
+      > .text {
+        color: var(--text);
+        word-break: break-word;
+      }
+
+      > .remove {
+        min-height: 34px;
+        padding: 0 12px;
+        border-radius: 8px;
+        border: 1px solid var(--danger-bd);
+        background: var(--danger-bg);
+        color: var(--danger-fg);
+        font: 600 13px/1 var(--font-sans);
+        cursor: pointer;
+      }
+    }
+    """
+}
+
+priv fn template_fullstack_note_row_blood(pkg: str) -> str {
+    """
+    namespace ${pkg}.client
+
+    pub fn view_note_row(note: ${pkg}.common.Note, cx: bite.Cx) -> bite.View {
+        bite.html\"\"\"
+        <li class="NoteRow">
+          <span class="text">${"$"}{note.text}</span>
+          <button type="button" class="remove" on:click=${"$"}{cx.on(Msg.Delete { id: note.id })}>Delete</button>
+        </li>
+        \"\"\"
+    }
+    """
+}
+
+priv fn template_fullstack_styles_css() -> str {
+    let base = template_styles_css()
+    """
+    ${base}
+    .NoteForm {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 18px;
+
+      > input {
+        flex: 1;
+        min-height: 44px;
+        padding: 0 12px;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        background: var(--surface);
+        color: var(--text);
+        font: 15px/1 var(--font-sans);
+      }
+
+      > button {
+        min-height: 44px;
+        padding: 0 18px;
+        border-radius: 8px;
+        border: 1px solid var(--accent);
+        background: var(--accent);
+        color: var(--accent-fg);
+        font: 600 14px/1 var(--font-sans);
+        cursor: pointer;
+
+        &:hover {
+          background: var(--accent-hover);
+        }
+      }
+    }
+
+    .NoteList {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .Notice {
+      margin: 0 0 14px;
+      padding: 10px 12px;
+      border-radius: 8px;
+      background: var(--danger-bg);
+      border: 1px solid var(--danger-bd);
+      color: var(--danger-fg);
+      font-size: 14px;
+    }
+    """
+}
+
+priv fn template_fullstack_client(pkg: str, title: str) -> str {
+    """
+    namespace ${pkg}.client
+
+    @derive(Copy, Eq, bind.Pack, bite.Schema)
+    pub enum Node { Root }
+
+    @derive(Copy, Eq, bind.Pack, bite.Schema)
+    pub enum Msg {
+        Boot
+        Navigate
+        Draft
+        Add
+        Delete { id: i64 }
+        Loaded
+        Saved
+        Events
+    }
+
+    @derive(bind.Pack, bite.Schema)
+    pub struct App {
+        pub notes: bite.Signal<Vec<${pkg}.common.Note>>
+        pub draft: bite.Signal<str>
+        pub notice: bite.Signal<str>
+        pub stream: u32 = 0u32
+    }
+
+    pub fn App.new() -> App {
+        let ids = bite.Ids.new()
+        App {
+            notes: ids.signal<Vec<${pkg}.common.Note>>([])
+            draft: ids.signal<str>("")
+            notice: ids.signal<str>("")
+        }
+    }
+
+    priv fn App.refresh(mut _a: App, mut cx: bite.Cx) {
+        let _ = cx.fetch_get("/api/notes", cx.on(Msg.Loaded))
+    }
+
+    impl bite.Ui<Node> for App {
+        fn view(a: Self, _node: Node, mut cx: bite.Cx) -> bite.View {
+            let notes = a.notes.get(mut cx)
+            let draft = a.draft.get(mut cx)
+            let notice = a.notice.get(mut cx)
+            bite.html\"\"\"
+            <main class="App">
+              <h1>${title}</h1>
+              <p class="sub">Notes saved in SQLite and synced live over SSE.</p>
+              ${"$"}{if !notice.is_empty() { bite.html"<p class='Notice'>${"$"}{notice}</p>" } else { bite.none() }}
+              <form class="NoteForm" on:submit=${"$"}{cx.on(Msg.Add)}>
+                <input type="text" placeholder="Write a note..." value=${"$"}{draft} on:input=${"$"}{cx.on(Msg.Draft)} />
+                <button type="submit">Add</button>
+              </form>
+              ${"$"}{if notes.is_empty() {
+                  bite.html"<p class='sub'>No notes yet.</p>"
+              } else {
+                  bite.html"<ul class='NoteList'>${"$"}{bite.for_each_view(notes, { note => view_note_row(note, cx) })}</ul>"
+              }}
+            </main>
+            \"\"\"
+        }
+
+        fn on(mut a: Self, _node: Node, msg_bytes: [u8], ev: bite.Event, mut cx: bite.Cx) {
+            let .Some(msg) = bite.unpack<Msg>(msg_bytes) else { return }
+            if ev is .Net { req_id, status, data, .. } {
+                if req_id == a.stream {
+                    if status == 0u16 {
+                        a.stream = cx.sse("/api/events", cx.on(Msg.Events))
+                    } else {
+                        a.refresh(mut cx)
+                    }
+                    return
+                }
+                let text = std.text.from_utf8_lossy(data)
+                if status != 200u16 {
+                    a.notice.set(mut cx, if text.is_empty() { "Request failed." } else { text })
+                    return
+                }
+                a.notice.set(mut cx, "")
+                match msg {
+                    .Loaded => {
+                        try {
+                            a.notes.set(mut cx, std.json.decode<Vec<${pkg}.common.Note>>(text)?)
+                        } catch {
+                            std.json.Bad { .. } => a.notice.set(mut cx, "Could not read server response.")
+                        }
+                    }
+                    .Saved => a.refresh(mut cx)
+                    _ => {}
+                }
+                return
+            }
+            if ev is .Input { text, .. } && msg == .Draft {
+                a.draft.set(mut cx, text.clone())
+                return
+            }
+            match msg {
+                .Boot => {
+                    a.stream = cx.sse("/api/events", cx.on(Msg.Events))
+                    a.refresh(mut cx)
+                }
+                .Add => {
+                    cx.prevent_default()
+                    let text = a.draft.untrack().trim()
+                    if text.is_empty() { return }
+                    a.draft.set(mut cx, "")
+                    let body = std.json.encode(${pkg}.common.NewNote { text })
+                    let _ = cx.fetch_post("/api/notes", body, cx.on(Msg.Saved))
+                }
+                .Delete { id } => {
+                    let _ = cx.fetch(bite.METHOD_DELETE, "/api/notes/${"$"}{id}", "", cx.on(Msg.Saved))
+                }
+                _ => {}
+            }
+        }
+    }
+
+    priv fn schema() -> u64 {
+        bite.combine_schema(App.schema_hash(), bite.combine_schema(Node.schema_hash(), Msg.schema_hash()))
+    }
+
+    @export("bite_open")
+    pub fn bite_open() -> u64 {
+        bite.host_open_routed<App, Node, Msg>(App.new(), Node.Root, Msg.Boot, Msg.Navigate, schema())
+    }
+
+    @export("bite_init")
+    pub fn bite_init(handle: u64, mut out: [u8]) -> u32 { bite.host_init<App, Node>(handle, mut out) }
+
+    @export("bite_flush")
+    pub fn bite_flush(handle: u64, mut out: [u8]) -> u32 { bite.host_flush<App, Node>(handle, mut out) }
+
+    @export("bite_event")
+    pub fn bite_event(handle: u64, owner: u32, gen: u32, inst: u32, slot: u32, kind: u32, payload: [u8], mut out: [u8]) -> u32 {
+        bite.host_event<App, Node>(handle, owner, gen, inst, slot, kind, payload, mut out)
+    }
+
+    @export("bite_resume")
+    pub fn bite_resume(handle: u64, payload: [u8], mut out: [u8]) -> u32 {
+        bite.host_resume<App, Node>(handle, payload, mut out)
+    }
+
+    @export("bite_async")
+    pub fn bite_async(handle: u64, req_id: u32, kind: u32, status: u32, payload: [u8], mut out: [u8]) -> u32 {
+        bite.host_async<App, Node>(handle, req_id, kind, status, payload, mut out)
+    }
+
+    @export("bite_navigate")
+    pub fn bite_navigate(handle: u64, raw_url: [u8], mut out: [u8]) -> u32 {
+        bite.host_navigate<App, Node>(handle, raw_url, mut out)
+    }
+
+    @export("bite_export_state")
+    pub fn bite_export_state(handle: u64, mut out: [u8]) -> u32 {
+        bite.host_export_state<App, Node>(handle, mut out)
+    }
+
+    @export("bite_import_state")
+    pub fn bite_import_state(handle: u64, data: [u8], mut out: [u8]) -> u32 {
+        bite.host_import_state<App, Node>(handle, data, mut out)
+    }
+
+    @export("bite_close")
+    pub fn bite_close(handle: u64) -> u32 { bite.host_close<App, Node>(handle) }
+
+    @export("bite_root")
+    pub fn main(flag: u32) -> u32 {
+        if flag == 0x4249_5445u32 {
+            let h = bite_open()
+            let inp: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+            let out: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+            let _ = bite_init(h, mut out)
+            let _ = bite_flush(h, mut out)
+            let _ = bite_event(h, 0u32, 0u32, 0u32, 0u32, 0u32, inp, mut out)
+            let _ = bite_resume(h, inp, mut out)
+            let _ = bite_async(h, 0u32, 0u32, 0u32, inp, mut out)
+            let _ = bite_navigate(h, inp, mut out)
+            let _ = bite_export_state(h, mut out)
+            let _ = bite_import_state(h, inp, mut out)
+            let _ = bite_close(h)
+        }
+        0x4249_5445u32
+    }
+    """
+}
+
+pub fn build_template_files(pkg: str, title: str, tmpl: Template, ver: str) -> Vec<NewFile> {
+    let files: Vec<NewFile> = []
+    match tmpl {
+        .Basic => {
+            let pkg_blood = """
+                Package {
+                    name: "${pkg}"
+                    src: "."
+                    entry: "${pkg}.root"
+                    deps: [
+                        ${bite_client_dep(ver)}
+                    ]
+                    caps: []
+                    test_caps: []
+                    ffi: Ffi { symbols: ["bite_*"] }
+                }
+                """
+            let toml = "[app]\nentry = \"${pkg}.root\"\ncss = \"client/styles.css\"\n"
+            files.push(NewFile { path: "package.blood", content: pkg_blood })
+            files.push(NewFile { path: "bite.toml", content: toml })
+            files.push(NewFile { path: "AGENTS.md", content: template_agents_md(pkg, title, tmpl) })
+            files.push(NewFile { path: ".gitignore", content: template_gitignore() })
+            files.push(NewFile { path: "client/main.blood", content: template_basic_main(pkg, title) })
+            files.push(NewFile { path: "client/styles.css", content: template_styles_css() })
+            files.push(NewFile { path: "client/components/Counter.blood", content: template_counter_blood(pkg) })
+            files.push(NewFile { path: "client/components/Counter.css", content: template_counter_css() })
+        }
+        .Bare => {
+            let pkg_blood = """
+                Package {
+                    name: "${pkg}"
+                    src: "."
+                    entry: "${pkg}.root"
+                    deps: [
+                        ${bite_client_dep(ver)}
+                    ]
+                    caps: []
+                    test_caps: []
+                    ffi: Ffi { symbols: ["bite_*"] }
+                }
+                """
+            let toml = "[app]\nentry = \"${pkg}.root\"\ncss = \"client/styles.css\"\n"
+            files.push(NewFile { path: "package.blood", content: pkg_blood })
+            files.push(NewFile { path: "bite.toml", content: toml })
+            files.push(NewFile { path: "AGENTS.md", content: template_agents_md(pkg, title, tmpl) })
+            files.push(NewFile { path: ".gitignore", content: template_gitignore() })
+            files.push(NewFile { path: "client/main.blood", content: template_bare_main(pkg, title) })
+            files.push(NewFile { path: "client/styles.css", content: template_styles_css() })
+        }
+        .Fullstack => {
+            let srv_caps = "[.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Tty]"
+            let pkg_blood = """
+                Package {
+                    name: "${pkg}"
+                    src: "."
+                    entry: "${pkg}.server.main"
+                    deps: [
+                        ${bite_client_dep(ver)}
+                        ${bite_server_dep(ver, srv_caps)}
+                        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+                        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+                        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
+                    ]
+                    caps: ${srv_caps}
+                    test_caps: ${srv_caps}
+                    grants: [
+                        Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
+                        Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
+                        Grant { via: ["bite.server", "tls"], source: .Blood, caps: [.Fs] }
+                        Grant { via: ["sql.sqlite", "bsqlite"], source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
+                    ]
+                    ffi: Ffi { symbols: ["bite_*"] }
+                }
+                """
+            let toml = "server = \"${pkg}.server.main\"\n\n[app]\nentry = \"${pkg}.client.main\"\ncss = \"client/styles.css\"\n"
+            files.push(NewFile { path: "package.blood", content: pkg_blood })
+            files.push(NewFile { path: "bite.toml", content: toml })
+            files.push(NewFile { path: "AGENTS.md", content: template_agents_md(pkg, title, tmpl) })
+            files.push(NewFile { path: ".gitignore", content: template_gitignore() })
+            files.push(NewFile { path: "common/models.blood", content: template_fullstack_models(pkg) })
+            files.push(NewFile { path: "server/main.blood", content: template_fullstack_server(pkg) })
+            files.push(NewFile { path: "client/main.blood", content: template_fullstack_client(pkg, title) })
+            files.push(NewFile { path: "client/styles.css", content: template_fullstack_styles_css() })
+            files.push(NewFile { path: "client/components/NoteRow.blood", content: template_fullstack_note_row_blood(pkg) })
+            files.push(NewFile { path: "client/components/NoteRow.css", content: template_fullstack_note_row_css() })
+        }
+    }
+    files
+}
+
+// ---------------------------------------------------------------------------
+// Writing files & resolving packages
+// ---------------------------------------------------------------------------
+
+pub fn write_scaffold(plan: NewPlan, ver: str) -> Result<(), str> needs { std.sys.Fs, std.sys.Stdio } {
+    let shown_dir = display_dir(plan.dir)
+    if plan.create_dir {
+        out_println("Creating directory ${shown_dir}")
+        try {
+            std.sys.Fs.make_dir_all(plan.dir)?
+        } catch {
+            err => return .Err { error: "could not create ${shown_dir}: ${std.text.show(err)}" },
+        }
+    }
+    out_println("Writing Bite app \"${plan.title}\" (${template_label(plan.template)}) to ${shown_dir}:")
+    let files = build_template_files(plan.pkg, plan.title, plan.template, ver)
+    for i in 0u64..files.len() {
+        let rel = files[i].path
+        let full = join_path(plan.dir, rel)
+        let already = try { std.sys.Fs.exists(full)? } catch { std.sys.IoError { .. } => false }
+        if already {
+            out_println("  ${rel} (kept existing)")
+            continue
+        }
+        ensure_parent_dir(full)
+        try {
+            std.sys.Fs.write(full, std.bytes.of_str(files[i].content))?
+        } catch {
+            err => return .Err { error: "could not write ${full}: ${std.text.show(err)}" },
+        }
+        out_println("  ${rel}")
+    }
+    .Ok { value: () }
+}
+
+priv fn run_pkg_lock(dir: str) -> Result<(), str> needs { std.sys.Process } {
+    let cmd = std.sys.Command {
+        program: "blood",
+        args: ["pkg", "lock"],
+        cwd: dir.clone(),
+        stdout: .Capture,
+        stderr: .Capture,
+        timeout_ns: 0u64,
+    }
+    try {
+        let _ = std.sys.Process.run(cmd)?
+        .Ok { value: () }
+    } catch {
+        std.sys.Nonzero { output } => {
+            let msg = if !output.stderr.trim().is_empty() { output.stderr.trim() } else { output.stdout.trim() }
+            .Err { error: msg }
+        },
+        std.sys.IoError { kind, .. } => .Err { error: "failed to run blood: ${std.text.show(kind)}" },
+    }
+}
+
+priv fn print_new_usage() needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("Usage: bite new [DIR] [--name NAME] [--template basic|bare|fullstack] [-y]")
+    std.sys.Stdio.eprintln("  bite new hello                Create ./hello with the basic app")
+    std.sys.Stdio.eprintln("  bite new                      Create an app here (if empty/fresh) or ask for a folder")
+    std.sys.Stdio.eprintln("  --template basic|bare|fullstack   Starter template (default: basic)")
+    std.sys.Stdio.eprintln("  --name NAME                   Override app and package name")
+    std.sys.Stdio.eprintln("  -y, --yes                     Accept defaults without prompting")
+    std.sys.Stdio.eprintln("  --no-lock                     Skip running 'blood pkg lock'")
+}
+
+// ---------------------------------------------------------------------------
+// Interactive & scripted entry point
+// ---------------------------------------------------------------------------
+
+pub fn run_new(args: Vec<str>) -> u8 needs { std.sys.Host } {
+    let target_arg = ""
+    let name_arg = ""
+    let tmpl_arg: Option<Template> = .None
+    let yes = false
+    let no_lock = false
+
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a = args[i]
+        if a == "-h" || a == "--help" {
+            print_new_usage()
+            return 0u8
+        } else if a == "-y" || a == "--yes" {
+            yes = true
+        } else if a == "--no-lock" {
+            no_lock = true
+        } else if a == "--name" && i + 1u64 < args.len() {
+            i += 1u64
+            name_arg = args[i].clone()
+        } else if a == "--template" && i + 1u64 < args.len() {
+            i += 1u64
+            match parse_template_name(args[i]) {
+                .Some(t) => tmpl_arg = .Some(t)
+                .None => {
+                    std.sys.Stdio.eprintln("bite new: unknown template '${args[i]}' (expected basic, bare, or fullstack)")
+                    return 2u8
+                }
+            }
+        } else if a.starts_with("-") {
+            std.sys.Stdio.eprintln("bite new: unknown option '${a}'")
+            print_new_usage()
+            return 2u8
+        } else if target_arg.is_empty() {
+            target_arg = a.clone()
+        } else {
+            std.sys.Stdio.eprintln("bite new: unexpected argument '${a}'")
+            print_new_usage()
+            return 2u8
+        }
+        i += 1u64
+    }
+
+    let interactive = !yes && std.sys.Stdio.is_tty(0i32)
+    let dir = ""
+    let create_dir = false
+    let chosen_name = name_arg.clone()
+    let chosen_tmpl = tmpl_arg
+
+    if !target_arg.is_empty() {
+        dir = target_arg.clone()
+        let probe = classify_dir(dir)
+        match probe.kind {
+            .Missing => {
+                create_dir = true
+            }
+            .File => {
+                std.sys.Stdio.eprintln("bite new: ${display_dir(dir)} already exists and is a file.")
+                return 1u8
+            }
+            .Empty => {
+                out_println(describe_probe("Directory ${display_dir(dir)}", probe))
+            }
+            .Fresh => {
+                out_println(describe_probe("Directory ${display_dir(dir)}", probe))
+                if !yes {
+                    if !interactive {
+                        std.sys.Stdio.eprintln("bite new: ${display_dir(dir)} is not empty. Run interactively or pass -y to proceed without overwriting existing files.")
+                        return 1u8
+                    }
+                    if !prompt_yes_no("Create Bite app in ${display_dir(dir)}? Existing files will be kept.", true) {
+                        out_println("Nothing was created.")
+                        return 0u8
+                    }
+                }
+            }
+            .Existing => {
+                std.sys.Stdio.eprintln(describe_probe("Directory ${display_dir(dir)}", probe))
+                std.sys.Stdio.eprintln("Refusing to write into an existing project. Choose a different folder name.")
+                return 1u8
+            }
+        }
+        if chosen_name.is_empty() {
+            chosen_name = base_name(resolve_abs_path(dir))
+            if chosen_name.is_empty() || chosen_name == "." { chosen_name = base_name(dir) }
+        }
+        if chosen_tmpl is .None { chosen_tmpl = .Some(.Basic) }
+    } else {
+        // No directory argument: inspect the current directory.
+        let cwd_abs = resolve_abs_path(".")
+        let cwd_base = base_name(cwd_abs)
+        let probe = classify_dir(".")
+        out_println(describe_probe("Current directory (${cwd_base})", probe))
+        match probe.kind {
+            .Empty | .Fresh => {
+                if !yes {
+                    if !interactive {
+                        std.sys.Stdio.eprintln("bite new: pass a folder name (bite new <name>) or -y to create in the current directory.")
+                        return 1u8
+                    }
+                    let q = if probe.kind == .Fresh {
+                        "Create a Bite app in this directory? Existing files will be kept."
+                    } else {
+                        "Create a Bite app in this directory?"
+                    }
+                    if !prompt_yes_no(q, true) {
+                        out_println("Nothing was created.")
+                        return 0u8
+                    }
+                }
+                dir = "."
+                if chosen_name.is_empty() {
+                    let def = default_title(cwd_base)
+                    if interactive {
+                        let .Some(ans) = prompt_text("App name", def) else {
+                            out_println("Nothing was created.")
+                            return 0u8
+                        }
+                        chosen_name = ans
+                    } else {
+                        chosen_name = def
+                    }
+                }
+                if chosen_tmpl is .None {
+                    if interactive {
+                        let .Some(t) = prompt_template() else { return 1u8 }
+                        chosen_tmpl = .Some(t)
+                    } else {
+                        chosen_tmpl = .Some(.Basic)
+                    }
+                }
+            }
+            _ => {
+                if !interactive {
+                    std.sys.Stdio.eprintln("Refusing to create a project in this directory. Pass a new folder name: bite new <name>")
+                    return 1u8
+                }
+                if !prompt_yes_no("Create a new folder inside here instead?", true) {
+                    out_println("Nothing was created.")
+                    return 0u8
+                }
+                let .Some(folder) = prompt_text("Folder name", "") else {
+                    out_println("Nothing was created.")
+                    return 0u8
+                }
+                if folder.contains("..") || folder.starts_with("/") {
+                    std.sys.Stdio.eprintln("bite new: choose a simple folder name inside this directory.")
+                    return 1u8
+                }
+                let sub_probe = classify_dir(folder)
+                match sub_probe.kind {
+                    .Missing => { create_dir = true }
+                    .Empty => { out_println(describe_probe("Directory ${display_dir(folder)}", sub_probe)) }
+                    .Fresh => {
+                        out_println(describe_probe("Directory ${display_dir(folder)}", sub_probe))
+                        if !prompt_yes_no("Create Bite app in ${display_dir(folder)}? Existing files will be kept.", true) {
+                            out_println("Nothing was created.")
+                            return 0u8
+                        }
+                    }
+                    .File | .Existing => {
+                        std.sys.Stdio.eprintln(describe_probe("Directory ${display_dir(folder)}", sub_probe))
+                        std.sys.Stdio.eprintln("Refusing to write there. Choose a different folder name.")
+                        return 1u8
+                    }
+                }
+                dir = folder.clone()
+                if chosen_name.is_empty() { chosen_name = folder }
+                if chosen_tmpl is .None {
+                    let .Some(t) = prompt_template() else { return 1u8 }
+                    chosen_tmpl = .Some(t)
+                }
+            }
+        }
+    }
+
+    let tmpl = match chosen_tmpl {
+        .Some(t) => t
+        .None => Template.Basic
+    }
+    let pkg = sanitize_pkg_name(chosen_name)
+    let title = default_title(chosen_name)
+    let plan = NewPlan { dir: dir.clone(), create_dir, pkg, title, template: tmpl }
+    let ver = detect_bite_version()
+
+    out_println("")
+    match write_scaffold(plan, ver) {
+        .Ok { .. } => {}
+        .Err { error } => {
+            std.sys.Stdio.eprintln("bite new: ${error}")
+            return 1u8
+        }
+    }
+
+    if !no_lock {
+        out_println("")
+        out_println("Resolving packages (blood pkg lock)...")
+        match run_pkg_lock(dir) {
+            .Ok { .. } => out_println("Wrote package.lock.")
+            .Err { error } => {
+                std.sys.Stdio.eprintln("Note: could not resolve packages yet: ${error}")
+                std.sys.Stdio.eprintln("Run `blood pkg lock` once online or when Bite v${ver} is published.")
+            }
+        }
+    }
+
+    out_println("")
+    out_println("Done! Start your app with:")
+    if dir != "." {
+        out_println("  cd ${dir}")
+    }
+    out_println("  bite dev")
+    0u8
+}

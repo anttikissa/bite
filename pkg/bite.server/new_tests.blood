@@ -1,0 +1,143 @@
+namespace bite.server
+
+priv fn git_run(dir: str, args: Vec<str>) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.Command {
+        program: "git",
+        args: args.clone(),
+        cwd: dir.clone(),
+        stdout: .Capture,
+        stderr: .Capture,
+        timeout_ns: 0u64,
+    }
+    let _ = std.sys.Process.run(cmd)?
+}
+
+test "sanitize_pkg_name and default_title normalize app names" {
+    assert sanitize_pkg_name("hello") == "hello"
+    assert sanitize_pkg_name("My-Cool App") == "my_cool_app"
+    assert sanitize_pkg_name("123app") == "app_123app"
+    assert sanitize_pkg_name("match") == "match_app"
+    assert sanitize_pkg_name("  ---  ") == "app"
+
+    assert default_title("hello") == "Hello"
+    assert default_title("my-cool_app") == "My Cool App"
+    assert default_title("MyApp") == "MyApp"
+    assert default_title("  ") == "App"
+}
+
+test "classify_dir distinguishes missing, file, empty, fresh, and existing directories" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bite-new-test-")?
+        defer std.r#test.TempDir.close(move tmp) ?? ()
+        let root = tmp.path()
+
+        // Missing
+        let p_missing = classify_dir(join_path(root, "nope"))
+        assert p_missing.kind == .Missing
+
+        // File
+        let fpath = join_path(root, "plain.txt")
+        std.sys.Fs.write(fpath, std.bytes.of_str("hi"))?
+        assert classify_dir(fpath).kind == .File
+
+        // Empty (with .DS_Store ignored)
+        let d_empty = join_path(root, "empty")
+        std.sys.Fs.make_dir_all(d_empty)?
+        std.sys.Fs.write(join_path(d_empty, ".DS_Store"), std.bytes.of_str(""))?
+        assert classify_dir(d_empty).kind == .Empty
+
+        // Fresh: README + LICENSE + .gitignore (3 benign files)
+        let d_fresh = join_path(root, "fresh")
+        std.sys.Fs.make_dir_all(d_fresh)?
+        std.sys.Fs.write(join_path(d_fresh, "README.md"), std.bytes.of_str("# Hello\n"))?
+        std.sys.Fs.write(join_path(d_fresh, "LICENSE"), std.bytes.of_str("MIT\n"))?
+        std.sys.Fs.write(join_path(d_fresh, ".gitignore"), std.bytes.of_str("dist/\n"))?
+        let p_fresh = classify_dir(d_fresh)
+        assert p_fresh.kind == .Fresh
+        assert p_fresh.entries.len() == 3u64
+
+        // Existing: AGENTS.md alone is a strong project tell
+        let d_agents = join_path(root, "has-agents")
+        std.sys.Fs.make_dir_all(d_agents)?
+        std.sys.Fs.write(join_path(d_agents, "AGENTS.md"), std.bytes.of_str("# Rules\n"))?
+        let p_agents = classify_dir(d_agents)
+        assert p_agents.kind == .Existing
+        assert p_agents.red_flags.contains("AGENTS.md")
+
+        // Existing: >3 benign files
+        let d_many = join_path(root, "many")
+        std.sys.Fs.make_dir_all(d_many)?
+        std.sys.Fs.write(join_path(d_many, "a.txt"), std.bytes.of_str("1"))?
+        std.sys.Fs.write(join_path(d_many, "b.txt"), std.bytes.of_str("2"))?
+        std.sys.Fs.write(join_path(d_many, "c.txt"), std.bytes.of_str("3"))?
+        std.sys.Fs.write(join_path(d_many, "d.txt"), std.bytes.of_str("4"))?
+        assert classify_dir(d_many).kind == .Existing
+    }
+}
+
+test "classify_dir treats 0 to 3 git commits as fresh and 4+ commits as existing" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bite-new-git-")?
+        defer std.r#test.TempDir.close(move tmp) ?? ()
+        let d = join_path(tmp.path(), "repo")
+        std.sys.Fs.make_dir_all(d)?
+        git_run(d, ["init", "-q"])?
+        git_run(d, ["config", "user.email", "test@example.com"])?
+        git_run(d, ["config", "user.name", "Test"])?
+
+        // 0 commits, 0 files -> Empty
+        let p0 = classify_dir(d)
+        assert p0.kind == .Empty
+        assert p0.has_git
+        assert p0.git_commits == .Some(0u64)
+
+        // 1 commit with README.md -> Fresh
+        std.sys.Fs.write(join_path(d, "README.md"), std.bytes.of_str("# Hi\n"))?
+        git_run(d, ["add", "README.md"])?
+        git_run(d, ["commit", "-q", "-m", "c1"])?
+        let p1 = classify_dir(d)
+        assert p1.kind == .Fresh
+        assert p1.git_commits == .Some(1u64)
+
+        // 3 commits total -> still Fresh
+        std.sys.Fs.write(join_path(d, "README.md"), std.bytes.of_str("# Hi 2\n"))?
+        git_run(d, ["commit", "-aq", "-m", "c2"])?
+        std.sys.Fs.write(join_path(d, "README.md"), std.bytes.of_str("# Hi 3\n"))?
+        git_run(d, ["commit", "-aq", "-m", "c3"])?
+        let p3 = classify_dir(d)
+        assert p3.kind == .Fresh
+        assert p3.git_commits == .Some(3u64)
+
+        // 4 commits -> Existing
+        std.sys.Fs.write(join_path(d, "README.md"), std.bytes.of_str("# Hi 4\n"))?
+        git_run(d, ["commit", "-aq", "-m", "c4"])?
+        let p4 = classify_dir(d)
+        assert p4.kind == .Existing
+        assert p4.git_commits == .Some(4u64)
+    }
+}
+
+test "write_scaffold generates all templates and preserves existing files" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bite-new-write-")?
+        defer std.r#test.TempDir.close(move tmp) ?? ()
+        let d = join_path(tmp.path(), "hello")
+        std.sys.Fs.make_dir_all(d)?
+        std.sys.Fs.write(join_path(d, ".gitignore"), std.bytes.of_str("# custom\n"))?
+
+        let plan = NewPlan { dir: d.clone(), create_dir: false, pkg: "hello", title: "Hello", template: .Basic }
+        match write_scaffold(plan, "0.0.30.1") {
+            .Ok { .. } => {}
+            .Err { .. } => assert false
+        }
+
+        // Existing .gitignore must remain untouched
+        assert std.sys.Fs.read_text(join_path(d, ".gitignore"))? == "# custom\n"
+        assert file_exists(join_path(d, "package.blood"))
+        assert file_exists(join_path(d, "bite.toml"))
+        assert file_exists(join_path(d, "AGENTS.md"))
+        assert file_exists(join_path(d, "client/main.blood"))
+        assert file_exists(join_path(d, "client/components/Counter.blood"))
+        assert file_exists(join_path(d, "client/components/Counter.css"))
+    }
+}

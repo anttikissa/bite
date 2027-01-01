@@ -14,6 +14,9 @@ fi
 if [ -f host/bite-web.js ]; then
   cp host/bite-web.js "$SHARE_DIR/bite-web.js"
 fi
+if [ -f VERSION ]; then
+  cp VERSION "$SHARE_DIR/VERSION"
+fi
 
 echo "Installed bite CLI to $BIN_DIR/bite"
 echo "Installed browser bridges to $SHARE_DIR/"

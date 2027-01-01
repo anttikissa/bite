@@ -16,7 +16,17 @@ The installer also copies the small browser files (`bite.js` and `bite.min.js`) 
 
 ## 2. Create a new project
 
-Every Bite app is a normal [Blood package](https://blood-lang.org):
+Create a starter app with `bite new` and start the dev server:
+
+```sh
+bite new counter
+cd counter
+bite dev
+```
+
+You can also create an app inside a fresh directory you already made (`mkdir counter && cd counter && bite new`), or choose another starter with `--template bare` or `--template fullstack`.
+
+`bite new` writes a plain [Blood package](https://blood-lang.org) (`package.blood`, `bite.toml`, `AGENTS.md`, and starter files under `client/`). If you prefer wiring an existing Blood package by hand:
 
 ```sh
 blood new counter
@@ -25,9 +35,7 @@ rm main.blood
 blood pkg add github:anttikissa/bite@v0.0.29.2 --path pkg/bite
 ```
 
-`rm main.blood` removes the sample program, because the app gets its own file in step 3.
-
-Replace the contents of `package.blood`. The `ffi` line exposes Bite's WASM exports:
+Set `package.blood` to expose Bite's WASM exports via `ffi`:
 
 ```blood
 Package {

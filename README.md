@@ -143,27 +143,23 @@ To install from a clone of this repo instead, run `./install.sh`.
 
 ## Create a new app
 
-Every Bite app is **one Blood package** (no scaffolding generator needed):
+Run `bite new` to create a working Blood + Bite project with `package.blood`, `bite.toml`, `AGENTS.md`, and a starter app:
 
 ```sh
-blood new myapp
+bite new myapp
 cd myapp
-blood pkg add github:anttikissa/bite@v0.0.29.2 --path pkg/bite
-```
-
-Add `ffi: Ffi { symbols: ["bite_*"] }` to `package.blood`, create a `bite.toml` declaring your browser entry, and run:
-
-```toml
-[app]
-entry = "myapp.root"
-css = "client/styles.css"
-```
-
-```sh
 bite dev
 ```
 
+Or create an app inside an empty or fresh folder you already made (`mkdir myapp && cd myapp && bite new`). Choose a template with `--template`:
+
+- `basic` (default): counter app with colocated component CSS and a test
+- `bare`: minimal empty shell
+- `fullstack`: client app + Blood HTTP server + SQLite + live SSE
+
 Open `http://127.0.0.1:4177`. `bite dev` compiles WASM, traces your imports to watch Blood files and bundle colocated component CSS, serves a clean HTML shell (or your own `html`), and hot-reloads on save.
+
+Every Bite app is still a plain Blood package with explicit wiring in `bite.toml`, so you can also add Bite to any existing Blood package with `blood pkg add github:anttikissa/bite@v0.0.29.2 --path pkg/bite` and `ffi: Ffi { symbols: ["bite_*"] }`.
 
 ### Full-stack app (UI + server + workers in one project)
 
@@ -191,6 +187,7 @@ js = "client/bridge.js"
 Run the exact same commands:
 
 ```sh
+bite new    # creates a new project (basic, bare, or fullstack)
 bite dev    # builds WASM, server, and workers; hot-reloads UI; restarts changed processes
 bite build  # builds dist/apps/app.wasm, dist/server, and dist/workers/* (--full for full LTO)
 bite serve  # runs the server and workers in production

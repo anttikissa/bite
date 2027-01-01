@@ -6,16 +6,18 @@ You need the Blood compiler. Apps do not need Node.js, npm, or a bundler.
 
 ```sh
 curl https://bite.kissa.dev/install.sh | sh
-blood new myapp
+bite new myapp
 cd myapp
-blood pkg add github:anttikissa/bite@v0.0.29.2 --path pkg/bite
+bite dev
 ```
 
-The script downloads the latest release and builds `~/.blood/bin/bite`.
+The installer builds `~/.blood/bin/bite` and adds `~/.blood/bin` to your shell `PATH`. `bite new` scaffolds `package.blood`, `bite.toml`, `AGENTS.md`, and a starter app (`--template basic`, `bare`, or `fullstack`).
 
-1. In Blood's `package.blood`, add `ffi: Ffi { symbols: ["bite_*"] }` so Blood exports Bite's WASM entry points.
-2. Write your UI entry in any folder you choose (for example `client/main.blood`, matching the [Todo app](https://github.com/anttikissa/bite/blob/main/examples/todo/client/main.blood)).
-3. Declare your entries and optional `[settings]` in `bite.toml`:
+Every Bite app is a plain Blood package wired explicitly in `bite.toml`:
+
+1. `package.blood` adds Bite and declares `ffi: Ffi { symbols: ["bite_*"] }` so Blood exports Bite's WASM entry points.
+2. UI code lives in any folder you choose (for example `client/main.blood`, matching the [Todo app](https://github.com/anttikissa/bite/blob/main/examples/todo/client/main.blood)).
+3. `bite.toml` declares your entries and optional `[settings]`:
 
 ```toml
 # Optional for full-stack apps (omit for browser-only demos):
