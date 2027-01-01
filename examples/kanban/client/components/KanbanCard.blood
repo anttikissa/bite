@@ -1,6 +1,13 @@
 namespace kanban
 
-pub fn kanban_card(id: u64, title: str, owner: str, prio: u32, col: u32, editing: bool, draft: str, mut cx: bite.Cx) -> bite.View {
+priv fn option(value: str, label: str) -> bite.View {
+    bite.html"<option value=${value}>${label}</option>"
+}
+
+pub fn kanban_card(id: u64, title: str, owner: str, prio: u32, col: u32, editing: bool, draft: str, edit_ref: bite.DomRef, mut cx: bite.Cx) -> bite.View {
+    let prio_value = "${prio}"
+    let prios = [option("0", "P0"), option("1", "P1"), option("2", "P2")]
+    let people = [option("", "Unassigned"), option("You", "You"), option("Mia", "Mia"), option("Leo", "Leo"), option("Noor", "Noor")]
     let prev_col = if col > 0u32 { col - 1u32 } else { 0u32 }
     let next_col = if col < 3u32 { col + 1u32 } else { 3u32 }
 
@@ -9,25 +16,32 @@ pub fn kanban_card(id: u64, title: str, owner: str, prio: u32, col: u32, editing
       ${if editing {
           bite.html"""
           <form class="edit" on:submit=${cx.on(Msg.SaveEdit { id })}>
-            <input type="text" prop:value=${draft} on:input=${cx.on(Msg.EditDraft)}>
+            <input type="text" aria-label="Title" autocomplete="off" ${edit_ref} prop:value=${draft}
+                   on:input=${cx.on(Msg.EditDraft)} on:keydown=${cx.on(Msg.EditKey)}>
             <button type="submit">Save</button>
           </form>
           """
       } else {
-          bite.html"<div class='name' on:click=${cx.on(Msg.ToggleEdit)}>${title}</div>"
+          bite.html"<button type='button' class='name' title='Edit title' on:click=${cx.on(Msg.StartEdit)}>${title}</button>"
       }}
       <div class="foot">
-        <span class="badge" class:p0=${prio == 0u32} class:p1=${prio == 1u32} class:p2=${prio == 2u32}>${prio_label(prio)}</span>
-        <span class="owner">${owner}</span>
-        ${bite.child(Node.CardMenu { id })}
-        <button type="button" class="move" aria-label="Move left"
-                disabled=${col == 0u32}
-                on:click=${cx.on(Msg.MoveCard { id, to: prev_col })}>&lt;</button>
-        <button type="button" class="move" aria-label="Move right"
-                disabled=${col == 3u32}
-                on:click=${cx.on(Msg.MoveCard { id, to: next_col })}>&gt;</button>
+        <select class="prio" aria-label="Priority" class:p0=${prio == 0u32} class:p1=${prio == 1u32} class:p2=${prio == 2u32}
+                prop:value=${prio_value} on:change=${cx.on(Msg.SetPrio { id })}>
+          ${bite.for_each_view(prios, { v => v.clone() })}
+        </select>
+        <select class="owner" aria-label="Assigned to" prop:value=${owner} on:change=${cx.on(Msg.SetOwner { id })}>
+          ${bite.for_each_view(people, { v => v.clone() })}
+        </select>
+        <button type="button" class="move" aria-label="Move left" disabled=${col == 0u32}
+                on:click=${cx.on(Msg.MoveCard { id, to: prev_col })}>
+          <svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13 8H3M7 4L3 8l4 4"/></svg>
+        </button>
+        <button type="button" class="move" aria-label="Move right" disabled=${col == 3u32}
+                on:click=${cx.on(Msg.MoveCard { id, to: next_col })}>
+          <svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8h10M9 4l4 4-4 4"/></svg>
+        </button>
+        ${card_menu(id, col, mut cx)}
       </div>
     </article>
     """
 }
-

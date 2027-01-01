@@ -274,6 +274,7 @@ priv const RELEASE_ASSET: u32 = 1010u32
 priv const INSTALL_SH: u32 = 1019u32
 priv const INSTALL_REPORT: u32 = 1020u32
 priv const ACTIVITY_REPORT: u32 = 1021u32
+priv const KANBAN_BRIDGE_JS: u32 = 1022u32
 priv const DOC_REDIRECT_BASE: u32 = 1100u32
 
 /// Release names and file names: letters, digits, `-`, `_` and `.`, never starting with a dot.
@@ -361,6 +362,7 @@ priv layer ShowcaseRoutes(root: str, prod: bool, releases_dir: str): bite.server
         b.add(.Get, "/cards/{file}", SHOWCASE_CARD)?
         b.add(.Get, "/snack/bridge.js", SNACK_BRIDGE_JS)?
         b.add(.Get, "/device/bridge.js", DEVICE_BRIDGE_JS)?
+        b.add(.Get, "/kanban/bridge.js", KANBAN_BRIDGE_JS)?
         b.add(.Get, "/showcase.js", SHOWCASE_JS)?
         b.add(.Get, "/install.sh", INSTALL_SH)?
         b.add(.Post, "/api/installed", INSTALL_REPORT)?
@@ -435,6 +437,10 @@ priv layer ShowcaseRoutes(root: str, prod: bool, releases_dir: str): bite.server
         }
         if rid == DEVICE_BRIDGE_JS {
             let path = bite.server.join_path(root, "examples/device/client/bridge.js")
+            return .Reply(bite.server.serve_cached_file(assets, prod, req, path, "text/javascript; charset=utf-8", cc, false))
+        }
+        if rid == KANBAN_BRIDGE_JS {
+            let path = bite.server.join_path(root, "examples/kanban/client/bridge.js")
             return .Reply(bite.server.serve_cached_file(assets, prod, req, path, "text/javascript; charset=utf-8", cc, false))
         }
         if rid == SHOWCASE_JS {
@@ -932,6 +938,8 @@ test "Showcase BiteExchange serves full Bite SSR site, docs, tap-to-launch apps,
             assert srv.get("/snack/bridge.js").body_text()?.contains("snack.feed.watch")
             assert srv.get("/showcase.js").body_text()?.contains("./device/bridge.js")
             assert srv.get("/device/bridge.js").body_text()?.contains("export function location")
+            assert srv.get("/showcase.js").body_text()?.contains("./kanban/bridge.js")
+            assert srv.get("/kanban/bridge.js").body_text()?.contains("export function sortCards")
             assert srv.get("/styles/Device.css").body_text()?.contains(".DevicePage")
             assert srv.get("/logo.png").status == 200u16
             let install = srv.get("/install.sh")

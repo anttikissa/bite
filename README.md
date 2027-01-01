@@ -253,7 +253,7 @@ Try all 19 apps live at [bite.kissa.dev](https://bite.kissa.dev) or run them loc
 - **[Bite-106](https://bite.kissa.dev/bite-106)** (`examples/bite-106`) -- Polyphonic Web Audio synthesizer whose DSP engine compiles to an extra Blood WASM module running inside an `AudioWorklet`.
 - **[Sigma](https://bite.kissa.dev/sigma/)** (`examples/sigma`) -- Multiplayer vector & UI design studio with Auto Layout, Light/Dark color variables, Alt-hover redlines, SVG/PNG export, text OT, and supervised editing bots.
 - **[Auth & Devices](https://bite.kissa.dev/auth)** (`examples/auth`) -- SQLite accounts with Blood Argon2id hashing, guarded routes, live SSE device sessions, user-agent parsing, and remote sign-out.
-- **[Kanban](https://bite.kissa.dev/kanban)** (`examples/kanban`) -- 4-column board with cross-column DOM adoption, live search, priority filters, and local card state.
+- **[Kanban](https://bite.kissa.dev/kanban)** (`examples/kanban`) -- 4-column board with drag and drop for mouse and touch, editable priority and assigned person, live search, and priority filters.
 - **[Markdown Editor](https://bite.kissa.dev/editor)** (`examples/editor`) -- Editor with undo/redo, IME handling, caret-anchored slash menu portal, and live preview.
 - **[Todo](https://bite.kissa.dev/todo)** (`examples/todo`) -- TodoMVC with `bite.html`, `Collection`, keyed lists, and state-preserving HMR.
 - **[Conduit](https://bite.kissa.dev/conduit)** (`examples/conduit`) -- Blog split into three apps with `[apps.<name>]`, each with its own WASM. The README explains the costs and how the apps share data.
