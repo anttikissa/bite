@@ -1,5 +1,5 @@
-/// Components and actions as plain functions. `@derive(bite.Component)` and
-/// `@derive(bite.Action)` write two companions for a function `f`: `f.with(..)`
+/// Components and event handlers as plain functions. `@derive(bite.Component)` and
+/// `@derive(bite.EventHandler)` write two companions for a function `f`: `f.with(..)`
 /// names the call in a view, and `f.run` performs it. Each function also gets a type of its
 /// own, `f_mark`. Only the code that the build writes gives that type a number, next to the
 /// code that runs the function. So Blood refuses an app whose build missed a function.
@@ -25,12 +25,12 @@ priv fn push_number(number: u64, mut out: buf<u8>) {
 pub struct NoArgs {}
 
 /// A click or other event handler: the function's number, its arguments and its app's tag.
-pub struct ActionCall<A> { pub number: u64, pub args: A, pub app: u64 = 0u64 }
+pub struct EventHandlerCall<A> { pub number: u64, pub args: A, pub app: u64 = 0u64 }
 
 /// A component to draw: the function's number, its arguments and its app's tag.
 pub struct ComponentCall<A> { pub number: u64, pub args: A, pub app: u64 = 0u64 }
 
-impl<A: bind.Pack> bind.Pack for ActionCall<A> {
+impl<A: bind.Pack> bind.Pack for EventHandlerCall<A> {
     fn pack(x: Self, mut out: buf<u8>) { push_number(x.number, mut out); x.args.pack(mut out) }
     fn unpack(_bytes: [u8], mut r: bind.Reader) -> Self fails { std.Malformed } { fail std.Malformed { at: r.at } }
 }
@@ -41,13 +41,13 @@ impl<A: bind.Pack> bind.Pack for ComponentCall<A> {
 }
 
 /// Where an app starts: its first state and its outermost component. `boot` runs once
-/// when the app opens. `navigate` runs when the app opens, when the user follows a link
-/// inside the app, and after Back and Forward.
-pub struct Parts<S> {
-    pub state: fn() -> S
+/// when the app opens. `url_changed` runs when the app opens and each time its URL changes:
+/// links inside the app, Back and Forward, `ctx.navigate()` and `ctx.replace_url()`.
+pub struct Program<S> {
+    pub init: fn() -> S
     pub view: ComponentCall<NoArgs>
-    pub boot: Option<ActionCall<NoArgs>> = .None
-    pub navigate: Option<ActionCall<NoArgs>> = .None
+    pub boot: Option<EventHandlerCall<NoArgs>> = .None
+    pub url_changed: Option<EventHandlerCall<NoArgs>> = .None
 }
 
 /// The packed outermost component of the app with this tag.
@@ -57,13 +57,13 @@ pub fn pack_root(call: ComponentCall<NoArgs>, app: u64) -> Vec<u8> {
 }
 
 /// The packed call, or nothing when the app with this tag has no such action.
-pub fn pack_optional(call: Option<ActionCall<NoArgs>>, app: u64) -> Vec<u8> {
+pub fn pack_optional(call: Option<EventHandlerCall<NoArgs>>, app: u64) -> Vec<u8> {
     let .Some(c) = call else { return [] }
     assert c.app == app
     pack(c)
 }
 
-pub fn action_call<M: Numbered, A>(move args: A) -> ActionCall<A> { ActionCall { number: M.number(), args, app: M.app() } }
+pub fn event_handler_call<M: Numbered, A>(move args: A) -> EventHandlerCall<A> { EventHandlerCall { number: M.number(), args, app: M.app() } }
 pub fn component_call<M: Numbered, A>(move args: A) -> ComponentCall<A> { ComponentCall { number: M.number(), args, app: M.app() } }
 
 /// The function that a packed call names. The build's code runs the function with that number.
@@ -81,13 +81,13 @@ pub fn call_args<M: Numbered, A: bind.Pack>(call: [u8]) -> Option<A> {
     unpack<A>(call[start..call.len()])
 }
 
-@deriver(bite.derive_action, outputs: ["enum {T}_mark", "fn {T}.with", "fn {T}.run"], uses: [bite.action_call, bite.call_args, bite.ActionCall, std.Option, bite.Event, bite.Cx, bite.View, bite.NoArgs])
-pub trait Action {}
+@deriver(bite.derive_event_handler, outputs: ["enum {T}_mark", "fn {T}.with", "fn {T}.run"], uses: [bite.event_handler_call, bite.call_args, bite.EventHandlerCall, std.Option, bite.Event, bite.Cx, bite.View, bite.NoArgs])
+pub trait EventHandler {}
 
 @deriver(bite.derive_component, outputs: ["enum {T}_mark", "fn {T}.with", "fn {T}.run"], uses: [bite.component_call, bite.call_args, bite.ComponentCall, std.Option, bite.Event, bite.Cx, bite.View, bite.NoArgs])
 pub trait Component {}
 
-pub fn derive_action(s: std.meta.Schema) -> std.meta.DerivePlan { derive_call(s, true) }
+pub fn derive_event_handler(s: std.meta.Schema) -> std.meta.DerivePlan { derive_call(s, true) }
 pub fn derive_component(s: std.meta.Schema) -> std.meta.DerivePlan { derive_call(s, false) }
 
 priv fn is_def(s: std.meta.Schema, ty: std.meta.Ty, def: std.meta.Def) -> bool {

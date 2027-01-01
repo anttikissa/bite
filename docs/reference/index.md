@@ -21,7 +21,7 @@ Looking for `createContext` / `useContext`? Read [Context considered harmful](/d
 
 | Primitive | Purpose | Closest equivalent |
 |---|---|---|
-| `Parts<S>`, components & actions | Where an app starts, and the functions that draw and handle events | Component functions and event handlers |
+| `Program<S>`, components & event handlers | Where an app starts, and the functions that draw and handle events | Component functions and event handlers |
 | `bite.html` | Native Blood HTML templates and directives | Solid JSX, Svelte templates |
 | `bite.for_each` | Keyed reactive child component list | [Solid `<For>`](https://docs.solidjs.com/reference/solid-js/components-jsx/for), React keyed `.map` |
 | `bite.for_each_view` | Inline sibling `ViewList` without owners | Inline fragment list |

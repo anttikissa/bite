@@ -64,4 +64,4 @@ bite.html"""
 
 ## Related
 
-- `Parts<S>`, `bite.for_each`, `bite.for_each_view`, `bite.child`, `bite.portal`, `bite.render_html`
+- `Program<S>`, `bite.for_each`, `bite.for_each_view`, `bite.child`, `bite.portal`, `bite.render_html`

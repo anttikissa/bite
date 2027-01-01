@@ -38,8 +38,8 @@ bite.html"""
 </article>
 """
 
-// In an action:
-@derive(bite.Action)
+// In an event handler:
+@derive(bite.EventHandler)
 fn toggle_menu(mut app: BoardApp, mut ctx: bite.Cx) {
     let cur = app.menu_open.of(mut ctx)
     app.menu_open.set(mut ctx, !cur)

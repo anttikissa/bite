@@ -20,7 +20,7 @@ Bite:           Runtime passes `app` directly to App, Layout, Feed, and Message
 
 ## Why Bite does not need Context
 
-Bite passes your app struct `app` to every component and action automatically. That single design choice removes the problem `Context` exists to solve:
+Bite passes your app struct `app` to every component and event handler automatically. That single design choice removes the problem `Context` exists to solve:
 
 1. **Zero prop drilling.** Any deep component (including portals and adopted list items) already holds `app` and reads any `Signal<T>` or `Collection<T>` directly: `app.pref_compact.get(mut ctx)`.
 2. **No global-state hazard.** `app` belongs to one running app instance, not a module global. Server renders (`bite.render_app`), unit tests, and multiple mounted apps stay isolated.
@@ -51,4 +51,4 @@ On top of encouraging coarse context structs that defeat fine-grained reactivity
 
 ## Related
 
-- `Signal<T>`, `Collection<T>`, `Memo<T>`, `Local<T>`, `Parts<S>`
+- `Signal<T>`, `Collection<T>`, `Memo<T>`, `Local<T>`, `Program<S>`

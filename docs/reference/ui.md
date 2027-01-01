@@ -1,6 +1,6 @@
-# Parts, components & actions
+# Program, components & event handlers
 
-`bite.Parts` says where an app starts. `@derive(bite.Component)` marks a function that draws, and `@derive(bite.Action)` marks a function that handles an event.
+`bite.Program` says where an app starts. `@derive(bite.Component)` marks a function that draws, and `@derive(bite.EventHandler)` marks a function that handles an event.
 
 > **Compared to Solid 2 and React:**
 > - A component is a function, as in both. Like [SolidJS 2.0](https://docs.solidjs.com), Bite tracks which component read which data, so only those components run again.
@@ -9,27 +9,27 @@
 ## Type signature
 
 ```blood
-pub struct Parts<S> {
-    pub state: fn() -> S
+pub struct Program<S> {
+    pub init: fn() -> S
     pub view: ComponentCall<NoArgs>
-    pub boot: Option<ActionCall<NoArgs>> = .None
-    pub navigate: Option<ActionCall<NoArgs>> = .None
+    pub boot: Option<EventHandlerCall<NoArgs>> = .None
+    pub url_changed: Option<EventHandlerCall<NoArgs>> = .None
 }
 ```
 
-## Fields of `Parts`
+## Fields of `Program`
 
-- `state` — the function that makes the first state, such as `App.new`.
+- `init` — the function that makes the first state, such as `App.new`.
 - `view` — the outermost component.
-- `boot` — an action that runs once when the app opens, and again after a hot reload. Use it to load data or open a stream.
-- `navigate` — an action that runs when the app opens, when the user follows a link inside the app, and after Back and Forward. It does not run after `ctx.navigate()` or `ctx.replace_url()`. Set it when the app handles its own links. See [Url, Params & Routing](/docs/reference/router).
+- `boot` — an event handler that runs once when the app opens, and again after a hot reload. Use it to load data or open a stream.
+- `url_changed` — an event handler that runs when the app opens and each time its URL changes: links inside the app, Back and Forward, `ctx.navigate()`, and `ctx.replace_url()`. Set it when the app handles its own links. See [Url, Params & Routing](/docs/reference/router).
 
 ## Marked functions
 
-- The first parameter is the app: `app: App` in a component, `mut app: App` in an action.
-- `mut ctx: bite.Cx` and `ev: bite.Event` are recognized by type and can be left out. Only actions can take an `Event`.
+- The first parameter is the app: `app: App` in a component, `mut app: App` in an event handler.
+- `mut ctx: bite.Cx` and `ev: bite.Event` are recognized by type and can be left out. Only event handlers can take an `Event`.
 - All other parameters are arguments, and their types need `bind.Pack`. `f.with(..)` takes them in the same order.
-- Keep components free of side effects. Change state in actions.
+- Keep components free of side effects. Change state in event handlers.
 
 Pass `view_row.with(id)` to `bite.child`, `bite.for_each` or `bite.portal`. Pass `remove.with(id)` to `ctx.on`.
 
@@ -38,9 +38,9 @@ Pass `view_row.with(id)` to `bite.child`, `bite.for_each` or `bite.portal`. Pass
 ```blood
 namespace counter
 
-pub fn App.parts() -> bite.Parts<App> {
-    bite.Parts {
-        state: App.new
+pub fn App.parts() -> bite.Program<App> {
+    bite.Program {
+        init: App.new
         view: view.with()
         boot: .Some(boot.with())
     }
@@ -56,10 +56,10 @@ pub fn App.new() -> App {
     App { count: ids.signal(0i64) }
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn boot(mut app: App, mut ctx: bite.Cx) { app.count.set(mut ctx, 10i64) }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn add(mut app: App, mut ctx: bite.Cx, n: i64) { app.count.set(mut ctx, app.count.untrack() + n) }
 
 @derive(bite.Component)
@@ -78,7 +78,7 @@ Bite finds the functions in your source files. If one is missing because of how 
 
 ## Limits
 
-- An app can run only its own marked functions. If it uses a component or an action of another app, it stops in the browser with an error. To share code between apps, write it as plain functions without marks.
+- An app can run only its own marked functions. If it uses a component or an event handler of another app, it stops in the browser with an error. To share code between apps, write it as plain functions without marks.
 - A package can contain several apps if each has its own namespace. Put the namespaces side by side, such as `shop.cart` and `shop.admin`. One cannot be inside another, and none can have the same name as the package or its folder.
 - A `Handler` cannot be saved in the app's state. Save the data, and create the handler in the component.
 - Marked functions take no type parameters.
@@ -86,7 +86,7 @@ Bite finds the functions in your source files. If one is missing because of how 
 ## Testing & SSR
 
 - `bite.render_app<App>(App.new(), "/")` renders the app to HTML, in a test or on a server.
-- `Runtime.new()`, `Runtime.mount_root` and `Runtime.dispatch_handler` run an app and its actions in a test without a browser.
+- `Runtime.new()`, `Runtime.mount_root` and `Runtime.dispatch_handler` run an app and its event handlers in a test without a browser.
 
 ## Related
 

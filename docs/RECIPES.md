@@ -173,7 +173,7 @@ let sum = app.summary.get(mut ctx, { mut ctx =>
 
 - Automatically tracks every `Signal`, `Collection`, `Projection`, `Url`, and nested `Memo` read inside the closure.
 - Compares packed output bytes on recomputation; unchanged outputs skip downstream memos and soft-dirty owners.
-- Immediately invalidates on writes during an action, so reading a memo right after `Signal.set` or `Collection.put` always returns the updated value.
+- Immediately invalidates on writes during an event handler, so reading a memo right after `Signal.set` or `Collection.put` always returns the updated value.
 - Use `get_key(mut ctx, key, ...)` for per-entity caches (such as filtered Kanban columns) and `evict_key(mut ctx, key)` when dropping keys.
 
 ## 9. Route Transitions (`data-transition`, `ctx.navigate_transition`)
@@ -181,5 +181,5 @@ let sum = app.summary.get(mut ctx, { mut ctx =>
 Bite integrates directly with the browser View Transitions API while respecting `prefers-reduced-motion` and native swipe-back (`ev.hasUAVisualTransition`):
 
 - **Declarative links:** add `data-transition="fade"` (or `data-transition=""` for the default crossfade, or `data-transition="none"` to opt out) to any `<a href="...">`.
-- **Imperative navigation:** call `ctx.navigate_transition("/next", "slide-in")` or `ctx.replace_url_transition("/done", "fade")` inside an action, or `ctx.view_transition("panel")` on any state update.
+- **Imperative navigation:** call `ctx.navigate_transition("/next", "slide-in")` or `ctx.replace_url_transition("/done", "fade")` inside an event handler, or `ctx.view_transition("panel")` on any state update.
 - While active, Bite sets `html[data-transition="<name>"]` so CSS can style `::view-transition-old(root)` and `::view-transition-new(root)`, then clears the attribute when the transition finishes.

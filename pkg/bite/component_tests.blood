@@ -5,45 +5,45 @@ pub struct TestState { pub n: u64, pub box_ref: DomRef }
 
 priv fn test_state(n: u64) -> TestState { TestState { n, box_ref: DomRef { id: 1u32 } } }
 
-@derive(Action)
+@derive(EventHandler)
 fn test_move_to(mut s: TestState, mut ctx: Cx, id: u64, to: u32) { s.n += id + to.to_u64() }
 
-@derive(Action)
+@derive(EventHandler)
 fn test_reset(mut s: TestState, mut ctx: Cx) { s.n = 0u64 }
 
-@derive(Action)
+@derive(EventHandler)
 fn test_rename(mut s: TestState, mut ctx: Cx, id: u64, name: str) { s.n = id + name.len() }
 
-@derive(Action)
+@derive(EventHandler)
 fn test_measure(mut s: TestState, mut ctx: Cx) {
     ctx.query_rect(7u32, s.box_ref, ctx.on(test_measured.with(100u64)))
     ctx.query_viewport(8u32, ctx.on(test_measured.with(100u64)))
     ctx.query_viewport(9u32, ctx.on(test_measured.with(1000u64)))
 }
 
-@derive(Action)
+@derive(EventHandler)
 fn test_measured(mut s: TestState, mut ctx: Cx, base: u64, ev: Event) {
     if ev is .Measure { rects } { s.n += base + rects.len() }
 }
 
-@derive(Action)
+@derive(EventHandler)
 fn test_measure_same(mut s: TestState, mut ctx: Cx) {
     ctx.query_viewport(7u32, ctx.on(test_same.with(1u64)))
     ctx.query_viewport(7u32, ctx.on(test_same.with(100u64)))
 }
 
-@derive(Action)
+@derive(EventHandler)
 fn test_same(mut s: TestState, times: u64, ev: Event) {
     if ev is .Measure { rects } { for r in rects { s.n += times * r.query_id.to_u64() } }
 }
 
-@derive(Action)
+@derive(EventHandler)
 fn test_measure_loop(mut s: TestState, mut ctx: Cx) {
     s.n += 1u64
     ctx.query_viewport(7u32, ctx.on(test_measure_loop.with()))
 }
 
-@derive(Action)
+@derive(EventHandler)
 fn test_many(mut s: TestState, a: u64, b: u32, c: str, d: bool, e: u64) {
     if d { s.n = a * 1000u64 + b.to_u64() * 100u64 + c.len() * 10u64 + e }
 }
@@ -161,16 +161,16 @@ priv struct Big { _unused: bool }
 impl Numbered for Big { fn number() -> u64 { 300u64 } fn app() -> u64 { 42u64 } }
 
 test "large function numbers survive packing" {
-    let call = pack(action_call<Big, u64>(7u64))
+    let call = pack(event_handler_call<Big, u64>(7u64))
     assert call_number(call) == 300u64
     assert call_args<Big, u64>(call) == .Some(7u64)
     for n in [0u64, 127u64, 128u64, 255u64, 256u64, 32_767u64] {
-        assert call_number(pack(ActionCall { number: n, args: NoArgs {} })) == n
+        assert call_number(pack(EventHandlerCall { number: n, args: NoArgs {} })) == n
     }
 }
 
 test "a call keeps its app's tag until the app draws it" {
-    assert action_call<Big, u64>(7u64).app == 42u64
+    assert event_handler_call<Big, u64>(7u64).app == 42u64
     let one = child(component_call<Big, u64>(7u64))
     let many = for_each([1u64, 2u64], { x => x }, { x => component_call<Big, u64>(x) })
     let far = portal("#menu", component_call<Big, u64>(7u64))

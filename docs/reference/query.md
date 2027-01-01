@@ -43,7 +43,7 @@ pub fn Query.cancel<K: std.Clone, T: std.Clone>(mut q: Query<K, T>, mut ctx: Cx)
 let _ = app.channel_q.fetch_get(mut ctx, ch_id, "/api/channels/${ch_id}", ctx.on(channel_loaded.with()))
 
 // Handle reply safely (late replies from earlier channels are ignored automatically):
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn channel_loaded(mut app: App, mut ctx: bite.Cx, ev: bite.Event) {
     if ev is .Net { req_id, kind, status, data } {
         if kind == .Data && status == 200u16 {

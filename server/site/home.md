@@ -2,7 +2,7 @@ Bite is a web framework for [Blood](https://github.com/anomalyco/blood). You wri
 
 ## Start an app
 
-You need the Blood compiler. Apps do not need view_js.with(), npm, or a bundler.
+You need the Blood compiler. Apps do not need Node.js, npm, or a bundler.
 
 ```sh
 curl https://bite.kissa.dev/install.sh | sh
@@ -60,11 +60,11 @@ priv fn shipping(app: Cart, mut ctx: bite.Cx) -> i64 { if subtotal(app, mut ctx)
 
 priv fn total(app: Cart, mut ctx: bite.Cx) -> i64 { subtotal(app, mut ctx) + shipping(app, mut ctx) }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn set_bags(mut app: Cart, mut ctx: bite.Cx, bags: i64) { app.bags.set(mut ctx, bags) }
 ```
 
-A button runs the action: `<button on:click=${ctx.on(set_bags.with(bags + 1))}>+</button>`.
+A button runs the event handler: `<button on:click=${ctx.on(set_bags.with(bags + 1))}>+</button>`.
 
 ## Read next
 

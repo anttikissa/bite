@@ -1,6 +1,6 @@
 # Url, Params & Routing
 
-Code-first History API routing built directly into `pkg/bite`. Reading `ctx.url()` makes any component reactive to URL changes. Apps that set `navigate` in `Parts` also handle clicks on normal `<a href="/...">` links.
+Code-first History API routing built directly into `pkg/bite`. Reading `ctx.url()` makes any component reactive to URL changes. Apps that set `url_changed` in `Program` also handle clicks on normal `<a href="/...">` links.
 
 > **Compared to Solid Router and React Router:**
 > - Like [Solid Router's `useLocation` / `useParams`](https://docs.solidjs.com/routing/solid-router) and [React Router](https://reactrouter.com), routes live directly in your view logic with typed parameter extraction and zero macro/file-system routing magic.
@@ -60,18 +60,18 @@ if u.match_path("/channel/:slug/thread/:id") is .Some(p) {
 let q = u.query_str("q") ?? ""
 view_search(app, q, mut ctx)
 
-// In an action:
+// In an event handler:
 ctx.navigate_transition("/channel/design", "slide-in")
 ```
 
 ## Links and `data-native`
 
-Set `navigate` in [`Parts`](/docs/reference/ui) when your app shows different content for different URLs. Bite then handles clicks on links such as `<a href="/channel/design">`: it changes the URL without a page load, updates every component that read `ctx.url()`, and runs the `navigate` action. The action also runs when the app opens, and after Back and Forward. It does not run after `ctx.navigate()` or `ctx.replace_url()`. The action can be empty.
+Set `url_changed` in [`Program`](/docs/reference/ui) when your app shows different content for different URLs. Bite then handles clicks on links such as `<a href="/channel/design">`: it changes the URL without a page load, updates every component that read `ctx.url()`, and runs the `url_changed` event handler. The handler also runs when the app opens, after Back and Forward, and after `ctx.navigate()` or `ctx.replace_url()` when the URL changes. The handler can be empty.
 
-Without `navigate`, links load the page as usual. `ctx.url()` still gives the current URL, also after Back and Forward.
+Without `url_changed`, links load the page as usual. `ctx.url()` still gives the current URL, also after Back and Forward.
 
 Add `data-native` (or `target="_blank"`) to a link that must always load the page.
 
 ## Related
 
-- `Cx`, `Parts<S>`, `PublicPage`, `bite.render_app`
+- `Cx`, `Program<S>`, `PublicPage`, `bite.render_app`

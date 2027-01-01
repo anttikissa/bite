@@ -39,7 +39,7 @@ fn view_row(app: App, mut ctx: bite.Cx, id: u64) -> bite.View {
     """
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn select(mut app: App, mut ctx: bite.Cx, id: u64) { app.selected.set(mut ctx, .Some(id)) }
 ```
 

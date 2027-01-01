@@ -143,7 +143,7 @@ priv fn SnackApp.schedule_search(mut app: SnackApp, mut ctx: bite.Cx) {
     app.search_debounce_timer = ctx.timer(80u32, ctx.on(search_debounce_timer.with()))
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn open_search(mut app: SnackApp, mut ctx: bite.Cx) {
     app.clear_tooltip(mut ctx)
     if app.active_tab.untrack() == TAB_SEARCH {
@@ -155,7 +155,7 @@ fn open_search(mut app: SnackApp, mut ctx: bite.Cx) {
     }
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn search_input(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     let text = match ev {
         .Input { text, composing, .. } => { if composing { return }; text.clone() }
@@ -167,18 +167,19 @@ fn search_input(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     if app.active_tab.untrack() == TAB_SEARCH {
         let trimmed = text.trim()
         let next_url = if trimmed.is_empty() { app.href("/search") } else { app.href("/search?q=${url_encode_leaf(trimmed)}") }
+        app.shown_url = next_url.clone()
         ctx.replace_url(next_url)
     }
     app.schedule_search(mut ctx)
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn search_debounce_timer(mut app: SnackApp, mut ctx: bite.Cx) {
     app.search_debounce_timer = 0u32
     app.run_search_fetch(mut ctx)
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn search_spinner_timer(mut app: SnackApp, mut ctx: bite.Cx) {
     app.search_spinner_timer = 0u32
     if app.search_loading.untrack() {
@@ -186,20 +187,21 @@ fn search_spinner_timer(mut app: SnackApp, mut ctx: bite.Cx) {
     }
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn clear_search(mut app: SnackApp, mut ctx: bite.Cx) {
     app.search_query.set(mut ctx, "")
     app.search_idx.set(mut ctx, 0u32)
     app.schedule_search(mut ctx)
     if app.active_tab.untrack() == TAB_SEARCH {
-        ctx.replace_url(app.href("/search"))
+        app.shown_url = app.href("/search")
+        ctx.replace_url(app.shown_url)
         ctx.focus(app.search_page_ref)
     } else {
         ctx.focus(app.search_ref)
     }
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn toggle_search_chip(mut app: SnackApp, mut ctx: bite.Cx, token: str) {
     let next_q = toggle_search_token(app.search_query.untrack(), token)
     app.search_query.set(mut ctx, next_q.clone())
@@ -207,6 +209,7 @@ fn toggle_search_chip(mut app: SnackApp, mut ctx: bite.Cx, token: str) {
     if app.active_tab.untrack() == TAB_SEARCH {
         let trimmed = next_q.trim()
         let next_url = if trimmed.is_empty() { app.href("/search") } else { app.href("/search?q=${url_encode_leaf(trimmed)}") }
+        app.shown_url = next_url.clone()
         ctx.replace_url(next_url)
         ctx.focus(app.search_page_ref)
     } else {
@@ -215,7 +218,7 @@ fn toggle_search_chip(mut app: SnackApp, mut ctx: bite.Cx, token: str) {
     app.run_search_fetch(mut ctx)
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn apply_search_preset(mut app: SnackApp, mut ctx: bite.Cx, query: str) {
     app.search_query.set(mut ctx, query.clone())
     app.search_idx.set(mut ctx, 0u32)
@@ -223,19 +226,20 @@ fn apply_search_preset(mut app: SnackApp, mut ctx: bite.Cx, query: str) {
     ctx.focus(app.search_ref)
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn open_search_page(mut app: SnackApp, mut ctx: bite.Cx) {
     let q = app.search_query.untrack().trim().clone()
     app.search_open.set(mut ctx, false)
     app.active_tab.set(mut ctx, TAB_SEARCH)
     app.thread_parent.set(mut ctx, 0u64)
     let href = if q.is_empty() { app.href("/search") } else { app.href("/search?q=${url_encode_leaf(q)}") }
+    app.shown_url = href.clone()
     ctx.navigate(href)
     if !q.is_empty() { app.run_search_fetch(mut ctx) }
     ctx.focus(app.search_page_ref)
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn search_key_down(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     if ev is .Key { key, composing, .. } {
         if composing { return }
@@ -259,13 +263,12 @@ fn search_key_down(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
                 app.search_open.set(mut ctx, false)
                 let href = app.ch_href(h.slug, h.parent_id)
                 ctx.navigate(href)
-                app.apply_route(mut ctx, bite.Url.parse(href))
             }
         }
     }
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn search_page_key_down(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     if ev is .Key { key, composing, .. } {
         if composing { return }
@@ -278,19 +281,18 @@ fn search_page_key_down(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
             let slug = match app.channels.untrack(active) { .Some(c) => c.slug.clone(), .None => "c7k9m2x" }
             let href = app.ch_href(slug, 0u64)
             ctx.navigate(href)
-            app.apply_route(mut ctx, bite.Url.parse(href))
         }
     }
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn toggle_search_scope(mut app: SnackApp, mut ctx: bite.Cx) {
     let next = !app.search_only_ch.untrack()
     app.search_only_ch.set(mut ctx, next)
     app.run_search_fetch(mut ctx)
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn search_loaded(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     if ev is .Net { req_id, kind, data, .. } {
         if req_id != app.search_req_id { return }

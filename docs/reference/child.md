@@ -39,4 +39,4 @@ Typing in `view_composer` updates only the composer. The shell, the sidebar and 
 
 ## Related
 
-- `Parts<S>`, `bite.for_each`, `bite.portal`, `Local<T>`
+- `Program<S>`, `bite.for_each`, `bite.portal`, `Local<T>`

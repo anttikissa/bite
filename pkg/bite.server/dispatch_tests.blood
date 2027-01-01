@@ -7,12 +7,12 @@ priv fn app_file(rel: str, src: str) -> BloodFile {
 
 priv fn shop(more: str) -> Vec<BloodFile> {
     [
-        app_file("main.blood", "namespace shop\npub fn App.parts() -> bite.Parts<App> { bite.Parts { state: App.new, view: view.with() } }\n"),
+        app_file("main.blood", "namespace shop\npub fn App.parts() -> bite.Program<App> { bite.Program { init: App.new, view: view.with() } }\n"),
         app_file("view.blood", "namespace shop\n@derive(bite.Component)\nfn view(app: App, mut ctx: bite.Cx) -> bite.View { bite.none() }\n${more}"),
     ]
 }
 
-priv fn action(name: str, app: str) -> str { "@derive(bite.Action)\nfn ${name}(mut app: ${app}, mut ctx: bite.Cx) {}\n" }
+priv fn action(name: str, app: str) -> str { "@derive(bite.EventHandler)\nfn ${name}(mut app: ${app}, mut ctx: bite.Cx) {}\n" }
 
 priv fn error_of(files: Vec<BloodFile>) -> str {
     match dispatch_files(files) {
@@ -32,8 +32,8 @@ test "dispatch calls each marked function by its full name" {
 
 test "two apps in one package get their own files and different numbers" {
     let files = shop("")
-    files.push(app_file("desk.blood", "namespace desk\nfn App.parts() -> bite.Parts<App> { }\n@derive(bite.Component)\nfn view(app: App, mut ctx: bite.Cx) -> bite.View { bite.none() }\n"))
-    files.push(app_file("more.blood", "namespace shop.more\n@derive(bite.Action)\nfn add(mut app: shop.App) {}\n"))
+    files.push(app_file("desk.blood", "namespace desk\nfn App.parts() -> bite.Program<App> { }\n@derive(bite.Component)\nfn view(app: App, mut ctx: bite.Cx) -> bite.View { bite.none() }\n"))
+    files.push(app_file("more.blood", "namespace shop.more\n@derive(bite.EventHandler)\nfn add(mut app: shop.App) {}\n"))
     let .Ok { value: out } = dispatch_files(files) else { assert false; return }
     assert out.len() == 2u64 && out[0u64].name == "desk.blood" && out[1u64].name == "shop.blood"
     assert out[0u64].source.contains("0u64 => desk.view.run(") && !out[0u64].source.contains("shop")
@@ -41,30 +41,30 @@ test "two apps in one package get their own files and different numbers" {
 }
 
 test "marks in comments and text are ignored" {
-    let .Ok { value } = find_marks(shop("// @derive(bite.Action)\n/* @derive(bite.Action) fn x(a: App) */ const S: str = \"@derive(bite.Action)\"\n")) else { assert false; return }
+    let .Ok { value } = find_marks(shop("// @derive(bite.EventHandler)\n/* @derive(bite.EventHandler) fn x(a: App) */ const S: str = \"@derive(bite.EventHandler)\"\n")) else { assert false; return }
     assert value.len() == 1u64
 }
 
 test "dispatch refuses what it cannot connect" {
     assert error_of([app_file("a.blood", "namespace shop\n")]) == "no error"
-    assert error_of([app_file("a.blood", "namespace shop\nfn App.parts() -> bite.Parts<App> { }\n")]).contains("bite.Component")
+    assert error_of([app_file("a.blood", "namespace shop\nfn App.parts() -> bite.Program<App> { }\n")]).contains("bite.Component")
     assert error_of(shop(action("add", "Cart"))).contains("has no `shop.Cart.parts()")
-    assert error_of(shop("@derive(bite.Action)\npriv fn add(mut app: App) {}\n")).contains("remove `priv`")
-    assert error_of(shop("@derive(bite.Action)\n@inline\nfn add(mut app: App) {}\n")).contains("directly above")
-    assert error_of(shop("@derive(bite.Action)\nfn add<T>(mut app: App) {}\n")).contains("directly above")
-    assert error_of(shop("@derive(bite.Action, bite.Action)\nfn add(mut app: App) {}\n")).contains("write each mark as")
+    assert error_of(shop("@derive(bite.EventHandler)\npriv fn add(mut app: App) {}\n")).contains("remove `priv`")
+    assert error_of(shop("@derive(bite.EventHandler)\n@inline\nfn add(mut app: App) {}\n")).contains("directly above")
+    assert error_of(shop("@derive(bite.EventHandler)\nfn add<T>(mut app: App) {}\n")).contains("directly above")
+    assert error_of(shop("@derive(bite.EventHandler, bite.EventHandler)\nfn add(mut app: App) {}\n")).contains("write each mark as")
 }
 
 test "an app is found in any layout" {
     let files = shop("")
-    files[0u64] = app_file("main.blood", "namespace shop\npub fn App . parts(\n)  ->\n  bite.Parts< App > { }\n")
+    files[0u64] = app_file("main.blood", "namespace shop\npub fn App . parts(\n)  ->\n  bite.Program< App > { }\n")
     let .Ok { value: out } = dispatch_files(files) else { assert false; return }
     assert out.len() == 1u64
 }
 
 test "an app inside another app's namespace is refused" {
     let files = shop("")
-    files.push(app_file("more.blood", "namespace shop.more\nfn Desk.parts() -> bite.Parts<Desk> { }\n@derive(bite.Component)\nfn view(app: Desk, mut ctx: bite.Cx) -> bite.View { bite.none() }\n"))
+    files.push(app_file("more.blood", "namespace shop.more\nfn Desk.parts() -> bite.Program<Desk> { }\n@derive(bite.Component)\nfn view(app: Desk, mut ctx: bite.Cx) -> bite.View { bite.none() }\n"))
     assert error_of(files).contains("side by side")
 }
 
@@ -82,7 +82,7 @@ test "calls carry the tag of their own app" {
 }
 
 test "a mark is found with spaces in it" {
-    let more = "@derive(bite . Action)\nfn a(mut app: App) {}\n@derive (bite.Action)\npub fn b(mut app: App) {}\n@ derive( bite\n  .Action )\nfn c(mut app: App) {}\n"
+    let more = "@derive(bite . EventHandler)\nfn a(mut app: App) {}\n@derive (bite.EventHandler)\npub fn b(mut app: App) {}\n@ derive( bite\n  .EventHandler )\nfn c(mut app: App) {}\n"
     let .Ok { value } = find_marks(shop(more)) else { assert false; return }
     assert value.len() == 4u64
     assert value[0u64].path == "shop.a" && value[1u64].path == "shop.b" && value[2u64].path == "shop.c"
@@ -107,7 +107,7 @@ test "the build replaces and removes only the files it wrote" {
         defer std.r#test.TempDir.close(move tmp) ?? ()
         let dir = tmp.path()
         let folder = join_path(dir, "dist/dispatch")
-        std.sys.Fs.write(join_path(dir, "main.blood"), std.bytes.of_str("namespace shop\nfn App.parts() -> bite.Parts<App> { }\n@derive(bite.Component)\nfn view(app: App, mut ctx: bite.Cx) -> bite.View { bite.none() }\n"))?
+        std.sys.Fs.write(join_path(dir, "main.blood"), std.bytes.of_str("namespace shop\nfn App.parts() -> bite.Program<App> { }\n@derive(bite.Component)\nfn view(app: App, mut ctx: bite.Cx) -> bite.View { bite.none() }\n"))?
         assert write_dispatch(dir) is .Ok { .. }
         assert file_exists(join_path(folder, "shop.blood"))
         std.sys.Fs.write(join_path(folder, "mine.blood"), std.bytes.of_str("namespace mine\n"))?
@@ -115,7 +115,7 @@ test "the build replaces and removes only the files it wrote" {
         assert write_dispatch(dir) is .Ok { .. }
         assert !file_exists(join_path(folder, "shop.blood")) && file_exists(join_path(folder, "mine.blood"))
         std.sys.Fs.write(join_path(folder, "shop.blood"), std.bytes.of_str("namespace shop\n"))?
-        std.sys.Fs.write(join_path(dir, "main.blood"), std.bytes.of_str("namespace shop\nfn App.parts() -> bite.Parts<App> { }\n@derive(bite.Component)\nfn view(app: App, mut ctx: bite.Cx) -> bite.View { bite.none() }\n"))?
+        std.sys.Fs.write(join_path(dir, "main.blood"), std.bytes.of_str("namespace shop\nfn App.parts() -> bite.Program<App> { }\n@derive(bite.Component)\nfn view(app: App, mut ctx: bite.Cx) -> bite.View { bite.none() }\n"))?
         let .Err { error } = write_dispatch(dir) else { assert false; return }
         assert error.contains("Move your own file")
         std.sys.Fs.write(join_path(folder, "shop.blood"), std.bytes.of_str(""))?

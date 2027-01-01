@@ -43,4 +43,4 @@ Derive `bite.Schema` on the app struct and on every type inside it. Bite compare
 
 ## Related
 
-- `Parts<S>`, `Ids`, `Signal<T>`, `Collection<T>`, `Async<T>`
+- `Program<S>`, `Ids`, `Signal<T>`, `Collection<T>`, `Async<T>`

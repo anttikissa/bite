@@ -19,10 +19,10 @@ The text below was AI-written, and you can probably ignore most of it. It contai
 A reactive DOM framework for [Blood](https://github.com/anomalyco/blood) WebAssembly. Live showcase: [bite.kissa.dev](https://bite.kissa.dev).
 
 ```blood
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn toggle(mut app: TodoApp, mut ctx: bite.Cx, id: u64) { app.items.modify(mut ctx, id, { mut it => it.done = !it.done }) }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn remove(mut app: TodoApp, mut ctx: bite.Cx, id: u64) { app.items.remove(mut ctx, id) }
 
 @derive(bite.Component)
@@ -59,7 +59,7 @@ Paired runs of fully optimized builds on Blood `0.0.28` / Bite `v0.0.28.11` on a
 - **Server capacity & memory:** Idles at **2.9 MB RAM** (`-84%` vs Bun `1.4.4`'s `18.4 MB`), serves **40,000 req/s** across 1,000 connections in **3.2 MB RAM** (`+84%` req/s and `-92%` RAM vs Bun), and holds **35,000 simultaneous HTTP connections** in **8.4 MB RAM** with zero drops (`13.3 ms` p99).
 - **Live SQLite + SSE fanout:** Handles **1,000 live chat users** at **3.4 ms p99** in **21.1 MB RAM** (`-81%` latency and `-59%` RAM vs Bun). Under 2,000-user saturation, Bite delivers **+82% more SSE events/s** than Bun (`113.9k` vs `62.6k/s`) at `0.9 s` p99 vs `6.1 s`.
 - **Browser speed & memory:** Matches Solid 2 (`2.0.6`) on the keyed table benchmark (**2.3% faster** on Linux Chromium, **4.1% faster** on macOS Chrome, which is within run-to-run variation) and is **22-36% faster** than React 19, while using **1.85 MB RAM** at 1,000 rows (**33% less** than Solid 2 and **57% less** than React 19).
-- **Download size (the tradeoff):** The minimal Hello World floor is **45.9 KB Brotli** (under the 50 KB goal). For the same keyed table app, Bite transfers **54.1 KB Brotli** vs **20.0 KB** for Solid 2 and **57.8 KB** for React 19.
+- **Download size (the tradeoff):** The minimal Hello World floor is **46.1 KB Brotli** (under the 50 KB goal). For the same keyed table app, Bite transfers **54.2 KB Brotli** vs **20.0 KB** for Solid 2 and **57.8 KB** for React 19.
 
 See [BENCHMARKS.md](BENCHMARKS.md) for all 9 browser tests, memory and bundle breakdowns, full server scaling tables, and test setups.
 
@@ -76,8 +76,8 @@ Bite was born on 2026-12-28. Because version numbers track Blood compiler releas
 | Phase | Goal | Progress | Status |
 |---|---|---|---|
 | **Phase 1: Feature parity** | Match modern React / Solid 2 app capabilities | Done | Core reactive UI, `Memo<T>`, routing with View Transitions, portals, HMR, `Loading`/`Errored`, DOM ref lifecycle, and zero-bundler JS interop all ship |
-| **Phase 2: Performance & footprint** | Within 10% of Solid 2 on DOM speed; less RAM than JS frameworks on real apps; < 50 KB Brotli hello-world transfer | Targets hit | Benchmarks on Blood `0.0.28` are clear across server load, DOM speed vs Solid 2, browser memory, and transfer size (45.9 KB Brotli hello world) |
-| **Phase 3: Ideal Blood DX** | Find the best way to express DOM UI in Blood | ~60% | In progress -- components and actions are now plain Blood functions, with no `Node` and `Msg` enums, no dispatch code, and no lists to maintain. All examples use them. The names and `bite.html"""..."""` can still change |
+| **Phase 2: Performance & footprint** | Within 10% of Solid 2 on DOM speed; less RAM than JS frameworks on real apps; < 50 KB Brotli hello-world transfer | Targets hit | Benchmarks on Blood `0.0.28` are clear across server load, DOM speed vs Solid 2, browser memory, and transfer size (46.1 KB Brotli hello world) |
+| **Phase 3: Ideal Blood DX** | Find the best way to express DOM UI in Blood | ~60% | In progress -- components and event handlers are now plain Blood functions, with no `Node` and `Msg` enums, no dispatch code, and no lists to maintain. All examples use them. The names and `bite.html"""..."""` can still change |
 
 ### Phase 1 checklist
 
@@ -94,7 +94,7 @@ Bite was born on 2026-12-28. Because version numbers track Blood compiler releas
 
 ## How it works
 
-- **Components and actions are functions:** Mark a function with `@derive(bite.Component)` or `@derive(bite.Action)` and refer to it by name, such as `remove.with(id)`. Blood checks the arguments.
+- **Components and event handlers are functions:** Mark a function with `@derive(bite.Component)` or `@derive(bite.EventHandler)` and refer to it by name, such as `remove.with(id)`. Blood checks the arguments.
 - **Native HTML templates:** `bite.html"""..."""` runs on Blood's `@interpolator` and patches only changed bindings in the real DOM.
 - **Fine-grained reactive state:** `Signal<T>`, `Collection<T>`, `Projection`, `Local<T>`, `Memo<T>`, and `Query<K, T>` track which components read what, rerunning only affected owners.
 - **Code-first routing:** `ctx.url()` subscribes to the browser URL, `url.match_path("/channels/:id")` parses typed params/queries, normal `<a href="/channels/2">` links navigate via History API, and `data-transition` or `ctx.navigate_transition` runs View Transitions.
@@ -168,14 +168,14 @@ Or create an app inside an empty or fresh folder you already made (`mkdir myapp 
 
 Open `http://127.0.0.1:8173`. `bite dev` compiles WASM, traces your imports to watch Blood files and bundle colocated component CSS, serves a clean HTML shell (or your own `html`), and hot-reloads on save.
 
-Every Bite app is still a plain Blood package with explicit wiring in `bite.toml`, so you can also add Bite to any existing Blood package with `blood pkg add github:anttikissa/bite@v0.0.30.6 --path pkg/bite` and `ffi: Ffi { symbols: ["bite_*"] }`.
+Every Bite app is still a plain Blood package with explicit wiring in `bite.toml`, so you can also add Bite to any existing Blood package with `blood pkg add github:anttikissa/bite@v0.0.30.7 --path pkg/bite` and `ffi: Ffi { symbols: ["bite_*"] }`.
 
 ### Full-stack app (UI + server + workers in one project)
 
 Add `pkg/bite.server` to the same project:
 
 ```sh
-blood pkg add github:anttikissa/bite@v0.0.30.6 --path pkg/bite.server
+blood pkg add github:anttikissa/bite@v0.0.30.7 --path pkg/bite.server
 ```
 
 Declare the server, optional background workers, scheduled jobs, app settings, and browser apps in `bite.toml` (put your files in any folders you like):
@@ -223,10 +223,10 @@ Try typing a task in [Todo](examples/todo/client/main.blood) without submitting 
 <input type="text" prop:value=${draft} on:input=${ctx.on(edit_draft.with())}>
 ```
 
-`prop:value` displays the value read from `app.draft.get(mut ctx)`. On each edit, `on:input` runs the `edit_draft` action, which copies the new text into the signal:
+`prop:value` displays the value read from `app.draft.get(mut ctx)`. On each edit, `on:input` runs the `edit_draft` event handler, which copies the new text into the signal:
 
 ```blood
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn edit_draft(mut app: TodoApp, mut ctx: bite.Cx, ev: bite.Event) { if ev is .Input { text, .. } { app.draft.set(mut ctx, text.clone()) } }
 ```
 
@@ -234,7 +234,7 @@ If you read the fields only on submit, the snapshot has no record of what you ty
 
 ### Where it can bite you
 
-- **A schema change can reset the whole form.** Todo derives `bind.Pack` to serialize the app and `bite.Schema` to check compatibility. Its schema covers `TodoApp` and the types inside it. Changing a component or an action keeps your draft. Adding a field to `TodoApp` changes the schema, so Bite discards the entire snapshot and shows a notice.
+- **A schema change can reset the whole form.** Todo derives `bind.Pack` to serialize the app and `bite.Schema` to check compatibility. Its schema covers `TodoApp` and the types inside it. Changing a component or an event handler keeps your draft. Adding a field to `TodoApp` changes the schema, so Bite discards the entire snapshot and shows a notice.
 - **Typing can be interrupted.** Even a bound input can lose keystrokes after the snapshot. Bite doesn't restore focus, selection or browser undo history. Save important drafts separately.
 - **A missing confirmation doesn't mean the action failed.** A WASM swap cancels pending requests in the browser. The server may already have placed an order. Retrying blindly can place it twice. Check the order status first, or reuse the same order ID on retries and have the server reject duplicates.
 

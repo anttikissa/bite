@@ -17,7 +17,7 @@ pub fn render_app_with_head<S: Ui>(app: S, url: str, mut head: Head) -> str fail
 ## Functions
 
 - `bite.render_html(view)` — renders a stateless `View` (including nested `View`s and `bite.for_each_view` lists) straight to escaped HTML. Fails with `RenderError` if `view` contains stateful child owners (`bite.for_each`, `bite.child`), `bite.portal`, `Loading`, or `Errored` (use `bite.render_app` for those).
-- `bite.render_app(app, url)` — mounts an initialized application synchronously inside a native `Runtime` with `ctx.url()` set to `url`, resolves all child owners, `Memo<T>`, `Loading`, and `Errored` states, and serializes the rendered tree to clean HTML. Never runs the `boot` action, timers, or network commands.
+- `bite.render_app(app, url)` — mounts an initialized application synchronously inside a native `Runtime` with `ctx.url()` set to `url`, resolves all child owners, `Memo<T>`, `Loading`, and `Errored` states, and serializes the rendered tree to clean HTML. Never runs the `boot` event handler, timers, or network commands.
 - `bite.render_app_with_head(app, url, mut head)` — same as `bite.render_app`, and merges any `ctx.use_head(...)` tags registered by mounted components into `head`.
 
 ## Directive parity with `host/bite.js`
@@ -48,4 +48,4 @@ let html = bite.render_html(bite.html"""
 
 ## Related
 
-- `Head`, `PublicPage`, `bite.html`, `Parts<S>`, `Loading`, `Errored`, `bite.for_each_view`
+- `Head`, `PublicPage`, `bite.html`, `Program<S>`, `Loading`, `Errored`, `bite.for_each_view`

@@ -20,7 +20,7 @@ pub fn SnackApp.start_sse(mut app: SnackApp, mut ctx: bite.Cx, ch_id: u64) {
     app.sse_framer.reset(app.sse_req_id)
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn boot(mut app: SnackApp, mut ctx: bite.Cx) {
     let u = ctx.url()
     app.in_showcase = u.path.starts_with("/examples/")
@@ -38,13 +38,13 @@ fn boot(mut app: SnackApp, mut ctx: bite.Cx) {
     app.apply_route(mut ctx, u)
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn stats_timer(mut app: SnackApp, mut ctx: bite.Cx) {
     let _ = ctx.fetch_get("/api/snack/stats", ctx.on(stats_loaded.with()))
     let _ = ctx.timer(2000u32, ctx.on(stats_timer.with()))
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn stats_loaded(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     if ev is .Net { kind: .Done, status: 200u16, data, .. } {
         let body = bite.bytes_to_str(data)
@@ -54,13 +54,13 @@ fn stats_loaded(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     }
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn toggle_stats(mut app: SnackApp, mut ctx: bite.Cx) {
     ctx.stop_propagation()
     app.stats_open.set(mut ctx, !app.stats_open.untrack())
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn platform_loaded(mut app: SnackApp, ev: bite.Event) {
     if ev is .Js { kind: .Done, data, .. } {
         let p = bite.bytes_to_str(data)
@@ -68,15 +68,18 @@ fn platform_loaded(mut app: SnackApp, ev: bite.Event) {
     }
 }
 
-@derive(bite.Action)
-fn navigate(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
+@derive(bite.EventHandler)
+fn url_changed(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     if ev is .Navigate { url } {
+        let shown = bite.str_eq(url.raw, app.shown_url)
+        app.shown_url = ""
+        if shown { return }
         app.stats_open.set(mut ctx, false)
         app.apply_route(mut ctx, url)
     }
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn me_loaded(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     if ev is .Net { kind: .Done, data, .. } {
         let body = bite.bytes_to_str(data)
@@ -84,7 +87,7 @@ fn me_loaded(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     }
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn users_loaded(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     if ev is .Net { kind: .Done, data, .. } {
         let txt = bite.bytes_to_str(data)
@@ -105,7 +108,7 @@ fn users_loaded(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     }
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn channels_loaded(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     if ev is .Net { kind: .Done, data, .. } {
         let txt = bite.bytes_to_str(data)
@@ -119,7 +122,7 @@ fn channels_loaded(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     }
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn overview_loaded(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     if ev is .Net { kind: .Done, data, .. } {
         let txt = bite.bytes_to_str(data)
@@ -163,7 +166,7 @@ fn overview_loaded(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     }
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn feed_loaded(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     if ev is .Net { req_id, kind, data, .. } {
         match kind {
@@ -215,7 +218,7 @@ fn feed_loaded(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     }
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn sse_event(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     if ev is .Net { req_id, kind, status, data } {
         match kind {
@@ -245,7 +248,7 @@ fn sse_event(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     }
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn changes_loaded(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     if ev is .Net { kind: .Done, data, .. } {
         let txt = bite.bytes_to_str(data)
@@ -253,7 +256,7 @@ fn changes_loaded(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     }
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn drafts_loaded(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     if ev is .Net { kind: .Done, data, .. } {
         let txt = bite.bytes_to_str(data)
@@ -276,7 +279,7 @@ fn drafts_loaded(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     }
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn draft_saved(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     app.ot_inflight = false
     app.ot_inflight_op = StringHolder { value: "" }

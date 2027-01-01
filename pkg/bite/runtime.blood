@@ -25,6 +25,8 @@ const HMR_MAGIC: u32 = 0x524d_4842u32 // "BHMR" LE
 /// A measurement can ask for the next one this many times in a row, which ends endless
 /// measuring loops. The browser answers every measurement that it receives.
 const MEASURE_ROUNDS: u32 = 2u32
+/// `url_changed` can change the URL again this many times in a row, which ends endless redirects.
+const URL_ROUNDS: u32 = 8u32
 const UNSET_BEFORE: u32 = std.u32.MAX
 const MAP_EMPTY: u32 = std.u32.MAX
 const MAP_TOMB: u32 = std.u32.MAX - 1u32
@@ -415,6 +417,10 @@ pub struct Runtime {
     pub next_mount_seq: u64
     pub next_req_id: u32
     pub url: str
+    /// True when a handler changed the URL and `url_changed` has not run for it yet.
+    url_moved: bool
+    /// The browser delivers the first URL after `boot`. Changes before that need no run of their own.
+    url_opened: bool
     pub pending_async: Vec<(u32, Handler)>
     pub subs: DepIndex
     pub locals: LocalStore
@@ -470,6 +476,8 @@ pub fn Runtime.new() -> Runtime {
         next_mount_seq: 1u64
         next_req_id: 1u32
         url: "/"
+        url_moved: false
+        url_opened: false
         pending_async: []
         subs: DepIndex.new()
         locals: LocalStore.new()
@@ -1650,6 +1658,7 @@ priv fn Runtime.run_handler<S: Ui + std.Storable>(
     a.act(h.msg, ev, mut cx)
     rt.next_req_id = cx.next_req_id
     rt.url = move cx.cur_url
+    if cx.url_moved { rt.url_moved = true }
     rt.locals = move cx.locals
     rt.memos = move cx.memos
     rt.wake_from_cx(cx.writes)
@@ -1657,6 +1666,20 @@ priv fn Runtime.run_handler<S: Ui + std.Storable>(
     if cx.stop_prop { rt.ops.flags = rt.ops.flags | FLAG_STOP_PROPAGATION }
     for cmd in move cx.cmds { pending_cmds.push(move cmd) }
     true
+}
+
+/// Runs the app's `url_changed` after a handler changed the URL. The screen updates only
+/// after that, so the user never sees the new URL with the old page.
+priv fn Runtime.follow_url<S: Ui + std.Storable>(mut rt: Runtime, mut a: S, mut pending_cmds: Vec<Cmd>) {
+    for _ in 0u32..URL_ROUNDS {
+        if !rt.url_moved { return }
+        rt.url_moved = false
+        let msg = Ui.url_changed<S>()
+        if !rt.url_opened || msg.is_empty() || !rt.owners[0u64].live { return }
+        let h = Handler { owner: 0u32, gen: rt.owners[0u64].gen, msg }
+        let _ = rt.run_handler<S>(mut a, h, Event.Navigate { url: Url.parse(rt.url) }, mut pending_cmds)
+    }
+    rt.url_moved = false
 }
 
 /// Dispatch one handler, flush DOM updates, then emit collected commands so
@@ -1669,6 +1692,7 @@ pub fn Runtime.dispatch_handler<S: Ui + std.Storable>(
 ) {
     let pending_cmds: Vec<Cmd> = []
     if !rt.run_handler<S>(mut a, first, first_ev, mut pending_cmds) { return }
+    rt.follow_url<S>(mut a, mut pending_cmds)
     rt.emit_pre_flush_cmds(pending_cmds.view_of())
     rt.flush<S>(a)
     rt.emit_cmds(pending_cmds.view_of())
@@ -1736,6 +1760,7 @@ pub fn Runtime.resume_measure<S: Ui + std.Storable>(mut rt: Runtime, mut a: S, r
         }
         let _ = rt.run_handler<S>(mut a, h, Event.Measure { rects: answers }, mut pending_cmds)
     }
+    rt.follow_url<S>(mut a, mut pending_cmds)
     rt.emit_pre_flush_cmds(pending_cmds.view_of())
     rt.flush<S>(a)
     rt.measure_round = round
@@ -1744,7 +1769,7 @@ pub fn Runtime.resume_measure<S: Ui + std.Storable>(mut rt: Runtime, mut a: S, r
 }
 
 /// Applies a browser URL navigation (`popstate`, `<a href>`, or initial URL), waking URL readers
-/// and running the app's navigation action, if it has one, with `Event.Navigate`.
+/// and running the app's `url_changed`, if it has one, with `Event.Navigate`.
 pub fn Runtime.navigate<S: Ui + std.Storable>(
     mut rt: Runtime,
     mut a: S,
@@ -1753,10 +1778,11 @@ pub fn Runtime.navigate<S: Ui + std.Storable>(
     let next = if raw_url.is_empty() { "/" } else { raw_url }
     let changed = !str_eq(rt.url, next)
     rt.url = next.clone()
+    rt.url_opened = true
     if changed {
         rt.wake([URL_DEP])
     }
-    let msg = Ui.navigate<S>()
+    let msg = Ui.url_changed<S>()
     if !msg.is_empty() && !rt.owners.is_empty() && rt.owners[0u64].live {
         let h = Handler { owner: 0u32, gen: rt.owners[0u64].gen, msg }
         rt.dispatch_handler<S>(mut a, h, Event.Navigate { url: Url.parse(next) })

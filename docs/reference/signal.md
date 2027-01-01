@@ -21,7 +21,7 @@ pub fn Signal.set<T: Eq>(mut c: Signal<T>, mut ctx: Cx, move v: T)
 ## Methods
 
 - `c.get(mut ctx)` — returns a clone of the current value and records a dependency on `c` in `ctx`. Use inside a component and `Memo.get`.
-- `c.untrack()` — returns a clone of the current value **without** subscribing. Use inside actions.
+- `c.untrack()` — returns a clone of the current value **without** subscribing. Use inside event handlers.
 - `c.set(mut ctx, v)` — replaces the value and wakes its subscribers. If `v` equals the current value, does nothing.
 
 ## Example
@@ -36,7 +36,7 @@ pub struct CounterApp {
 let n = app.count.get(mut ctx)
 bite.html"<button on:click=${ctx.on(add.with())}>Count: ${n}</button>"
 
-// In an action:
+// In an event handler:
 app.count.set(mut ctx, app.count.untrack() + 1i64)
 ```
 

@@ -27,7 +27,7 @@ Read query string parameters with `Url.query_str`, `Url.query_u64`, and `Url.que
 
 ## Links, programmatic navigation, and View Transitions
 
-Set `navigate: .Some(navigate.with())` in `App.parts()` to let the app handle its own links. Bite then handles same-origin `<a href="/...">` clicks (respecting modifier keys, `target`, `download`, and `data-native`) without reloading the page, and then runs your `navigate` action. The action also runs when the app opens, and after Back and Forward. It does not run after `ctx.navigate()` or `ctx.replace_url()`, but components that read `ctx.url()` always update. The action can be empty. Without `navigate`, links load the page as usual.
+Set `url_changed: .Some(url_changed.with())` in `App.parts()` to let the app handle its own links. Bite then handles same-origin `<a href="/...">` clicks (respecting modifier keys, `target`, `download`, and `data-native`) without reloading the page, and then runs your `url_changed` event handler. The handler also runs when the app opens, after Back and Forward, and after `ctx.navigate()` or `ctx.replace_url()` when the URL changes. Components that read `ctx.url()` always update. The handler can be empty. Without `url_changed`, links load the page as usual.
 
 To navigate from an event handler:
 

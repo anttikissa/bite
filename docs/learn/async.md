@@ -19,7 +19,7 @@ let req_id = app.feed.fetch_get(mut ctx, channel_id, "/api/messages?ch=${channel
 In `on()`, handle `Event.Net` chunks and call `Query.resolve` or `Query.fail`. Both return `false` and ignore the reply if a newer request has already superseded `req_id`:
 
 ```blood
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn feed_loaded(mut app: App, mut ctx: bite.Cx, ev: bite.Event) {
     if ev is .Net { req_id, kind, status, data } {
         if kind == .Data && status == 200u16 {

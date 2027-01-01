@@ -1,7 +1,7 @@
 /// `bite new`: interactive and scripted project scaffolder with fuzzy directory safety.
 namespace bite.server
 
-const FALLBACK_BITE_VERSION: str = "0.0.30.6"
+const FALLBACK_BITE_VERSION: str = "0.0.30.7"
 
 @derive(Copy, Eq)
 pub enum Template {
@@ -453,7 +453,7 @@ priv fn template_agents_md(pkg: str, title: str, tmpl: Template) -> str {
       - `blood pkg search <keyword>` (check first-party Blood packages before hand-rolling)
     - Development server with live WASM hot reload (preserves app state across edits):
       - `bite dev`
-    - Verify edits (run `bite build` first after you add, rename or remove a component or action):
+    - Verify edits (run `bite build` first after you add, rename or remove a component or event handler):
       - `blood check`
       - `blood lint`
       - `blood test`
@@ -474,9 +474,9 @@ priv fn template_agents_md(pkg: str, title: str, tmpl: Template) -> str {
       - `ids.local(initial)` -> `bite.Local<T>` (per-owner component state)
       - `ids.dom_ref()` -> `bite.DomRef` (attach with `ref=${"$"}{r}`, then `ctx.focus(r)`, `ctx.set_scroll(r, top, left)`)
     - Derive `@derive(bind.Pack, bite.Schema)` on `App` so hot reload keeps live state intact.
-    - `App.parts()` names the first state (`state`) and the outermost component (`view`). Add `boot` for an action that runs when the app opens, and `navigate` for one that runs when the URL changes.
+    - `App.parts()` returns `bite.Program<App>`, naming the first state (`init`) and the outermost component (`view`). Add `boot` for an event handler that runs when the app opens, and `url_changed` for one that runs when the URL changes.
     - `@derive(bite.Component)` marks a function that draws: `fn view_row(app: App, mut ctx: bite.Cx, id: u64) -> bite.View`. Show it with `${"$"}{bite.child(view_row.with(id))}`.
-    - `@derive(bite.Action)` marks a function that handles an event: `fn remove(mut app: App, mut ctx: bite.Cx, id: u64)`. Connect it with `on:click=${"$"}{ctx.on(remove.with(id))}`. Add `ev: bite.Event` to read typed text, keys or server replies.
+    - `@derive(bite.EventHandler)` marks a function that handles an event: `fn remove(mut app: App, mut ctx: bite.Cx, id: u64)`. Connect it with `on:click=${"$"}{ctx.on(remove.with(id))}`. Add `ev: bite.Event` to read typed text, keys or server replies.
     - Never list these functions anywhere. `bite dev` and `bite build` connect them.
     - Native server-side HTML rendering uses `bite.render_html(view)` or `bite.render_app(...)`.
 
@@ -608,12 +608,12 @@ priv fn template_counter_blood(pkg: str) -> str {
     """
     namespace ${pkg}
 
-    // Actions
+    // Event handlers
 
-    @derive(bite.Action)
+    @derive(bite.EventHandler)
     fn add(mut app: App, mut ctx: bite.Cx, n: i64) { app.count.set(mut ctx, app.count.untrack() + n) }
 
-    @derive(bite.Action)
+    @derive(bite.EventHandler)
     fn reset(mut app: App, mut ctx: bite.Cx) { app.count.set(mut ctx, 0i64) }
 
     // View
@@ -639,9 +639,9 @@ priv fn template_basic_main(pkg: str, title: str) -> str {
     """
     namespace ${pkg}
 
-    pub fn App.parts() -> bite.Parts<App> {
-        bite.Parts {
-            state: App.new
+    pub fn App.parts() -> bite.Program<App> {
+        bite.Program {
+            init: App.new
             view: view.with()
         }
     }
@@ -683,9 +683,9 @@ priv fn template_bare_main(pkg: str, title: str) -> str {
     """
     namespace ${pkg}
 
-    pub fn App.parts() -> bite.Parts<App> {
-        bite.Parts {
-            state: App.new
+    pub fn App.parts() -> bite.Program<App> {
+        bite.Program {
+            init: App.new
             view: view.with()
         }
     }
@@ -991,9 +991,9 @@ priv fn template_fullstack_client(pkg: str, title: str) -> str {
     """
     namespace ${pkg}.client
 
-    pub fn App.parts() -> bite.Parts<App> {
-        bite.Parts {
-            state: App.new
+    pub fn App.parts() -> bite.Program<App> {
+        bite.Program {
+            init: App.new
             view: view.with()
             boot: .Some(boot.with())
         }
@@ -1028,35 +1028,35 @@ priv fn template_fullstack_client(pkg: str, title: str) -> str {
         if ok { .Some(text) } else { .None }
     }
 
-    // Actions
+    // Event handlers
 
     /// Listens for changes from other browsers and loads the saved notes.
-    @derive(bite.Action)
+    @derive(bite.EventHandler)
     fn boot(mut app: App, mut ctx: bite.Cx) {
         let _ = ctx.sse("/api/events", ctx.on(notes_changed.with()))
         app.refresh(mut ctx)
     }
 
-    @derive(bite.Action)
+    @derive(bite.EventHandler)
     fn notes_changed(mut app: App, mut ctx: bite.Cx, ev: bite.Event) {
         let .Net { status, .. } = ev else { return }
         // Status 0 means that the connection closed.
         if status == 0u16 { let _ = ctx.sse("/api/events", ctx.on(notes_changed.with())) } else { app.refresh(mut ctx) }
     }
 
-    @derive(bite.Action)
+    @derive(bite.EventHandler)
     fn notes_loaded(mut app: App, mut ctx: bite.Cx, ev: bite.Event) {
         let .Some(text) = app.reply(mut ctx, ev) else { return }
         try { app.notes.set(mut ctx, std.json.decode<Vec<${pkg}.common.Note>>(text)?) } catch { std.json.Bad { .. } => app.notice.set(mut ctx, "Could not read server response.") }
     }
 
-    @derive(bite.Action)
+    @derive(bite.EventHandler)
     fn note_saved(mut app: App, mut ctx: bite.Cx, ev: bite.Event) { if app.reply(mut ctx, ev) is .Some(_) { app.refresh(mut ctx) } }
 
-    @derive(bite.Action)
+    @derive(bite.EventHandler)
     fn edit_draft(mut app: App, mut ctx: bite.Cx, ev: bite.Event) { if ev is .Input { text, .. } { app.draft.set(mut ctx, text.clone()) } }
 
-    @derive(bite.Action)
+    @derive(bite.EventHandler)
     fn add_note(mut app: App, mut ctx: bite.Cx) {
         ctx.prevent_default()
         let text = app.draft.untrack().trim()
@@ -1065,7 +1065,7 @@ priv fn template_fullstack_client(pkg: str, title: str) -> str {
         let _ = ctx.fetch_post("/api/notes", std.json.encode(${pkg}.common.NewNote { text }), ctx.on(note_saved.with()))
     }
 
-    @derive(bite.Action)
+    @derive(bite.EventHandler)
     fn delete_note(mut app: App, mut ctx: bite.Cx, id: i64) { let _ = ctx.fetch(bite.METHOD_DELETE, "/api/notes/${"$"}{id}", "", ctx.on(note_saved.with())) }
 
     // View

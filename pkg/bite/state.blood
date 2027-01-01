@@ -78,6 +78,8 @@ pub struct Cx {
     pub gen: u32
     pub next_req_id: u32
     pub cur_url: str
+    /// True when this call changed the URL.
+    pub url_moved: bool
     pub in_handler: bool
     pub reads: Vec<Dep>
     pub writes: Vec<Dep>
@@ -109,6 +111,7 @@ pub fn Cx.new_with_req(
         gen
         next_req_id
         cur_url
+        url_moved: false
         in_handler
         reads: []
         writes: []
@@ -143,8 +146,8 @@ pub fn Cx.wrote(mut cx: Cx, d: Dep) {
     }
 }
 
-/// Connects an event or a reply to an action: `ctx.on(save.with(id))`.
-pub fn Cx.on<A: bind.Pack>(cx: Cx, call: ActionCall<A>) -> Handler {
+/// Connects an event or a reply to an event handler: `ctx.on(save.with(id))`.
+pub fn Cx.on<A: bind.Pack>(cx: Cx, call: EventHandlerCall<A>) -> Handler {
     cx.handler(call.app, pack(call))
 }
 
@@ -272,7 +275,9 @@ pub fn Cx.untrack_url(cx: Cx) -> Url {
 /// Update the route immediately so later reads in the same handler see it. The
 /// command changes browser history when the host applies this event's batch.
 priv fn Cx.set_url(mut cx: Cx, url: str, replace: bool) {
-    cx.cur_url = if url.is_empty() { "/" } else { url.clone() }
+    let next = if url.is_empty() { "/" } else { url }
+    if !str_eq(cx.cur_url, next) { cx.url_moved = true }
+    cx.cur_url = next.clone()
     cx.wrote(URL_DEP)
     cx.cmds.push(Cmd.Navigate { url: cx.cur_url.clone(), replace })
 }
@@ -780,16 +785,16 @@ pub fn Ids.memo<T>(mut ids: Ids) -> Memo<T> {
 }
 
 /// Connects an app to the runtime. The Bite build writes this for every app, from its
-/// `parts()` function and its `@derive(bite.Component)` and `@derive(bite.Action)` functions.
+/// `parts()` function and its `@derive(bite.Component)` and `@derive(bite.EventHandler)` functions.
 pub trait Ui {
     /// The app's tag, which all its calls carry.
     fn app() -> u64 { 0u64 }
-    /// The packed calls of the outermost component, the first action and the navigation action.
+    /// The packed calls of the outermost component, the boot handler and the URL-change handler.
     fn root() -> Vec<u8>
     fn boot() -> Vec<u8> { [] }
-    fn navigate() -> Vec<u8> { [] }
+    fn url_changed() -> Vec<u8> { [] }
     /// Draws the component that a packed call names.
     fn draw(a: Self, call: [u8], mut cx: Cx) -> View
-    /// Runs the action that a packed call names.
+    /// Runs the event handler that a packed call names.
     fn act(mut a: Self, call: [u8], ev: Event, mut cx: Cx)
 }

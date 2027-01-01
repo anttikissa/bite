@@ -58,13 +58,13 @@ Bite passes one object to the function. Take the fields you need:
 
 ## 3. Call them from Blood
 
-Write one action for each thing the user does, and one for each answer. Here `status` is a `Signal<str>` and `watch` is a `u32` field:
+Write one event handler for each thing the user does, and one for each answer. Here `status` is a `Signal<str>` and `watch` is a `u32` field:
 
 ```blood
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn copy(mut app: App, mut ctx: bite.Cx) { let _ = ctx.js("copy", "https://bite.kissa.dev", ctx.on(copied.with())) }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn copied(mut app: App, mut ctx: bite.Cx, ev: bite.Event) {
     let .Js { kind, data, .. } = ev else { return }
     match kind {
@@ -74,16 +74,16 @@ fn copied(mut app: App, mut ctx: bite.Cx, ev: bite.Event) {
     }
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn watch(mut app: App, mut ctx: bite.Cx) {
     ctx.abort(app.watch)
     app.watch = ctx.js("online", "", ctx.on(online_changed.with()))
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn online_changed(mut app: App, mut ctx: bite.Cx, ev: bite.Event) { if ev is .Js { data, .. } { app.status.set(mut ctx, bite.bytes_to_str(data)) } }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn stop_watching(mut app: App, mut ctx: bite.Cx) { ctx.abort(app.watch) }
 ```
 

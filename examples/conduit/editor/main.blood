@@ -2,12 +2,12 @@
 /// Ported from `src/pages/Editor` in https://github.com/solidjs/solid-realworld (MIT).
 namespace conduit.editor
 
-pub fn EditorApp.parts() -> bite.Parts<EditorApp> {
-    bite.Parts {
-        state: EditorApp.new
+pub fn EditorApp.parts() -> bite.Program<EditorApp> {
+    bite.Program {
+        init: EditorApp.new
         view: view_editor_page.with()
         boot: .Some(load.with())
-        navigate: .Some(load.with())
+        url_changed: .Some(load.with())
     }
 }
 
@@ -73,18 +73,21 @@ priv fn EditorApp.save(mut app: EditorApp, mut ctx: bite.Cx, stored: str) {
     ctx.navigate(path)
 }
 
-// Actions
+// Event handlers
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn load(mut app: EditorApp, mut ctx: bite.Cx) {
+    // Saving opens the Article app. Keep the draft on the screen until then.
+    let path = ctx.untrack_url().path
+    if path.starts_with("${conduit.common.mount(path)}/article/") { return }
     let _ = bite.storage_get(mut ctx, conduit.common.STORE_KEY, ctx.on(loaded.with()))
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn loaded(mut app: EditorApp, mut ctx: bite.Cx, ev: bite.Event) {
     let all = conduit.common.load_articles(stored_text(ev))
     app.fill(mut ctx, conduit.common.find_article(all, edited_slug(ctx.untrack_url())) ?? conduit.common.Article {})
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn save(mut app: EditorApp, mut ctx: bite.Cx, ev: bite.Event) { app.save(mut ctx, stored_text(ev)) }

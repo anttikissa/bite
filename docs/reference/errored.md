@@ -43,8 +43,8 @@ app.errored.show(
     """ },
 )
 
-// In an action:
-@derive(bite.Action)
+// In an event handler:
+@derive(bite.EventHandler)
 fn retry(mut app: App, mut ctx: bite.Cx) {
     app.errored.reset(mut ctx)
     retry_requests(mut app, mut ctx)

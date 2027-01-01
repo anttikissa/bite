@@ -1,6 +1,6 @@
 namespace snack.client
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn edit_undo(mut app: SnackApp, mut ctx: bite.Cx) {
     let .Some(op) = (try app.edit_undo.pop()).ok() else { return }
     let cur = app.edit_text.untrack()
@@ -14,7 +14,7 @@ fn edit_undo(mut app: SnackApp, mut ctx: bite.Cx) {
     app.edit_redo.push(move op)
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn edit_redo(mut app: SnackApp, mut ctx: bite.Cx) {
     let .Some(op) = (try app.edit_redo.pop()).ok() else { return }
     let cur = app.edit_text.untrack()
@@ -28,7 +28,7 @@ fn edit_redo(mut app: SnackApp, mut ctx: bite.Cx) {
     app.edit_undo.push(move op)
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn start_edit_msg(mut app: SnackApp, mut ctx: bite.Cx, id: u64) {
     if app.messages.untrack(id) is .Some(m) {
         let can_edit = !m.pending && !m.deleted && (is_demo_msg(id) || (app.me_logged_in.untrack() && m.author_id != 0u64 && m.author_id == app.me_id.untrack()))
@@ -47,7 +47,7 @@ fn start_edit_msg(mut app: SnackApp, mut ctx: bite.Cx, id: u64) {
     }
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn cancel_edit_msg(mut app: SnackApp, mut ctx: bite.Cx) {
     if app.editing_msg.untrack() is .None && app.active_tab.untrack() == TAB_COMPONENTS {
         app.show_toast(mut ctx, "Demo MessageEditor cancelled")
@@ -55,7 +55,7 @@ fn cancel_edit_msg(mut app: SnackApp, mut ctx: bite.Cx) {
     app.editing_msg.clear(mut ctx)
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn edit_before_input(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     if ev is .Input { input_type, .. } {
         if input_type == "historyUndo" { ctx.prevent_default(); edit_undo(mut app, mut ctx) }
@@ -63,7 +63,7 @@ fn edit_before_input(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     }
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn edit_select(mut app: SnackApp, ev: bite.Event) {
     if ev is .Input { sel_start_u16, sel_end_u16, .. } {
         app.edit_sel_start = sel_start_u16
@@ -71,7 +71,7 @@ fn edit_select(mut app: SnackApp, ev: bite.Event) {
     }
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn edit_text_input(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     let (next_txt, ss, ee) = match ev {
         .Input { text, sel_start_u16, sel_end_u16, composing, .. } => {
@@ -92,7 +92,7 @@ fn edit_text_input(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     app.edit_sel_end = ee
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn edit_key_down(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     if ev is .Key { key, mods, composing } {
         if composing { return }
@@ -115,7 +115,7 @@ fn edit_key_down(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     }
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn edit_format(mut app: SnackApp, mut ctx: bite.Cx, kind: u8) {
     let prev = app.edit_text.untrack()
     let res = toggle_slack_inline_style(prev, app.edit_sel_start, app.edit_sel_end, style_bit_for(kind))
@@ -131,7 +131,7 @@ fn edit_format(mut app: SnackApp, mut ctx: bite.Cx, kind: u8) {
     ctx.focus_no_scroll(app.edit_ref)
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn edit_att_alt(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event, idx: u16) {
     if ev is .Input { text, .. } {
         let cur = app.edit_atts.untrack()
@@ -144,7 +144,7 @@ fn edit_att_alt(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event, idx: u16) {
     }
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn edit_att_move(mut app: SnackApp, mut ctx: bite.Cx, idx: u16, dir: i8) {
     let cur = app.edit_atts.untrack()
     let i = idx.to_u64()
@@ -157,7 +157,7 @@ fn edit_att_move(mut app: SnackApp, mut ctx: bite.Cx, idx: u16, dir: i8) {
     }
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn edit_att_remove(mut app: SnackApp, mut ctx: bite.Cx, idx: u16) {
     let cur = app.edit_atts.untrack()
     let next: Vec<Attachment> = []
@@ -165,7 +165,7 @@ fn edit_att_remove(mut app: SnackApp, mut ctx: bite.Cx, idx: u16) {
     app.edit_atts.set(mut ctx, move next)
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn save_edit_msg(mut app: SnackApp, mut ctx: bite.Cx) {
     let txt = app.edit_text.untrack().trim().clone()
     let atts = app.edit_atts.untrack()

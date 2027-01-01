@@ -41,7 +41,7 @@ let app = MyApp.with_server_data(rows)
 let html = bite.render_app<MyApp>(app, "/board")?
 ```
 
-`bite.render_app` mounts the app synchronously inside a native `Runtime`, resolves all child owners and boundaries, and serializes the resulting tree to clean HTML. It never runs the `boot` action or browser commands.
+`bite.render_app` mounts the app synchronously inside a native `Runtime`, resolves all child owners and boundaries, and serializes the resulting tree to clean HTML. It never runs the `boot` event handler or browser commands.
 
 ## Serving SSR pages with `bite.server`
 

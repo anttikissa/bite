@@ -49,7 +49,7 @@ pub fn SnackApp.apply_me_json(mut app: SnackApp, mut ctx: bite.Cx, body: str) {
     app.pref_unread_first.set(mut ctx, json_get_bool(body, "unread_first", false))
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn open_settings(mut app: SnackApp, mut ctx: bite.Cx, tab: u8) {
     app.user_card_name.set(mut ctx, "")
     app.settings_open.set(mut ctx, true)
@@ -60,7 +60,7 @@ fn open_settings(mut app: SnackApp, mut ctx: bite.Cx, tab: u8) {
     }
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn set_profile_field(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event, field: u8) {
     if ev is .Input { text, .. } {
         if field == 0u8 { app.me_display_name.set(mut ctx, text.clone()) }
@@ -72,27 +72,27 @@ fn set_profile_field(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event, field:
     }
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn set_presence(mut app: SnackApp, mut ctx: bite.Cx, kind: u8) {
     let p = if kind == 1u8 { "away" } else if kind == 2u8 { "dnd" } else { "online" }
     app.me_presence.set(mut ctx, p)
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn save_profile(mut app: SnackApp, mut ctx: bite.Cx) {
     let json = "{\"display_name\":\"${json_esc(app.me_display_name.untrack())}\",\"title\":\"${json_esc(app.me_title.untrack())}\",\"bio\":\"${json_esc(app.me_bio.untrack())}\",\"timezone\":\"${json_esc(app.me_timezone.untrack())}\"}"
     let _ = ctx.fetch(bite.METHOD_PUT, "/api/snack/me/profile", json, ctx.on(me_loaded.with()))
     app.show_toast(mut ctx, "Profile saved")
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn save_status(mut app: SnackApp, mut ctx: bite.Cx) {
     let json = "{\"status_emoji\":\"${json_esc(app.me_status_emoji.untrack())}\",\"status_text\":\"${json_esc(app.me_status_text.untrack())}\",\"presence\":\"${json_esc(app.me_presence.untrack())}\"}"
     let _ = ctx.fetch(bite.METHOD_PUT, "/api/snack/me/status", json, ctx.on(me_loaded.with()))
     app.show_toast(mut ctx, "Status updated")
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn upload_avatar_file(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     if ev is .Change { text, .. } {
         for line in text.split("\n") {
@@ -109,7 +109,7 @@ fn upload_avatar_file(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     }
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn avatar_uploaded(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     if ev is .Net { kind: .Done, .. } {
         let _ = ctx.js("web.env.platform", [], ctx.on(platform_loaded.with()))
@@ -119,7 +119,7 @@ fn avatar_uploaded(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     }
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn set_auth_field(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event, field: u8) {
     if ev is .Input { text, .. } {
         if field == 0u8 { app.auth_username.set(mut ctx, text.clone()) }
@@ -129,14 +129,14 @@ fn set_auth_field(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event, field: u8
     }
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn submit_login(mut app: SnackApp, mut ctx: bite.Cx) {
     app.auth_error.set(mut ctx, "")
     let json = "{\"username\":\"${json_esc(app.auth_username.untrack())}\",\"password\":\"${json_esc(app.auth_password.untrack())}\"}"
     let _ = ctx.fetch_post("/api/snack/auth/login", json, ctx.on(auth_changed.with()))
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn submit_register(mut app: SnackApp, mut ctx: bite.Cx) {
     app.auth_error.set(mut ctx, "")
     let dn = app.auth_display.untrack().trim().clone()
@@ -146,14 +146,14 @@ fn submit_register(mut app: SnackApp, mut ctx: bite.Cx) {
     let _ = ctx.fetch_post("/api/snack/auth/register", json, ctx.on(auth_changed.with()))
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn submit_change_password(mut app: SnackApp, mut ctx: bite.Cx) {
     app.auth_error.set(mut ctx, "")
     let json = "{\"current_password\":\"${json_esc(app.auth_password.untrack())}\",\"new_password\":\"${json_esc(app.auth_new_password.untrack())}\"}"
     let _ = ctx.fetch(bite.METHOD_PUT, "/api/snack/me/password", json, ctx.on(auth_changed.with()))
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn join_anon(mut app: SnackApp, mut ctx: bite.Cx) {
     app.auth_error.set(mut ctx, "")
     let dn = app.auth_display.untrack().trim().clone()
@@ -161,7 +161,7 @@ fn join_anon(mut app: SnackApp, mut ctx: bite.Cx) {
     let _ = ctx.fetch_post("/api/snack/auth/anon", json, ctx.on(auth_changed.with()))
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn auth_changed(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     if ev is .Net { kind, data, .. } {
         match kind {
@@ -184,7 +184,7 @@ fn auth_changed(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     }
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn toggle_pref(mut app: SnackApp, mut ctx: bite.Cx, kind: u8) {
     if kind == 0u8 { app.pref_theme.set(mut ctx, "dark") }
     else if kind == 1u8 { app.pref_theme.set(mut ctx, "light") }
@@ -198,13 +198,13 @@ fn toggle_pref(mut app: SnackApp, mut ctx: bite.Cx, kind: u8) {
     let _ = ctx.fetch(bite.METHOD_PUT, "/api/snack/me/preferences", json, ctx.on(change_saved.with()))
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn create_pairing_code(mut app: SnackApp, mut ctx: bite.Cx) {
     let ro = if app.pairing_read_only.untrack() { "true" } else { "false" }
     let _ = ctx.fetch_post("/api/snack/pairing-codes", "{\"read_only\":${ro}}", ctx.on(pairing_code_created.with()))
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn pairing_code_created(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     if ev is .Net { kind: .Done, data, .. } {
         let body = bite.bytes_to_str(data)
@@ -214,7 +214,7 @@ fn pairing_code_created(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     }
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn copy_pairing_code(mut app: SnackApp, mut ctx: bite.Cx) {
     let code = app.pairing_code.untrack()
     if !code.is_empty() {
@@ -223,7 +223,7 @@ fn copy_pairing_code(mut app: SnackApp, mut ctx: bite.Cx) {
     }
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn agent_tokens_loaded(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     if ev is .Net { kind: .Done, data, .. } {
         let txt = bite.bytes_to_str(data)
@@ -242,7 +242,7 @@ fn agent_tokens_loaded(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     }
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn revoke_agent_token(mut app: SnackApp, mut ctx: bite.Cx, id: u64) {
     let _ = ctx.fetch(bite.METHOD_DELETE, "/api/snack/agent-tokens/${id}", "", ctx.on(change_saved.with()))
     let cur = app.agent_tokens.untrack()

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.30.7 — 2027-01-01
+
+**BREAKING:** Renamed four API names from `0.0.30.5` and changed when `url_changed` runs.
+
+- `@derive(bite.Action)` is now `@derive(bite.EventHandler)`.
+- `bite.Parts` is now `bite.Program`. Its `state` field is now `init`, and `navigate` is now `url_changed`.
+- `url_changed` now runs after `ctx.navigate()` and `ctx.replace_url()` too, not only on page open, links, and Back/Forward.
+
 ## 0.0.30.6 — 2027-01-01
 
 - If an app uses a component or an action of another app, it stops with an error. Before, it could run the wrong function.

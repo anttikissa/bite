@@ -13,7 +13,7 @@ const MOST_MARKS: u64 = 32768u64
 /// A file that the build writes for one app.
 pub struct DispatchFile { pub name: str, pub source: str }
 
-pub struct MarkedFn { pub path: str, pub action: bool, pub app: str }
+pub struct MarkedFn { pub path: str, pub handler: bool, pub app: str }
 
 /// Splits at the first `sep`. Without one, both parts are empty.
 priv fn halves(text: str, sep: str) -> (str, str) {
@@ -40,15 +40,15 @@ priv fn count_word(code: str, word: str) -> u64 {
 /// Finds the marked functions in one file. Explains a mark that it cannot read.
 priv fn marks_in(f: BloodFile) -> Result<Vec<MarkedFn>, str> {
     let found: Vec<MarkedFn> = []
-    if !f.code.contains("Action") && !f.code.contains("Component") { return .Ok { value: found } }
+    if !f.code.contains("EventHandler") && !f.code.contains("Component") { return .Ok { value: found } }
     let code = squeeze(f.code)
     let pieces = code.split("@derive(")
     for i in 1u64..pieces.len() {
         let (inside, after) = halves(pieces[i], ")")
-        let action = contains_word(inside, "bite.Action")
+        let handler = contains_word(inside, "bite.EventHandler")
         let component = contains_word(inside, "bite.Component")
-        if !action && !component { continue }
-        if action && component { return .Err { error: "${f.rel}: a function is either a component or an action" } }
+        if !handler && !component { continue }
+        if handler && component { return .Err { error: "${f.rel}: a function is either a component or an event handler" } }
         let line = after.trim()
         if line.starts_with("priv ") { return .Err { error: "${f.rel}: remove `priv` from the marked function, so Bite can call it" } }
         let decl = if line.starts_with("pub ") { slice_str_b(line, 4u64, line.len()).trim() } else { line }
@@ -59,17 +59,17 @@ priv fn marks_in(f: BloodFile) -> Result<Vec<MarkedFn>, str> {
             if !is_ident_char(path.byte(k)) && path.byte(k) != 46u8 { break false }
         } else { true })
         if !name.starts_with("fn ") || !plain || rest.is_empty() {
-            return .Err { error: "${f.rel}: put `@derive(bite.${if action { "Action" } else { "Component" }})` directly above a function that takes the app first" }
+            return .Err { error: "${f.rel}: put `@derive(bite.${if handler { "EventHandler" } else { "Component" }})` directly above a function that takes the app first" }
         }
         let end = 0u64
         while end < rest.len() && rest.byte(end) != 44u8 && rest.byte(end) != 41u8 { end += 1u64 }
         let type_name = slice_str_b(rest, 0u64, end).trim()
         let app = if type_name.contains(".") { type_name } else { "${f.ns}.${type_name}" }
         let full = "${f.ns}.${path}"
-        found.push(MarkedFn { path: full, action, app })
+        found.push(MarkedFn { path: full, handler, app })
     }
-    if count_word(code, "bite.Action") + count_word(code, "bite.Component") != found.len() {
-        return .Err { error: "${f.rel}: write each mark as `@derive(bite.Action)` or `@derive(bite.Component)`" }
+    if count_word(code, "bite.EventHandler") + count_word(code, "bite.Component") != found.len() {
+        return .Err { error: "${f.rel}: write each mark as `@derive(bite.EventHandler)` or `@derive(bite.Component)`" }
     }
     if !found.is_empty() && f.ns.is_empty() { return .Err { error: "${f.rel}: start the file with its namespace" } }
     if !found.is_empty() && count_word(code, "namespace") != 1u64 { return .Err { error: "${f.rel}: use one namespace per file" } }
@@ -105,13 +105,13 @@ priv fn squeeze(code: str) -> str {
     std.text.from_utf8_lossy(out.view_of())
 }
 
-/// The full names of the package's app types, one for each `X.parts() -> bite.Parts<X>`.
+/// The full names of the package's app types, one for each `X.parts() -> bite.Program<X>`.
 priv fn find_apps(files: [BloodFile]) -> Vec<str> {
     let apps: Vec<str> = []
     for f in files {
-        if !f.code.contains("Parts") { continue }
+        if !f.code.contains("Program") { continue }
         let code = squeeze(f.code)
-        let pieces = code.split(".parts()->bite.Parts<")
+        let pieces = code.split(".parts()->bite.Program<")
         for i in 1u64..pieces.len() {
             let before = pieces[i - 1u64]
             let start = before.len()
@@ -128,8 +128,8 @@ priv fn exports(app: str) -> str {
     """
         @export("bite_open")
         pub fn bite_open() -> u64 {
-            let parts = ${app}.parts()
-            bite.host_open<${app}>((parts.state)(), ${app}.schema_hash())
+            let program = ${app}.parts()
+            bite.host_open<${app}>((program.init)(), ${app}.schema_hash())
         }
 
         @export("bite_init")
@@ -163,9 +163,9 @@ priv fn exports(app: str) -> str {
         @export("bite_navigate")
         pub fn bite_navigate(handle: u64, url: [u8], mut out: [u8]) -> u32 { bite.host_navigate<${app}>(handle, url, mut out) }
 
-        /// 1 when the app has a `navigate` action and so handles its own links.
+        /// 1 when the app sets `url_changed` and so handles its own links.
         @export("bite_routes")
-        pub fn bite_routes() -> u32 { if ${app}.parts().navigate is .Some(_) { 1u32 } else { 0u32 } }
+        pub fn bite_routes() -> u32 { if ${app}.parts().url_changed is .Some(_) { 1u32 } else { 0u32 } }
 
         @export("bite_root")
         pub fn root(flag: u32) -> u32 {
@@ -209,7 +209,7 @@ priv fn app_source(app: str, marks: [MarkedFn]) -> Result<str, str> {
         let m = marks[i]
         if m.app != app { continue }
         numbers = "${numbers}impl bite.Numbered for ${m.path}_mark { fn number() -> u64 { ${i}u64 } fn app() -> u64 { ${tag} } }\n"
-        if m.action {
+        if m.handler {
             acts = "${acts}            ${i}u64 => ${m.path}.run(mut app_, mut ctx_, ev_, call_)\n"
         } else {
             draws = "${draws}            ${i}u64 => ${m.path}.run(app_, mut ctx_, call_)\n"
@@ -225,7 +225,7 @@ priv fn app_source(app: str, marks: [MarkedFn]) -> Result<str, str> {
             fn app() -> u64 { ${tag} }
             fn root() -> Vec<u8> { bite.pack_root(${app}.parts().view, ${tag}) }
             fn boot() -> Vec<u8> { bite.pack_optional(${app}.parts().boot, ${tag}) }
-            fn navigate() -> Vec<u8> { bite.pack_optional(${app}.parts().navigate, ${tag}) }
+            fn url_changed() -> Vec<u8> { bite.pack_optional(${app}.parts().url_changed, ${tag}) }
             fn draw(app_: Self, call_: [u8], mut ctx_: bite.Cx) -> bite.View {
                 let view_: Option<bite.View> = match bite.call_number(call_) {
 
@@ -260,7 +260,7 @@ pub fn dispatch_files(files: [BloodFile]) -> Result<Vec<DispatchFile>, str> {
     if marks.len() > MOST_MARKS { return .Err { error: "one package can have at most ${MOST_MARKS} marked functions" } }
     for m in marks {
         if !apps.contains(m.app) {
-            return .Err { error: "${m.path}: its first parameter is `${m.app}`, but this package has no `${m.app}.parts() -> bite.Parts<..>`" }
+            return .Err { error: "${m.path}: its first parameter is `${m.app}`, but this package has no `${m.app}.parts() -> bite.Program<..>`" }
         }
     }
     let out: Vec<DispatchFile> = []

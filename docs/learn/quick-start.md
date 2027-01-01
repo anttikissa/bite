@@ -1,6 +1,6 @@
 # Quick start
 
-This guide installs the Bite CLI, creates a working Blood WebAssembly app, and starts live hot reload. You need the [Blood compiler](https://blood-lang.org) (`0.0.30`), Clang 18 or newer (16+ on x86_64), and `wasm-ld`. You do not need view_js.with(), Bun, npm, or Vite.
+This guide installs the Bite CLI, creates a working Blood WebAssembly app, and starts live hot reload. You need the [Blood compiler](https://blood-lang.org) (`0.0.30`), Clang 18 or newer (16+ on x86_64), and `wasm-ld`. You do not need Node.js, Bun, npm, or Vite.
 
 ## 1. Install the Bite CLI
 
@@ -34,7 +34,7 @@ You can also create an app inside a fresh directory you already made (`mkdir cou
 blood new counter
 cd counter
 rm main.blood
-blood pkg add github:anttikissa/bite@v0.0.30.6 --path pkg/bite
+blood pkg add github:anttikissa/bite@v0.0.30.7 --path pkg/bite
 ```
 
 Set `package.blood` to expose Bite's WASM exports via `ffi`:
@@ -44,7 +44,7 @@ Package {
     name: "counter"
     src: "."
     entry: "counter.root"
-    deps: [Dep { name: "bite", source: .Git { url: "https://github.com/anttikissa/bite.git", tag: "v0.0.30.6", path: "pkg/bite" }, caps: [] }]
+    deps: [Dep { name: "bite", source: .Git { url: "https://github.com/anttikissa/bite.git", tag: "v0.0.30.7", path: "pkg/bite" }, caps: [] }]
     caps: []
     test_caps: []
     ffi: Ffi { symbols: ["bite_*"] }
@@ -60,9 +60,9 @@ Create `client/main.blood` (you can place files in any folder you choose; `bite.
 ```blood
 namespace counter
 
-pub fn App.parts() -> bite.Parts<App> {
-    bite.Parts {
-        state: App.new
+pub fn App.parts() -> bite.Program<App> {
+    bite.Program {
+        init: App.new
         view: view.with()
     }
 }
@@ -77,10 +77,10 @@ pub fn App.new() -> App {
     App { count: ids.signal(0i64) }
 }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn add(mut app: App, mut ctx: bite.Cx, n: i64) { app.count.set(mut ctx, app.count.untrack() + n) }
 
-@derive(bite.Action)
+@derive(bite.EventHandler)
 fn reset(mut app: App, mut ctx: bite.Cx) { app.count.set(mut ctx, 0i64) }
 
 @derive(bite.Component)
@@ -101,7 +101,7 @@ fn view(app: App, mut ctx: bite.Cx) -> bite.View {
 
 - `App.parts()` names the first state and the outermost component.
 - `@derive(bite.Component)` marks a function that draws.
-- `@derive(bite.Action)` marks a function that handles an event. `add.with(1i64)` names the action and its argument.
+- `@derive(bite.EventHandler)` marks a function that handles an event. `add.with(1i64)` names the event handler and its argument.
 
 Bite connects the marked functions to your app each time `bite dev` or `bite build` runs. You never list them. After you add, rename or remove a marked function, run `bite build` once before a plain `blood check` or `blood test`, or keep `bite dev` running.
 

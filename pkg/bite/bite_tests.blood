@@ -5,7 +5,7 @@ namespace bite
 
 /// The test apps draw and act on plain values. These wrap a value the way `with` does.
 priv fn test_node<A>(move args: A) -> ComponentCall<A> { ComponentCall { number: 0u64, args } }
-priv fn test_call<A>(move args: A) -> ActionCall<A> { ActionCall { number: 0u64, args } }
+priv fn test_call<A>(move args: A) -> EventHandlerCall<A> { EventHandlerCall { number: 0u64, args } }
 priv fn test_args<A: bind.Pack>(call: [u8]) -> Option<A> { unpack<A>(call[1u64..call.len()]) }
 
 @derive(Copy, Eq, bind.Pack, bite.Schema)
@@ -511,11 +511,12 @@ priv enum TRouterMsg { Go { path: str }, OnNav }
 @derive(bind.Pack)
 priv struct TRouterApp {
     last_nav: Signal<str>
+    runs: u32 = 0u32
 }
 
 impl Ui for TRouterApp {
     fn root() -> Vec<u8> { pack(test_call(TRouterNode.Root)) }
-    fn navigate() -> Vec<u8> { pack(test_call(TRouterMsg.OnNav)) }
+    fn url_changed() -> Vec<u8> { pack(test_call(TRouterMsg.OnNav)) }
     fn draw(a: Self, _call: [u8], mut cx: Cx) -> View {
         let u = cx.url()
         let last = a.last_nav.get(mut cx)
@@ -524,7 +525,10 @@ impl Ui for TRouterApp {
 
     fn act(mut a: Self, msg: [u8], ev: Event, mut cx: Cx) {
         if ev is .Navigate { url } {
+            a.runs += 1u32
             a.last_nav.set(mut cx, url.raw.clone())
+            if url.path == "/old" { cx.replace_url("/new") }
+            if url.path.starts_with("/loop") { cx.navigate("${url.raw}x") }
             return
         }
         let .Some(m) = test_args<TRouterMsg>(msg) else { return }
@@ -563,6 +567,44 @@ test "router parses paths, params, wildcards, query strings, and wakes cx.url su
     assert rt.url == "/channels/2?thread=7"
     assert app.last_nav.untrack() == "/channels/2?thread=7"
     assert rt.stat_renders > renders_before
+}
+
+priv fn go(mut rt: Runtime, mut app: TRouterApp, path: str) {
+    let h = Handler { owner: 0u32, gen: rt.owners[0u64].gen, msg: pack(test_call(TRouterMsg.Go { path: path.clone() })) }
+    rt.dispatch_handler<TRouterApp>(mut app, h, Event.None)
+}
+
+test "url_changed runs once for each URL that a handler sets, and redirects end" {
+    let ids = Ids.new()
+    let app = TRouterApp { last_nav: ids.signal("") }
+    let rt = Runtime.new()
+    let _ = rt.mount_root<TRouterApp>(app)
+
+    // The browser delivers the first URL after `boot`, so a change before that waits for it.
+    go(mut rt, mut app, "/early")
+    assert app.runs == 0u32
+    rt.navigate<TRouterApp>(mut app, "/early")
+    assert app.runs == 1u32
+
+    go(mut rt, mut app, "/a")
+    assert app.runs == 2u32
+    assert app.last_nav.untrack() == "/a"
+    go(mut rt, mut app, "/a")
+    assert app.runs == 2u32
+
+    go(mut rt, mut app, "/old")
+    assert app.runs == 4u32
+    assert rt.url == "/new"
+    assert app.last_nav.untrack() == "/new"
+
+    go(mut rt, mut app, "/loop")
+    assert app.runs == 4u32 + URL_ROUNDS
+    go(mut rt, mut app, "/b")
+    assert app.last_nav.untrack() == "/b"
+
+    rt.navigate<TRouterApp>(mut app, "/old")
+    assert rt.url == "/new"
+    assert app.last_nav.untrack() == "/new"
 }
 
 @derive(Copy, Eq, bind.Pack, Schema)

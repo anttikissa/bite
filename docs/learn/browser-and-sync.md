@@ -20,7 +20,7 @@ In `on()`, queue imperative commands that execute after the DOM flush:
 - `ctx.set_selection(r, start_u16, end_u16)` — set input/textarea selection in UTF-16 code units.
 - `ctx.splice_value(r, at_u16, del_u16, ins)` — splice text in place while preserving browser undo stack and caret.
 - `ctx.set_scroll(r, top_px, left_px)` — set scroll position without `scrollIntoView()`.
-- `ctx.query_rect(id, r, reply)` / `ctx.query_caret_rect(id, r, reply)` / `ctx.query_viewport(id, reply)` / `ctx.query_target_rect(id, reply)` — measure geometry. Bite runs the action in `reply` with `Event.Measure { rects }`.
+- `ctx.query_rect(id, r, reply)` / `ctx.query_caret_rect(id, r, reply)` / `ctx.query_viewport(id, reply)` / `ctx.query_target_rect(id, reply)` — measure geometry. Bite runs the event handler in `reply` with `Event.Measure { rects }`.
 
 ## Browser Web APIs (`bite-web.js`)
 
