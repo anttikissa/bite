@@ -7,7 +7,6 @@ const FLAG_PREVENT_DEFAULT = 1;
 const FLAG_STOP_PROPAGATION = 2;
 const FLAG_NEED_QUERY = 4;
 const FLAG_VIEW_TRANSITION = 8;
-const MAX_QUERY_ROUNDS = 2;
 
 const EV_NONE = 0;
 const EV_INPUT = 1;
@@ -539,9 +538,9 @@ export async function mountModule(url, rootEl, opts = {}) {
   const flush = (op, oc) => state.ex.bite_flush(state.handle, op, oc);
 
   // Apply all writes before measuring layout. The resume export can request
-  // another measurement, but a bounded number of synchronous rounds keeps a
-  // layout feedback loop from trapping an event inside this handler forever.
-  function runBatch(call, domEv = null, queryRound = 0, skipTransition = false) {
+  // another measurement. The runtime limits how many follow each other, so a
+  // layout feedback loop cannot trap an event inside this handler forever.
+  function runBatch(call, domEv = null, skipTransition = false) {
     if (!ready()) return;
     const ex = state.ex;
     try {
@@ -552,17 +551,17 @@ export async function mountModule(url, rootEl, opts = {}) {
         if (!ready() || state.ex !== ex) return;
         try {
           const queries = applyOps(copy, domEv);
-          if (queries.length && queryRound < MAX_QUERY_ROUNDS && state.ex.bite_resume) {
+          if (queries.length && ex.bite_resume) {
             const resBuf = runMeasureQueries(queries);
             runBatch((op, oc) => withIn(resBuf, (ip, il) =>
               state.ex.bite_resume(state.handle, ip, il, op, oc)
-            ), domEv, queryRound + 1, true);
+            ), domEv, true);
           }
         } catch (err) {
           showCrashBanner(err);
         }
       };
-      if (!skipTransition && queryRound === 0 && copy.byteLength >= 16) {
+      if (!skipTransition && copy.byteLength >= 16) {
         const flags = dvOf(copy, 16).getUint32(4, true);
         if (flags & FLAG_VIEW_TRANSITION) {
           if (flags & FLAG_PREVENT_DEFAULT) domEv?.preventDefault?.();
@@ -1746,7 +1745,7 @@ export async function mountModule(url, rootEl, opts = {}) {
       if (!ready() || state.ex !== ex) return;
       runBatch((op, oc) => withIn(TE.encode(targetUrl), (ip, il) =>
         state.ex.bite_navigate(state.handle, ip, il, op, oc)
-      ), null, 0, skipVt);
+      ), null, skipVt);
     };
     if (nativeTransition) { run(true); return; }
     if (opts.onNavigateTransition) {
