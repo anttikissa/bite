@@ -3,6 +3,9 @@
 # Downloads the latest Bite release, builds the `bite` command, and removes the download.
 # If Blood or Clang is missing, it asks first, then installs them. -y answers yes:
 #   curl https://bite.kissa.dev/install.sh | sh -s -- -y
+# On each install, this script sends a one-time ping to bite.kissa.dev, for example:
+#   version=0.0.29.2&os=Darwin&arch=arm64
+# Set DO_NOT_TRACK=1 to skip this.
 # Everything runs from main at the end, so a download that stops halfway runs nothing.
 set -eu
 
