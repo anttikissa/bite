@@ -1,8 +1,18 @@
 namespace auth.client
 
-pub fn devices(a: App, mut cx: bite.Cx) -> bite.View {
-    let current = a.me.get(mut cx).id
-    let rows = a.devices.get(mut cx)
+// Actions
+
+@derive(bite.Action)
+fn revoke_device(mut app: App, mut ctx: bite.Cx, target: str) {
+    if !app.begin(mut ctx) { return }
+    app.pending = ctx.fetch(bite.METHOD_DELETE, "/api/auth/devices/${target}", "", ctx.on(removed.with()))
+}
+
+// View
+
+fn view_devices(app: App, mut ctx: bite.Cx) -> bite.View {
+    let current = app.me.get(mut ctx).id
+    let rows = app.devices.get(mut ctx)
     bite.html"""
     <section class="Devices">
       <h1>Signed-in devices</h1>
@@ -15,7 +25,7 @@ pub fn devices(a: App, mut cx: bite.Cx) -> bite.View {
                   <strong>This device</strong>
                   """ } else {
                   bite.html"""
-                      <button type="button" on:click=${cx.on(Msg.Revoke { target: "${d.id}" })}>Sign out</button>
+                      <button type="button" on:click=${ctx.on(revoke_device.with("${d.id}"))}>Sign out</button>
                       """
               }}
             </header>
@@ -27,7 +37,7 @@ pub fn devices(a: App, mut cx: bite.Cx) -> bite.View {
           """
       })}
       ${if rows.len() > 1u64 { bite.html"""
-          <button type="button" on:click=${cx.on(Msg.Revoke { target: "others" })}>Sign out all other devices</button>
+          <button type="button" on:click=${ctx.on(revoke_device.with("others"))}>Sign out all other devices</button>
           """ } else { bite.none() }}
     </section>
     """

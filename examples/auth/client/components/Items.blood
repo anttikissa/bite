@@ -1,17 +1,37 @@
 namespace auth.client
 
-pub fn items(a: App, mut cx: bite.Cx) -> bite.View {
-    let rows = a.items.get(mut cx)
-    let editing = a.editing.get(mut cx)
+// Actions
+
+@derive(bite.Action)
+fn edit_item(mut app: App, mut ctx: bite.Cx, id: i64) {
+    if !app.begin(mut ctx) { return }
+    app.clear_form(mut ctx)
+    app.editing.set(mut ctx, id)
+    for item in app.items.untrack() {
+        if item.id == id { app.draft.set(mut ctx, auth.common.Draft { title: item.title.clone(), category: item.category.clone(), body: item.body.clone() }) }
+    }
+}
+
+@derive(bite.Action)
+fn delete_item(mut app: App, mut ctx: bite.Cx, id: i64) {
+    if !app.begin(mut ctx) { return }
+    app.pending = ctx.fetch(bite.METHOD_DELETE, "/api/auth/items/${id}", "", ctx.on(removed.with()))
+}
+
+// View
+
+fn view_items(app: App, mut ctx: bite.Cx) -> bite.View {
+    let rows = app.items.get(mut ctx)
+    let editing = app.editing.get(mut ctx)
     bite.html"""
     <section class="Items">
       <header>
         <h1>Shared items</h1>
         ${if editing < 0i64 { bite.html"""
-            <button type="button" on:click=${cx.on(Msg.Edit { id: 0i64 })}>New item</button>
+            <button type="button" on:click=${ctx.on(edit_item.with(0i64))}>New item</button>
             """ } else { bite.none() }}
       </header>
-      ${if editing >= 0i64 { editor(a, mut cx) } else { bite.none() }}
+      ${if editing >= 0i64 { view_editor(app, mut ctx) } else { bite.none() }}
       ${if rows.is_empty() && editing < 0i64 { bite.html"""
           <p>Create an item for everyone in this workspace.</p>
           """ } else { bite.none() }}
@@ -23,8 +43,8 @@ pub fn items(a: App, mut cx: bite.Cx) -> bite.View {
             <p>${item.body}</p>
             <footer>
               <small>${item.author_name} · ${item.updated_at}</small>
-              <button type="button" on:click=${cx.on(Msg.Edit { id: item.id })}>Edit</button>
-              <button type="button" on:click=${cx.on(Msg.Delete { id: item.id })}>Delete</button>
+              <button type="button" on:click=${ctx.on(edit_item.with(item.id))}>Edit</button>
+              <button type="button" on:click=${ctx.on(delete_item.with(item.id))}>Delete</button>
             </footer>
           </article>
           """

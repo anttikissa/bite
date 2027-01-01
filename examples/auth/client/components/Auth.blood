@@ -1,0 +1,165 @@
+namespace auth.client
+
+// State
+
+@derive(bind.Pack, bite.Schema)
+pub struct App {
+    pub ready: bite.Signal<bool>
+    pub me: bite.Signal<auth.common.Me>
+    pub notice: bite.Signal<str>
+    pub signup: bite.Signal<bool>
+    pub identity: bite.Signal<str>
+    pub email: bite.Signal<str>
+    pub current: bite.Signal<str>
+    pub password: bite.Signal<str>
+    pub revoke: bite.Signal<bool>
+    pub items: bite.Signal<Vec<auth.common.Item>>
+    pub devices: bite.Signal<Vec<auth.common.Device>>
+    pub editing: bite.Signal<i64>
+    pub draft: bite.Signal<auth.common.Draft>
+    pub stream: u32 = 0u32
+    pub loading: u32 = 0u32
+    pub pending: u32 = 0u32
+}
+
+pub fn App.new() -> App {
+    let ids = bite.Ids.new()
+    App {
+        ready: ids.signal<bool>(false)
+        me: ids.signal<auth.common.Me>(auth.common.Me {})
+        notice: ids.signal<str>("")
+        signup: ids.signal<bool>(false)
+        identity: ids.signal<str>("")
+        email: ids.signal<str>("")
+        current: ids.signal<str>("")
+        password: ids.signal<str>("")
+        revoke: ids.signal<bool>(false)
+        items: ids.signal<Vec<auth.common.Item>>([])
+        devices: ids.signal<Vec<auth.common.Device>>([])
+        editing: ids.signal<i64>(-1i64)
+        draft: ids.signal<auth.common.Draft>(auth.common.Draft {})
+    }
+}
+
+fn App.refresh(mut app: App, mut ctx: bite.Cx) {
+    if app.loading != 0u32 { ctx.abort(app.loading); app.loading = 0u32 }
+    if app.me.untrack().id == 0i64 { return }
+    let path = auth.routes.route(ctx.url().path)
+    if path == "/devices" { app.loading = ctx.fetch_get("/api/auth/devices", ctx.on(devices_loaded.with())) }
+    if path == "/items" { app.loading = ctx.fetch_get("/api/auth/items", ctx.on(items_loaded.with())) }
+}
+
+fn App.clear_form(mut app: App, mut ctx: bite.Cx) {
+    app.notice.set(mut ctx, "")
+    app.current.set(mut ctx, "")
+    app.password.set(mut ctx, "")
+    app.revoke.set(mut ctx, false)
+    app.editing.set(mut ctx, -1i64)
+    app.draft.set(mut ctx, auth.common.Draft {})
+}
+
+fn App.account(mut app: App, mut ctx: bite.Cx, me: auth.common.Me) {
+    if app.stream != 0u32 { ctx.abort(app.stream); app.stream = 0u32 }
+    if app.pending != 0u32 { ctx.abort(app.pending); app.pending = 0u32 }
+    app.clear_form(mut ctx)
+    app.items.set(mut ctx, [])
+    app.devices.set(mut ctx, [])
+    app.identity.set(mut ctx, "")
+    app.email.set(mut ctx, "")
+    app.signup.set(mut ctx, false)
+    app.me.set(mut ctx, me.clone())
+    app.ready.set(mut ctx, true)
+    auth.routes.require_auth(mut ctx, me.id != 0i64)
+    if me.id != 0i64 { app.stream = ctx.sse("/api/auth/events", ctx.on(stream_event.with())) }
+    app.refresh(mut ctx)
+}
+
+/// Clears the last message. False while a request still runs.
+fn App.begin(mut app: App, mut ctx: bite.Cx) -> bool {
+    if app.pending != 0u32 { return false }
+    app.notice.set(mut ctx, "")
+    true
+}
+
+/// The text of a successful reply. Shows the error of a failed one. None also for a reply that is no longer wanted.
+fn App.reply(mut app: App, mut ctx: bite.Cx, ev: bite.Event) -> Option<str> {
+    let .Net { req_id, status, data, .. } = ev else { return .None }
+    if req_id == app.loading { app.loading = 0u32 }
+    else if req_id == app.pending { app.pending = 0u32 }
+    else { return .None }
+    if status == 401u16 && app.me.untrack().id != 0i64 { app.account(mut ctx, auth.common.Me {}); return .None }
+    let text = std.text.from_utf8_lossy(data)
+    if status == 200u16 { return .Some(move text) }
+    if !app.ready.untrack() { app.account(mut ctx, auth.common.Me {}) }
+    app.notice.set(mut ctx, if status == 0u16 { "Connection lost. Try again." } else { move text })
+    .None
+}
+
+// Actions
+
+@derive(bite.Action)
+fn boot(mut app: App, mut ctx: bite.Cx) {
+    app.pending = ctx.fetch_get("/api/auth/me", ctx.on(account_loaded.with()))
+}
+
+@derive(bite.Action)
+fn navigate(mut app: App, mut ctx: bite.Cx) {
+    if !app.ready.untrack() { return }
+    app.clear_form(mut ctx)
+    auth.routes.require_auth(mut ctx, app.me.untrack().id != 0i64)
+    app.refresh(mut ctx)
+}
+
+@derive(bite.Action)
+fn account_loaded(mut app: App, mut ctx: bite.Cx, ev: bite.Event) {
+    let .Some(text) = app.reply(mut ctx, ev) else { return }
+    try { app.account(mut ctx, std.json.decode<auth.common.Me>(text)?) } catch { std.json.Bad { .. } => app.notice.set(mut ctx, "Cannot read the server response.") }
+}
+
+@derive(bite.Action)
+fn devices_loaded(mut app: App, mut ctx: bite.Cx, ev: bite.Event) {
+    let .Some(text) = app.reply(mut ctx, ev) else { return }
+    try { app.devices.set(mut ctx, std.json.decode<Vec<auth.common.Device>>(text)?) } catch { std.json.Bad { .. } => app.notice.set(mut ctx, "Cannot read the server response.") }
+}
+
+@derive(bite.Action)
+fn items_loaded(mut app: App, mut ctx: bite.Cx, ev: bite.Event) {
+    let .Some(text) = app.reply(mut ctx, ev) else { return }
+    try { app.items.set(mut ctx, std.json.decode<Vec<auth.common.Item>>(text)?) } catch { std.json.Bad { .. } => app.notice.set(mut ctx, "Cannot read the server response.") }
+}
+
+/// The server reports changes that other devices made.
+@derive(bite.Action)
+fn stream_event(mut app: App, mut ctx: bite.Cx, ev: bite.Event) {
+    let .Net { req_id, status, data, .. } = ev else { return }
+    if req_id != app.stream { return }
+    let text = std.text.from_utf8_lossy(data)
+    if text.trim() == "session_revoked" { app.account(mut ctx, auth.common.Me {}); return }
+    if status == 0u16 {
+        app.stream = 0u32
+        app.pending = ctx.fetch_get("/api/auth/me", ctx.on(account_loaded.with()))
+        return
+    }
+    let path = auth.routes.route(ctx.url().path)
+    if status == 204u16 || (path == "/items" && text.starts_with("item_")) || (path == "/devices" && text.starts_with("device")) { app.refresh(mut ctx) }
+}
+
+@derive(bite.Action)
+fn removed(mut app: App, mut ctx: bite.Cx, ev: bite.Event) {
+    if app.reply(mut ctx, ev) is .None { return }
+    app.refresh(mut ctx)
+}
+
+@derive(bite.Action)
+fn edit_password(mut app: App, mut ctx: bite.Cx, ev: bite.Event) {
+    if ev is .Input { text, .. } { app.password.set(mut ctx, text.clone()) }
+}
+
+// View
+
+@derive(bite.Component)
+fn view(app: App, mut ctx: bite.Cx) -> bite.View {
+    if !app.ready.get(mut ctx) { return bite.none() }
+    if app.me.get(mut ctx).id == 0i64 { return view_login(app, mut ctx) }
+    view_workspace(app, mut ctx)
+}
