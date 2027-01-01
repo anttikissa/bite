@@ -1,0 +1,192 @@
+/// Components and actions as plain functions. `@derive(bite.Component)` and
+/// `@derive(bite.Action)` write two companions for a function `f`: `f.with(..)`
+/// names the call in a view, and `f.run` performs it. Each function also gets a type of its
+/// own, `f_mark`. Only the code that the build writes gives that type a number, next to the
+/// code that runs the function. So Blood refuses an app whose build missed a function.
+namespace bite
+
+/// The number that the build gives to a marked function.
+pub trait Numbered { fn number() -> u64 }
+
+/// A packed call starts with the function's number: one byte below 128, otherwise two.
+/// The first byte of a two-byte number is 128 or more, so the lengths never mix.
+priv fn push_number(number: u64, mut out: buf<u8>) {
+    if number < 128u64 { out.push_le(number, 1u64) }
+    else { out.push_le(128u64 + (number & 127u64) + ((number >> 7u32) << 8u32), 2u64) }
+}
+
+/// The arguments of a function that takes none.
+@derive(Copy, Eq, bind.Pack)
+pub struct NoArgs {}
+
+/// A click or other event handler: the function's number and its arguments.
+pub struct ActionCall<A> { pub number: u64, pub args: A }
+
+/// A component to draw: the function's number and its arguments. `ctx.on` takes
+/// only values that state can hold. The function field makes it refuse a component,
+/// and `child` refuses an action because an action has no `bite.Schema`.
+pub struct ComponentCall<A> { pub number: u64, pub args: A, pub not_an_action: fn() -> bool }
+
+impl<A: bind.Pack> bind.Pack for ActionCall<A> {
+    fn pack(x: Self, mut out: buf<u8>) { push_number(x.number, mut out); x.args.pack(mut out) }
+    fn unpack(_bytes: [u8], mut r: bind.Reader) -> Self fails { std.Malformed } { fail std.Malformed { at: r.at } }
+}
+
+impl<A: bind.Pack> bind.Pack for ComponentCall<A> {
+    fn pack(x: Self, mut out: buf<u8>) { push_number(x.number, mut out); x.args.pack(mut out) }
+    fn unpack(_bytes: [u8], mut r: bind.Reader) -> Self fails { std.Malformed } { fail std.Malformed { at: r.at } }
+}
+
+impl<A: bind.Pack> Schema for ComponentCall<A> { fn schema_hash() -> u64 { 0u64 } }
+
+/// A packed call whose arguments only its own function can read.
+@derive(Eq)
+pub struct PackedCall { pub bytes: Vec<u8> }
+
+impl bind.Pack for PackedCall {
+    fn pack(x: Self, mut out: buf<u8>) { for b in x.bytes { out.push(b) } }
+    fn unpack(bytes: [u8], mut r: bind.Reader) -> Self fails { std.Malformed } {
+        let call = PackedCall { bytes: slice_copy_range(bytes, r.at, bytes.len()) }
+        r.at = bytes.len()
+        call
+    }
+}
+
+/// Where an app starts: its first state and its outermost component.
+pub struct Parts<S> {
+    pub state: fn() -> S
+    pub view: ComponentCall<NoArgs>
+}
+
+pub fn action_call<M: Numbered, A>(move args: A) -> ActionCall<A> { ActionCall { number: M.number(), args } }
+pub fn component_call<M: Numbered, A>(move args: A) -> ComponentCall<A> { ComponentCall { number: M.number(), args, not_an_action: { => true } } }
+
+/// The function that a packed call names. The build's code runs the function with that number.
+pub fn call_number(call: [u8]) -> u64 {
+    assert !call.is_empty()
+    let first = call[0u64].to_u64()
+    if first < 128u64 { return first }
+    assert call.len() > 1u64
+    (first - 128u64) + (call[1u64].to_u64() << 7u32)
+}
+
+pub fn call_args<M: Numbered, A: bind.Pack>(call: [u8]) -> Option<A> {
+    let start = if M.number() < 128u64 { 1u64 } else { 2u64 }
+    if call.len() < start { return .None }
+    unpack<A>(call[start..call.len()])
+}
+
+@deriver(bite.derive_action, outputs: ["enum {T}_mark", "fn {T}.with", "fn {T}.run"], uses: [bite.action_call, bite.call_args, bite.ActionCall, std.Option, bite.Event, bite.Cx, bite.View, bite.NoArgs])
+pub trait Action {}
+
+@deriver(bite.derive_component, outputs: ["enum {T}_mark", "fn {T}.with", "fn {T}.run"], uses: [bite.component_call, bite.call_args, bite.ComponentCall, std.Option, bite.Event, bite.Cx, bite.View, bite.NoArgs])
+pub trait Component {}
+
+pub fn derive_action(s: std.meta.Schema) -> std.meta.DerivePlan { derive_call(s, true) }
+pub fn derive_component(s: std.meta.Schema) -> std.meta.DerivePlan { derive_call(s, false) }
+
+priv fn is_def(s: std.meta.Schema, ty: std.meta.Ty, def: std.meta.Def) -> bool {
+    s.types[ty.id] is .Named { def: d, .. } && d.id == def.id
+}
+
+priv fn param_of(name: str, ty: std.meta.Ty, convention: std.meta.Convention) -> std.meta.ParamSig {
+    std.meta.ParamSig { name: name.clone(), ty, convention, attrs: [], refined: .None }
+}
+
+/// Says what is wrong with a function's signature, so the error names the author's
+/// function instead of the code written for it.
+priv fn call_problem(s: std.meta.Schema, sig: std.meta.FnSig, action: bool, event: std.meta.Def, cx: std.meta.Def, view: std.meta.Def) -> Option<str> {
+    if sig.params.is_empty() || is_def(s, sig.params[0u64].ty, cx) || is_def(s, sig.params[0u64].ty, event) {
+        return .Some("the first parameter must be the app")
+    }
+    if action && !(sig.params[0u64].convention is .Inout) { return .Some("an action changes the app: write `mut` before its first parameter") }
+    if !action && !(sig.params[0u64].convention is .Read) { return .Some("a component only reads the app: remove `mut` or `move` from its first parameter") }
+    let contexts = 0u64
+    let events = 0u64
+    for p in sig.params {
+        if is_def(s, p.ty, cx) { contexts += 1u64 }
+        if is_def(s, p.ty, event) { events += 1u64 }
+    }
+    if contexts > 1u64 { return .Some("take `bite.Cx` only once") }
+    if events > 1u64 { return .Some("take `bite.Event` only once") }
+    if !action && events > 0u64 { return .Some("a component has no event: only an action can take `bite.Event`") }
+    if !action && !is_def(s, sig.return_type, view) { return .Some("a component must return `bite.View`") }
+    if action && !(s.types[sig.return_type.id] is .Unit) { return .Some("an action returns nothing") }
+    .None
+}
+
+/// The first parameter is the app. `Cx` and `Event` are recognized by type; every other
+/// parameter is an argument the view passes through `with`.
+priv fn derive_call(s: std.meta.Schema, action: bool) -> std.meta.DerivePlan {
+    let .Fn { sig, .. } = s.defs[s.target.id].shape else {
+        return std.meta.DerivePlan.Refuse { field: "", reason: "put this derive on a function" }
+    }
+    let (call_of_fn, call_args_fn, call_def, option, event, cx, view, no_args) = (s.uses[0u64], s.uses[1u64], s.uses[2u64], s.uses[3u64], s.uses[4u64], s.uses[5u64], s.uses[6u64], s.uses[7u64])
+    if call_problem(s, sig, action, event, cx, view) is .Some(reason) { return std.meta.DerivePlan.Refuse { field: "", reason } }
+    let b = std.meta.builder(s)
+    let mark = std.meta.push_ty(mut b, .Emitted { item: 0u64 })
+
+    let with_params: Vec<std.meta.ParamSig> = []
+    let values: Vec<std.meta.Expr> = []
+    let binds: Vec<std.meta.Pat> = []
+    let call: Vec<std.meta.CallArg> = []
+    for i in 0..sig.params.len() {
+        let p = sig.params[i]
+        let value = if i == 0u64 { std.meta.param(mut b, 0u32) }
+            else if is_def(s, p.ty, cx) { std.meta.param(mut b, 1u32) }
+            else if is_def(s, p.ty, event) { std.meta.param(mut b, 2u32) }
+            else {
+                values.push(std.meta.param(mut b, with_params.len().to_u32()))
+                // Text and other owned values move into the call. Numbers and flags copy.
+                let owned = !(s.types[p.ty.id] is .Scalar { .. })
+                with_params.push(param_of(p.name, p.ty, if owned { .Move } else { .Read }))
+                binds.push(std.meta.push_pat(mut b, .Bind { name: p.name.clone() }))
+                std.meta.local(mut b, p.name)
+            }
+        call.push(std.meta.CallArg { convention: p.convention, value })
+    }
+
+    let view_ty = std.meta.push_ty(mut b, .Named { def: view, args: [] })
+    let n = with_params.len()
+    let tys: Vec<std.meta.Ty> = []
+    for p in with_params { tys.push(p.ty) }
+    let args_ty = if n == 1u64 { tys[0u64] } else if n == 0u64 { std.meta.push_ty(mut b, .Named { def: no_args, args: [] }) } else { std.meta.push_ty(mut b, .Tuple { items: move tys }) }
+    let args = if n == 1u64 { values[0u64] } else if n == 0u64 { std.meta.push_expr(mut b, .StructInit { ty: no_args, type_args: [], fields: [] }) } else { std.meta.push_expr(mut b, .Tuple { items: move values }) }
+    let args_pat = if n == 1u64 { binds[0u64] } else if n == 0u64 { std.meta.push_pat(mut b, .Wildcard) } else { std.meta.push_pat(mut b, .Tuple { items: move binds }) }
+
+    let with_body = std.meta.push_expr(mut b, .Call { callee: call_of_fn, type_args: [mark, args_ty], has_member: false, member: "", args: [std.meta.CallArg { convention: .Move, value: args }] })
+    let call_ty = std.meta.push_ty(mut b, .Named { def: call_def, args: [args_ty] })
+
+    let bytes_param = std.meta.param(mut b, if action { 3u32 } else { 2u32 })
+    let parsed = std.meta.push_expr(mut b, .Call { callee: call_args_fn, type_args: [mark, args_ty], has_member: false, member: "", args: [std.meta.CallArg { convention: .Read, value: bytes_param }] })
+    let result = std.meta.push_expr(mut b, .Call { callee: s.target, type_args: [], has_member: false, member: "", args: move call })
+    let no = std.meta.push_expr(mut b, .Bool { value: false })
+    let yes = if action {
+        let done = std.meta.push_expr(mut b, .Bool { value: true })
+        std.meta.push_expr(mut b, .Block { stmts: [result], has_tail: true, tail: done })
+    } else {
+        std.meta.push_expr(mut b, .EnumInit { ty: option, type_args: [view_ty], variant: "Some", fields: [std.meta.FieldInit { name: "value", value: result }] })
+    }
+    let nothing = if action { no } else { std.meta.push_expr(mut b, .EnumInit { ty: option, type_args: [view_ty], variant: "None", fields: [] }) }
+    let some = std.meta.push_pat(mut b, .Variant { ty: option, variant: "Some", fields: [std.meta.PatField { name: "value", pat: args_pat }] })
+    let none = std.meta.push_pat(mut b, .Variant { ty: option, variant: "None", fields: [] })
+    let run_body = std.meta.push_expr(mut b, .Match { scrutinee: parsed, arms: [
+        std.meta.MatchArm { pat: some, has_guard: false, guard: no, body: yes },
+        std.meta.MatchArm { pat: none, has_guard: false, guard: no, body: nothing }
+    ] })
+
+    let cx_ty = std.meta.push_ty(mut b, .Named { def: cx, args: [] })
+    let event_ty = std.meta.push_ty(mut b, .Named { def: event, args: [] })
+    let byte = std.meta.push_ty(mut b, .Scalar { kind: .U8 })
+    let bytes_ty = std.meta.push_ty(mut b, .Slice { elem: byte })
+    let run_params: Vec<std.meta.ParamSig> = [param_of("app", sig.params[0u64].ty, if action { .Inout } else { .Read }), param_of("ctx", cx_ty, .Inout)]
+    if action { run_params.push(param_of("ev", event_ty, .Read)) }
+    run_params.push(param_of("call", bytes_ty, .Read))
+    let run_ty = if action { std.meta.push_ty(mut b, .Bool) } else { std.meta.push_ty(mut b, .Named { def: option, args: [view_ty] }) }
+
+    std.meta.items(b, [
+        std.meta.Item.Type { name: "${sig.name}_mark", linear: false, variants: [std.meta.Variant { name: "Mark", fields: [], attrs: [], doc: "", positional: false, private: false }] },
+        std.meta.Item.Fn { name: "${sig.name}.with", params: with_params, return_type: call_ty, needs: [], overflow: .Default, body: with_body },
+        std.meta.Item.Fn { name: "${sig.name}.run", params: run_params, return_type: run_ty, needs: [], overflow: .Default, body: run_body }
+    ])
+}

@@ -63,7 +63,7 @@ pub enum Cmd {
     SpliceValue { ref_id: u32, at_u16: u32, del_u16: u32, ins: str }
     SetSelection { ref_id: u32, start_u16: u32, end_u16: u32 }
     SetScroll { ref_id: u32, top_px: u32, left_px: u32 }
-    Query { query_id: u32, kind: u8, ref_id: u32 }
+    Query { query_id: u32, kind: u8, ref_id: u32, reply: Handler }
     Fetch { req_id: u32, method: u8, url: str, body: str, on_res: Handler }
     Abort { req_id: u32 }
     Timer { req_id: u32, ms: u32, on_fire: Handler }
@@ -140,7 +140,7 @@ pub fn Cx.wrote(mut cx: Cx, d: Dep) {
     }
 }
 
-pub fn Cx.on<M: bind.Pack>(cx: Cx, m: M) -> Handler {
+pub fn Cx.on<M: bind.Pack + std.Storable>(cx: Cx, m: M) -> Handler {
     Handler { owner: cx.owner, gen: cx.gen, msg: pack(m) }
 }
 
@@ -167,20 +167,20 @@ pub fn Cx.set_scroll(mut cx: Cx, r: DomRef, top_px: u32, left_px: u32) {
     cx.cmds.push(Cmd.SetScroll { ref_id: r.id, top_px, left_px })
 }
 
-pub fn Cx.query_rect(mut cx: Cx, query_id: u32, r: DomRef) {
-    cx.cmds.push(Cmd.Query { query_id, kind: Q_RECT, ref_id: r.id })
+pub fn Cx.query_rect(mut cx: Cx, query_id: u32, r: DomRef, reply: Handler) {
+    cx.cmds.push(Cmd.Query { query_id, kind: Q_RECT, ref_id: r.id, reply: reply.clone() })
 }
 
-pub fn Cx.query_caret_rect(mut cx: Cx, query_id: u32, r: DomRef) {
-    cx.cmds.push(Cmd.Query { query_id, kind: Q_CARET_RECT, ref_id: r.id })
+pub fn Cx.query_caret_rect(mut cx: Cx, query_id: u32, r: DomRef, reply: Handler) {
+    cx.cmds.push(Cmd.Query { query_id, kind: Q_CARET_RECT, ref_id: r.id, reply: reply.clone() })
 }
 
-pub fn Cx.query_viewport(mut cx: Cx, query_id: u32) {
-    cx.cmds.push(Cmd.Query { query_id, kind: Q_VIEWPORT, ref_id: 0u32 })
+pub fn Cx.query_viewport(mut cx: Cx, query_id: u32, reply: Handler) {
+    cx.cmds.push(Cmd.Query { query_id, kind: Q_VIEWPORT, ref_id: 0u32, reply: reply.clone() })
 }
 
-pub fn Cx.query_target_rect(mut cx: Cx, query_id: u32) {
-    cx.cmds.push(Cmd.Query { query_id, kind: Q_TARGET_RECT, ref_id: 0u32 })
+pub fn Cx.query_target_rect(mut cx: Cx, query_id: u32, reply: Handler) {
+    cx.cmds.push(Cmd.Query { query_id, kind: Q_TARGET_RECT, ref_id: 0u32, reply: reply.clone() })
 }
 
 pub fn Cx.alloc_req(mut cx: Cx) -> u32 {
@@ -770,7 +770,13 @@ pub fn Ids.memo<T>(mut ids: Ids) -> Memo<T> {
 }
 
 /// Component rendering and event dispatch interface implemented by every Bite app.
+/// An app written with a node type implements `view` and `on`. For an app written with
+/// `@derive(bite.Component)` functions, the build implements `draw` and `act`.
 pub trait Ui<N> {
-    fn view(a: Self, node: N, mut cx: Cx) -> View
-    fn on(mut a: Self, node: N, msg: [u8], ev: Event, mut cx: Cx)
+    fn view(_a: Self, _node: N, mut _cx: Cx) -> View { none() }
+    fn on(mut _a: Self, _node: N, _msg: [u8], _ev: Event, mut _cx: Cx) {}
+    /// Draws the component that a packed call names. `.None` means the app uses `view`.
+    fn draw(_a: Self, _call: [u8], mut _cx: Cx) -> Option<View> { .None }
+    /// Runs the action that a packed call names. `false` means the app uses `on`.
+    fn act(mut _a: Self, _call: [u8], _ev: Event, mut _cx: Cx) -> bool { false }
 }

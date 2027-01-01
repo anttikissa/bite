@@ -285,7 +285,8 @@ pub fn decode_event(ev_kind: u32, payload: [u8]) -> Event {
 priv fn same_node_variant_range(a: [u8], data: [u8], start: u64, end: u64) -> bool {
     let len = end - start
     if a.is_empty() || len == 0u64 { return a.len() == len }
-    a[0u64] == data[start]
+    if a[0u64] != data[start] { return false }
+    a[0u64] < 128u8 || a.len() < 2u64 || len < 2u64 || a[1u64] == data[start + 1u64]
 }
 
 priv fn node_start(ends: [u32], k: u64) -> u64 {
@@ -421,7 +422,8 @@ pub struct Runtime {
     pub orphans: Vec<u32>
     cleared_slots: Vec<ClearedSlot>
     pub boundary_insts: Vec<u32>
-    pub last_event_owner: u32
+    /// Layout measurements on their way, each with the handler that asked for it.
+    pub pending_measures: Vec<(u32, Handler)>
     pub stat_renders: u64
     pub stat_mounts: u64
     pub stat_moves: u64
@@ -469,7 +471,7 @@ pub fn Runtime.new() -> Runtime {
         orphans: []
         cleared_slots: []
         boundary_insts: []
-        last_event_owner: 0u32
+        pending_measures: []
         stat_renders: 0u64
         stat_mounts: 0u64
         stat_moves: 0u64
@@ -1196,14 +1198,17 @@ priv fn Runtime.next_sibling_inst(rt: Runtime, id: u32) -> u32 {
 /// A render collects exactly the dependencies that this branch reads. Skip all
 /// subscription updates when they are unchanged. A different root template needs
 /// a new DOM instance, but it keeps the owner and its place among siblings.
-priv fn Runtime.run_owner<S: Ui<N>, N: bind.Pack>(mut rt: Runtime, a: S, id: u32, mut wants: Vec<ListPatch>) {
+priv fn Runtime.run_owner<S: Ui<N>, N: bind.Pack>(
+    mut rt: Runtime, a: S, id: u32, mut wants: Vec<ListPatch>
+) {
     let i = id.to_u64()
-    let .Some(node) = unpack<N>(rt.owners[i].props) else { return }
     let locals = move rt.locals
     let memos = move rt.memos
     let url = move rt.url
     let cx = Cx.new_with_req(id, rt.owners[i].gen, rt.next_req_id, move url, false, move locals, move memos)
-    let v = a.view(node, mut cx)
+    let v = if a.draw(rt.owners[i].props, mut cx) is .Some(drawn) { drawn }
+        else if unpack<N>(rt.owners[i].props) is .Some(node) { a.view(node, mut cx) }
+        else { none() }
     rt.next_req_id = cx.next_req_id
     rt.url = move cx.cur_url
     rt.locals = move cx.locals
@@ -1365,7 +1370,10 @@ priv fn Runtime.emit_cmds(mut rt: Runtime, cmds: [Cmd]) {
             .SpliceValue { ref_id, at_u16, del_u16, ins } => rt.ops.splice_value(ref_id, at_u16, del_u16, ins)
             .SetSelection { ref_id, start_u16, end_u16 } => rt.ops.set_selection(ref_id, start_u16, end_u16)
             .SetScroll { ref_id, top_px, left_px } => rt.ops.set_scroll(ref_id, top_px, left_px)
-            .Query { query_id, kind, ref_id } => rt.ops.query(query_id, kind, ref_id)
+            .Query { query_id, kind, ref_id, reply } => {
+                rt.pending_measures.push((query_id, reply.clone()))
+                rt.ops.query(query_id, kind, ref_id)
+            }
             .Fetch { req_id, method, url, body, on_res } => {
                 rt.pending_async.push((req_id, on_res.clone()))
                 rt.ops.fetch(req_id, method, url, body)
@@ -1589,7 +1597,7 @@ pub fn Runtime.flush<S: Ui<N>, N: bind.Pack>(mut rt: Runtime, a: S) {
 /// The host knows an event's instance, slot and owner generation. Read the
 /// current message from the hole instead of capturing stale props in JavaScript.
 /// A delayed event from a disposed or rebound slot must not call the new owner.
-pub fn Runtime.fire_slot<S: Ui<N>, N: bind.Pack>(
+pub fn Runtime.fire_slot<S: Ui<N> + std.Storable, N: bind.Pack>(
     mut rt: Runtime,
     mut a: S,
     owner: u32,
@@ -1609,21 +1617,20 @@ pub fn Runtime.fire_slot<S: Ui<N>, N: bind.Pack>(
 }
 
 /// Only the application call needs the owner's context. Move the local store and
-/// URL back before handling writes and commands. Measurements target the previous
-/// event's owner without changing who receives later replies.
-priv fn Runtime.run_handler<S: Ui<N>, N: bind.Pack>(
-    mut rt: Runtime, mut a: S, h: Handler, ev: Event, measure: bool, mut pending_cmds: Vec<Cmd>
+/// URL back before handling writes and commands.
+priv fn Runtime.run_handler<S: Ui<N> + std.Storable, N: bind.Pack>(
+    mut rt: Runtime, mut a: S, h: Handler, ev: Event, mut pending_cmds: Vec<Cmd>
 ) -> bool {
     if h.owner.to_u64() >= rt.owners.len() { return false }
     let o = rt.owners[h.owner.to_u64()]
     if !o.live || o.gen != h.gen { return false }
-    let .Some(node) = unpack<N>(o.props) else { return false }
-    if !measure { rt.last_event_owner = h.owner }
     let locals = move rt.locals
     let memos = move rt.memos
     let url = move rt.url
     let cx = Cx.new_with_req(h.owner, o.gen, rt.next_req_id, move url, true, move locals, move memos)
-    a.on(node, h.msg, ev, mut cx)
+    if !a.act(h.msg, ev, mut cx) {
+        if unpack<N>(o.props) is .Some(node) { a.on(node, h.msg, ev, mut cx) }
+    }
     rt.next_req_id = cx.next_req_id
     rt.url = move cx.cur_url
     rt.locals = move cx.locals
@@ -1637,14 +1644,14 @@ priv fn Runtime.run_handler<S: Ui<N>, N: bind.Pack>(
 
 /// Dispatch one handler, flush DOM updates, then emit collected commands so
 /// refs mounted in this event exist before `focus`, `set_selection`, `set_scroll`, or `js` run.
-pub fn Runtime.dispatch_handler<S: Ui<N>, N: bind.Pack>(
+pub fn Runtime.dispatch_handler<S: Ui<N> + std.Storable, N: bind.Pack>(
     mut rt: Runtime,
     mut a: S,
     first: Handler,
     move first_ev: Event
 ) {
     let pending_cmds: Vec<Cmd> = []
-    if !rt.run_handler<S, N>(mut a, first, first_ev, false, mut pending_cmds) { return }
+    if !rt.run_handler<S, N>(mut a, first, first_ev, mut pending_cmds) { return }
     rt.emit_pre_flush_cmds(pending_cmds.view_of())
     rt.flush<S, N>(a)
     rt.emit_cmds(pending_cmds.view_of())
@@ -1653,7 +1660,7 @@ pub fn Runtime.dispatch_handler<S: Ui<N>, N: bind.Pack>(
 /// Timer replies carry only an ID. Network replies also need an owned copy of
 /// the payload because the host reuses its input buffer after this call. Look up
 /// the callback first so abandoned requests require no copy.
-pub fn Runtime.fire_async<S: Ui<N>, N: bind.Pack>(
+pub fn Runtime.fire_async<S: Ui<N> + std.Storable, N: bind.Pack>(
     mut rt: Runtime,
     mut a: S,
     req_id: u32,
@@ -1682,20 +1689,28 @@ pub fn Runtime.fire_async<S: Ui<N>, N: bind.Pack>(
     rt.dispatch_handler<S, N>(mut a, h, move ev)
 }
 
-/// The host measures layout after applying the event's DOM changes. Send all
-/// results back together to the last active owner, falling back to the root if
-/// it disappeared. This follow-up can issue commands before the browser paints.
-pub fn Runtime.resume_measure<S: Ui<N>, N: bind.Pack>(mut rt: Runtime, mut a: S, rects: Vec<Rect>) {
-    let target = if rt.last_event_owner.to_u64() < rt.owners.len() && rt.owners[rt.last_event_owner.to_u64()].live {
-        rt.last_event_owner
-    } else {
-        0u32
-    }
-    if target.to_u64() >= rt.owners.len() { return }
-    let h = Handler { owner: target, gen: rt.owners[target.to_u64()].gen, msg: [] }
-    let ev = Event.Measure { rects: rects.clone() }
+/// The host measures layout after applying the event's DOM changes. Each handler gets
+/// the measurements it asked for together, or the root gets them if the handler's owner
+/// disappeared. This follow-up can issue commands before the browser paints.
+pub fn Runtime.resume_measure<S: Ui<N> + std.Storable, N: bind.Pack>(mut rt: Runtime, mut a: S, rects: Vec<Rect>) {
+    let asked = std.mem.take(mut rt.pending_measures)
     let pending_cmds: Vec<Cmd> = []
-    if !rt.run_handler<S, N>(mut a, h, ev, true, mut pending_cmds) { return }
+    while !asked.is_empty() {
+        let h = asked[0u64].1.clone()
+        let answers: Vec<Rect> = []
+        for rect in rects {
+            if asked.any({ e => e.0 == rect.query_id && e.1 == h }) { answers.push(rect) }
+        }
+        asked.retain({ e => e.1 != h })
+        if answers.is_empty() { continue }
+        let alive = h.owner.to_u64() < rt.owners.len() && rt.owners[h.owner.to_u64()].live && rt.owners[h.owner.to_u64()].gen == h.gen
+        if !alive {
+            if rt.owners.is_empty() { return }
+            h.owner = 0u32
+            h.gen = rt.owners[0u64].gen
+        }
+        let _ = rt.run_handler<S, N>(mut a, h, Event.Measure { rects: answers }, mut pending_cmds)
+    }
     rt.emit_pre_flush_cmds(pending_cmds.view_of())
     rt.flush<S, N>(a)
     rt.emit_cmds(pending_cmds.view_of())
@@ -1703,7 +1718,7 @@ pub fn Runtime.resume_measure<S: Ui<N>, N: bind.Pack>(mut rt: Runtime, mut a: S,
 
 /// Applies a browser URL navigation (`popstate`, `<a href>`, or initial URL), waking URL readers
 /// and optionally dispatching `nav_msg` to the root owner with `Event.Navigate`.
-pub fn Runtime.navigate<S: Ui<N>, N: bind.Pack>(
+pub fn Runtime.navigate<S: Ui<N> + std.Storable, N: bind.Pack>(
     mut rt: Runtime,
     mut a: S,
     raw_url: str,
@@ -1765,7 +1780,7 @@ pub struct Host<S, N> {
     pub last_snap: Vec<u8>
 }
 
-pub fn Host.new<S: Ui<N> + bind.Pack, N: bind.Pack + std.Clone>(
+pub fn Host.new<S: Ui<N> + bind.Pack + std.Storable, N: bind.Pack + std.Clone>(
     move app: S,
     move root_node: N,
     schema_hash: u64
@@ -1773,7 +1788,7 @@ pub fn Host.new<S: Ui<N> + bind.Pack, N: bind.Pack + std.Clone>(
     Host.new_routed<S, N>(move app, move root_node, [], [], schema_hash)
 }
 
-pub fn Host.new_boot<S: Ui<N> + bind.Pack, N: bind.Pack + std.Clone>(
+pub fn Host.new_boot<S: Ui<N> + bind.Pack + std.Storable, N: bind.Pack + std.Clone>(
     move app: S,
     move root_node: N,
     move boot_msg: Vec<u8>,
@@ -1785,7 +1800,7 @@ pub fn Host.new_boot<S: Ui<N> + bind.Pack, N: bind.Pack + std.Clone>(
 /// Both first mount and hot reload create an empty runtime before dispatching
 /// the boot message. Mounting first gives the message a live owner and makes its
 /// writes visible to all readers registered by the initial render.
-priv fn boot<S: Ui<N>, N: bind.Pack + std.Clone>(mut app: S, root_node: N, boot_msg: Vec<u8>) -> Runtime {
+priv fn boot<S: Ui<N> + std.Storable, N: bind.Pack + std.Clone>(mut app: S, root_node: N, boot_msg: Vec<u8>) -> Runtime {
     let rt = Runtime.new()
     let _ = rt.mount_root<S, N>(app, root_node.clone())
     if !boot_msg.is_empty() {
@@ -1795,7 +1810,7 @@ priv fn boot<S: Ui<N>, N: bind.Pack + std.Clone>(mut app: S, root_node: N, boot_
     rt
 }
 
-pub fn Host.new_routed<S: Ui<N> + bind.Pack, N: bind.Pack + std.Clone>(
+pub fn Host.new_routed<S: Ui<N> + bind.Pack + std.Storable, N: bind.Pack + std.Clone>(
     move app: S,
     move root_node: N,
     move boot_msg: Vec<u8>,

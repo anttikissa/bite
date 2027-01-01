@@ -1,0 +1,110 @@
+namespace bite
+
+pub struct TestState { pub n: u64, pub box_ref: DomRef }
+
+priv fn test_state(n: u64) -> TestState { TestState { n, box_ref: DomRef { id: 1u32 } } }
+
+@derive(Action)
+fn test_move_to(mut s: TestState, mut ctx: Cx, id: u64, to: u32) { s.n += id + to.to_u64() }
+
+@derive(Action)
+fn test_reset(mut s: TestState, mut ctx: Cx) { s.n = 0u64 }
+
+@derive(Action)
+fn test_rename(mut s: TestState, mut ctx: Cx, id: u64, name: str) { s.n = id + name.len() }
+
+@derive(Action)
+fn test_measure(mut s: TestState, mut ctx: Cx) {
+    ctx.query_rect(7u32, s.box_ref, ctx.on(test_measured.with(100u64)))
+    ctx.query_viewport(8u32, ctx.on(test_measured.with(100u64)))
+    ctx.query_viewport(9u32, ctx.on(test_measured.with(1000u64)))
+}
+
+@derive(Action)
+fn test_measured(mut s: TestState, mut ctx: Cx, base: u64, ev: Event) {
+    if ev is .Measure { rects } { s.n += base + rects.len() }
+}
+
+@derive(Component)
+fn test_view_row(s: TestState, id: u64, mut ctx: Cx) -> View {
+    bite.html"<button on:click=${ctx.on(test_measure.with())}>${s.n + id}</button>"
+}
+
+@derive(Component)
+fn test_view(s: TestState, mut ctx: Cx) -> View { bite.html"<ul>${child(test_view_row.with(s.n))}</ul>" }
+
+priv fn rect(id: u32) -> Rect { Rect { query_id: id, x: 0.0f32, y: 0.0f32, w: 0.0f32, h: 0.0f32, extra0: 0.0f32, extra1: 0.0f32 } }
+
+/// What the build writes for an app.
+impl Numbered for test_move_to_mark { fn number() -> u64 { 0u64 } }
+impl Numbered for test_reset_mark { fn number() -> u64 { 1u64 } }
+impl Numbered for test_rename_mark { fn number() -> u64 { 2u64 } }
+impl Numbered for test_measure_mark { fn number() -> u64 { 3u64 } }
+impl Numbered for test_measured_mark { fn number() -> u64 { 4u64 } }
+impl Numbered for test_view_row_mark { fn number() -> u64 { 5u64 } }
+impl Numbered for test_view_mark { fn number() -> u64 { 6u64 } }
+impl Ui<PackedCall> for TestState {
+    fn draw(a: Self, call: [u8], mut cx: Cx) -> Option<View> {
+        match call_number(call) {
+            5u64 => test_view_row.run(a, mut cx, call)
+            6u64 => test_view.run(a, mut cx, call)
+            _ => .None
+        }
+    }
+    fn act(mut a: Self, call: [u8], ev: Event, mut cx: Cx) -> bool {
+        match call_number(call) {
+            3u64 => test_measure.run(mut a, mut cx, ev, call)
+            4u64 => test_measured.run(mut a, mut cx, ev, call)
+            _ => false
+        }
+    }
+}
+
+test "an action call runs its function with the packed arguments" {
+    let s = test_state(1u64)
+    let ctx = Cx.new(0u32, 0u32, LocalStore.new())
+    assert test_move_to.run(mut s, mut ctx, Event.None, pack(test_move_to.with(40u64, 1u32)))
+    assert s.n == 42u64
+    assert test_reset.run(mut s, mut ctx, Event.None, pack(test_reset.with()))
+    assert s.n == 0u64
+    assert test_rename.run(mut s, mut ctx, Event.None, pack(test_rename.with(10u64, "title")))
+    assert s.n == 15u64
+}
+
+test "damaged arguments are refused" {
+    let s = test_state(1u64)
+    let ctx = Cx.new(0u32, 0u32, LocalStore.new())
+    let call = pack(test_move_to.with(40u64, 1u32))
+    assert !test_move_to.run(mut s, mut ctx, Event.None, call[0u64..call.len() - 1u64])
+    assert s.n == 1u64
+}
+
+test "a component call renders its view" {
+    let ctx = Cx.new(0u32, 0u32, LocalStore.new())
+    let .Some(v) = test_view_row.run(test_state(7u64), mut ctx, pack(test_view_row.with(1u64))) else { assert false; return }
+    assert v.holes.len() == 2u64
+}
+
+test "each handler receives the measurements it asked for" {
+    let s = test_state(0u64)
+    let rt = Runtime.new()
+    let _ = rt.mount_root<TestState, PackedCall>(s, PackedCall { bytes: pack(test_view.with()) })
+    let ask = Handler { owner: 0u32, gen: rt.owners[0u64].gen, msg: pack(test_measure.with()) }
+    rt.dispatch_handler<TestState, PackedCall>(mut s, ask, Event.None)
+    rt.resume_measure<TestState, PackedCall>(mut s, [rect(7u32), rect(8u32), rect(9u32)])
+    assert s.n == 1103u64
+    rt.resume_measure<TestState, PackedCall>(mut s, [rect(7u32)])
+    assert s.n == 1103u64
+}
+
+priv struct Big { _unused: bool }
+impl Numbered for Big { fn number() -> u64 { 300u64 } }
+
+test "large function numbers survive packing" {
+    let call = pack(action_call<Big, u64>(7u64))
+    assert call_number(call) == 300u64
+    assert call_args<Big, u64>(call) == .Some(7u64)
+    for n in [0u64, 127u64, 128u64, 255u64, 256u64, 32_767u64] {
+        assert call_number(pack(ActionCall { number: n, args: NoArgs {} })) == n
+    }
+}

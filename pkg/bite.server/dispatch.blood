@@ -1,0 +1,250 @@
+/// Writes the code that connects an app to the browser: which marked function runs for
+/// which call, and the functions the browser may call. App authors never see this file.
+/// Every save runs this, so it reads the marks from the app's files without starting Blood.
+/// A mark that it misses gets no number, and then Blood refuses to build the app.
+namespace bite.server
+
+/// Browser features that cost download size. The build includes them all by default.
+@derive(Copy, Eq)
+pub struct DispatchFeatures { pub network: bool, pub measure: bool }
+
+pub const ALL_FEATURES: DispatchFeatures = DispatchFeatures { network: true, measure: true }
+
+pub struct MarkedFn { pub path: str, pub action: bool, pub app: str }
+
+priv fn last_name(path: str) -> str {
+    let (_, name) = split_entry(path)
+    if name.is_empty() { path.clone() } else { name }
+}
+
+/// Splits at the first `sep`. Without one, both parts are empty.
+priv fn halves(text: str, sep: str) -> (str, str) {
+    let parts = text.split(sep)
+    if parts.len() < 2u64 { return ("", "") }
+    let first = parts[0u64].clone()
+    let rest = slice_str_b(text, first.len() + sep.len(), text.len())
+    (first, rest)
+}
+
+priv fn count_word(code: str, word: str) -> u64 {
+    let n = 0u64
+    let i = 0u64
+    while i + word.len() <= code.len() {
+        let same = for k in 0..word.len() {
+            if code.byte(i + k) != word.byte(k) { break false }
+        } else { true }
+        if same && (i == 0u64 || !is_ident_char(code.byte(i - 1u64))) && (i + word.len() == code.len() || !is_ident_char(code.byte(i + word.len()))) { n += 1u64 }
+        i += 1u64
+    }
+    n
+}
+
+/// Finds the marked functions in one file. Explains a mark that it cannot read.
+priv fn marks_in(f: BloodFile) -> Result<Vec<MarkedFn>, str> {
+    let found: Vec<MarkedFn> = []
+    let pieces = f.code.split("@derive(")
+    for i in 1u64..pieces.len() {
+        let (inside, after) = halves(pieces[i], ")")
+        let action = contains_word(inside, "bite.Action")
+        let component = contains_word(inside, "bite.Component")
+        if !action && !component { continue }
+        if action && component { return .Err { error: "${f.rel}: a function is either a component or an action" } }
+        let line = after.trim()
+        if line.starts_with("priv ") { return .Err { error: "${f.rel}: remove `priv` from the marked function, so Bite can call it" } }
+        let decl = if line.starts_with("pub ") { slice_str_b(line, 4u64, line.len()).trim() } else { line }
+        let (name, params) = halves(decl, "(")
+        let (_, rest) = halves(params, ":")
+        let path = slice_str_b(name, 3u64, name.len()).trim()
+        let plain = !path.is_empty() && (for k in 0..path.len() {
+            if !is_ident_char(path.byte(k)) && path.byte(k) != 46u8 { break false }
+        } else { true })
+        if !name.starts_with("fn ") || !plain || rest.is_empty() {
+            return .Err { error: "${f.rel}: put `@derive(bite.${if action { "Action" } else { "Component" }})` directly above a function that takes the app first" }
+        }
+        let end = 0u64
+        while end < rest.len() && rest.byte(end) != 44u8 && rest.byte(end) != 41u8 { end += 1u64 }
+        let app = slice_str_b(rest, 0u64, end).trim()
+        let full = "${f.ns}.${path}"
+        found.push(MarkedFn { path: full, action, app })
+    }
+    if count_word(f.code, "bite.Action") + count_word(f.code, "bite.Component") != found.len() {
+        return .Err { error: "${f.rel}: write each mark as `@derive(bite.Action)` or `@derive(bite.Component)`" }
+    }
+    if !found.is_empty() && f.ns.is_empty() { return .Err { error: "${f.rel}: start the file with its namespace" } }
+    if !found.is_empty() && count_word(f.code, "namespace") != 1u64 { return .Err { error: "${f.rel}: use one namespace per file" } }
+    .Ok { value: found }
+}
+
+/// Finds all marked functions of an app, sorted by name.
+pub fn find_marks(files: [BloodFile]) -> Result<Vec<MarkedFn>, str> {
+    let found: Vec<MarkedFn> = []
+    for f in files {
+        match marks_in(f) {
+            .Ok { value } => { for m in value { found.push(m.clone()) } }
+            .Err { error } => return .Err { error }
+        }
+    }
+    found.sort_by_key({ m => m.path.clone() })
+    .Ok { value: found }
+}
+
+/// The app type's full name, from its one `X.parts() -> bite.Parts<X>` function.
+priv fn find_app(files: [BloodFile]) -> Result<str, str> {
+    let apps: Vec<str> = []
+    for f in files {
+        let pieces = f.code.split(".parts() -> bite.Parts<")
+        for i in 1u64..pieces.len() {
+            let before = pieces[i - 1u64]
+            let start = before.len()
+            while start > 0u64 && is_ident_char(before.byte(start - 1u64)) { start -= 1u64 }
+            apps.push("${f.ns}.${slice_str_b(before, start, before.len())}")
+        }
+    }
+    if apps.len() != 1u64 { return .Err { error: "expected one `parts() -> bite.Parts<..>` function, found ${apps.len()}" } }
+    .Ok { value: apps[0u64].clone() }
+}
+
+priv fn exports(app: str, features: DispatchFeatures) -> str {
+    let types = "<${app}, bite.PackedCall>"
+    let out: str = """
+        @export("bite_open")
+        pub fn bite_open() -> u64 {
+            let parts = ${app}.parts()
+            bite.host_open${types}((parts.state)(), bite.PackedCall { bytes: bite.pack(parts.view) }, ${app}.schema_hash())
+        }
+
+        @export("bite_init")
+        pub fn bite_init(handle: u64, mut out: [u8]) -> u32 { bite.host_init${types}(handle, mut out) }
+
+        @export("bite_flush")
+        pub fn bite_flush(handle: u64, mut out: [u8]) -> u32 { bite.host_flush${types}(handle, mut out) }
+
+        @export("bite_event")
+        pub fn bite_event(handle: u64, owner: u32, gen: u32, inst: u32, slot: u32, kind: u32, payload: [u8], mut out: [u8]) -> u32 {
+            bite.host_event${types}(handle, owner, gen, inst, slot, kind, payload, mut out)
+        }
+
+        @export("bite_export_state")
+        pub fn bite_export_state(handle: u64, mut out: [u8]) -> u32 { bite.host_export_state${types}(handle, mut out) }
+
+        @export("bite_import_state")
+        pub fn bite_import_state(handle: u64, data: [u8], mut out: [u8]) -> u32 { bite.host_import_state${types}(handle, data, mut out) }
+
+        @export("bite_close")
+        pub fn bite_close(handle: u64) -> u32 { bite.host_close${types}(handle) }
+
+        """
+    let extra_calls = ""
+    if features.measure {
+        let resume = """
+            @export("bite_resume")
+            pub fn bite_resume(handle: u64, payload: [u8], mut out: [u8]) -> u32 { bite.host_resume${types}(handle, payload, mut out) }
+
+            """
+        out = "${out}\n${resume}"
+        extra_calls = "${extra_calls}        let _ = bite_resume(h, inp, mut out)\n"
+    }
+    if features.network {
+        let network = """
+            @export("bite_async")
+            pub fn bite_async(handle: u64, req_id: u32, kind: u32, status: u32, payload: [u8], mut out: [u8]) -> u32 {
+                bite.host_async${types}(handle, req_id, kind, status, payload, mut out)
+            }
+
+            """
+        out = "${out}\n${network}"
+        extra_calls = "${extra_calls}        let _ = bite_async(h, 0u32, 0u32, 0u32, inp, mut out)\n"
+    }
+    // Blood keeps only what the entry function reaches, so the entry names every export.
+    let entry = """
+        @export("bite_root")
+        pub fn root(flag: u32) -> u32 {
+            if flag == 0x4b41_4e32u32 {
+                let h = bite_open()
+                let inp: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+                let out: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+                let _ = bite_init(h, mut out)
+                let _ = bite_flush(h, mut out)
+                let _ = bite_event(h, 0u32, 0u32, 0u32, 0u32, 0u32, inp, mut out)
+
+        ${extra_calls}
+                let _ = bite_export_state(h, mut out)
+                let _ = bite_import_state(h, inp, mut out)
+                let _ = bite_close(h)
+            }
+            0x4b41_4e32u32
+        }
+
+        """
+    "${out}\n${entry}"
+}
+
+/// Turns an app's source files into the source of the connecting code.
+pub fn dispatch_source(files: [BloodFile], features: DispatchFeatures) -> Result<str, str> {
+    let app = match find_app(files) {
+        .Ok { value } => value
+        .Err { error } => return .Err { error }
+    }
+    let marks = match find_marks(files) {
+        .Ok { value } => value
+        .Err { error } => return .Err { error }
+    }
+    let (space, type_name) = split_entry(app)
+    let numbers = ""
+    let draws = ""
+    let acts = ""
+    for i in 0..marks.len() {
+        let m = marks[i]
+        if last_name(m.app) != type_name {
+            return .Err { error: "${m.path}: its first parameter is `${m.app}`, but this app is `${type_name}`" }
+        }
+        numbers = "${numbers}impl bite.Numbered for ${m.path}_mark { fn number() -> u64 { ${i}u64 } }\n"
+        if m.action {
+            acts = "${acts}            ${i}u64 => ${m.path}.run(mut app_, mut ctx_, ev_, call_)\n"
+        } else {
+            draws = "${draws}            ${i}u64 => ${m.path}.run(app_, mut ctx_, call_)\n"
+        }
+    }
+    if draws.is_empty() { return .Err { error: "no function is marked `@derive(bite.Component)`" } }
+    let code = """
+        // Written by the Bite build. Changes here are lost.
+        namespace ${space}
+
+        ${numbers}
+        impl bite.Ui<bite.PackedCall> for ${app} {
+            fn draw(app_: Self, call_: [u8], mut ctx_: bite.Cx) -> Option<bite.View> {
+                let view_ = match bite.call_number(call_) {
+
+        ${draws}
+                    _ => .None
+                }
+                assert view_ is .Some(_)
+                view_
+            }
+            fn act(mut app_: Self, call_: [u8], ev_: bite.Event, mut ctx_: bite.Cx) -> bool {
+                let done_ = match bite.call_number(call_) {
+
+        ${acts}
+                    _ => false
+                }
+                assert done_
+                true
+            }
+        }
+
+
+        """
+    .Ok { value: "${code}${exports(app, features)}" }
+}
+
+/// Writes the connecting code for the app package in `dir` to `file`, only when it changed.
+pub fn write_dispatch(dir: str, file: str, features: DispatchFeatures) -> Result<(), str> needs { std.sys.Fs } {
+    let source = match dispatch_source(scan_package_blood_files(dir, ""), features) {
+        .Ok { value } => value
+        .Err { error } => return .Err { error }
+    }
+    let old = try { std.sys.Fs.read_text(file)? } catch { _ => "" }
+    if old == source { return .Ok { value: () } }
+    try { std.sys.Fs.write(file, std.bytes.of_str(source))? } catch { err => return .Err { error: "could not write ${file}: ${std.text.show(err)}" } }
+    .Ok { value: () }
+}
