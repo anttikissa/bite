@@ -62,3 +62,23 @@ test "the config check names the mistake" {
     dup_w.workers = ["snack.bots.main", "snack.bots.main"]
     assert dup_w.problem() == .Some("duplicate worker entry \"snack.bots.main\"")
 }
+
+test "cron needs a server and its own entries" {
+    let cfg = two_apps()
+    cfg.cron = [CronJob { time: "0 3 * * *", entry: "snack.cleanup.main" }]
+    assert cfg.problem() is .None
+
+    cfg.cron.push(CronJob { time: "0 4 * * *", entry: "snack.cleanup.main" })
+    assert cfg.problem() == .Some("duplicate cron entry \"snack.cleanup.main\"")
+
+    cfg.cron = [CronJob { time: "0 3 * * *", entry: "snack.bots.main" }]
+    assert cfg.problem() == .Some("cron entry \"snack.bots.main\" is also a worker")
+
+    cfg.cron = [CronJob { time: "0 3 * * *", entry: "" }]
+    assert cfg.problem() == .Some("cron entry for \"0 3 * * *\" is empty")
+
+    cfg.cron = [CronJob { time: "0 3 * * *", entry: "snack.cleanup.main" }]
+    cfg.workers = []
+    cfg.server = ""
+    assert cfg.problem() == .Some("cron requires a server entry")
+}

@@ -31,6 +31,8 @@ Every Bite app is a plain Blood package wired explicitly in `bite.toml`:
 # Optional for full-stack apps (omit for browser-only demos):
 # server = "myapp.server.main"
 # workers = "myapp.bots.main"
+# [cron]
+# "0 3 * * *" = "myapp.cleanup.main"   # every night at 03:00
 
 [app]
 entry = "myapp.root"

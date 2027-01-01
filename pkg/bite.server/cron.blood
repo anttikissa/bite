@@ -1,0 +1,126 @@
+/// Runs the programs in the `[cron]` section of `bite.toml` while `bite serve` is up.
+namespace bite.server
+
+priv struct CronRun {
+    spec: ProcessSpec
+    schedule: schedule.CronSchedule
+    next_ns: i64
+    child: Option<GuardedChild>
+}
+
+/// Explains why `time` is not a valid cron time.
+priv fn cron_time_problem(time: str) -> Option<str> {
+    try {
+        let _ = schedule.CronSchedule.parse(time)?
+        .None
+    } catch {
+        schedule.CronError { .. } => .Some("[cron] \"${time}\" is not a cron time. Use five fields: minute, hour, day, month, weekday"),
+    }
+}
+
+/// Seconds east of UTC at `ns`. Falls back to UTC when the machine has no usable time zone.
+priv fn local_offset(ns: i64) -> i32 needs { std.sys.Clock } {
+    try {
+        std.sys.Clock.zone_offset(std.time.Timestamp { ns })?.to_i32()
+    } catch {
+        std.sys.IoError { .. } => 0i32,
+    }
+}
+
+/// The next start after `after_ns`. A time that a clock change skips runs right after the change,
+/// and a time that it repeats runs once.
+priv fn next_cron_ns(s: schedule.CronSchedule, after_ns: i64, offset: i64 -> i32) -> i64 {
+    s.next_after_with_offset(after_ns, offset, .ShiftForward, .First) ?? i64.MAX
+}
+
+priv fn cron_new(move specs: Vec<(str, ProcessSpec)>) -> Vec<CronRun> needs { std.sys.Clock, std.sys.Stdio } {
+    let now = std.sys.Clock.wall().ns
+    let runs: Vec<CronRun> = []
+    for item in move specs {
+        let (time, spec) = move item
+        try {
+            let s = schedule.CronSchedule.parse(time)?
+            runs.push(CronRun { spec: move spec, schedule: s, next_ns: next_cron_ns(s, now, |t: i64| -> i32 { local_offset(t) }), child: .None })
+        } catch {
+            schedule.CronError { .. } => std.sys.Stdio.eprintln("bite: ${cron_time_problem(time) ?? time}"),
+        }
+    }
+    runs
+}
+
+/// Reports finished jobs and starts the ones that are due. A job never runs twice at once.
+priv fn cron_tick(mut runs: Vec<CronRun>) needs { std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    let now = std.sys.Clock.wall().ns
+    for i in 0u64..runs.len() {
+        let name = runs[i].spec.name.clone()
+        let taken = std.mem.replace(mut runs[i].child, .None)
+        match move taken {
+            .Some(running) => {
+                let c = move running
+                let exited = try { c.child.try_wait()? } catch { std.sys.IoError { .. } => .None }
+                match exited {
+                    .Some(status) => {
+                        reap_child(move c)
+                        match status {
+                            .Code { code: 0u8 } => {}
+                            other => std.sys.Stdio.eprintln("[cron:${name}] failed: ${std.text.show(other)}"),
+                        }
+                    }
+                    .None => set_child(mut runs[i].child, .Some(move c))
+                }
+            }
+            .None => {}
+        }
+        if now < runs[i].next_ns { continue }
+        runs[i].next_ns = next_cron_ns(runs[i].schedule, now, |t: i64| -> i32 { local_offset(t) })
+        if runs[i].child is .Some(_) {
+            std.sys.Stdio.eprintln("[cron:${name}] skipped: the previous run has not finished")
+            continue
+        }
+        match spawn_spec(runs[i].spec) {
+            .Ok { value } => {
+                std.sys.Stdio.eprintln("[cron:${name}] started (pid ${value.child.pid()})")
+                set_child(mut runs[i].child, .Some(move value))
+            }
+            .Err { error } => std.sys.Stdio.eprintln("[cron:${name}] failed to start: ${error}"),
+        }
+    }
+}
+
+priv fn cron_stop_all(move runs: Vec<CronRun>) needs { std.sys.Process } {
+    for run in move runs {
+        let CronRun { spec, child, .. } = move run
+        match move child {
+            .Some(c) => stop_child_gracefully(move c, spec.stop_timeout_ms)
+            .None => {}
+        }
+    }
+}
+
+test "[cron] reads times and entries and rejects mistakes" {
+    let head = "server = \"a.server.main\"\n[cron]\n"
+    let .Ok { value: p } = parse_project_toml("${head}\"0 3 * * *\" = \"a.cleanup.main\"\n\"*/5 * * * *\" = \"a.poll.main\"\n") else { assert false; return }
+    assert p.config.cron == [
+        bite.CronJob { time: "0 3 * * *", entry: "a.cleanup.main" },
+        bite.CronJob { time: "*/5 * * * *", entry: "a.poll.main" },
+    ]
+    assert parse_project_toml("${head}\"0 25 * * *\" = \"a.cleanup.main\"\n") is .Err { .. }
+    assert parse_project_toml("${head}\"0 3 * * *\" = 1\n") is .Err { .. }
+    assert parse_project_toml("${head}\"0 3 * * *\" = \"\"\n") is .Err { .. }
+    assert parse_project_toml("[cron]\n\"0 3 * * *\" = \"a.cleanup.main\"\n[app]\nentry = \"a.root\"\n") is .Err { .. }
+}
+
+// Helsinki changes from UTC+2 to UTC+3 on 2027-03-28 at 01:00 UTC.
+priv const HELSINKI_CHANGE: i64 = 1_806_195_600_000_000_000i64
+
+priv fn helsinki(ns: i64) -> i32 { if ns < HELSINKI_CHANGE { 7200i32 } else { 10800i32 } }
+
+test "cron times follow the local clock through daylight saving" {
+    let change = HELSINKI_CHANGE
+    let hour = 3_600_000_000_000i64
+    let s = try { schedule.CronSchedule.parse("30 4 * * *")? } catch { schedule.CronError { .. } => { assert false; return } }
+    assert next_cron_ns(s, change - hour, |t: i64| -> i32 { helsinki(t) }) == change + hour / 2i64
+    assert next_cron_ns(s, change - 25i64 * hour, |t: i64| -> i32 { helsinki(t) }) == change - 24i64 * hour + hour * 3i64 / 2i64
+    let skipped = try { schedule.CronSchedule.parse("30 3 * * *")? } catch { schedule.CronError { .. } => { assert false; return } }
+    assert next_cron_ns(skipped, change - hour, |t: i64| -> i32 { helsinki(t) }) == change
+}

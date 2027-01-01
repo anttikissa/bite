@@ -15,6 +15,9 @@ out_dir = "dist"                      # optional build output directory (default
 bots = 50
 reset_secs = 3600
 
+[cron]                                # optional programs that bite serve runs at set times
+"0 3 * * *" = "myapp.cleanup.main"    # every night at 03:00
+
 [app]                                 # single app (or use [apps.<name>] for multiple); optional with server
 entry = "myapp.client.main"           # required browser WASM entry
 url = "/"                             # optional URL prefix (default "/")
@@ -30,12 +33,31 @@ dir = "engine"                        # optional relative package directory
 optimize = "speed"                    # "size" (default) or "speed"
 ```
 
+### `[cron]`
+
+Each line in `[cron]` starts one program at the given times:
+
+```toml
+[cron]
+"0 3 * * *" = "myapp.cleanup.main"      # every night at 03:00
+"*/10 * * * *" = "myapp.refresh.main"   # every 10 minutes
+```
+
+- The five fields are minute, hour, day of the month, month, and weekday. Times use the time zone of the machine.
+- Each program has its own `main` function and runs as its own process. It gets the same environment and working directory as a worker. Return 0 on success. Bite logs any other result as a failure.
+- Only `bite serve` runs the jobs. `bite dev` does not. To test a job, run `bite build`, then start the program from `dist/cron/`.
+- A job never runs twice at the same time. If the previous run has not finished, Bite skips the new run and logs it.
+- When Bite stops, it stops the job's own process. Programs that the job started can continue until they finish.
+- Bite does not repeat runs that it missed while it was stopped.
+- When daylight saving time skips a job's time, the job runs right after the change. When a time occurs twice, the job runs once.
+- `[cron]` needs a `server`. Each time and each program can appear only once.
+
 ## CLI commands
 
 - `bite new [DIR]` creates a new Bite project (`--template basic|bare|fullstack`, `--name NAME`, `-y`). Without `DIR`, it inspects the current directory: if empty or fresh, it offers to scaffold there without overwriting existing files; otherwise it offers to create a new subfolder.
 - `bite dev` builds unoptimized dev targets into `dist/dev/`, serves the app, and watches traced `.blood` and `.css` files.
-- `bite build` compiles production targets with fast defaults: thin LTO (`--opt z` or `--opt 3`) for WebAssembly modules and `--opt 1 --lto off` for `server` and `workers`. Pass `bite build --full` for full LTO (`--lto full`, plus `--opt 3` on native binaries).
-- `bite serve` starts the production server and supervises any configured `workers`. The server and workers stop when `bite serve` ends. On macOS and Linux, they also stop after a crash or a forced kill of `bite serve`.
+- `bite build` compiles production targets with fast defaults: thin LTO (`--opt z` or `--opt 3`) for WebAssembly modules and `--opt 1 --lto off` for `server`, `workers`, and `[cron]` jobs. Pass `bite build --full` for full LTO (`--lto full`, plus `--opt 3` on native binaries).
+- `bite serve` starts the production server, supervises any configured `workers`, and runs `[cron]` jobs at their times. The server, workers, and running jobs stop when `bite serve` ends. On macOS and Linux, they also stop after a crash or a forced kill of `bite serve`.
 - `bite update` checks GitHub for the latest Bite release, installs the required Blood toolchain if newer, and atomically replaces `~/.blood/bin/bite` and `~/.blood/share/bite/`. Pass `--check` to check without installing (exit 0 up to date, 1 update available, 2 error) or `--force` to reinstall the current release. Run `bite --version` to print the installed version.
 
 ## Loading config and `[settings]` in Blood

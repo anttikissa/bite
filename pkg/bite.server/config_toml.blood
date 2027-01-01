@@ -233,6 +233,7 @@ pub fn parse_project_toml(text: str) -> Result<Project, str> {
     let out_dir = "dist"
     let server = ""
     let workers: Vec<str> = []
+    let cron: Vec<bite.CronJob> = []
     let apps: Vec<bite.App> = []
     let settings_entries: Vec<toml.Entry> = []
     let has_app = false
@@ -260,6 +261,16 @@ pub fn parse_project_toml(text: str) -> Result<Project, str> {
                     }
                 }
                 _ => return .Err { error: "bite.toml: workers must be a string or list of strings" },
+            }
+        } else if e.key == "cron" {
+            match e.value.clone() {
+                .Table { entries: centries } => {
+                    for ce in centries {
+                        if cron_time_problem(ce.key) is .Some(problem) { return .Err { error: "bite.toml: ${problem}" } }
+                        cron.push(bite.CronJob { time: ce.key.clone(), entry: expect_str(ce.value.clone(), "[cron] \"${ce.key}\"")? })
+                    }
+                }
+                _ => return .Err { error: "bite.toml: [cron] must be a table" },
             }
         } else if e.key == "settings" {
             match e.value.clone() {
@@ -297,7 +308,7 @@ pub fn parse_project_toml(text: str) -> Result<Project, str> {
     if has_app && has_apps {
         return .Err { error: "bite.toml: use either [app] or [apps.<name>], not both" }
     }
-    let config = bite.Config { out_dir, server, workers, apps }
+    let config = bite.Config { out_dir, server, workers, cron, apps }
     if config.problem() is .Some(msg) {
         return .Err { error: "bite.toml: ${msg}" }
     }

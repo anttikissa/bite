@@ -1,0 +1,80 @@
+/// Nightly job from the `[cron]` section in `bite.toml`. Runs `check-links.sh` and adds each new problem
+/// to the alerts file. `deploy.sh` stops while that file has lines.
+namespace bite_server.checklinks
+
+/// Broken links from the output of `check-links.sh`, or the reason why the check itself failed.
+priv fn problems(stdout: str, stderr: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in stdout.split("\n") {
+        let text = line.trim()
+        if text.is_empty() || text.starts_with("==>") || text == "Broken links found" { continue }
+        out.push("broken link: ${text}")
+    }
+    if out.is_empty() { out.push("link check failed: ${stderr.trim().replace("\n", " ")}") }
+    out
+}
+
+/// Adds the problems that `old` does not list yet.
+priv fn add_alerts(old: str, time: str, found: [str]) -> str {
+    let text = old.clone()
+    for p in found {
+        if text.contains("${p}\n") { continue }
+        text = "${text}${time} checklinks: ${p}\n"
+    }
+    text
+}
+
+priv fn local_time() -> str needs { std.sys.Clock } {
+    let now = std.sys.Clock.wall()
+    let offset = try { std.sys.Clock.zone_offset(now)? } catch { std.sys.IoError { .. } => 0i64 }
+    let seconds = std.time.Timestamp { ns: now.ns / 1_000_000_000i64 * 1_000_000_000i64 }
+    std.text.show(std.time.at_offset(seconds, offset)).replace("T", " ")
+}
+
+/// Puts the problems in the server log when the alerts file cannot be updated.
+priv fn unsaved(path: str, found: [str]) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("checklinks: could not update ${path}")
+    for p in found { std.sys.Stdio.eprintln("checklinks: ${p}") }
+    1u8
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let path = std.sys.Env.var("SITE_ALERTS_FILE") ?? ".bite/alerts.log"
+        let found = try {
+            let out = std.sys.Process.run_status(std.sys.Command {
+                program: "./check-links.sh",
+                args: [],
+                cwd: "",
+                stdout: .Capture,
+                stderr: .Capture,
+                timeout_ns: 600_000_000_000u64,
+            })?
+            if out.status is .Code { code: 0u8 } { return 0u8 }
+            problems(out.stdout, out.stderr)
+        } catch {
+            err => problems("", std.text.show(err)),
+        }
+        try {
+            bite.server.ensure_parent_dir(path)
+            let old = if std.sys.Fs.exists(path)? { std.sys.Fs.read_text(path)? } else { "" }
+            std.sys.Fs.write(path, std.bytes.of_str(add_alerts(old, local_time(), found)))?
+            0u8
+        } catch {
+            std.sys.IoError { .. } => unsaved(path, found),
+            std.Malformed { .. } => unsaved(path, found),
+        }
+    }
+}
+
+test "each broken link becomes one alert" {
+    let found = problems("==> Checking outside links\n404 https://a.example/x\n000 https://b.example/\nBroken links found\n", "")
+    assert found == ["broken link: 404 https://a.example/x", "broken link: 000 https://b.example/"]
+    let once = add_alerts("", "2027-01-01 03:00:00", found)
+    assert once == "2027-01-01 03:00:00 checklinks: broken link: 404 https://a.example/x\n2027-01-01 03:00:00 checklinks: broken link: 000 https://b.example/\n"
+    assert add_alerts(once, "2027-01-02 03:00:00", found) == once
+}
+
+test "a check that cannot run is an alert too" {
+    assert problems("", "curl: (28) timed out\n") == ["link check failed: curl: (28) timed out"]
+}

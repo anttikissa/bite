@@ -25,6 +25,15 @@ pub struct File {
     pub path: str
 }
 
+/// A program that `bite serve` runs at set times.
+@derive(Eq)
+pub struct CronJob {
+    /// Five-field cron time in the machine's time zone, for example `"0 3 * * *"`.
+    pub time: str
+    /// Blood entry point of the program, for example `"my_app.cleanup.main"`.
+    pub entry: str
+}
+
 /// One independent Bite browser app. Paths are relative to the project root.
 @derive(Eq)
 pub struct App {
@@ -51,6 +60,8 @@ pub struct Config {
     pub server: str = ""
     /// Optional Blood entry points of independent background worker binaries.
     pub workers: Vec<str> = []
+    /// Optional programs that run at set times.
+    pub cron: Vec<CronJob> = []
     pub apps: Vec<App> = []
 }
 
@@ -111,6 +122,18 @@ pub fn Config.problem(cfg: Config) -> Option<str> {
         }
         for j in 0..i {
             if cfg.workers[j] == w { return .Some("duplicate worker entry \"${w}\"") }
+        }
+    }
+    if cfg.server.is_empty() && !cfg.cron.is_empty() {
+        return .Some("cron requires a server entry")
+    }
+    for i in 0..cfg.cron.len() {
+        let job = cfg.cron[i]
+        if job.entry.is_empty() { return .Some("cron entry for \"${job.time}\" is empty") }
+        if job.entry == cfg.server { return .Some("cron entry \"${job.entry}\" duplicates server entry") }
+        if cfg.workers.contains(job.entry) { return .Some("cron entry \"${job.entry}\" is also a worker") }
+        for j in 0..i {
+            if cfg.cron[j].entry == job.entry { return .Some("duplicate cron entry \"${job.entry}\"") }
         }
     }
     for i in 0..cfg.apps.len() {

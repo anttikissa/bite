@@ -48,6 +48,7 @@ js = "client/bridge.js"
 - `bite dev`, `bite build`, and `bite serve` compile and supervise `server` and each worker as separate sibling binaries.
 - Every supervised process receives `BITE_PORT`, a stable `BITE_WORKER_TOKEN`, and the absolute `BITE_CONFIG` path merged with your OS environment variables.
 - Both `server` and `workers` read typed values from `[settings]` with `bite.server.settings(".")`. Editing `[settings]` in `bite dev` restarts affected processes immediately with no recompile.
+- To run a program at set times, such as a nightly cleanup, add it to [`[cron]`](/docs/reference/server-config). `bite serve` starts it.
 
 ## Full-stack server with `bite.server`
 

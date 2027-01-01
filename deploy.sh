@@ -192,6 +192,15 @@ prune() {
   done < <(ls -1t "$BITE_HOME/releases")
 }
 
+# Nightly jobs write problems to this file. It must be empty before anything new is published.
+check_alerts() {
+  local file="$BITE_HOME/data/alerts.log"
+  if [ -s "$file" ]; then
+    cat "$file" >&2
+    die "nightly checks found problems. Fix them, empty $file, and deploy again"
+  fi
+}
+
 publish_site() {
   local live id commit target old='' base="http://127.0.0.1:$PORT" i path css
   live=$(realpath "$BITE_HOME/current")
@@ -201,7 +210,7 @@ publish_site() {
   target="sites/$commit"
   scratch=$(mktemp -d "$STAGE/site.XXXXXX")
   step "Rendering website $commit for $id"
-  git -C "$REPO" archive "$commit" server/site/Landing.html server/site/home.md 'server/site/*.css' docs BENCHMARKS.md | tar -xf - -C "$scratch"
+  git -C "$REPO" archive "$commit" server/site/Landing.html server/site/home.md 'server/site/*.css' docs README.md BENCHMARKS.md | tar -xf - -C "$scratch"
   cp "$live/examples/cart/Cart.css" "$scratch/server/site/"
   mkdir -p "$scratch/examples/cart"
   cp "$live/examples/cart/Cart.blood" "$scratch/examples/cart/"
@@ -214,6 +223,9 @@ publish_site() {
   if grep -Eq '\{\{[a-z_]+\}\}' "$scratch/pages/0.html"; then die 'unresolved homepage slot'; fi
   sed -i "s|href=\"/r/$id/styles/|href=\"/r/$id/site-$styles/styles/|g" "$scratch"/pages/*.html
   if grep -q '<h1>Render error</h1>' "$scratch"/pages/*.html; then die 'page rendering failed'; fi
+  mkdir -p "$scratch/pages/src/server/site"
+  cp -r "$scratch/docs" "$scratch/README.md" "$scratch/BENCHMARKS.md" "$scratch/pages/src/" # for check-links.sh
+  cp "$scratch/server/site/Landing.html" "$scratch/server/site/home.md" "$scratch/pages/src/server/site/"
   local -a fetch=() expected=()
   mkdir "$scratch/check"
   while read -r i path; do
@@ -253,11 +265,11 @@ publish_site() {
 }
 
 case "${1:-}" in
-  site) publish_site "${2:-HEAD}" ;;
+  site) check_alerts; publish_site "${2:-HEAD}" ;;
   build) build_release "${2:-HEAD}" ;;
   use) use_release "${2:?usage: deploy.sh use RELEASE}" ;;
   rollback)
     [ -L "$BITE_HOME/previous" ] || die "no previous release"
     use_release "$(basename "$(readlink "$BITE_HOME/previous")")" ;;
-  *) build_release "${1:-HEAD}"; use_release "$RELEASE"; prune ;;
+  *) check_alerts; build_release "${1:-HEAD}"; use_release "$RELEASE"; prune ;;
 esac

@@ -22,6 +22,7 @@ js = "client/bridge.js"
 
 - `bite dev` builds and supervises `server` and each worker as independent sibling processes. Editing server code restarts only `server`; editing worker code restarts only that worker; editing client code hot-reloads WASM without restarting either. When `bite dev` or `bite serve` ends, the server and all workers stop. On macOS and Linux, they also stop after a crash or a forced kill of Bite.
 - Editing `[settings]` in `bite.toml` restarts affected processes immediately with no recompile.
+- To run a program at set times, such as a nightly cleanup, add it to [`[cron]`](/docs/reference/server-config). `bite serve` starts it.
 - `server` and `workers` read `[settings]` from `bite.toml` via `bite.server.settings(".")`, and receive `BITE_PORT`, `BITE_WORKER_TOKEN`, and `BITE_CONFIG` in the environment.
 
 For apps with multiple independent browser bundles (such as a public app and an `/admin` panel), use `[apps.<name>]`:

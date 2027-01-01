@@ -358,6 +358,13 @@ priv fn run_project_prod(
             return 1u8
         }
     }
+    for job in project.cron {
+        let bin = cron_build_path(root, project, job.entry)
+        if !file_exists(bin) {
+            std.sys.Stdio.eprintln("bite serve: ${bin} not found. Run `bite build` first.")
+            return 1u8
+        }
+    }
     let token = if project.workers.is_empty() {
         ""
     } else {
@@ -377,6 +384,10 @@ priv fn run_project_prod(
         let w_bin = worker_build_path(root, project, w_entry, true)
         worker_specs.push(make_worker_spec(root, w_entry, w_bin, child_env))
     }
+    let cron_specs: Vec<(str, ProcessSpec)> = []
+    for job in project.cron {
+        cron_specs.push((job.time.clone(), make_worker_spec(root, job.entry, cron_build_path(root, project, job.entry), child_env)))
+    }
     let srv_spec = make_server_spec(root, srv_bin, true, port, max_conns, extra_args, child_env)
     let srv_child = match spawn_spec(srv_spec) {
         .Ok { value } => move value,
@@ -389,6 +400,8 @@ priv fn run_project_prod(
     defer supervisor_close(move worker_sup)
     let now0 = std.sys.Clock.now() / 1_000_000u64
     supervisor_start_all(worker_sup, now0)
+    let cron_jobs = cron_new(move cron_specs)
+    defer cron_stop_all(move cron_jobs)
 
     let signals = try {
         std.sys.Signals.open([.Int, .Term])?
@@ -410,6 +423,7 @@ priv fn run_project_prod(
         }
         let now_ms = std.sys.Clock.now() / 1_000_000u64
         supervisor_tick(worker_sup, now_ms)
+        cron_tick(mut cron_jobs)
         let exited = try { srv_child.child.try_wait()? } catch { std.sys.IoError { .. } => .None }
         if exited is .Some(status) {
             reap_child(move srv_child)
@@ -529,6 +543,9 @@ pub fn run() -> u8 needs { std.sys.Host } {
         }
         for w_entry in loaded.config.workers {
             if !build_native_entry(abs_root, w_entry, worker_build_path(abs_root, loaded.config, w_entry, true), native_mode) { return 1u8 }
+        }
+        for job in loaded.config.cron {
+            if !build_native_entry(abs_root, job.entry, cron_build_path(abs_root, loaded.config, job.entry), native_mode) { return 1u8 }
         }
         let total_ms = (std.sys.Clock.now() - t0) / 1_000_000u64
         std.sys.Stdio.eprintln("bite: prod build ready in ${format_duration_ms(total_ms)}")

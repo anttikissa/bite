@@ -160,17 +160,17 @@ Or create an app inside an empty or fresh folder you already made (`mkdir myapp 
 
 Open `http://127.0.0.1:8173`. `bite dev` compiles WASM, traces your imports to watch Blood files and bundle colocated component CSS, serves a clean HTML shell (or your own `html`), and hot-reloads on save.
 
-Every Bite app is still a plain Blood package with explicit wiring in `bite.toml`, so you can also add Bite to any existing Blood package with `blood pkg add github:anttikissa/bite@v0.0.30.3 --path pkg/bite` and `ffi: Ffi { symbols: ["bite_*"] }`.
+Every Bite app is still a plain Blood package with explicit wiring in `bite.toml`, so you can also add Bite to any existing Blood package with `blood pkg add github:anttikissa/bite@v0.0.30.4 --path pkg/bite` and `ffi: Ffi { symbols: ["bite_*"] }`.
 
 ### Full-stack app (UI + server + workers in one project)
 
 Add `pkg/bite.server` to the same project:
 
 ```sh
-blood pkg add github:anttikissa/bite@v0.0.30.3 --path pkg/bite.server
+blood pkg add github:anttikissa/bite@v0.0.30.4 --path pkg/bite.server
 ```
 
-Declare the server, optional background workers, app settings, and browser apps in `bite.toml` (put your files in any folders you like):
+Declare the server, optional background workers, scheduled jobs, app settings, and browser apps in `bite.toml` (put your files in any folders you like):
 
 ```toml
 server = "myapp.server.main"
@@ -178,6 +178,9 @@ workers = "myapp.bots.main"
 
 [settings]
 reset_secs = 3600
+
+[cron]
+"0 3 * * *" = "myapp.cleanup.main"   # every night at 03:00
 
 [app]
 entry = "myapp.client.main"
@@ -190,8 +193,8 @@ Run the exact same commands:
 ```sh
 bite new     # creates a new project (basic, bare, or fullstack)
 bite dev     # builds WASM, server, and workers; hot-reloads UI; restarts changed processes
-bite build   # builds dist/apps/app.wasm, dist/server, and dist/workers/* (--full for full LTO)
-bite serve   # runs the server and workers in production
+bite build   # builds dist/apps/app.wasm, dist/server, dist/workers/*, and dist/cron/* (--full for full LTO)
+bite serve   # runs the server, workers, and [cron] jobs in production
 bite update  # updates the bite CLI to the latest release (--check, --force)
 ```
 

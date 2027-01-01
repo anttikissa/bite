@@ -6,7 +6,7 @@ Bite is a web framework for [Blood](https://blood-lang.org). You write your user
 
 For interactive apps, Bite compiles your Blood UI to a WebAssembly module. State lives in fine-grained reactive primitives such as `Signal<T>`, `Collection<T>`, and `Memo<T>`. When data changes, Bite updates only the exact DOM bindings that read that data. There is no virtual DOM and no full-tree diffing.
 
-Every Bite project is wired explicitly in `bite.toml` with no implicit folder rules. Declare your optional HTTP `server`, independent `workers`, app `[settings]`, and one or more browser apps (`[app]` or `[apps.<name>]`). Bite traces imports from each entry to watch files and bundle colocated component CSS, and gates multi-app routes in server code with `AppRoutes.access`.
+Every Bite project is wired explicitly in `bite.toml` with no implicit folder rules. Declare your optional HTTP `server`, independent `workers`, scheduled `[cron]` jobs, app `[settings]`, and one or more browser apps (`[app]` or `[apps.<name>]`). Bite traces imports from each entry to watch files and bundle colocated component CSS, and gates multi-app routes in server code with `AppRoutes.access`.
 
 For content pages, documentation, and landing pages, Bite renders your exact same `bite.html` templates natively to HTML on the server with `bite.render_html` and `bite.render_app`. Bite never runs hydration. Every page is either server-rendered HTML or a fresh WebAssembly app mounted in the browser.
 

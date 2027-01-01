@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.30.4 — 2027-01-01
+
+- `[cron]` in `bite.toml` runs programs at set times while `bite serve` is running.
+
 ## 0.0.30.3 — 2027-01-01
 
 - A project can have a `server` without a browser app. `bite dev`, `bite build`, and `bite serve` no longer require `[app]` in that case.
