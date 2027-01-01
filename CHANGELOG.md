@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.30.1 — 2027-01-01
+
+- Built and tested with Blood 0.0.30.
+- `bite new` project scaffolder with `basic`, `bare`, and `fullstack` templates, `AGENTS.md`, and safe handling of existing directories.
+- One-line installer (`curl https://bite.kissa.dev/install.sh | sh`) that matches the Blood version from `package.lock`, adds `~/.blood/bin` to your shell `PATH`, and keeps output brief.
+
 ## 0.0.29.2 — 2026-12-31
 
 - On macOS and Linux, servers and workers now stop when `bite dev`, `bite serve`, or a server that runs workers crashes or is killed by force.
