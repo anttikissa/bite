@@ -77,7 +77,7 @@ jobs() {
   echo "snack.server.main dist/examples/snack-server $native examples/snack/package.blood examples/snack/server examples/snack/routes/api examples/snack/common pkg"
   echo "sigma.server.main dist/examples/sigma-server $native examples/sigma/package.blood examples/sigma/server examples/sigma/common pkg"
   echo "auth.server.main dist/examples/auth-server $native examples/auth/package.blood examples/auth/server examples/auth/common pkg"
-  echo "bite_server.main dist/bite-server $native server pkg"
+  echo "bite_server.main dist/server $native server pkg"
   echo "snack.bots.main dist/examples/snack-bots $native examples/snack/package.blood examples/snack/bots examples/snack/common pkg"
   echo "sigma.bots.main dist/examples/sigma-bots $native examples/sigma/package.blood examples/sigma/bots examples/sigma/common pkg"
   for pair in $TARGETS; do

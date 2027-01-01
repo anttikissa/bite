@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.30.3 — 2027-01-01
+
+- A project can have a `server` without a browser app. `bite dev`, `bite build`, and `bite serve` no longer require `[app]` in that case.
+- `bite update` updates Bite, and Blood when needed.
+- Server-rendered pages can read their HTML and Markdown from files on each request.
+- The default port is now 8173 instead of 4177.
+
 ## 0.0.30.2 — 2027-01-01
 
 - `bite dev` and `bite build` print when compilation starts and finishes, with build duration, WASM bundle sizes, and CSS bundle sizes before and after fast Brotli compression.

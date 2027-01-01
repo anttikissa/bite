@@ -15,7 +15,7 @@ out_dir = "dist"                      # optional build output directory (default
 bots = 50
 reset_secs = 3600
 
-[app]                                 # single app (or use [apps.<name>] for multiple)
+[app]                                 # single app (or use [apps.<name>] for multiple); optional with server
 entry = "myapp.client.main"           # required browser WASM entry
 url = "/"                             # optional URL prefix (default "/")
 css = "client/styles.css"             # optional base stylesheet

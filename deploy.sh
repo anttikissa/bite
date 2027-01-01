@@ -209,7 +209,7 @@ publish_site() {
   local styles
   styles=$(cd "$scratch/server/site" && sha256sum *.css | sha256sum | cut -c1-16)
   mkdir -p "$scratch/pages" "$live/sites"
-  "$live/dist/bite-server" --root "$scratch" --release "$id" --releases-dir "$BITE_HOME/releases" --render-site "$scratch/pages"
+  "$live/dist/server" --root "$scratch" --release "$id" --releases-dir "$BITE_HOME/releases" --render-site "$scratch/pages"
   grep -q '<main ' "$scratch/pages/0.html" || die 'missing homepage'
   if grep -Eq '\{\{[a-z_]+\}\}' "$scratch/pages/0.html"; then die 'unresolved homepage slot'; fi
   sed -i "s|href=\"/r/$id/styles/|href=\"/r/$id/site-$styles/styles/|g" "$scratch"/pages/*.html
