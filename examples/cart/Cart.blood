@@ -1,0 +1,42 @@
+namespace cart
+
+@derive(Copy, Eq, bind.Pack, bite.Schema)
+pub enum Node { Root }
+
+@derive(Copy, Eq, bind.Pack, bite.Schema)
+pub enum Msg { Set { qty: i64 } }
+
+@derive(bind.Pack, bite.Schema)
+pub struct Cart { pub qty: bite.Signal<i64> }
+
+pub fn Cart.new() -> Cart {
+    let ids = bite.Ids.new()
+    Cart { qty: ids.signal(2i64) }
+}
+
+impl bite.Ui<Node> for Cart {
+    fn view(a: Self, _node: Node, mut cx: bite.Cx) -> bite.View {
+        let qty = a.qty.get(mut cx)
+        let shipping = if qty >= 3 { 0i64 } else { 5i64 }
+        let total = qty * 12 + shipping
+        let less = cx.on(Msg.Set { qty: qty - 1 })
+        let more = cx.on(Msg.Set { qty: qty + 1 })
+        bite.html"""
+        <section class="Cart">
+          <strong>Coffee beans</strong>
+          <span>$12 per bag</span>
+          <div class="quantity">
+            <button aria-label="One less bag" disabled=${qty == 1} on:click=${less}>−</button>
+            <output>${qty}</output>
+            <button aria-label="One more bag" on:click=${more}>+</button>
+          </div>
+          <div>Shipping <span>&#36;${shipping}</span></div>
+          <div class="total" aria-live="polite">Total <strong>&#36;${total}</strong></div>
+        </section>
+        """
+    }
+
+    fn on(mut a: Self, _node: Node, msg: [u8], _ev: bite.Event, mut cx: bite.Cx) {
+        if bite.unpack<Msg>(msg) is .Some(.Set { qty }) { a.qty.set(mut cx, qty) }
+    }
+}

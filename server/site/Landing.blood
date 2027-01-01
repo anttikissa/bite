@@ -11,38 +11,36 @@ priv fn blood_version_short(version: str) -> str {
 
 priv fn view_code_example(asset_base: str) -> bite.View {
     let host = "${asset_base}/bite.js"
-    let wasm = "${asset_base}/wasm/examples/bench.wasm"
+    let wasm = "${asset_base}/wasm/examples/cart.wasm"
     let snippet = """
-<span class="attr">// In view</span>
-.<span class="ty">Item</span> { id } =&gt; {
-  <span class="kw">let</span> active = a.selected.is_selected(<span class="kw">mut</span> cx, id)
-  <span class="kw">let</span> select = cx.on(<span class="ty">Msg.Select</span> { id })
-  <span class="fn">bite.html</span><span class="str">\"\"\"
-  &lt;tr class="BenchRow" class:selected=$${active}&gt;
-    &lt;td&gt;
-      &lt;button on:click=$${select}&gt;$${id}&lt;/button&gt;
-    &lt;/td&gt;
-  &lt;/tr&gt;
-  \"\"\"</span>
-}
+<span class="kw">let</span> qty = a.qty.get(<span class="kw">mut</span> cx)
+<span class="kw">let</span> shipping = <span class="kw">if</span> qty &gt;= 3 { 0i64 } <span class="kw">else</span> { 5i64 }
+<span class="kw">let</span> total = qty * 12 + shipping
+<span class="kw">let</span> less = cx.on(<span class="ty">Msg.Set</span> { qty: qty - 1 })
+<span class="kw">let</span> more = cx.on(<span class="ty">Msg.Set</span> { qty: qty + 1 })
+
+<span class="fn">bite.html</span><span class="str">\"\"\"
+&lt;button disabled=$${qty == 1} on:click=$${less}&gt;−&lt;/button&gt;
+&lt;output&gt;$${qty}&lt;/output&gt;
+&lt;button on:click=$${more}&gt;+&lt;/button&gt;
+&lt;strong&gt;Total: $${total} USD&lt;/strong&gt;
+\"\"\"</span>
 
 <span class="attr">// In the event handler</span>
-.<span class="ty">Select</span> { id } =&gt; {
-  a.selected.set(<span class="kw">mut</span> cx, .Some(id))
-}
+.<span class="ty">Set</span> { qty } =&gt; a.qty.set(<span class="kw">mut</span> cx, qty)
 """
     bite.html"""
     <div class="code" aria-label="Bite component example in Blood">
       <div class="code-head">
-        <span>10,000 rows</span>
-        <div class="Switch" role="group" aria-label="Table example">
+        <span>Shopping cart</span>
+        <div class="Switch" role="group" aria-label="Shopping cart example">
           <label><input type="radio" name="example" checked />Code</label>
           <label><input type="radio" name="example" id="live" />Live</label>
         </div>
       </div>
       <pre><code>${bite.raw_html(snippet)}</code></pre>
-      <div class="live" data-host=${host} data-wasm=${wasm} tabindex="0" aria-label="Select a row with the up and down arrow keys">Loading table...</div>
-      <div class="code-foot">Select a different row. Only two rows update: the one you left and the one you selected. <a href="/bench">Try the table</a>.</div>
+      <div class="live" data-host=${host} data-wasm=${wasm}>Loading cart...</div>
+      <div class="code-foot">Try Live. Add a third bag of coffee and shipping becomes free.</div>
     </div>
     """
 }
@@ -125,7 +123,7 @@ pub fn render_landing_page(template: str, version: str, apps: [AppMeta], asset_b
         surface: "light",
         theme: "#fcfbf8",
         app_attr: "",
-        extra_styles: ["/styles/SiteTopbar.css", "/styles/Landing.css"],
+        extra_styles: ["/styles/SiteTopbar.css", "/styles/Landing.css", "/styles/Cart.css"],
         module_script: "",
         extra_head: bite.html"${bite.raw_html("<script type=\"application/ld+json\">${site_ld}</script>")}",
         asset_base: asset_base.clone(),

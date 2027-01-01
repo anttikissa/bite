@@ -62,6 +62,7 @@ orderbook.root:dist/examples/orderbook
 logs.root:dist/examples/logs
 apilab.root:dist/examples/apilab
 todo.root:dist/examples/todo
+cart.root:dist/examples/cart
 bench.root:dist/examples/bench
 collab.root:dist/examples/collab
 kanban_stats.root:dist/examples/kanban_stats
