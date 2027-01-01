@@ -41,11 +41,11 @@ css = "client/styles.css"
 
 ## Shopping cart
 
-In the [live shopping cart](https://bite.kissa.dev/), quantity and price are separate signals. Shipping is free on orders of $30 or more. One button changes both signals in one click. The total updates once.
+In the [live shopping cart](https://bite.kissa.dev/), the chosen coffee and the number of bags are separate signals. Shipping is free on orders of $30 or more. The total depends on both signals and on shipping, and it updates once per click.
 
 ```blood
 priv fn subtotal(a: Cart, mut cx: bite.Cx) -> i64 {
-    a.qty.get(mut cx) * a.price.get(mut cx)
+    price(a.coffee.get(mut cx)) * a.bags.get(mut cx)
 }
 
 priv fn shipping(a: Cart, mut cx: bite.Cx) -> i64 {
