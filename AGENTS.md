@@ -9,6 +9,10 @@
 - Never require Node.js, Bun, npm, or any JS runtime for users building or running Bite. Dev serves unminified `host/bite.js`; prod ships pre-minified `host/bite.min.js` (regenerate with `bun build host/bite.js --minify --outfile=host/bite.min.js` whenever `host/bite.js` changes).
 - Component & CSS methodology: every UI piece is a component (`<Name>.blood` + colocated `<Name>.css`) whose root element has class `.Name` (e.g. `.Message`, `.Avatar`, `.Sidebar`, `.Composer`). Use PascalCase ONLY for components, and lowercase for parts and modifiers (`.active`, `.grouped`, `.compact`). Use component-scoped names instead of app/BEM/Tailwind-style prefixes (`sl-msg`, `Message-head`, `av-indigo`, `mob-home`) or utility classes. Scope all component rules with native CSS nesting and direct-child combinators (`>`) inside `.Name { > .part { ... } > h2 { ... } }` so rules never leak into child components.
 
+## UI checks
+
+Read the app-boilerplate AGENTS.md and STYLE.md before UI work. Measure text, fills and edges against their actual backgrounds in every theme, including text selection, hover, pressed, current, keyboard focus and disabled states. Check nested surfaces and selected code as well as plain text.
+
 ## What to publish
 
 - **Website copy, styles or docs:** Edit `server/site/Landing.html` for homepage copy. Keep its named slots. Commit the changes and run `./deploy.sh site` (target: 1-5 seconds). It publishes the committed homepage, `server/site/home.md`, site CSS, existing Markdown docs and `BENCHMARKS.md`. It uses the running release's renderer and version. It checks the live pages and CSS with curl and restores the previous pages on failure. To republish earlier content, run `./deploy.sh site <commit>`. Do not rebuild apps for these edits.
