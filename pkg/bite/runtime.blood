@@ -22,6 +22,9 @@ pub const ASYNC_JS_DONE: u32 = 6u32
 pub const ASYNC_JS_ERROR: u32 = 7u32
 
 const HMR_MAGIC: u32 = 0x524d_4842u32 // "BHMR" LE
+/// A measurement can ask for the next one this many times in a row, which ends endless
+/// measuring loops. `MAX_QUERY_ROUNDS` in host/bite.js has the same value.
+const MEASURE_ROUNDS: u32 = 2u32
 const UNSET_BEFORE: u32 = std.u32.MAX
 const MAP_EMPTY: u32 = std.u32.MAX
 const MAP_TOMB: u32 = std.u32.MAX - 1u32
@@ -423,9 +426,13 @@ pub struct Runtime {
     cleared_slots: Vec<ClearedSlot>
     pub boundary_insts: Vec<u32>
     /// Layout measurements on their way, each with the handler that asked for it.
-    /// The number sent to the browser, the ID the author chose, and who gets the answer.
-    pub pending_measures: Vec<(u32, u32, Handler)>
+    /// The number sent to the browser, its round, the ID the author chose, and who gets the answer.
+    pub pending_measures: Vec<(u32, u32, u32, Handler)>
     pub next_measure_id: u32
+    /// How many answers in a row led to the current measurements. An event starts at 0.
+    measure_round: u32
+    /// The tag of the app that draws. Components of another app are refused.
+    app: u64
     pub stat_renders: u64
     pub stat_mounts: u64
     pub stat_moves: u64
@@ -475,6 +482,8 @@ pub fn Runtime.new() -> Runtime {
         boundary_insts: []
         pending_measures: []
         next_measure_id: 1u32
+        measure_round: 0u32
+        app: 0u64
         stat_renders: 0u64
         stat_mounts: 0u64
         stat_moves: 0u64
@@ -898,13 +907,15 @@ priv fn Runtime.patch_chunk(
         if (next_holes[k] is .Kids { .. }) || (next_holes[k] is .Portal { .. }) {
             let extracted = std.mem.replace(mut next_holes[k], Hole.Empty)
             match move extracted {
-                .Kids { keys, nodes_data, node_ends, keyed } => {
-                    next_holes[k] = Hole.Kids { keys: [], nodes_data: [], node_ends: [], keyed }
+                .Kids { keys, nodes_data, node_ends, keyed, app } => {
+                    assert app == rt.app || keys.is_empty()
+                    next_holes[k] = Hole.Kids { keys: [], nodes_data: [], node_ends: [], keyed, app }
                     rt.prepare_kids_slot(owner_id, inst_id, slot, "", move keys, move nodes_data, move node_ends, keyed, mut wants)
                 }
-                .Portal { target, node } => {
+                .Portal { target, node, app } => {
+                    assert app == rt.app
                     let end = node.len().to_u32()
-                    next_holes[k] = Hole.Portal { target: target.clone(), node: [] }
+                    next_holes[k] = Hole.Portal { target: target.clone(), node: [], app }
                     rt.prepare_kids_slot(owner_id, inst_id, slot, target, [0u64], move node, [end], false, mut wants)
                 }
                 _ => {}
@@ -1209,6 +1220,8 @@ priv fn Runtime.run_owner<S: Ui>(
     let memos = move rt.memos
     let url = move rt.url
     let cx = Cx.new_with_req(id, rt.owners[i].gen, rt.next_req_id, move url, false, move locals, move memos)
+    cx.app = Ui.app<S>()
+    rt.app = cx.app
     let v = a.draw(rt.owners[i].props, mut cx)
     rt.next_req_id = cx.next_req_id
     rt.url = move cx.cur_url
@@ -1372,9 +1385,11 @@ priv fn Runtime.emit_cmds(mut rt: Runtime, cmds: [Cmd]) {
             .SetSelection { ref_id, start_u16, end_u16 } => rt.ops.set_selection(ref_id, start_u16, end_u16)
             .SetScroll { ref_id, top_px, left_px } => rt.ops.set_scroll(ref_id, top_px, left_px)
             .Query { query_id, kind, ref_id, reply } => {
+                // The browser does not answer these, so do not wait for an answer.
+                if rt.measure_round >= MEASURE_ROUNDS { continue }
                 let id = rt.next_measure_id
                 rt.next_measure_id += 1u32
-                rt.pending_measures.push((id, query_id, reply.clone()))
+                rt.pending_measures.push((id, rt.measure_round, query_id, reply.clone()))
                 rt.ops.query(id, kind, ref_id)
             }
             .Fetch { req_id, method, url, body, on_res } => {
@@ -1631,6 +1646,7 @@ priv fn Runtime.run_handler<S: Ui + std.Storable>(
     let memos = move rt.memos
     let url = move rt.url
     let cx = Cx.new_with_req(h.owner, o.gen, rt.next_req_id, move url, true, move locals, move memos)
+    cx.app = Ui.app<S>()
     a.act(h.msg, ev, mut cx)
     rt.next_req_id = cx.next_req_id
     rt.url = move cx.cur_url
@@ -1695,18 +1711,17 @@ pub fn Runtime.fire_async<S: Ui + std.Storable>(
 /// disappeared. This follow-up can issue commands before the browser paints.
 pub fn Runtime.resume_measure<S: Ui + std.Storable>(mut rt: Runtime, mut a: S, rects: Vec<Rect>) {
     let asked: Vec<(Rect, Handler)> = []
+    let round = 0u32
     for rect in rects {
         for e in rt.pending_measures {
             if e.0 != rect.query_id { continue }
             let answer = rect
-            answer.query_id = e.1
-            asked.push((answer, e.2.clone()))
+            answer.query_id = e.2
+            asked.push((answer, e.3.clone()))
+            if e.1 + 1u32 > round { round = e.1 + 1u32 }
         }
         rt.pending_measures.retain({ e => e.0 != rect.query_id })
     }
-    // The browser drops queries of an endless measuring loop. Forget those too.
-    let newest = rt.next_measure_id
-    rt.pending_measures.retain({ e => newest - e.0 < 1000u32 })
     let pending_cmds: Vec<Cmd> = []
     while !asked.is_empty() {
         let h = asked[0u64].1.clone()
@@ -1723,7 +1738,9 @@ pub fn Runtime.resume_measure<S: Ui + std.Storable>(mut rt: Runtime, mut a: S, r
     }
     rt.emit_pre_flush_cmds(pending_cmds.view_of())
     rt.flush<S>(a)
+    rt.measure_round = round
     rt.emit_cmds(pending_cmds.view_of())
+    rt.measure_round = 0u32
 }
 
 /// Applies a browser URL navigation (`popstate`, `<a href>`, or initial URL), waking URL readers

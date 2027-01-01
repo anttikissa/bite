@@ -87,6 +87,8 @@ pub struct Cx {
     pub locals: LocalStore
     pub memos: MemoStore
     pub head_html: str
+    /// The tag of the app that runs. Calls of another app are refused.
+    pub app: u64
 }
 
 pub fn Cx.new(owner: u32, gen: u32, move locals: LocalStore) -> Cx {
@@ -116,6 +118,7 @@ pub fn Cx.new_with_req(
         locals
         memos
         head_html: ""
+        app: 0u64
     }
 }
 
@@ -142,6 +145,7 @@ pub fn Cx.wrote(mut cx: Cx, d: Dep) {
 
 /// Connects an event or a reply to an action: `ctx.on(save.with(id))`.
 pub fn Cx.on<A: bind.Pack>(cx: Cx, call: ActionCall<A>) -> Handler {
+    assert call.app == cx.app
     Handler { owner: cx.owner, gen: cx.gen, msg: pack(call) }
 }
 
@@ -773,6 +777,8 @@ pub fn Ids.memo<T>(mut ids: Ids) -> Memo<T> {
 /// Connects an app to the runtime. The Bite build writes this for every app, from its
 /// `parts()` function and its `@derive(bite.Component)` and `@derive(bite.Action)` functions.
 pub trait Ui {
+    /// The app's tag, which all its calls carry.
+    fn app() -> u64 { 0u64 }
     /// The packed calls of the outermost component, the first action and the navigation action.
     fn root() -> Vec<u8>
     fn boot() -> Vec<u8> { [] }

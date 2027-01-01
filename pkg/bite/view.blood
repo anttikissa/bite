@@ -163,8 +163,8 @@ pub enum Hole {
     Fail { msg: str }
     Sub { chunk: u32 }
     Subs { chunks: Vec<u32> }
-    Kids { keys: Vec<u64>, nodes_data: Vec<u8>, node_ends: Vec<u32>, keyed: bool }
-    Portal { target: str, node: Vec<u8> }
+    Kids { keys: Vec<u64>, nodes_data: Vec<u8>, node_ends: Vec<u32>, keyed: bool, app: u64 }
+    Portal { target: str, node: Vec<u8>, app: u64 }
 }
 
 /// Match packed nodes directly in the shared child buffer. The same small byte
@@ -370,11 +370,11 @@ pub fn raw_html(html: str) -> Hole { Hole.RawHtml { html: html.clone() } }
 pub fn child<A: bind.Pack>(call: ComponentCall<A>) -> Hole {
     let data = pack(call)
     let end = data.len().to_u32()
-    Hole.Kids { keys: [0u64], nodes_data: move data, node_ends: [end], keyed: false }
+    Hole.Kids { keys: [0u64], nodes_data: move data, node_ends: [end], keyed: false, app: call.app }
 }
 
 pub fn portal<A: bind.Pack>(target: str, call: ComponentCall<A>) -> Hole {
-    Hole.Portal { target: target.clone(), node: pack(call) }
+    Hole.Portal { target: target.clone(), node: pack(call), app: call.app }
 }
 
 /// Pack the keyed list into a single byte buffer. Each end offset is also the
@@ -384,13 +384,16 @@ pub fn for_each<T, A: bind.Pack>(xs: [T], key: T -> u64, item: T -> ComponentCal
     let keys: Vec<u64> = Vec.with_capacity(n)
     let node_ends: Vec<u32> = Vec.with_capacity(n)
     let w = std.buf.new<u8>()
+    let app = 0u64
     for i in 0..n {
         keys.push(key(xs[i]))
-        item(xs[i]).pack(mut w)
+        let call = item(xs[i])
+        if i == 0u64 { app = call.app } else { assert call.app == app }
+        call.pack(mut w)
         node_ends.push(w.len().to_u32())
     }
     let nodes_data = bind.derive.vec_from_buf<u8>(move w)
-    Hole.Kids { keys, nodes_data, node_ends, keyed: true }
+    Hole.Kids { keys, nodes_data, node_ends, keyed: true, app }
 }
 
 pub fn for_each_view<T>(xs: [T], item: T -> View) -> ViewList {

@@ -543,11 +543,13 @@ export async function mountModule(url, rootEl, opts = {}) {
   // layout feedback loop from trapping an event inside this handler forever.
   function runBatch(call, domEv = null, queryRound = 0, skipTransition = false) {
     if (!ready()) return;
+    const ex = state.ex;
     try {
       const copy = readOutput(call, flush);
       if (!copy.length) return;
+      // A view transition applies later. After a hot reload, the changes belong to a closed module.
       const apply = () => {
-        if (!ready()) return;
+        if (!ready() || state.ex !== ex) return;
         try {
           const queries = applyOps(copy, domEv);
           if (queries.length && queryRound < MAX_QUERY_ROUNDS && state.ex.bite_resume) {
@@ -1739,8 +1741,9 @@ export async function mountModule(url, rootEl, opts = {}) {
     const targetUrl = nextUrl || "/";
     const prevUrl = lastUrl;
     lastUrl = targetUrl;
+    const ex = state.ex;
     const run = (skipVt = false) => {
-      if (!ready()) return;
+      if (!ready() || state.ex !== ex) return;
       runBatch((op, oc) => withIn(TE.encode(targetUrl), (ip, il) =>
         state.ex.bite_navigate(state.handle, ip, il, op, oc)
       ), null, 0, skipVt);

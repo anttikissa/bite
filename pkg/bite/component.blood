@@ -5,12 +5,17 @@
 /// code that runs the function. So Blood refuses an app whose build missed a function.
 namespace bite
 
-/// The number that the build gives to a marked function.
-pub trait Numbered { fn number() -> u64 }
+/// What the build gives to a marked function: its number, and the tag of its app. Two apps
+/// number their functions alike, so a call carries the tag until it reaches its app.
+pub trait Numbered {
+    fn number() -> u64
+    fn app() -> u64 { 0u64 }
+}
 
 /// A packed call starts with the function's number: one byte below 128, otherwise two.
 /// The first byte of a two-byte number is 128 or more, so the lengths never mix.
 priv fn push_number(number: u64, mut out: buf<u8>) {
+    assert number < 32_768u64
     if number < 128u64 { out.push_le(number, 1u64) }
     else { out.push_le(128u64 + (number & 127u64) + ((number >> 7u32) << 8u32), 2u64) }
 }
@@ -19,11 +24,11 @@ priv fn push_number(number: u64, mut out: buf<u8>) {
 @derive(Copy, Eq, bind.Pack)
 pub struct NoArgs {}
 
-/// A click or other event handler: the function's number and its arguments.
-pub struct ActionCall<A> { pub number: u64, pub args: A }
+/// A click or other event handler: the function's number, its arguments and its app's tag.
+pub struct ActionCall<A> { pub number: u64, pub args: A, pub app: u64 = 0u64 }
 
-/// A component to draw: the function's number and its arguments.
-pub struct ComponentCall<A> { pub number: u64, pub args: A }
+/// A component to draw: the function's number, its arguments and its app's tag.
+pub struct ComponentCall<A> { pub number: u64, pub args: A, pub app: u64 = 0u64 }
 
 impl<A: bind.Pack> bind.Pack for ActionCall<A> {
     fn pack(x: Self, mut out: buf<u8>) { push_number(x.number, mut out); x.args.pack(mut out) }
@@ -44,13 +49,21 @@ pub struct Parts<S> {
     pub navigate: Option<ActionCall<NoArgs>> = .None
 }
 
-/// The packed call, or nothing when the app has no such action.
-pub fn pack_optional(call: Option<ActionCall<NoArgs>>) -> Vec<u8> {
-    match call { .Some(c) => pack(c), .None => [] }
+/// The packed outermost component of the app with this tag.
+pub fn pack_root(call: ComponentCall<NoArgs>, app: u64) -> Vec<u8> {
+    assert call.app == app
+    pack(call)
 }
 
-pub fn action_call<M: Numbered, A>(move args: A) -> ActionCall<A> { ActionCall { number: M.number(), args } }
-pub fn component_call<M: Numbered, A>(move args: A) -> ComponentCall<A> { ComponentCall { number: M.number(), args } }
+/// The packed call, or nothing when the app with this tag has no such action.
+pub fn pack_optional(call: Option<ActionCall<NoArgs>>, app: u64) -> Vec<u8> {
+    let .Some(c) = call else { return [] }
+    assert c.app == app
+    pack(c)
+}
+
+pub fn action_call<M: Numbered, A>(move args: A) -> ActionCall<A> { ActionCall { number: M.number(), args, app: M.app() } }
+pub fn component_call<M: Numbered, A>(move args: A) -> ComponentCall<A> { ComponentCall { number: M.number(), args, app: M.app() } }
 
 /// The function that a packed call names. The build's code runs the function with that number.
 pub fn call_number(call: [u8]) -> u64 {
