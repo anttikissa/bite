@@ -63,6 +63,8 @@ let cfg = bite.server.Config {
 }
 ```
 
+To publish edits without restarting the server, set `html_file` or `markdown_file` on a [public page](/docs/reference/public-pages). Replace the file when the new document is ready. The next request reads the new content.
+
 `bite.server` automatically serves:
 - Identical complete HTML to browsers and crawlers with `Vary: Accept`.
 - Real HTTP `404` status with `missing_html` for unknown routes.

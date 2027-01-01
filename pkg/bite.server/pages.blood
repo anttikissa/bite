@@ -28,6 +28,8 @@ pub struct PublicPage {
     pub markdown: str = ""
     /// Complete server-rendered HTML document for this page. When set, served directly without an HTML template.
     pub html: str = ""
+    pub html_file: str = ""
+    pub markdown_file: str = ""
 }
 
 /// Weight that an `Accept` header gives to exactly this media type. Zero when not listed.
@@ -199,7 +201,14 @@ priv fn page_headers(cfg: Config) -> str {
     }
 }
 
-priv fn markdown_reply(prod: bool, status: u16, page: PublicPage, cfg: Config) -> http.Response {
+priv fn markdown_reply(prod: bool, status: u16, page: PublicPage, cfg: Config) -> http.Response needs { std.sys.Fs } {
+    if !page.markdown_file.is_empty() {
+        if (try std.sys.Fs.read_text(page.markdown_file)).ok() is .Some(text) {
+            let current = page.clone()
+            current.markdown = text
+            return page_reply(false, status, "text/markdown; charset=utf-8", page_headers(cfg), page_markdown(current, cfg))
+        }
+    }
     page_reply(prod, status, "text/markdown; charset=utf-8", page_headers(cfg), page_markdown(page, cfg))
 }
 
@@ -222,7 +231,7 @@ priv fn page_at(pages: [PublicPage], path: str) -> Option<PublicPage> {
 
 /// Serves a dynamically rendered Bite SSR document with matching Markdown negotiation and `Vary: Accept`.
 pub fn html_page_response(status: u16, page: PublicPage, cfg: Config, req: http.Request) -> http.Response {
-    if wants_markdown(req) { return markdown_reply(false, status, page, cfg) }
+    if wants_markdown(req) { return page_reply(false, status, "text/markdown; charset=utf-8", page_headers(cfg), page_markdown(page, cfg)) }
     page_reply(false, status, "text/html; charset=utf-8", page_headers(cfg), page.html)
 }
 
@@ -255,6 +264,11 @@ priv fn serve_page(
         .Some(idx) => {
             let page = cfg.pages[idx]
             if wants_markdown(req) { return markdown_reply(cfg.prod, 200u16, page, cfg) }
+            if !page.html_file.is_empty() {
+                if (try std.sys.Fs.read_text(page.html_file)).ok() is .Some(html) {
+                    return page_reply(false, 200u16, "text/html; charset=utf-8", hdrs, html)
+                }
+            }
             if !page.html.is_empty() {
                 return page_reply(cfg.prod, 200u16, "text/html; charset=utf-8", hdrs, page.html)
             }

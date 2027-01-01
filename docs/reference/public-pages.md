@@ -21,6 +21,8 @@ pub struct PublicPage {
     pub vars: Vec<(str, str)> = []
     pub markdown: str = ""
     pub html: str = ""
+    pub html_file: str = ""
+    pub markdown_file: str = ""
 }
 
 pub fn html_page_response(
@@ -37,6 +39,7 @@ pub fn html_page_response(
 - `title` / `description` / `image` — page metadata used in Markdown headers, link previews, and legacy `index.html` templates.
 - `html` — complete server-rendered HTML document produced by `bite.render_html` or `bite.render_app`. When set, served directly with `Content-Type: text/html; charset=utf-8` and `Vary: Accept` (no `index.html` file needed).
 - `markdown` — Markdown text served when a client requests `Accept: text/markdown` (and on `/llms.txt` for the `"/"` page). If `markdown` already begins with `# `, Bite emits it verbatim without adding a duplicate H1.
+- `html_file` / `markdown_file` — paths to a complete HTML document and Markdown text. For pages in `Config.pages`, Bite reads the requested file on each request, including the home page Markdown for `/llms.txt`. Use absolute paths or paths relative to the server's working directory. If Bite cannot read a file, it uses the usual `html` or `markdown` behavior. `html_page_response` uses only the supplied text.
 - `aliases` — alternative paths that serve this page while keeping `path` canonical.
 - `subpaths` — when `true`, matches everything under `<path>/*` (useful for client-routed WASM apps like `/auth/*`).
 - `index` — when `false`, excludes the page from `/sitemap.xml` and `/llms.txt` listings.

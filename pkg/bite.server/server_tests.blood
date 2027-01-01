@@ -405,6 +405,35 @@ test "page_at matches only the listed address" {
     assert page_at(pages, "/old") is .None
 }
 
+test "public page files update without restarting the server" {
+    provide { std.sys.Host } {
+        let root = ".bite/page-files"
+        std.sys.Fs.make_dir_all(root)?
+        let cfg = Config {
+            prod: true,
+            pages: [PublicPage {
+                path: "/", title: "Home", description: "",
+                html_file: "${root}/index.html", markdown_file: "${root}/home.md",
+            }],
+        }
+        provide {
+            http.SseHub.Memory(http.SseHubConfig { max_pending_per_conn: 1024u64, max_topics: 1024u64, max_topics_per_conn: 64u64 }),
+            AppRoutes.Empty,
+            DevWatch.Live(cfg.clone()),
+            BiteExchange(cfg),
+        } {
+            let srv = http.TestServer.new()?
+            for version in ["first", "second"] {
+                std.sys.Fs.write("${root}/index.html", std.bytes.of_str("<h1>${version}</h1>"))?
+                std.sys.Fs.write("${root}/home.md", std.bytes.of_str("# ${version}"))?
+                assert srv.get("/").body_text()? == "<h1>${version}</h1>"
+                assert srv.get("/llms.txt").body_text()?.starts_with("# ${version}\n")
+                assert srv.call(http.TestReq.get("/").header("Accept", "text/markdown")).body_text()?.starts_with("# ${version}\n")
+            }
+        }
+    }
+}
+
 test "serve_page serves full SSR html and missing_html without index template" {
     provide { std.sys.Host } {
         let cfg = Config {

@@ -116,7 +116,7 @@ priv fn build_showcase_pages(root: str, build_id: str, asset_base: str) -> (Vec<
             kind: "home",
             image: "/cards/home.png",
             markdown: home_md,
-            html: render_landing_page(version, apps, asset_base),
+            html: render_landing_page(read_repo_file(root, "server/site/Landing.html", ""), version, apps, asset_base),
         },
     ]
 
@@ -236,6 +236,19 @@ priv fn build_showcase_pages(root: str, build_id: str, asset_base: str) -> (Vec<
     }
 
     (pages, render_not_found_page(version, asset_base))
+}
+
+priv fn render_site(root: str, release: str, out: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let (pages, _) = build_showcase_pages(root, release, "/r/${release}")
+    let paths = std.bytes.Bytes.with_capacity(2048u64)
+    for i in 0..pages.len() {
+        let page = pages[i]
+        if page.kind == "app" { continue }
+        std.sys.Fs.write("${out}/${i}.html", std.bytes.of_str(page.html))?
+        std.sys.Fs.write("${out}/${i}.md", std.bytes.of_str(page.markdown))?
+        paths.push_str("${i} ${page.path}\n")
+    }
+    std.sys.Fs.write("${out}/paths", std.bytes.of_str(std.text.from_utf8_lossy(paths.view_of())))?
 }
 
 priv const SYNTH_JS: u32 = 1001u32
@@ -535,6 +548,7 @@ pub fn main() -> u8 {
         let data_dir: str = ""
         let release: str = ""
         let releases_dir: str = ""
+        let render_dir = ""
         let proxies: Vec<bite.server.ProxyRule> = []
 
         let i: u64 = 0u64
@@ -566,6 +580,9 @@ pub fn main() -> u8 {
             } else if a == "--data-dir" && i + 1u64 < args.len() {
                 i += 1u64
                 data_dir = args[i].clone()
+            } else if a == "--render-site" && i + 1u64 < args.len() {
+                i += 1u64
+                render_dir = args[i].clone()
             } else if a == "--release" && i + 1u64 < args.len() {
                 i += 1u64
                 release = args[i].clone()
@@ -591,6 +608,17 @@ pub fn main() -> u8 {
         if release.is_empty() != releases_dir.is_empty() || (!release.is_empty() && !is_safe_segment(release)) {
             std.sys.Stdio.eprintln("bite-server: pass --release and --releases-dir together, with a release name of letters, digits, '-', '_' and '.'")
             return 2u8
+        }
+        if !render_dir.is_empty() {
+            try {
+                render_site(root, release, render_dir)?
+                return 0u8
+            } catch {
+                std.sys.IoError { kind, .. } => {
+                    std.sys.Stdio.eprintln("bite-server: cannot write pages (${std.text.show(kind)})")
+                    return 1u8
+                }
+            }
         }
         let blobs_dir = if data_dir.is_empty() { bite.server.join_path(root, "examples/snack/.bite/blobs") } else { bite.server.join_path(data_dir, "blobs") }
         if data_dir.is_empty() { data_dir = bite.server.join_path(root, ".bite") }
@@ -761,6 +789,13 @@ pub fn main() -> u8 {
 
         let build_id = if release.is_empty() { "${std.sys.Clock.now() / 1000000u64}" } else { release.clone() }
         let (pages, missing_html) = build_showcase_pages(root, build_id, asset_base)
+        if !release.is_empty() {
+            for i in 0..pages.len() {
+                if pages[i].kind == "app" { continue }
+                pages[i].html_file = "${root}/site/${i}.html"
+                pages[i].markdown_file = "${root}/site/${i}.md"
+            }
+        }
         let cfg = bite.server.Config {
             prod,
             port,

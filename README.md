@@ -124,6 +124,7 @@ public_origin: "https://example.com",
 ```
 
 - People and crawlers receive the same complete HTML response on every route.
+- To update a page without restarting the server, set `PublicPage.html_file` or `PublicPage.markdown_file`. Bite reads the requested file on each request.
 - Standalone apps can still use a static `index.html` with `{{page.*}}` placeholders when `PublicPage.html` is empty.
 - Bite serves `/robots.txt` and `/sitemap.xml` from `pages`, and answers unknown addresses with status 404.
 - Agents that send `Accept: text/markdown` receive each page as Markdown. `/llms.txt` introduces the site and lists its public pages.

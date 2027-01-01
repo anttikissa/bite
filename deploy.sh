@@ -2,6 +2,7 @@
 # Publishes the Bite site as a fixed release. Live traffic never reads this checkout.
 #
 #   BITE_HOME=/path ./deploy.sh [COMMIT]        build a commit (default HEAD), test it, switch to it
+#   BITE_HOME=/path ./deploy.sh site [COMMIT]   update website pages and styles on the current release
 #   BITE_HOME=/path ./deploy.sh build [COMMIT]  build and test only
 #   BITE_HOME=/path ./deploy.sh use RELEASE     switch to a release that is already built
 #   BITE_HOME=/path ./deploy.sh rollback        switch back to the release that ran before
@@ -191,7 +192,65 @@ prune() {
   done < <(ls -1t "$BITE_HOME/releases")
 }
 
+publish_site() {
+  local live id commit target old='' base="http://127.0.0.1:$PORT" i path css
+  live=$(realpath "$BITE_HOME/current")
+  id=${live##*/}
+  [ -f "$live/server/site/Landing.html" ] || die "deploy a showcase with site support first"
+  commit=$(git -C "$REPO" rev-parse --verify "$1^{commit}")
+  target="sites/$commit"
+  scratch=$(mktemp -d "$STAGE/site.XXXXXX")
+  step "Rendering website $commit for $id"
+  git -C "$REPO" archive "$commit" server/site/Landing.html server/site/home.md 'server/site/*.css' docs BENCHMARKS.md | tar -xf - -C "$scratch"
+  cp "$live/VERSION" "$scratch/"
+  local styles
+  styles=$(cd "$scratch/server/site" && sha256sum *.css | sha256sum | cut -c1-16)
+  mkdir -p "$scratch/pages" "$live/sites"
+  "$live/dist/bite-server" --root "$scratch" --release "$id" --releases-dir "$BITE_HOME/releases" --render-site "$scratch/pages"
+  grep -q '<main ' "$scratch/pages/0.html" || die 'missing homepage'
+  if grep -Eq '\{\{[a-z_]+\}\}' "$scratch/pages/0.html"; then die 'unresolved homepage slot'; fi
+  sed -i "s|href=\"/r/$id/styles/|href=\"/r/$id/site-$styles/styles/|g" "$scratch"/pages/*.html
+  if grep -q '<h1>Render error</h1>' "$scratch"/pages/*.html; then die 'page rendering failed'; fi
+  local -a fetch=() expected=()
+  mkdir "$scratch/check"
+  while read -r i path; do
+    fetch+=("$base$path" -o "$scratch/check/$i.html")
+    expected+=("$i.html")
+  done < "$scratch/pages/paths"
+  for css in "$scratch"/server/site/*.css; do
+    [ -s "$css" ] || die "empty stylesheet: ${css##*/}"
+    fetch+=("$base/r/$id/site-$styles/styles/${css##*/}" -o "$scratch/check/${css##*/}")
+  done
+  if [ ! -d "$live/public/site-$styles" ]; then
+    mkdir -p "$scratch/assets/styles"
+    cp "$scratch"/server/site/*.css "$scratch/assets/styles/"
+    brotli -q 4 "$scratch"/assets/styles/*.css
+    mv "$scratch/assets" "$live/public/site-$styles"
+  fi
+  if [ ! -d "$live/$target" ]; then mv "$scratch/pages" "$live/$target"; fi
+  if [ -L "$live/site" ]; then old=$(readlink "$live/site"); fi
+  step "Switching and checking website $commit"
+  ln -sfn "$target" "$live/site.next"
+  mv -Tf "$live/site.next" "$live/site"
+  if (
+    curl -fsS --fail-early --max-time 5 "${fetch[@]}" || exit 1
+    for path in "${expected[@]}"; do cmp "$live/site/$path" "$scratch/check/$path" || exit 1; done
+    for css in "$scratch"/server/site/*.css; do cmp "$css" "$scratch/check/${css##*/}" || exit 1; done
+  ); then
+    step "Website $commit is live on $id"
+  else
+    if [ -n "$old" ]; then
+      ln -sfn "$old" "$live/site.next"
+      mv -Tf "$live/site.next" "$live/site"
+    else
+      unlink "$live/site"
+    fi
+    die 'website check failed; restored previous pages'
+  fi
+}
+
 case "${1:-}" in
+  site) publish_site "${2:-HEAD}" ;;
   build) build_release "${2:-HEAD}" ;;
   use) use_release "${2:?usage: deploy.sh use RELEASE}" ;;
   rollback)
