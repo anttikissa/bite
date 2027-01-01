@@ -159,14 +159,14 @@ Or create an app inside an empty or fresh folder you already made (`mkdir myapp 
 
 Open `http://127.0.0.1:4177`. `bite dev` compiles WASM, traces your imports to watch Blood files and bundle colocated component CSS, serves a clean HTML shell (or your own `html`), and hot-reloads on save.
 
-Every Bite app is still a plain Blood package with explicit wiring in `bite.toml`, so you can also add Bite to any existing Blood package with `blood pkg add github:anttikissa/bite@v0.0.30.1 --path pkg/bite` and `ffi: Ffi { symbols: ["bite_*"] }`.
+Every Bite app is still a plain Blood package with explicit wiring in `bite.toml`, so you can also add Bite to any existing Blood package with `blood pkg add github:anttikissa/bite@v0.0.30.2 --path pkg/bite` and `ffi: Ffi { symbols: ["bite_*"] }`.
 
 ### Full-stack app (UI + server + workers in one project)
 
 Add `pkg/bite.server` to the same project:
 
 ```sh
-blood pkg add github:anttikissa/bite@v0.0.30.1 --path pkg/bite.server
+blood pkg add github:anttikissa/bite@v0.0.30.2 --path pkg/bite.server
 ```
 
 Declare the server, optional background workers, app settings, and browser apps in `bite.toml` (put your files in any folders you like):

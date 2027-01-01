@@ -523,14 +523,14 @@ pub layer DevWatch.Live(cfg: Config): DevWatch needs { std.sys.Fs, std.sys.Proce
         if cfg.watch_wasm {
             std.sync.Shared.with_mutex(builds.inner, { mut queue =>
                 if poll_build(mut queue, cfg.root, now_ms) is .Some(done) {
-                    if done.worker.is_empty() {
+                    if done.target.worker.is_empty() {
                         let ver = std.sync.Shared.with_mutex(st, { mut w =>
                             w.hmr_version += 1u64
                             w.hmr_version
                         })
-                        let _ = http.SseHub.publish(HMR_TOPIC, http.SseFrame.data(sse_wasm_json(ver, [done.route], now_ms - queue.started)))
+                        let _ = http.SseHub.publish(HMR_TOPIC, http.SseFrame.data(sse_wasm_json(ver, [done.target.route], done.ms)))
                     } else {
-                        restart_worker(sup, done.worker, now_ms)
+                        restart_worker(sup, done.target.worker, now_ms)
                         let _ = http.SseHub.publish(HMR_TOPIC, http.SseFrame.data("{\"type\":\"server\"}"))
                     }
                 }
@@ -574,6 +574,21 @@ pub layer DevWatch.Live(cfg: Config): DevWatch needs { std.sys.Fs, std.sys.Proce
             }
         }
         if !changed_css.is_empty() {
+            for href in changed_css {
+                let reported = for app in cfg.project.apps {
+                    if app.file_url("styles.css") == href {
+                        let (bundled, included) = bundle_component_css(cfg.root, app)
+                        let raw = std.bytes.of_str(bundled)
+                        let br = compress_brotli_fast(raw.view_of())
+                        let files_label = if included.len() == 1u64 { "1 file" } else { "${included.len()} files" }
+                        std.sys.Stdio.eprintln("bite: css ${href} reloaded (${files_label}, ${format_size_br(raw.len(), br.len())})")
+                        break true
+                    }
+                } else { false }
+                if !reported {
+                    std.sys.Stdio.eprintln("bite: css ${href} reloaded")
+                }
+            }
             let _ = http.SseHub.publish(HMR_TOPIC, http.SseFrame.data(sse_css_json(changed_css, now_ms)))
         }
 

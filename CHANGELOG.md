@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.30.2 — 2027-01-01
+
+- `bite dev` and `bite build` print when compilation starts and finishes, with build duration, WASM bundle sizes, and CSS bundle sizes before and after fast Brotli compression.
+- Fast Brotli compression now runs in pure Blood without requiring an external `brotli` binary.
+
 ## 0.0.30.1 — 2027-01-01
 
 - Built and tested with Blood 0.0.30.

@@ -93,29 +93,52 @@ priv fn make_worker_spec(root: str, entry: str, bin: str, env: Vec<str>) -> Proc
     }
 }
 
+priv fn report_app_css_bundles(root: str, project: bite.Config) needs { std.sys.Fs, std.sys.Stdio } {
+    for app in project.apps {
+        let (bundled, included) = bundle_component_css(root, app)
+        if included.is_empty() { continue }
+        let raw = std.bytes.of_str(bundled)
+        let br = compress_brotli_fast(raw.view_of())
+        let files_label = if included.len() == 1u64 { "1 file" } else { "${included.len()} files" }
+        std.sys.Stdio.eprintln("bite: css ${app.file_url("styles.css")} (${files_label}, ${format_size_br(raw.len(), br.len())})")
+    }
+}
+
 priv fn build_modules(root: str, project: bite.Config, prod: bool, full: bool) -> bool needs { std.sys.Host } {
     for t in project_targets(root, project, prod) {
         let dir = target_build_dir(root, t)
-        std.sys.Stdio.eprintln("bite: building ${t.entry} -> ${t.build_out}")
+        std.sys.Stdio.eprintln("bite: compiling ${t.entry}...")
         ensure_parent_dir(t.build_out)
+        let t0 = std.sys.Clock.now()
         match run_wasm_build(dir, t.entry, t.build_out, if prod { .Some(t.optimize) } else { .None }, full) {
-            .Ok { .. } => {}
+            .Ok { value: sizes } => {
+                let elapsed_ms = (std.sys.Clock.now() - t0) / 1_000_000u64
+                std.sys.Stdio.eprintln("bite: built ${t.entry} -> ${display_path(root, t.build_out)} (${format_size_br(sizes.raw, sizes.br)}) in ${format_duration_ms(elapsed_ms)}")
+            }
             .Err { error } => {
-                std.sys.Stdio.eprintln("bite: ${t.entry} failed to build:\n${error}")
+                let elapsed_ms = (std.sys.Clock.now() - t0) / 1_000_000u64
+                std.sys.Stdio.eprintln("bite: ${t.entry} failed to build in ${format_duration_ms(elapsed_ms)}:\n${error}")
                 return false
             }
         }
     }
+    report_app_css_bundles(root, project)
     true
 }
 
 priv fn build_native_entry(root: str, entry: str, out_bin: str, mode: NativeBuild) -> bool needs { std.sys.Host } {
-    std.sys.Stdio.eprintln("bite: building ${entry} -> ${out_bin}")
+    std.sys.Stdio.eprintln("bite: compiling ${entry}...")
     ensure_parent_dir(out_bin)
+    let t0 = std.sys.Clock.now()
     match run_native_build(root, entry, out_bin, mode) {
-        .Ok { .. } => true
+        .Ok { value: sz } => {
+            let elapsed_ms = (std.sys.Clock.now() - t0) / 1_000_000u64
+            std.sys.Stdio.eprintln("bite: built ${entry} -> ${display_path(root, out_bin)} (${format_bytes(sz)}) in ${format_duration_ms(elapsed_ms)}")
+            true
+        }
         .Err { error } => {
-            std.sys.Stdio.eprintln("bite: ${entry} failed to build:\n${error}")
+            let elapsed_ms = (std.sys.Clock.now() - t0) / 1_000_000u64
+            std.sys.Stdio.eprintln("bite: ${entry} failed to build in ${format_duration_ms(elapsed_ms)}:\n${error}")
             false
         }
     }
@@ -134,6 +157,7 @@ priv fn run_project_dev(
     port: u16,
     max_conns: u64,
     extra_args: [str],
+    initial_t0: u64,
 ) -> u8 needs { std.sys.Host } {
     let current = initial.clone()
     let token = match generate_worker_token() {
@@ -159,6 +183,8 @@ priv fn run_project_dev(
         let w_paths = trace_entry_watch_files(root, w_entry, current.config.out_dir)
         watched_workers.push(WatchedWorker { entry: w_entry.clone(), bin: w_bin, mtimes: stat_paths(w_paths) })
     }
+    let total_ms = (std.sys.Clock.now() - initial_t0) / 1_000_000u64
+    std.sys.Stdio.eprintln("bite: initial dev build ready in ${format_duration_ms(total_ms)}")
 
     let sup = supervisor_new(specs)
     defer supervisor_close(move sup)
@@ -258,19 +284,23 @@ priv fn run_project_dev(
         let next_srv_mtimes = stat_paths(trace_entry_watch_files(root, current.config.server, current.config.out_dir))
         if has_mtime_changes(srv_mtimes, next_srv_mtimes) {
             srv_mtimes = next_srv_mtimes.clone()
-            std.sys.Stdio.eprintln("[bite dev] server source changed; rebuilding ${current.config.server}...")
+            std.sys.Stdio.eprintln("bite: compiling ${current.config.server}...")
             let stage_bin = "${server_bin}.next"
+            let t0 = std.sys.Clock.now()
             match run_native_build(root, current.config.server, stage_bin, .Dev) {
-                .Ok { .. } => {
+                .Ok { value: sz } => {
+                    let elapsed_ms = (std.sys.Clock.now() - t0) / 1_000_000u64
                     try {
                         std.sys.Fs.rename(stage_bin, server_bin)?
+                        std.sys.Stdio.eprintln("bite: built ${current.config.server} (${format_bytes(sz)}) in ${format_duration_ms(elapsed_ms)} (restarting server)")
                         supervisor_replace_process(sup, "server", make_server_spec(root, server_bin, false, port, max_conns, extra_args, child_env), now_ms)
                     } catch {
-                        err => std.sys.Stdio.eprintln("[bite dev] failed to swap server binary: ${std.text.show(err)}")
+                        err => std.sys.Stdio.eprintln("bite: failed to swap server binary: ${std.text.show(err)}")
                     }
                 }
                 .Err { error } => {
-                    std.sys.Stdio.eprintln("[bite dev] server rebuild failed (keeping current server running):\n${error}")
+                    let elapsed_ms = (std.sys.Clock.now() - t0) / 1_000_000u64
+                    std.sys.Stdio.eprintln("bite: server rebuild failed in ${format_duration_ms(elapsed_ms)} (keeping current server running):\n${error}")
                 }
             }
         }
@@ -282,19 +312,23 @@ priv fn run_project_dev(
             let next_wm = stat_paths(trace_entry_watch_files(root, w_entry, current.config.out_dir))
             if has_mtime_changes(watched_workers[wi].mtimes, next_wm) {
                 watched_workers[wi].mtimes = next_wm.clone()
-                std.sys.Stdio.eprintln("[bite dev] worker source changed; rebuilding ${w_entry}...")
+                std.sys.Stdio.eprintln("bite: compiling worker ${w_entry}...")
                 let stage_w = "${w_bin}.next"
+                let t0 = std.sys.Clock.now()
                 match run_native_build(root, w_entry, stage_w, .Dev) {
-                    .Ok { .. } => {
+                    .Ok { value: sz } => {
+                        let elapsed_ms = (std.sys.Clock.now() - t0) / 1_000_000u64
                         try {
                             std.sys.Fs.rename(stage_w, w_bin)?
+                            std.sys.Stdio.eprintln("bite: built worker ${w_entry} (${format_bytes(sz)}) in ${format_duration_ms(elapsed_ms)} (restarting)")
                             supervisor_replace_process(sup, w_entry, make_worker_spec(root, w_entry, w_bin, child_env), now_ms)
                         } catch {
-                            err => std.sys.Stdio.eprintln("[bite dev] failed to swap worker ${w_entry} binary: ${std.text.show(err)}")
+                            err => std.sys.Stdio.eprintln("bite: failed to swap worker ${w_entry} binary: ${std.text.show(err)}")
                         }
                     }
                     .Err { error } => {
-                        std.sys.Stdio.eprintln("[bite dev] worker ${w_entry} rebuild failed (keeping current worker running):\n${error}")
+                        let elapsed_ms = (std.sys.Clock.now() - t0) / 1_000_000u64
+                        std.sys.Stdio.eprintln("bite: worker ${w_entry} rebuild failed in ${format_duration_ms(elapsed_ms)} (keeping current worker running):\n${error}")
                     }
                 }
             }
@@ -477,6 +511,7 @@ pub fn run() -> u8 needs { std.sys.Host } {
     }
 
     if command == "build" {
+        let t0 = std.sys.Clock.now()
         let native_mode = if full { NativeBuild.Full } else { NativeBuild.Fast }
         if !build_modules(abs_root, loaded.config, true, full) { return 1u8 }
         if !loaded.config.server.is_empty() {
@@ -485,17 +520,25 @@ pub fn run() -> u8 needs { std.sys.Host } {
         for w_entry in loaded.config.workers {
             if !build_native_entry(abs_root, w_entry, worker_build_path(abs_root, loaded.config, w_entry, true), native_mode) { return 1u8 }
         }
+        let total_ms = (std.sys.Clock.now() - t0) / 1_000_000u64
+        std.sys.Stdio.eprintln("bite: prod build ready in ${format_duration_ms(total_ms)}")
         return 0u8
     }
 
     let prod = command == "serve"
+    let initial_t0 = std.sys.Clock.now()
+    let initial_ok = true
     if !prod {
-        let built = build_modules(abs_root, loaded.config, false, false)
-        if !built { std.sys.Stdio.eprintln("bite: waiting for a fix") }
+        initial_ok = build_modules(abs_root, loaded.config, false, false)
+        if !initial_ok { std.sys.Stdio.eprintln("bite: waiting for a fix") }
     }
     if !loaded.config.server.is_empty() {
         if prod { return run_project_prod(abs_root, abs_config, loaded.config, port, max_conns, extra_args) }
-        return run_project_dev(abs_root, abs_config, loaded, port, max_conns, extra_args)
+        return run_project_dev(abs_root, abs_config, loaded, port, max_conns, extra_args, initial_t0)
+    }
+    if !prod && initial_ok {
+        let total_ms = (std.sys.Clock.now() - initial_t0) / 1_000_000u64
+        std.sys.Stdio.eprintln("bite: initial dev build ready in ${format_duration_ms(total_ms)}")
     }
 
     let cfg = Config { prod, port, max_conns, root: abs_root, project: loaded.config.clone(), host_dir: installed_host_dir(), proxies }
