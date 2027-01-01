@@ -423,7 +423,9 @@ pub struct Runtime {
     cleared_slots: Vec<ClearedSlot>
     pub boundary_insts: Vec<u32>
     /// Layout measurements on their way, each with the handler that asked for it.
-    pub pending_measures: Vec<(u32, Handler)>
+    /// The number sent to the browser, the ID the author chose, and who gets the answer.
+    pub pending_measures: Vec<(u32, u32, Handler)>
+    pub next_measure_id: u32
     pub stat_renders: u64
     pub stat_mounts: u64
     pub stat_moves: u64
@@ -472,6 +474,7 @@ pub fn Runtime.new() -> Runtime {
         cleared_slots: []
         boundary_insts: []
         pending_measures: []
+        next_measure_id: 1u32
         stat_renders: 0u64
         stat_mounts: 0u64
         stat_moves: 0u64
@@ -1369,8 +1372,10 @@ priv fn Runtime.emit_cmds(mut rt: Runtime, cmds: [Cmd]) {
             .SetSelection { ref_id, start_u16, end_u16 } => rt.ops.set_selection(ref_id, start_u16, end_u16)
             .SetScroll { ref_id, top_px, left_px } => rt.ops.set_scroll(ref_id, top_px, left_px)
             .Query { query_id, kind, ref_id, reply } => {
-                rt.pending_measures.push((query_id, reply.clone()))
-                rt.ops.query(query_id, kind, ref_id)
+                let id = rt.next_measure_id
+                rt.next_measure_id += 1u32
+                rt.pending_measures.push((id, query_id, reply.clone()))
+                rt.ops.query(id, kind, ref_id)
             }
             .Fetch { req_id, method, url, body, on_res } => {
                 rt.pending_async.push((req_id, on_res.clone()))
@@ -1689,16 +1694,25 @@ pub fn Runtime.fire_async<S: Ui + std.Storable>(
 /// the measurements it asked for together, or the root gets them if the handler's owner
 /// disappeared. This follow-up can issue commands before the browser paints.
 pub fn Runtime.resume_measure<S: Ui + std.Storable>(mut rt: Runtime, mut a: S, rects: Vec<Rect>) {
-    let asked = std.mem.take(mut rt.pending_measures)
+    let asked: Vec<(Rect, Handler)> = []
+    for rect in rects {
+        for e in rt.pending_measures {
+            if e.0 != rect.query_id { continue }
+            let answer = rect
+            answer.query_id = e.1
+            asked.push((answer, e.2.clone()))
+        }
+        rt.pending_measures.retain({ e => e.0 != rect.query_id })
+    }
+    // The browser drops queries of an endless measuring loop. Forget those too.
+    let newest = rt.next_measure_id
+    rt.pending_measures.retain({ e => newest - e.0 < 1000u32 })
     let pending_cmds: Vec<Cmd> = []
     while !asked.is_empty() {
         let h = asked[0u64].1.clone()
         let answers: Vec<Rect> = []
-        for rect in rects {
-            if asked.any({ e => e.0 == rect.query_id && e.1 == h }) { answers.push(rect) }
-        }
+        for e in asked { if e.1 == h { answers.push(e.0) } }
         asked.retain({ e => e.1 != h })
-        if answers.is_empty() { continue }
         let alive = h.owner.to_u64() < rt.owners.len() && rt.owners[h.owner.to_u64()].live && rt.owners[h.owner.to_u64()].gen == h.gen
         if !alive {
             if rt.owners.is_empty() { return }

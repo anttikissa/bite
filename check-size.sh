@@ -8,7 +8,7 @@ for tool in wasm-opt brotli; do
   command -v "$tool" >/dev/null 2>&1 || { echo "error: $tool is required" >&2; exit 1; }
 done
 mkdir -p dist
-[ -x dist/bite ] || ./build-one.sh bite_cli.main dist/bite 1 off cli pkg
+./build-one.sh bite_cli.main dist/bite 1 off cli pkg
 ./dist/bite --write-dispatch size/hello
 echo "==> Building Hello World" >&2
 blood build hello.root -o dist/hello.raw.wasm --emit cdylib --target wasm32-unknown-unknown --opt z --lto full

@@ -4,6 +4,12 @@
 /// A mark that it misses gets no number, and then Blood refuses to build the app.
 namespace bite.server
 
+/// The first line of each file written here. Only files that start with it are replaced or removed.
+const WRITTEN: str = "// Written by the Bite build. Changes here are lost."
+
+/// The most functions that a two-byte call number can name.
+const MOST_MARKS: u64 = 32768u64
+
 /// A file that the build writes for one app.
 pub struct DispatchFile { pub name: str, pub source: str }
 
@@ -81,11 +87,29 @@ pub fn find_marks(files: [BloodFile]) -> Result<Vec<MarkedFn>, str> {
     .Ok { value: found }
 }
 
+/// The code with spaces only between two words, so its layout does not matter.
+priv fn squeeze(code: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(code.len())
+    let gap = false
+    let last = 32u8
+    for i in 0u64..code.len() {
+        let c = code.byte(i)
+        if c == 32u8 || c == 9u8 || c == 10u8 || c == 13u8 { gap = true; continue }
+        if gap && is_ident_char(last) && is_ident_char(c) { out.push_byte(32u8) }
+        out.push_byte(c)
+        gap = false
+        last = c
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
 /// The full names of the package's app types, one for each `X.parts() -> bite.Parts<X>`.
 priv fn find_apps(files: [BloodFile]) -> Vec<str> {
     let apps: Vec<str> = []
     for f in files {
-        let pieces = f.code.split(".parts() -> bite.Parts<")
+        if !f.code.contains("Parts") { continue }
+        let code = squeeze(f.code)
+        let pieces = code.split(".parts()->bite.Parts<")
         for i in 1u64..pieces.len() {
             let before = pieces[i - 1u64]
             let start = before.len()
@@ -182,7 +206,7 @@ priv fn app_source(app: str, marks: [MarkedFn]) -> Result<str, str> {
     }
     if draws.is_empty() { return .Err { error: "${app}: no function is marked `@derive(bite.Component)`" } }
     let code = """
-        // Written by the Bite build. Changes here are lost.
+        ${WRITTEN}
         namespace ${space}
 
         ${numbers}
@@ -221,6 +245,7 @@ pub fn dispatch_files(files: [BloodFile]) -> Result<Vec<DispatchFile>, str> {
         .Ok { value } => value
         .Err { error } => return .Err { error }
     }
+    if marks.len() > MOST_MARKS { return .Err { error: "one package can have at most ${MOST_MARKS} marked functions" } }
     for m in marks {
         if !apps.contains(m.app) {
             return .Err { error: "${m.path}: its first parameter is `${m.app}`, but this package has no `${m.app}.parts() -> bite.Parts<..>`" }
@@ -231,6 +256,10 @@ pub fn dispatch_files(files: [BloodFile]) -> Result<Vec<DispatchFile>, str> {
         let (space, _) = split_entry(app)
         let name = "${space}.blood"
         if out.any({ f => f.name == name }) { return .Err { error: "${space}: put each app in its own namespace" } }
+        // Blood builds the namespaces inside an entry's namespace with it.
+        for other in apps {
+            if split_entry(other).0.starts_with("${space}.") { return .Err { error: "${other}: move this app out of `${space}`, which has its own app. Use namespaces side by side, such as `${space}.main`" } }
+        }
         match app_source(app, marks) {
             .Ok { value } => out.push(DispatchFile { name, source: value })
             .Err { error } => return .Err { error }
@@ -239,28 +268,96 @@ pub fn dispatch_files(files: [BloodFile]) -> Result<Vec<DispatchFile>, str> {
     .Ok { value: out }
 }
 
-/// Folders of the packages that `workspace.blood` in `dir` lists, and `dir` itself.
-priv fn package_dirs(dir: str) -> Vec<str> needs { std.sys.Fs } {
-    let dirs: Vec<str> = [dir.clone()]
-    let raw = try { std.sys.Fs.read_text(join_path(dir, "workspace.blood"))? } catch { _ => return dirs }
-    let (_, after) = halves(raw, "members:")
-    let (members, _) = halves(after, "]")
-    let names = members.split("\"")
-    for i in 0..names.len() { if i % 2u64 == 1u64 { dirs.push(join_path(dir, names[i])) } }
-    dirs
+/// The text without `//` comments. A `//` in quotes stays.
+priv fn without_comments(text: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    let in_quotes = false
+    let in_comment = false
+    for i in 0u64..text.len() {
+        let c = text.byte(i)
+        if c == 10u8 { in_quotes = false; in_comment = false }
+        if c == 34u8 && !in_comment { in_quotes = !in_quotes }
+        if c == 47u8 && !in_quotes && i + 1u64 < text.len() && text.byte(i + 1u64) == 47u8 { in_comment = true }
+        if !in_comment { out.push_byte(c) }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// The texts in quotes.
+priv fn quoted(text: str) -> Vec<str> {
+    let parts = text.split("\"")
+    let out: Vec<str> = []
+    for i in 0..parts.len() { if i % 2u64 == 1u64 { out.push(parts[i].clone()) } }
+    out
+}
+
+/// Folders of the packages that a `workspace.blood` lists.
+priv fn workspace_members(raw: str) -> Vec<str> {
+    let (_, after) = halves(without_comments(raw), "members")
+    let (_, list) = halves(after, "[")
+    let (members, _) = halves(list, "]")
+    quoted(members)
+}
+
+/// A package's own name, followed by the names of the packages it uses.
+priv fn package_names(raw: str) -> Vec<str> {
+    let names: Vec<str> = []
+    for piece in without_comments(raw).split("name:") {
+        if names.is_empty() && !piece.trim().starts_with("\"") { continue }
+        let found = quoted(piece)
+        if !found.is_empty() { names.push(found[0u64].clone()) }
+    }
+    names
+}
+
+priv struct PackageApps { names: Vec<str>, has_app: bool }
+
+/// Two apps number their functions alike. So an app must never reach the functions of
+/// another package's app, not even through a package in between.
+priv fn mixed_apps(packages: [PackageApps]) -> Option<str> {
+    for p in packages {
+        if !p.has_app || p.names.is_empty() { continue }
+        let reached: Vec<str> = p.names.clone()
+        let i = 1u64
+        while i < reached.len() {
+            for other in packages {
+                if other.names.is_empty() || other.names[0u64] != reached[i] { continue }
+                if other.has_app { return .Some("package `${p.names[0u64]}` has an app, so it cannot use package `${reached[i]}`, which has an app too. Move the shared code to a package without an app") }
+                for name in other.names { if !reached.contains(name) { reached.push(name.clone()) } }
+            }
+            i += 1u64
+        }
+    }
+    .None
 }
 
 /// Writes the connecting code for `dir`: one package, or a workspace with all its packages.
 /// Every build runs this first.
 pub fn write_dispatch(dir: str) -> Result<(), str> needs { std.sys.Fs } {
-    for d in package_dirs(dir) {
-        if write_package_dispatch(d) is .Err { error } { return .Err { error } }
+    let dirs: Vec<str> = [dir.clone()]
+    let packages: Vec<PackageApps> = []
+    let workspace = join_path(dir, "workspace.blood")
+    try {
+        if file_exists(workspace) { for d in workspace_members(std.sys.Fs.read_text(workspace)?) { dirs.push(join_path(dir, d)) } }
+        for d in dirs {
+            let has_app = match write_package_dispatch(d) {
+                .Ok { value } => value
+                .Err { error } => return .Err { error }
+            }
+            let manifest = join_path(d, "package.blood")
+            if file_exists(manifest) { packages.push(PackageApps { names: package_names(std.sys.Fs.read_text(manifest)?), has_app }) }
+        }
+    } catch {
+        std.sys.IoError { .. } => return .Err { error: "could not read the packages of ${dir}" }
+        std.Malformed { .. } => return .Err { error: "${dir}: a package file is not valid text" }
     }
+    if mixed_apps(packages) is .Some(error) { return .Err { error } }
     .Ok { value: () }
 }
 
-/// Removes files of apps that are gone. Files that did not change stay untouched.
-priv fn write_package_dispatch(dir: str) -> Result<(), str> needs { std.sys.Fs } {
+/// Writes one package and says whether it has an app. Removes files of apps that are gone.
+/// Files that did not change stay untouched, and so do files that Bite did not write.
+priv fn write_package_dispatch(dir: str) -> Result<bool, str> needs { std.sys.Fs } {
     let files = match read_package_blood_files(dir, "") {
         .Ok { value } => value
         .Err { error } => return .Err { error }
@@ -270,21 +367,27 @@ priv fn write_package_dispatch(dir: str) -> Result<(), str> needs { std.sys.Fs }
         .Err { error } => return .Err { error }
     }
     let folder = join_path(package_src_dir(dir), "dist/dispatch")
-    if wanted.is_empty() && !file_exists(folder) { return .Ok { value: () } }
+    if wanted.is_empty() && !dir_exists(folder) { return .Ok { value: false } }
     try {
         std.sys.Fs.make_dir_all(folder)?
         // Git ignores the folder even when the project's own .gitignore does not name it.
         if !file_exists(join_path(folder, ".gitignore")) { std.sys.Fs.write(join_path(folder, ".gitignore"), std.bytes.of_str("*\n"))? }
         for f in wanted {
             let path = join_path(folder, f.name)
-            let old = try { std.sys.Fs.read_text(path)? } catch { _ => "" }
+            let old = if file_exists(path) { std.sys.Fs.read_text(path)? } else { "" }
+            if !old.is_empty() && !old.starts_with(WRITTEN) { return .Err { error: "${path}: Bite needs this file name. Move your own file out of this folder" } }
             if old != f.source { std.sys.Fs.write(path, std.bytes.of_str(f.source))? }
         }
         for e in std.sys.Fs.list(folder)? {
-            if e.name.ends_with(".blood") && !wanted.any({ f => f.name == e.name }) { std.sys.Fs.remove(join_path(folder, e.name))? }
+            if !e.name.ends_with(".blood") || wanted.any({ f => f.name == e.name }) { continue }
+            let path = join_path(folder, e.name)
+            if std.sys.Fs.read_text(path)?.starts_with(WRITTEN) { std.sys.Fs.remove(path)? }
         }
-    } catch { err => return .Err { error: "could not write ${folder}: ${std.text.show(err)}" } }
-    .Ok { value: () }
+    } catch {
+        std.sys.IoError { .. } => return .Err { error: "could not write ${folder}" }
+        std.Malformed { .. } => return .Err { error: "${folder}: a file is not valid text" }
+    }
+    .Ok { value: !wanted.is_empty() }
 }
 
 /// `bite --write-dispatch DIR...` prepares packages for a plain `blood build`, `test` or `lint`.

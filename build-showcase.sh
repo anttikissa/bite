@@ -11,6 +11,8 @@ if [ "${1:-}" = "--dev" ]; then
   pair="${2:?expected entry:output after --dev}"
   entry="${pair%%:*}"
   base="${pair##*:}"
+  ./build-one.sh bite_cli.main dist/bite 1 off cli pkg
+  ./dist/bite --write-dispatch .
   step "Building $entry for development"
   blood build "$entry" -o "${base}.wasm" --emit cdylib --target wasm32-unknown-unknown --dev
   exit 0
@@ -21,13 +23,16 @@ for arg in "$@"; do
   if [ "$arg" = "--full" ]; then FULL=1; fi
 done
 
+./build.sh "$@"
+
+# Connects the marked functions of every app in the workspace. Each Blood build needs these files.
+./dist/bite --write-dispatch .
+
 BITE_BLOOD_VERSION=$(blood --version)
 BITE_HASH_FILE=$(mktemp)
 trap 'rm -f "$BITE_HASH_FILE"' EXIT
 find cli pkg server examples size -name '*.blood' -type f -exec sha256sum {} + | sort -k 2 > "$BITE_HASH_FILE"
 export BITE_BLOOD_VERSION BITE_HASH_FILE
-
-./build.sh "$@"
 
 if [ "${BITE_DEPLOY:-0}" != "1" ]; then
   ./build-one.sh check cli pkg server examples size
@@ -44,10 +49,10 @@ else
 fi
 
 TARGETS="
-snack.client.main:dist/examples/snack
+snack.client.root:dist/examples/snack
 sigma.root:dist/examples/sigma
 bite106.root:dist/examples/bite-106
-auth.client.main:dist/examples/auth
+auth.client.root:dist/examples/auth
 sheet.root:dist/examples/sheet
 conduit.editor.root:dist/examples/conduit-editor
 device.root:dist/examples/device
@@ -87,14 +92,14 @@ jobs() {
     opt=z
     dir=$(basename "$base")
     case "$entry" in
-      snack.client.main) deps="examples/snack/package.blood examples/snack/client examples/snack/routes examples/snack/common pkg/bite" ;;
-      sigma.root) deps="examples/sigma/package.blood examples/sigma/client examples/sigma/common pkg/bite" ;;
-      auth.client.main) deps="examples/auth/package.blood examples/auth/client examples/auth/routes examples/auth/common pkg/bite" ;;
-      bite106.root) deps="examples/bite-106/package.blood examples/bite-106/client pkg/bite" ;;
+      snack.client.root) deps="examples/snack/package.blood examples/snack/dist/dispatch examples/snack/client examples/snack/routes examples/snack/common pkg/bite" ;;
+      sigma.root) deps="examples/sigma/package.blood examples/sigma/dist/dispatch examples/sigma/client examples/sigma/common pkg/bite" ;;
+      auth.client.root) deps="examples/auth/package.blood examples/auth/dist/dispatch examples/auth/client examples/auth/routes examples/auth/common pkg/bite" ;;
+      bite106.root) deps="examples/bite-106/package.blood examples/bite-106/dist/dispatch examples/bite-106/client pkg/bite" ;;
       bite106_engine.root) opt=3 deps="examples/bite-106/engine" ;;
-      conduit.home.root) deps="examples/conduit/package.blood examples/conduit/home examples/conduit/common pkg/bite" ;;
-      conduit.article.root) deps="examples/conduit/package.blood examples/conduit/article examples/conduit/common pkg/bite" ;;
-      conduit.editor.root) deps="examples/conduit/package.blood examples/conduit/editor examples/conduit/common pkg/bite" ;;
+      conduit.home.root) deps="examples/conduit/package.blood examples/conduit/dist/dispatch examples/conduit/home examples/conduit/common pkg/bite" ;;
+      conduit.article.root) deps="examples/conduit/package.blood examples/conduit/dist/dispatch examples/conduit/article examples/conduit/common pkg/bite" ;;
+      conduit.editor.root) deps="examples/conduit/package.blood examples/conduit/dist/dispatch examples/conduit/editor examples/conduit/common pkg/bite" ;;
       *) deps="examples/$dir pkg/bite" ;;
     esac
     echo "$entry $base.wasm $opt $WASM_LTO $deps"

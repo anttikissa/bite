@@ -27,6 +27,17 @@ fn test_measured(mut s: TestState, mut ctx: Cx, base: u64, ev: Event) {
 }
 
 @derive(Action)
+fn test_measure_same(mut s: TestState, mut ctx: Cx) {
+    ctx.query_viewport(7u32, ctx.on(test_same.with(1u64)))
+    ctx.query_viewport(7u32, ctx.on(test_same.with(100u64)))
+}
+
+@derive(Action)
+fn test_same(mut s: TestState, times: u64, ev: Event) {
+    if ev is .Measure { rects } { for r in rects { s.n += times * r.query_id.to_u64() } }
+}
+
+@derive(Action)
 fn test_many(mut s: TestState, a: u64, b: u32, c: str, d: bool, e: u64) {
     if d { s.n = a * 1000u64 + b.to_u64() * 100u64 + c.len() * 10u64 + e }
 }
@@ -50,6 +61,8 @@ impl Numbered for test_measured_mark { fn number() -> u64 { 4u64 } }
 impl Numbered for test_view_row_mark { fn number() -> u64 { 5u64 } }
 impl Numbered for test_view_mark { fn number() -> u64 { 6u64 } }
 impl Numbered for test_many_mark { fn number() -> u64 { 7u64 } }
+impl Numbered for test_measure_same_mark { fn number() -> u64 { 8u64 } }
+impl Numbered for test_same_mark { fn number() -> u64 { 9u64 } }
 impl Ui for TestState {
     fn root() -> Vec<u8> { pack(test_view.with()) }
     fn draw(a: Self, call: [u8], mut cx: Cx) -> View {
@@ -64,6 +77,8 @@ impl Ui for TestState {
         let done = match call_number(call) {
             3u64 => test_measure.run(mut a, mut cx, ev, call)
             4u64 => test_measured.run(mut a, mut cx, ev, call)
+            8u64 => test_measure_same.run(mut a, mut cx, ev, call)
+            9u64 => test_same.run(mut a, mut cx, ev, call)
             _ => false
         }
         assert done
@@ -108,10 +123,30 @@ test "each handler receives the measurements it asked for" {
     let _ = rt.mount_root<TestState>(s)
     let ask = Handler { owner: 0u32, gen: rt.owners[0u64].gen, msg: pack(test_measure.with()) }
     rt.dispatch_handler<TestState>(mut s, ask, Event.None)
-    rt.resume_measure<TestState>(mut s, [rect(7u32), rect(8u32), rect(9u32)])
+    rt.resume_measure<TestState>(mut s, [rect(1u32), rect(2u32), rect(3u32)])
     assert s.n == 1103u64
-    rt.resume_measure<TestState>(mut s, [rect(7u32)])
+    rt.resume_measure<TestState>(mut s, [rect(1u32)])
     assert s.n == 1103u64
+}
+
+test "equal query IDs and late answers stay with their own handler" {
+    let s = test_state(0u64)
+    let rt = Runtime.new()
+    let _ = rt.mount_root<TestState>(s)
+    let ask = Handler { owner: 0u32, gen: rt.owners[0u64].gen, msg: pack(test_measure_same.with()) }
+    rt.dispatch_handler<TestState>(mut s, ask, Event.None)
+    rt.dispatch_handler<TestState>(mut s, ask, Event.None)
+    rt.resume_measure<TestState>(mut s, [rect(1u32), rect(2u32)])
+    assert s.n == 7u64 + 700u64
+    rt.resume_measure<TestState>(mut s, [rect(3u32), rect(4u32)])
+    assert s.n == 2u64 * (7u64 + 700u64)
+}
+
+test "an action does not run another action's call" {
+    let s = test_state(5u64)
+    let ctx = Cx.new(0u32, 0u32, LocalStore.new())
+    assert !test_reset.run(mut s, mut ctx, Event.None, pack(test_measure.with()))
+    assert s.n == 5u64
 }
 
 priv struct Big { _unused: bool }
