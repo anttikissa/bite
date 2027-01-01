@@ -46,9 +46,9 @@ priv fn TApp.new() -> TApp {
     let count = ids.signal(0u64)
     let card_clicks: Local<u64> = ids.local()
     let menu_open: Local<bool> = ids.local()
-    let cx = Cx.new(0u32, 0u32, LocalStore.new())
-    cards.put_grouped(mut cx, 10u64, 0u64, TCard { title: "Alpha", col: 0u32 })
-    cards.put_grouped(mut cx, 20u64, 2u64, TCard { title: "Beta", col: 2u32 })
+    let ctx = Cx.new(0u32, 0u32, LocalStore.new())
+    cards.put_grouped(mut ctx, 10u64, 0u64, TCard { title: "Alpha", col: 0u32 })
+    cards.put_grouped(mut ctx, 20u64, 2u64, TCard { title: "Beta", col: 2u32 })
     TApp {
         cards
         count
@@ -60,11 +60,11 @@ priv fn TApp.new() -> TApp {
 
 impl Ui for TApp {
     fn root() -> Vec<u8> { pack(test_call(TNode.Board)) }
-    fn draw(a: Self, call: [u8], mut cx: Cx) -> View {
+    fn draw(a: Self, call: [u8], mut ctx: Cx) -> View {
         let .Some(node) = test_args<TNode>(call) else { return none() }
         match node {
             .Board => {
-                let n = a.count.get(mut cx)
+                let n = a.count.get(mut ctx)
                 bite.html"""
                 <div class="board" data-n=${n}>
                   ${bite.child(test_node(TNode.Col { col: 0u32 }))}
@@ -74,7 +74,7 @@ impl Ui for TApp {
                 """
             }
             .Col { col } => {
-                let ids = a.cards.group_ids(mut cx, col.to_u64())
+                let ids = a.cards.group_ids(mut ctx, col.to_u64())
                 bite.html"""
                 <section class="col">
                   ${bite.for_each(ids, { id => id }, { id => test_node(TNode.Card { id }) })}
@@ -82,26 +82,26 @@ impl Ui for TApp {
                 """
             }
             .Card { id } => {
-                let title = match a.cards.get(mut cx, id) {
+                let title = match a.cards.get(mut ctx, id) {
                     .Some(c) => c.title.clone()
                     .None => ""
                 }
-                let clicks = a.card_clicks.of(mut cx)
+                let clicks = a.card_clicks.of(mut ctx)
                 bite.html"""
                 <li class="card">
                   <span>${title}</span>
-                  <button on:click=${cx.on(test_call(TMsg.Bump))}>${clicks}</button>
+                  <button on:click=${ctx.on(test_call(TMsg.Bump))}>${clicks}</button>
                   ${bite.child(test_node(TNode.Menu { card_id: id }))}
                 </li>
                 """
             }
             .Menu { card_id } => {
-                let open = a.menu_open.of(mut cx)
+                let open = a.menu_open.of(mut ctx)
                 bite.html"""
                 <div class="menu" data-card=${card_id}>
-                  <button on:click=${cx.on(test_call(TMsg.ToggleMenu))}>Menu</button>
+                  <button on:click=${ctx.on(test_call(TMsg.ToggleMenu))}>Menu</button>
                   ${if open {
-                      bite.html"<div class='pop' on:click=${cx.on(test_call(TMsg.PickClose))}>Open</div>"
+                      bite.html"<div class='pop' on:click=${ctx.on(test_call(TMsg.PickClose))}>Open</div>"
                   } else { bite.none() }}
                 </div>
                 """
@@ -109,30 +109,30 @@ impl Ui for TApp {
         }
     }
 
-    fn act(mut a: Self, msg: [u8], _ev: Event, mut cx: Cx) {
+    fn act(mut a: Self, msg: [u8], _ev: Event, mut ctx: Cx) {
         let .Some(m) = test_args<TMsg>(msg) else { return }
         match m {
             .MoveCard { id, to } => {
                 if a.cards.untrack(id) is .Some(c) {
-                    a.cards.put_grouped(mut cx, id, to.to_u64(), TCard { title: c.title.clone(), col: to })
+                    a.cards.put_grouped(mut ctx, id, to.to_u64(), TCard { title: c.title.clone(), col: to })
                 }
             }
             .MoveAndEdit { id, to, title } => {
-                a.cards.put_grouped(mut cx, id, to.to_u64(), TCard { title: "Edited-${title}", col: to })
-                if cx.owner != 0u32 {
-                    a.menu_open.set(mut cx, false)
+                a.cards.put_grouped(mut ctx, id, to.to_u64(), TCard { title: "Edited-${title}", col: to })
+                if ctx.owner != 0u32 {
+                    a.menu_open.set(mut ctx, false)
                 }
             }
             .ToggleMenu => {
-                let cur = a.menu_open.of(mut cx)
-                a.menu_open.set(mut cx, !cur)
+                let cur = a.menu_open.of(mut ctx)
+                a.menu_open.set(mut ctx, !cur)
             }
             .PickClose => {
-                a.menu_open.set(mut cx, false)
+                a.menu_open.set(mut ctx, false)
             }
             .Bump => {
-                let cur = a.card_clicks.of(mut cx)
-                a.card_clicks.set(mut cx, cur + 1u64)
+                let cur = a.card_clicks.of(mut ctx)
+                a.card_clicks.set(mut ctx, cur + 1u64)
             }
         }
     }
@@ -286,10 +286,10 @@ test "recycle stability 1000 cycles" {
 
     for step in 0..1000u64 {
         let id = 1000u64 + step
-        let cx = Cx.new(root_id, rt.owners[root_id.to_u64()].gen, move rt.locals)
-        app.cards.put_grouped(mut cx, id, 1u64, TCard { title: "Tmp", col: 1u32 })
-        rt.locals = move cx.locals
-        rt.wake(cx.writes)
+        let ctx = Cx.new(root_id, rt.owners[root_id.to_u64()].gen, move rt.locals)
+        app.cards.put_grouped(mut ctx, id, 1u64, TCard { title: "Tmp", col: 1u32 })
+        rt.locals = move ctx.locals
+        rt.wake(ctx.writes)
         rt.flush<TApp>(app)
 
         // Write a Local value on the temporary card so we verify LocalStore stays clean on disposal.
@@ -318,47 +318,47 @@ test "recycle stability 1000 cycles" {
 test "query auto-aborts on key switch, drops stale responses, and sanitizes on pack" {
     let ids = Ids.new()
     let q: Query<u32, str> = ids.query()
-    let cx = Cx.new(0u32, 1u32, LocalStore.new())
-    let h = cx.on(test_call(TMsg.Bump))
+    let ctx = Cx.new(0u32, 1u32, LocalStore.new())
+    let h = ctx.on(test_call(TMsg.Bump))
 
     // Start query for channel 1 -> req_id 1
-    let r1 = q.fetch_get(mut cx, 1u32, "/api/ch/1", h)
+    let r1 = q.fetch_get(mut ctx, 1u32, "/api/ch/1", h)
     assert(r1 == 1u32)
     assert(q.active_req() == 1u32)
-    assert(q.state(mut cx) is .Pending)
+    assert(q.state(mut ctx) is .Pending)
 
     // Switch to channel 2 before r1 finishes -> emits Abort(1) and starts req_id 2
-    let r2 = q.fetch_get(mut cx, 2u32, "/api/ch/2", h)
+    let r2 = q.fetch_get(mut ctx, 2u32, "/api/ch/2", h)
     assert(r2 == 2u32)
     assert(q.active_req() == 2u32)
     let saw_abort_1 = false
-    for cmd in cx.cmds {
+    for cmd in ctx.cmds {
         if cmd is .Abort { req_id } && req_id == 1u32 { saw_abort_1 = true }
     }
     assert(saw_abort_1)
 
     // Stale r1 response arrives late -> must be dropped
-    assert(!q.resolve(mut cx, r1, "stale-ch1"))
+    assert(!q.resolve(mut ctx, r1, "stale-ch1"))
     assert(q.active_req() == 2u32)
 
     // Active r2 resolves -> shown_key becomes 2, state Ready("ch2")
-    assert(q.resolve(mut cx, r2, "ch2"))
-    assert(q.shown_key(mut cx) == .Some(2u32))
-    assert(q.state(mut cx) == Async.Ready("ch2"))
+    assert(q.resolve(mut ctx, r2, "ch2"))
+    assert(q.shown_key(mut ctx) == .Some(2u32))
+    assert(q.state(mut ctx) == Async.Ready("ch2"))
     assert(q.active_req() == 0u32)
 
     // Start channel 3 -> keeps Ready("ch2") as Refreshing("ch2")
-    let r3 = q.fetch_get(mut cx, 3u32, "/api/ch/3", h)
+    let r3 = q.fetch_get(mut ctx, 3u32, "/api/ch/3", h)
     assert(r3 == 3u32)
-    assert(q.state(mut cx) == Async.Refreshing("ch2"))
+    assert(q.state(mut ctx) == Async.Refreshing("ch2"))
 
     // HMR pack must sanitize in_flight -> 0, pending_key -> None, Refreshing -> Ready
     let packed = pack(q)
     let .Some(restored) = unpack<Query<u32, str>>(packed) else { assert(false); return }
     assert(restored.active_req() == 0u32)
-    assert(restored.pending_key(mut cx) is .None)
-    assert(restored.shown_key(mut cx) == .Some(2u32))
-    assert(restored.state(mut cx) == Async.Ready("ch2"))
+    assert(restored.pending_key(mut ctx) is .None)
+    assert(restored.shown_key(mut ctx) == .Some(2u32))
+    assert(restored.state(mut ctx) == Async.Ready("ch2"))
 }
 
 test "line framer handles 1-byte split utf8 emoji chunks and drops stale req_id" {
@@ -388,11 +388,11 @@ test "line framer handles 1-byte split utf8 emoji chunks and drops stale req_id"
 test "store put_grouped_sorted inserts in order and single row update avoids group wake" {
     let ids = Ids.new()
     let store: Collection<TCard> = ids.collection()
-    let cx = Cx.new(0u32, 1u32, LocalStore.new())
-    store.put_grouped_sorted(mut cx, 30u64, 1u64, TCard { title: "c", col: 1u32 })
-    store.put_grouped_sorted(mut cx, 10u64, 1u64, TCard { title: "a", col: 1u32 })
-    store.put_grouped_sorted(mut cx, 20u64, 1u64, TCard { title: "b", col: 1u32 })
-    let ids = store.group_ids(mut cx, 1u64)
+    let ctx = Cx.new(0u32, 1u32, LocalStore.new())
+    store.put_grouped_sorted(mut ctx, 30u64, 1u64, TCard { title: "c", col: 1u32 })
+    store.put_grouped_sorted(mut ctx, 10u64, 1u64, TCard { title: "a", col: 1u32 })
+    store.put_grouped_sorted(mut ctx, 20u64, 1u64, TCard { title: "b", col: 1u32 })
+    let ids = store.group_ids(mut ctx, 1u64)
     assert(ids.len() == 3u64 && ids[0u64] == 10u64 && ids[1u64] == 20u64 && ids[2u64] == 30u64)
 
     // Updating an existing row in the same group must write ONLY the row dep (key 20), not the group dep!
@@ -417,10 +417,10 @@ test "owner disposal auto-aborts pending async requests" {
 
     // Remove card10 -> flush disposes card10 -> pending_async must empty and emit OP_ABORT
     rt.ops.clear()
-    let cx = Cx.new(root_id, rt.owners[root_id.to_u64()].gen, move rt.locals)
-    app.cards.remove(mut cx, 10u64)
-    rt.locals = move cx.locals
-    rt.wake(cx.writes)
+    let ctx = Cx.new(root_id, rt.owners[root_id.to_u64()].gen, move rt.locals)
+    app.cards.remove(mut ctx, 10u64)
+    rt.locals = move ctx.locals
+    rt.wake(ctx.writes)
     rt.flush<TApp>(app)
 
     assert(rt.pending_async.is_empty())
@@ -443,15 +443,15 @@ struct TOrderApp { items: Collection<u8> }
 
 impl Ui for TOrderApp {
     fn root() -> Vec<u8> { pack(test_call(TOrderNode.List)) }
-    fn draw(a: Self, call: [u8], mut cx: Cx) -> View {
+    fn draw(a: Self, call: [u8], mut ctx: Cx) -> View {
         let .Some(node) = test_args<TOrderNode>(call) else { return none() }
         match node {
             .List => {
-                let ids = a.items.ids(mut cx)
+                let ids = a.items.ids(mut ctx)
                 html"<div>${for_each(ids, { id => id }, { id => test_node(TOrderNode.Item { id }) })}</div>"
             }
             .Item { id } => {
-                let kind = a.items.get(mut cx, id) ?? 0u8
+                let kind = a.items.get(mut ctx, id) ?? 0u8
                 if kind == 1u8 { html"<h1>h-${id}</h1>" } else { html"<p>p-${id}</p>" }
             }
         }
@@ -481,10 +481,10 @@ test "owner root template swap mounts before next sibling, preserving list order
 
     // Change item 1 from <h1> to <p>: its new root_inst must mount before item2_inst (not 0).
     rt.ops.clear()
-    let cx = Cx.new(0u32, 0u32, move rt.locals)
-    app.items.put(mut cx, 1u64, 0u8)
-    rt.locals = move cx.locals
-    rt.wake(cx.writes)
+    let ctx = Cx.new(0u32, 0u32, move rt.locals)
+    app.items.put(mut ctx, 1u64, 0u8)
+    rt.locals = move ctx.locals
+    rt.wake(ctx.writes)
     rt.flush<TOrderApp>(app)
 
     let item1_inst = rt.owners[item1.to_u64()].root_inst
@@ -517,29 +517,29 @@ priv struct TRouterApp {
 impl Ui for TRouterApp {
     fn root() -> Vec<u8> { pack(test_call(TRouterNode.Root)) }
     fn url_changed() -> Vec<u8> { pack(test_call(TRouterMsg.OnNav)) }
-    fn draw(a: Self, _call: [u8], mut cx: Cx) -> View {
-        let u = cx.url()
-        let last = a.last_nav.get(mut cx)
+    fn draw(a: Self, _call: [u8], mut ctx: Cx) -> View {
+        let u = ctx.url()
+        let last = a.last_nav.get(mut ctx)
         html"<main data-path=${u.path}>${last}</main>"
     }
 
-    fn act(mut a: Self, msg: [u8], ev: Event, mut cx: Cx) {
+    fn act(mut a: Self, msg: [u8], ev: Event, mut ctx: Cx) {
         if ev is .Navigate { url } {
             a.runs += 1u32
-            a.last_nav.set(mut cx, url.raw.clone())
-            if url.path == "/old" { cx.replace_url("/new") }
-            if url.path.starts_with("/loop") { cx.navigate("${url.raw}x") }
+            a.last_nav.set(mut ctx, url.raw.clone())
+            if url.path == "/old" { ctx.replace_url("/new") }
+            if url.path.starts_with("/loop") { ctx.navigate("${url.raw}x") }
             return
         }
         let .Some(m) = test_args<TRouterMsg>(msg) else { return }
         match m {
-            .Go { path } => cx.navigate(path)
+            .Go { path } => ctx.navigate(path)
             .OnNav => {}
         }
     }
 }
 
-test "router parses paths, params, wildcards, query strings, and wakes cx.url subscribers" {
+test "router parses paths, params, wildcards, query strings, and wakes ctx.url subscribers" {
     let u = Url.parse("/channels/42/threads/99?limit=25&q=hello+world%21&slow=true#top")
     assert u.path == "/channels/42/threads/99"
     assert u.hash == "top"
@@ -621,16 +621,16 @@ priv struct TSelApp {
 
 impl Ui for TSelApp {
     fn root() -> Vec<u8> { pack(test_call(TSelNode.List)) }
-    fn draw(a: Self, call: [u8], mut cx: Cx) -> View {
+    fn draw(a: Self, call: [u8], mut ctx: Cx) -> View {
         let .Some(node) = test_args<TSelNode>(call) else { return none() }
         match node {
             .List => {
-                let ids = a.rows.ids(mut cx)
+                let ids = a.rows.ids(mut ctx)
                 html"<tbody>${for_each(ids, { id => id }, { id => test_node(TSelNode.Row { id }) })}</tbody>"
             }
             .Row { id } => {
-                let active = a.sel.is_selected(mut cx, id)
-                let .Some(r) = a.rows.get(mut cx, id) else { return none() }
+                let active = a.sel.is_selected(mut ctx, id)
+                let .Some(r) = a.rows.get(mut ctx, id) else { return none() }
                 let lbl = r.label.clone()
                 html"<tr class:danger=${active}><td>${id}</td><td>${lbl}</td></tr>"
             }
@@ -642,8 +642,8 @@ impl Ui for TSelApp {
 test "mixed keyed edits retain the right owners and move only the displaced row" {
     let ids = Ids.new()
     let rows: Collection<TRow> = ids.collection()
-    let cx = Cx.new(0u32, 0u32, LocalStore.new())
-    for i in 1..13u64 { rows.put(mut cx, i, TRow { label: "r-${i}" }) }
+    let ctx = Cx.new(0u32, 0u32, LocalStore.new())
+    for i in 1..13u64 { rows.put(mut ctx, i, TRow { label: "r-${i}" }) }
     let app = TSelApp { rows, sel: ids.projection() }
     let rt = Runtime.new()
     let _ = rt.mount_root<TSelApp>(app)
@@ -848,14 +848,14 @@ priv fn TBoundApp.new() -> TBoundApp {
 
 impl Ui for TBoundApp {
     fn root() -> Vec<u8> { pack(test_call(TBoundNode.Root)) }
-    fn draw(a: Self, call: [u8], mut cx: Cx) -> View {
+    fn draw(a: Self, call: [u8], mut ctx: Cx) -> View {
         let .Some(node) = test_args<TBoundNode>(call) else { return none() }
         match node {
             .Root => {
-                let show_a = a.show_attach.get(mut cx)
-                let cfg = a.attach_cfg.get(mut cx)
+                let show_a = a.show_attach.get(mut ctx)
+                let cfg = a.attach_cfg.get(mut ctx)
                 let attach_hole = if show_a {
-                    a.canvas_ref.attach("my.canvas", cfg, cx.on(test_call(TBoundMsg.AttachEv)))
+                    a.canvas_ref.attach("my.canvas", cfg, ctx.on(test_call(TBoundMsg.AttachEv)))
                 } else {
                     empty()
                 }
@@ -871,19 +871,19 @@ impl Ui for TBoundApp {
                   ${child(test_node(TBoundNode.Inner))}
                 </div>
                 """
-                let guarded = a.loading.show(mut cx, body, bite.html"<div class='loading'>Loading...</div>")
+                let guarded = a.loading.show(mut ctx, body, bite.html"<div class='loading'>Loading...</div>")
                 bite.html"""
                 <main>
                   <canvas ${attach_hole} ${post_hole}></canvas>
-                  ${a.errored.show(mut cx, guarded, { err, mut cx =>
-                      bite.html"<div class='err'>${err}<button on:click=${cx.on(test_call(TBoundMsg.Retry))}>Retry</button></div>"
+                  ${a.errored.show(mut ctx, guarded, { err, mut ctx =>
+                      bite.html"<div class='err'>${err}<button on:click=${ctx.on(test_call(TBoundMsg.Retry))}>Retry</button></div>"
                   })}
                 </main>
                 """
             }
             .PaneA => {
-                let st = a.a.get(mut cx)
-                let show_p = a.show_portal.get(mut cx)
+                let st = a.a.get(mut ctx)
+                let show_p = a.show_portal.get(mut ctx)
                 await_view(st, { txt =>
                     bite.html"""
                     <section class="a">${txt}${if show_p { portal("body", test_node(TBoundNode.Tip)) } else { empty() }}</section>
@@ -891,13 +891,13 @@ impl Ui for TBoundApp {
                 })
             }
             .PaneB => {
-                let st = a.b.get(mut cx)
+                let st = a.b.get(mut ctx)
                 await_view(st, { txt => bite.html"<section class='b'>${txt}</section>" })
             }
             .Inner => {
-                let st = a.inner_src.get(mut cx)
+                let st = a.inner_src.get(mut ctx)
                 let inner_body = await_view(st, { txt => bite.html"<span>${txt}</span>" })
-                a.inner_errored.show(mut cx, inner_body, { e, mut _cx =>
+                a.inner_errored.show(mut ctx, inner_body, { e, mut _cx =>
                     bite.html"<b>inner-err:${e}</b>"
                 })
             }
@@ -905,12 +905,12 @@ impl Ui for TBoundApp {
         }
     }
 
-    fn act(mut a: Self, msg: [u8], ev: Event, mut cx: Cx) {
+    fn act(mut a: Self, msg: [u8], ev: Event, mut ctx: Cx) {
         let .Some(m) = test_args<TBoundMsg>(msg) else { return }
         match m {
             .Retry => {
-                a.a.set(mut cx, Async.Ready("recovered"))
-                a.errored.reset(mut cx)
+                a.a.set(mut ctx, Async.Ready("recovered"))
+                a.errored.reset(mut ctx)
             }
             .JsReply | .AttachEv => {
                 if ev is .Js { kind, data, .. } {
@@ -924,8 +924,8 @@ impl Ui for TBoundApp {
                 }
             }
             .PostCmd => {
-                let _ = cx.js("web.storage.get", "theme", cx.on(test_call(TBoundMsg.JsReply)))
-                cx.post_js(.Some(a.canvas_ref), "web.canvas.draw", [1u8, 2u8, 3u8])
+                let _ = ctx.js("web.storage.get", "theme", ctx.on(test_call(TBoundMsg.JsReply)))
+                ctx.post_js(.Some(a.canvas_ref), "web.canvas.draw", [1u8, 2u8, 3u8])
             }
         }
     }
@@ -1054,9 +1054,9 @@ test "Loading parks until all descendants settle; Errored latches and resets" {
     rt.locals = move cx4.locals
     rt.wake(cx4.writes)
     rt.flush<TBoundApp>(app)
-    let cx_check = Cx.new(0u32, 1u32, move rt.locals)
-    assert app.errored.error(mut cx_check) is .None
-    rt.locals = move cx_check.locals
+    let ctx_check = Cx.new(0u32, 1u32, move rt.locals)
+    assert app.errored.error(mut ctx_check) is .None
+    rt.locals = move ctx_check.locals
 
     // Outer failure latches Errored and disposes PaneA/PaneB/Inner/Tip owners!
     let owners_before_err = rt.live_owners()
@@ -1066,16 +1066,16 @@ test "Loading parks until all descendants settle; Errored latches and resets" {
     rt.wake(cx5.writes)
     rt.flush<TBoundApp>(app)
     assert rt.live_owners() < owners_before_err
-    let cx_err = Cx.new(0u32, 1u32, move rt.locals)
-    assert app.errored.error(mut cx_err) == .Some("network down")
-    rt.locals = move cx_err.locals
+    let ctx_err = Cx.new(0u32, 1u32, move rt.locals)
+    assert app.errored.error(mut ctx_err) == .Some("network down")
+    rt.locals = move ctx_err.locals
 
     // Reset boundary via Retry handler -> recovers and remounts body!
     let retry_h = Handler { owner: 0u32, gen: 1u32, msg: pack(test_call(TBoundMsg.Retry)) }
     rt.dispatch_handler<TBoundApp>(mut app, retry_h, Event.None)
-    let cx_rec = Cx.new(0u32, 1u32, move rt.locals)
-    assert app.errored.error(mut cx_rec) is .None
-    rt.locals = move cx_rec.locals
+    let ctx_rec = Cx.new(0u32, 1u32, move rt.locals)
+    assert app.errored.error(mut ctx_rec) is .None
+    rt.locals = move ctx_rec.locals
     assert rt.live_owners() == owners_before_err
 }
 
@@ -1120,7 +1120,7 @@ test "declarative ref attach lifecycle, imperative js bridge, and web binary hel
     rt.flush<TBoundApp>(app)
     assert count_op_bytes(rt.ops.ops.view_of(), OP_ABORT) == 2u32
 
-    // Imperative cx.js + cx.post_js + Done reply retiring handler
+    // Imperative ctx.js + ctx.post_js + Done reply retiring handler
     rt.ops.clear()
     let post_h = Handler { owner: 0u32, gen: 1u32, msg: pack(test_call(TBoundMsg.PostCmd)) }
     rt.dispatch_handler<TBoundApp>(mut app, post_h, Event.None)
@@ -1158,18 +1158,18 @@ priv struct TFocusApp {
 
 impl Ui for TFocusApp {
     fn root() -> Vec<u8> { pack(test_call(TFocusNode.Root)) }
-    fn draw(a: Self, _call: [u8], mut cx: Cx) -> View {
-        let open = a.open.get(mut cx)
+    fn draw(a: Self, _call: [u8], mut ctx: Cx) -> View {
+        let open = a.open.get(mut ctx)
         html"""
         <div>
           ${if open { html"<input ${a.input_ref} />" } else { none() }}
         </div>
         """
     }
-    fn act(mut a: Self, msg: [u8], _ev: Event, mut cx: Cx) {
+    fn act(mut a: Self, msg: [u8], _ev: Event, mut ctx: Cx) {
         if test_args<TFocusMsg>(msg) is .Some(.OpenModal) {
-            a.open.set(mut cx, true)
-            cx.focus(a.input_ref)
+            a.open.set(mut ctx, true)
+            ctx.focus(a.input_ref)
         }
     }
 }
@@ -1231,11 +1231,11 @@ priv struct TClearApp {
 
 impl Ui for TClearApp {
     fn root() -> Vec<u8> { pack(test_call(TClearNode.Root)) }
-    fn draw(a: Self, call: [u8], mut cx: Cx) -> View {
+    fn draw(a: Self, call: [u8], mut ctx: Cx) -> View {
         let .Some(node) = test_args<TClearNode>(call) else { return none() }
         match node {
             .Root => {
-                let ids = a.rows.group_ids(mut cx, 1u64)
+                let ids = a.rows.group_ids(mut ctx, 1u64)
                 html"""
                 <main>
                     ${child(test_node(TClearNode.Direct { id: 1u64 }))}
@@ -1247,23 +1247,23 @@ impl Ui for TClearApp {
                 """
             }
             .Direct { id } => {
-                let value = a.rows.get(mut cx, id) ?? 0u64
+                let value = a.rows.get(mut ctx, id) ?? 0u64
                 html"<span>${value}</span>"
             }
             .MemoReader { id } => {
-                let value = a.value.get_key(mut cx, id, { mut cx => a.rows.get(mut cx, id) ?? 0u64 })
+                let value = a.value.get_key(mut ctx, id, { mut ctx => a.rows.get(mut ctx, id) ?? 0u64 })
                 html"<span>${value}</span>"
             }
             .Row { id } => {
-                let value = a.rows.get(mut cx, id) ?? 0u64
+                let value = a.rows.get(mut ctx, id) ?? 0u64
                 html"<p>${value}</p>"
             }
         }
     }
 
-    fn act(mut a: Self, msg: [u8], _ev: Event, mut cx: Cx) {
-        if test_args<bool>(msg) ?? false { a.rows.clear_group(mut cx, 1u64) }
-        else { a.rows.clear(mut cx) }
+    fn act(mut a: Self, msg: [u8], _ev: Event, mut ctx: Cx) {
+        if test_args<bool>(msg) ?? false { a.rows.clear_group(mut ctx, 1u64) }
+        else { a.rows.clear(mut ctx) }
     }
 }
 
@@ -1339,9 +1339,9 @@ priv struct TMemoApp {
 priv fn TMemoApp.new() -> TMemoApp {
     let ids = Ids.new()
     let rows: Collection<u64> = ids.collection()
-    let cx = Cx.new(0u32, 0u32, LocalStore.new())
-    rows.put(mut cx, 1u64, 10u64)
-    rows.put(mut cx, 2u64, 20u64)
+    let ctx = Cx.new(0u32, 0u32, LocalStore.new())
+    rows.put(mut ctx, 1u64, 10u64)
+    rows.put(mut ctx, 2u64, 20u64)
     TMemoApp {
         x: ids.signal(1u64)
         other: ids.signal(0u64)
@@ -1358,24 +1358,24 @@ priv fn TMemoApp.new() -> TMemoApp {
     }
 }
 
-priv fn TMemoApp.eval_odd(a: TMemoApp, mut cx: Cx) -> bool {
-    a.is_odd.get(mut cx, { mut cx => a.x.get(mut cx) % 2u64 == 1u64 })
+priv fn TMemoApp.eval_odd(a: TMemoApp, mut ctx: Cx) -> bool {
+    a.is_odd.get(mut ctx, { mut ctx => a.x.get(mut ctx) % 2u64 == 1u64 })
 }
 
-priv fn TMemoApp.eval_big(a: TMemoApp, mut cx: Cx) -> bool {
-    a.is_big.get(mut cx, { mut cx => a.x.get(mut cx) > 10u64 })
+priv fn TMemoApp.eval_big(a: TMemoApp, mut ctx: Cx) -> bool {
+    a.is_big.get(mut ctx, { mut ctx => a.x.get(mut ctx) > 10u64 })
 }
 
 impl Ui for TMemoApp {
     fn root() -> Vec<u8> { pack(test_call(TMemoNode.Root)) }
-    fn draw(a: Self, call: [u8], mut cx: Cx) -> View {
+    fn draw(a: Self, call: [u8], mut ctx: Cx) -> View {
         let .Some(node) = test_args<TMemoNode>(call) else { return none() }
         match node {
             .Root => {
-                let odd = a.eval_odd(mut cx)
-                let big = a.eval_big(mut cx)
-                let other = a.other.get(mut cx)
-                let ids = a.rows.ids(mut cx)
+                let odd = a.eval_odd(mut ctx)
+                let big = a.eval_big(mut ctx)
+                let other = a.other.get(mut ctx)
+                let ids = a.rows.ids(mut ctx)
                 html"""
                 <div data-odd=${odd} data-big=${big} data-other=${other}>
                   ${child(test_node(TMemoNode.Child))}
@@ -1385,39 +1385,39 @@ impl Ui for TMemoApp {
                 """
             }
             .Child => {
-                let both = a.both.get(mut cx, { mut cx => a.eval_odd(mut cx) && a.eval_big(mut cx) })
+                let both = a.both.get(mut ctx, { mut ctx => a.eval_odd(mut ctx) && a.eval_big(mut ctx) })
                 html"<span class='both'>${both}</span>"
             }
             .DynReader => {
-                let picked = a.dyn_pick.get(mut cx, { mut cx =>
-                    if a.flag.get(mut cx) { a.a.get(mut cx) } else { a.b.get(mut cx) }
+                let picked = a.dyn_pick.get(mut ctx, { mut ctx =>
+                    if a.flag.get(mut ctx) { a.a.get(mut ctx) } else { a.b.get(mut ctx) }
                 })
                 html"<em class='dyn'>${picked}</em>"
             }
             .Row { id } => {
-                let doubled = a.row_double.get_key(mut cx, id, { mut cx =>
-                    (a.rows.get(mut cx, id) ?? 0u64) * 2u64
+                let doubled = a.row_double.get_key(mut ctx, id, { mut ctx =>
+                    (a.rows.get(mut ctx, id) ?? 0u64) * 2u64
                 })
                 html"<p>${doubled}</p>"
             }
         }
     }
 
-    fn act(mut a: Self, msg: [u8], _ev: Event, mut cx: Cx) {
+    fn act(mut a: Self, msg: [u8], _ev: Event, mut ctx: Cx) {
         let .Some(m) = test_args<TMemoMsg>(msg) else { return }
         match m {
-            .SetX { v } => a.x.set(mut cx, v)
-            .SetOther { v } => a.other.set(mut cx, v)
+            .SetX { v } => a.x.set(mut ctx, v)
+            .SetOther { v } => a.other.set(mut ctx, v)
             .SetXAndReadOdd { v } => {
-                a.x.set(mut cx, v)
-                let odd = a.eval_odd(mut cx)
-                a.last_handler_odd.set(mut cx, odd)
+                a.x.set(mut ctx, v)
+                let odd = a.eval_odd(mut ctx)
+                a.last_handler_odd.set(mut ctx, odd)
             }
-            .SetFlag { on } => a.flag.set(mut cx, on)
-            .SetA { v } => a.a.set(mut cx, v)
-            .SetB { v } => a.b.set(mut cx, v)
-            .PutRow { id, v } => a.rows.put(mut cx, id, v)
-            .EvictRow { id } => a.row_double.evict_key(mut cx, id)
+            .SetFlag { on } => a.flag.set(mut ctx, on)
+            .SetA { v } => a.a.set(mut ctx, v)
+            .SetB { v } => a.b.set(mut ctx, v)
+            .PutRow { id, v } => a.rows.put(mut ctx, id, v)
+            .EvictRow { id } => a.row_double.evict_key(mut ctx, id)
         }
     }
 }
@@ -1541,14 +1541,14 @@ test "memo re-entrant cycle returns cached value without infinite recursion" {
     let ids = Ids.new()
     let x = ids.signal(1u64)
     let m: Memo<u64> = ids.memo()
-    let cx = Cx.new(0u32, 1u32, LocalStore.new())
-    let v1 = m.get(mut cx, { mut cx => x.get(mut cx) + 10u64 })
+    let ctx = Cx.new(0u32, 1u32, LocalStore.new())
+    let v1 = m.get(mut ctx, { mut ctx => x.get(mut ctx) + 10u64 })
     assert v1 == 11u64
-    x.set(mut cx, 2u64)
+    x.set(mut ctx, 2u64)
     // During recompute, reading `m` re-entrantly must return cached 11 instead of recursing forever.
-    let v2 = m.get(mut cx, { mut cx =>
-        let prev = m.get(mut cx, { mut _cx => 999u64 })
-        prev + x.get(mut cx)
+    let v2 = m.get(mut ctx, { mut ctx =>
+        let prev = m.get(mut ctx, { mut _cx => 999u64 })
+        prev + x.get(mut ctx)
     })
     assert v2 == 13u64
 }
@@ -1569,21 +1569,21 @@ priv struct TTransApp {
 
 impl Ui for TTransApp {
     fn root() -> Vec<u8> { pack(test_call(TTransNode.Root)) }
-    fn draw(a: Self, _call: [u8], mut cx: Cx) -> View {
-        let u = cx.url()
-        let n = a.count.get(mut cx)
+    fn draw(a: Self, _call: [u8], mut ctx: Cx) -> View {
+        let u = ctx.url()
+        let n = a.count.get(mut ctx)
         html"<main data-n=${n}>${u.path}</main>"
     }
 
-    fn act(mut a: Self, msg: [u8], _ev: Event, mut cx: Cx) {
+    fn act(mut a: Self, msg: [u8], _ev: Event, mut ctx: Cx) {
         let .Some(m) = test_args<TTransMsg>(msg) else { return }
         match m {
             .GoSlide { path } => {
-                a.count.set(mut cx, a.count.untrack() + 1u32)
-                cx.navigate_transition(path, "slide-in")
+                a.count.set(mut ctx, a.count.untrack() + 1u32)
+                ctx.navigate_transition(path, "slide-in")
             }
             .ReplaceFade { path } => {
-                cx.replace_url_transition(path, "fade")
+                ctx.replace_url_transition(path, "fade")
             }
         }
     }
@@ -1633,10 +1633,10 @@ priv struct TGlobalAttachApp {
 
 impl Ui for TGlobalAttachApp {
     fn root() -> Vec<u8> { pack(test_call(TGlobalAttachNode.Root)) }
-    fn draw(a: Self, _call: [u8], mut cx: Cx) -> View {
-        let on = a.active.get(mut cx)
-        let t = a.tick.get(mut cx)
-        let h1 = if on { attach("midi", [1u8], cx.on(test_call(TGlobalAttachMsg.Ev))) } else { empty() }
+    fn draw(a: Self, _call: [u8], mut ctx: Cx) -> View {
+        let on = a.active.get(mut ctx)
+        let t = a.tick.get(mut ctx)
+        let h1 = if on { attach("midi", [1u8], ctx.on(test_call(TGlobalAttachMsg.Ev))) } else { empty() }
         let h2 = if on { attach_post("online", "watch") } else { empty() }
         html"<main data-t=${t} ${h1}>${h2}</main>"
     }
@@ -1710,9 +1710,9 @@ test "bite.attach and bite.attach_post run lifecycle without a DomRef" {
 test "Signal.set wakes readers only when the value changes" {
     let ids = Ids.new()
     let name = ids.signal("a")
-    let cx = Cx.new(0u32, 1u32, LocalStore.new())
-    name.set(mut cx, "a")
-    assert cx.writes.is_empty()
-    name.set(mut cx, "b")
-    assert cx.writes.len() == 1u64 && name.untrack() == "b"
+    let ctx = Cx.new(0u32, 1u32, LocalStore.new())
+    name.set(mut ctx, "a")
+    assert ctx.writes.is_empty()
+    name.set(mut ctx, "b")
+    assert ctx.writes.len() == 1u64 && name.untrack() == "b"
 }

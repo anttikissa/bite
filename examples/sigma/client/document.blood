@@ -119,21 +119,21 @@ pub struct Document {
 
 pub fn Document.new(mut ids: bite.Ids) -> Document {
     let d = Document { layers: ids.collection<Layer>(), children: ids.collection<Vec<u64>>(), past: [], future: [], pending: [], serial: 0u64 }
-    let cx = bite.Cx.new(0u32, 0u32, bite.LocalStore.new())
-    for l in poster() { d.add_child(l.parent, l.id, mut cx); d.layers.put(mut cx, l.id, l.clone()) }
+    let ctx = bite.Cx.new(0u32, 0u32, bite.LocalStore.new())
+    for l in poster() { d.add_child(l.parent, l.id, mut ctx); d.layers.put(mut ctx, l.id, l.clone()) }
     d
 }
 
-pub fn Document.reset(mut d: Document, rows: Vec<Layer>, mut cx: bite.Cx) {
-    d.layers.clear(mut cx)
-    d.children.clear(mut cx)
+pub fn Document.reset(mut d: Document, rows: Vec<Layer>, mut ctx: bite.Cx) {
+    d.layers.clear(mut ctx)
+    d.children.clear(mut ctx)
     d.past.clear()
     d.future.clear()
     d.pending.clear()
     d.placements.clear()
     for l in rows {
-        d.add_child(l.parent, l.id, mut cx)
-        d.layers.put(mut cx, l.id, l.clone())
+        d.add_child(l.parent, l.id, mut ctx)
+        d.layers.put(mut ctx, l.id, l.clone())
     }
 }
 
@@ -235,10 +235,10 @@ pub fn Document.siblings(d: Document, parent: u64) -> Vec<u64> {
     []
 }
 
-fn Document.add_child(mut d: Document, parent: u64, id: u64, mut cx: bite.Cx) {
+fn Document.add_child(mut d: Document, parent: u64, id: u64, mut ctx: bite.Cx) {
     let ids = d.siblings(parent)
     ids.push(id)
-    d.children.put(mut cx, parent, move ids)
+    d.children.put(mut ctx, parent, move ids)
 }
 
 pub fn Document.allows(d: Document, id: u64, next: u64) -> bool {
@@ -262,15 +262,15 @@ pub fn Document.visible(d: Document, id: u64) -> bool {
     true
 }
 
-pub fn Document.apply(mut d: Document, op: Change, mut cx: bite.Cx) -> Option<Change> {
+pub fn Document.apply(mut d: Document, op: Change, mut ctx: bite.Cx) -> Option<Change> {
     let id = op.id
     let v = op.value
     if op.field == "create" {
         if id == 0u64 || d.layers.untrack(id) is .Some(_) { return .None }
         let .Some(row) = (try std.json.decode<Layer>(v)).ok() else { return .None }
         if row.id != id || !d.allows(id, row.parent) { return .None }
-        d.add_child(row.parent, id, mut cx)
-        d.layers.put(mut cx, id, move row)
+        d.add_child(row.parent, id, mut ctx)
+        d.layers.put(mut ctx, id, move row)
         return .Some(set(id, "deleted", "true"))
     }
     let .Some(src) = d.layers.untrack(id) else { return .None }
@@ -290,8 +290,8 @@ pub fn Document.apply(mut d: Document, op: Change, mut cx: bite.Cx) -> Option<Ch
             old = "${l.parent}"
             let ids = d.siblings(l.parent)
             ids.retain({ x => x != id })
-            d.children.put(mut cx, l.parent, move ids)
-            d.add_child(parent, id, mut cx)
+            d.children.put(mut ctx, l.parent, move ids)
+            d.add_child(parent, id, mut ctx)
             l.parent = parent
         }
         "points" => {
@@ -339,7 +339,7 @@ pub fn Document.apply(mut d: Document, op: Change, mut cx: bite.Cx) -> Option<Ch
         }
     }
     if op.field != "text" && old == v { return .None }
-    d.layers.put(mut cx, id, move l)
+    d.layers.put(mut ctx, id, move l)
     .Some(set(id, op.field, move old))
 }
 

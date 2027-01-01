@@ -135,178 +135,178 @@ priv fn record_dep(mut deps: Vec<Dep>, d: Dep) {
     if n > 16u64 || !deps.contains(d) { deps.push(d) }
 }
 
-pub fn Cx.read(mut cx: Cx, d: Dep) {
-    record_dep(mut cx.reads, d)
+pub fn Cx.read(mut ctx: Cx, d: Dep) {
+    record_dep(mut ctx.reads, d)
 }
 
-pub fn Cx.wrote(mut cx: Cx, d: Dep) {
-    record_dep(mut cx.writes, d)
-    if !cx.memos.entries.is_empty() {
-        cx.memos.invalidate(d)
+pub fn Cx.wrote(mut ctx: Cx, d: Dep) {
+    record_dep(mut ctx.writes, d)
+    if !ctx.memos.entries.is_empty() {
+        ctx.memos.invalidate(d)
     }
 }
 
 /// Connects an event or a reply to an event handler: `ctx.on(save.with(id))`.
-pub fn Cx.on<A: bind.Pack>(cx: Cx, call: EventHandlerCall<A>) -> Handler {
-    cx.handler(call.app, pack(call))
+pub fn Cx.on<A: bind.Pack>(ctx: Cx, call: EventHandlerCall<A>) -> Handler {
+    ctx.handler(call.app, pack(call))
 }
 
 /// Shared by all argument types, so each one adds little code.
-priv fn Cx.handler(cx: Cx, app: u64, move msg: Vec<u8>) -> Handler {
-    assert app == cx.app
-    Handler { owner: cx.owner, gen: cx.gen, msg }
+priv fn Cx.handler(ctx: Cx, app: u64, move msg: Vec<u8>) -> Handler {
+    assert app == ctx.app
+    Handler { owner: ctx.owner, gen: ctx.gen, msg }
 }
 
-pub fn Cx.prevent_default(mut cx: Cx) { cx.prevent_def = true }
-pub fn Cx.stop_propagation(mut cx: Cx) { cx.stop_prop = true }
+pub fn Cx.prevent_default(mut ctx: Cx) { ctx.prevent_def = true }
+pub fn Cx.stop_propagation(mut ctx: Cx) { ctx.stop_prop = true }
 
-pub fn Cx.focus(mut cx: Cx, r: DomRef) {
-    cx.cmds.push(Cmd.Focus { ref_id: r.id, prevent_scroll: false })
+pub fn Cx.focus(mut ctx: Cx, r: DomRef) {
+    ctx.cmds.push(Cmd.Focus { ref_id: r.id, prevent_scroll: false })
 }
 
-pub fn Cx.focus_no_scroll(mut cx: Cx, r: DomRef) {
-    cx.cmds.push(Cmd.Focus { ref_id: r.id, prevent_scroll: true })
+pub fn Cx.focus_no_scroll(mut ctx: Cx, r: DomRef) {
+    ctx.cmds.push(Cmd.Focus { ref_id: r.id, prevent_scroll: true })
 }
 
-pub fn Cx.splice_value(mut cx: Cx, r: DomRef, at_u16: u32, del_u16: u32, ins: str) {
-    cx.cmds.push(Cmd.SpliceValue { ref_id: r.id, at_u16, del_u16, ins: ins.clone() })
+pub fn Cx.splice_value(mut ctx: Cx, r: DomRef, at_u16: u32, del_u16: u32, ins: str) {
+    ctx.cmds.push(Cmd.SpliceValue { ref_id: r.id, at_u16, del_u16, ins: ins.clone() })
 }
 
-pub fn Cx.set_selection(mut cx: Cx, r: DomRef, start_u16: u32, end_u16: u32) {
-    cx.cmds.push(Cmd.SetSelection { ref_id: r.id, start_u16, end_u16 })
+pub fn Cx.set_selection(mut ctx: Cx, r: DomRef, start_u16: u32, end_u16: u32) {
+    ctx.cmds.push(Cmd.SetSelection { ref_id: r.id, start_u16, end_u16 })
 }
 
-pub fn Cx.set_scroll(mut cx: Cx, r: DomRef, top_px: u32, left_px: u32) {
-    cx.cmds.push(Cmd.SetScroll { ref_id: r.id, top_px, left_px })
+pub fn Cx.set_scroll(mut ctx: Cx, r: DomRef, top_px: u32, left_px: u32) {
+    ctx.cmds.push(Cmd.SetScroll { ref_id: r.id, top_px, left_px })
 }
 
-pub fn Cx.query_rect(mut cx: Cx, query_id: u32, r: DomRef, reply: Handler) {
-    cx.cmds.push(Cmd.Query { query_id, kind: Q_RECT, ref_id: r.id, reply: reply.clone() })
+pub fn Cx.query_rect(mut ctx: Cx, query_id: u32, r: DomRef, reply: Handler) {
+    ctx.cmds.push(Cmd.Query { query_id, kind: Q_RECT, ref_id: r.id, reply: reply.clone() })
 }
 
-pub fn Cx.query_caret_rect(mut cx: Cx, query_id: u32, r: DomRef, reply: Handler) {
-    cx.cmds.push(Cmd.Query { query_id, kind: Q_CARET_RECT, ref_id: r.id, reply: reply.clone() })
+pub fn Cx.query_caret_rect(mut ctx: Cx, query_id: u32, r: DomRef, reply: Handler) {
+    ctx.cmds.push(Cmd.Query { query_id, kind: Q_CARET_RECT, ref_id: r.id, reply: reply.clone() })
 }
 
-pub fn Cx.query_viewport(mut cx: Cx, query_id: u32, reply: Handler) {
-    cx.cmds.push(Cmd.Query { query_id, kind: Q_VIEWPORT, ref_id: 0u32, reply: reply.clone() })
+pub fn Cx.query_viewport(mut ctx: Cx, query_id: u32, reply: Handler) {
+    ctx.cmds.push(Cmd.Query { query_id, kind: Q_VIEWPORT, ref_id: 0u32, reply: reply.clone() })
 }
 
-pub fn Cx.query_target_rect(mut cx: Cx, query_id: u32, reply: Handler) {
-    cx.cmds.push(Cmd.Query { query_id, kind: Q_TARGET_RECT, ref_id: 0u32, reply: reply.clone() })
+pub fn Cx.query_target_rect(mut ctx: Cx, query_id: u32, reply: Handler) {
+    ctx.cmds.push(Cmd.Query { query_id, kind: Q_TARGET_RECT, ref_id: 0u32, reply: reply.clone() })
 }
 
-pub fn Cx.alloc_req(mut cx: Cx) -> u32 {
-    let id = cx.next_req_id
-    cx.next_req_id += 1u32
+pub fn Cx.alloc_req(mut ctx: Cx) -> u32 {
+    let id = ctx.next_req_id
+    ctx.next_req_id += 1u32
     id
 }
 
 /// Reserve a request ID before queuing the browser command. The runtime binds
 /// the reply handler to that ID and its owner's generation. Streams reuse the ID
 /// for each chunk, and cancellation uses it to retire both sides of the request.
-pub fn Cx.fetch(mut cx: Cx, method: u8, url: str, body: str, on_res: Handler) -> u32 {
-    let req_id = cx.alloc_req()
-    cx.cmds.push(Cmd.Fetch { req_id, method, url: url.clone(), body: body.clone(), on_res: on_res.clone() })
+pub fn Cx.fetch(mut ctx: Cx, method: u8, url: str, body: str, on_res: Handler) -> u32 {
+    let req_id = ctx.alloc_req()
+    ctx.cmds.push(Cmd.Fetch { req_id, method, url: url.clone(), body: body.clone(), on_res: on_res.clone() })
     req_id
 }
 
-pub fn Cx.fetch_get(mut cx: Cx, url: str, on_res: Handler) -> u32 {
-    cx.fetch(METHOD_GET, url, "", on_res)
+pub fn Cx.fetch_get(mut ctx: Cx, url: str, on_res: Handler) -> u32 {
+    ctx.fetch(METHOD_GET, url, "", on_res)
 }
 
-pub fn Cx.fetch_post(mut cx: Cx, url: str, body: str, on_res: Handler) -> u32 {
-    cx.fetch(METHOD_POST, url, body, on_res)
+pub fn Cx.fetch_post(mut ctx: Cx, url: str, body: str, on_res: Handler) -> u32 {
+    ctx.fetch(METHOD_POST, url, body, on_res)
 }
 
-pub fn Cx.stream_get(mut cx: Cx, url: str, on_res: Handler) -> u32 {
-    cx.fetch(METHOD_GET_STREAM, url, "", on_res)
+pub fn Cx.stream_get(mut ctx: Cx, url: str, on_res: Handler) -> u32 {
+    ctx.fetch(METHOD_GET_STREAM, url, "", on_res)
 }
 
-pub fn Cx.sse(mut cx: Cx, url: str, on_res: Handler) -> u32 {
-    cx.fetch(METHOD_SSE, url, "", on_res)
+pub fn Cx.sse(mut ctx: Cx, url: str, on_res: Handler) -> u32 {
+    ctx.fetch(METHOD_SSE, url, "", on_res)
 }
 
-pub fn Cx.abort(mut cx: Cx, req_id: u32) {
+pub fn Cx.abort(mut ctx: Cx, req_id: u32) {
     if req_id != 0u32 {
-        cx.cmds.push(Cmd.Abort { req_id })
+        ctx.cmds.push(Cmd.Abort { req_id })
     }
 }
 
-pub fn Cx.timer(mut cx: Cx, ms: u32, on_fire: Handler) -> u32 {
-    let req_id = cx.alloc_req()
-    cx.cmds.push(Cmd.Timer { req_id, ms, on_fire: on_fire.clone() })
+pub fn Cx.timer(mut ctx: Cx, ms: u32, on_fire: Handler) -> u32 {
+    let req_id = ctx.alloc_req()
+    ctx.cmds.push(Cmd.Timer { req_id, ms, on_fire: on_fire.clone() })
     req_id
 }
 
 /// A reply needs an ID so the runtime can keep a callback until completion or
 /// cancellation. A post uses ID zero. Adapter helpers that already built a binary
 /// payload move it here directly; public calls first copy their borrowed input.
-priv fn queue_js(mut cx: Cx, ref_id: u32, name: str, move data: Vec<u8>, move reply: Option<Handler>) -> u32 {
-    let req_id = if reply is .Some(_) { cx.alloc_req() } else { 0u32 }
-    cx.cmds.push(Cmd.Js { req_id, ref_id, name: name.clone(), data, reply })
+priv fn queue_js(mut ctx: Cx, ref_id: u32, name: str, move data: Vec<u8>, move reply: Option<Handler>) -> u32 {
+    let req_id = if reply is .Some(_) { ctx.alloc_req() } else { 0u32 }
+    ctx.cmds.push(Cmd.Js { req_id, ref_id, name: name.clone(), data, reply })
     req_id
 }
 
-pub fn Cx.js(mut cx: Cx, name: str, data: [u8], reply: Handler) -> u32 {
-    cx.js_at(DomRef { id: 0u32 }, name, data, reply)
+pub fn Cx.js(mut ctx: Cx, name: str, data: [u8], reply: Handler) -> u32 {
+    ctx.js_at(DomRef { id: 0u32 }, name, data, reply)
 }
 
-pub fn Cx.js_at(mut cx: Cx, r: DomRef, name: str, data: [u8], reply: Handler) -> u32 {
-    queue_js(mut cx, r.id, name, slice_copy_range(data, 0u64, data.len()), .Some(reply.clone()))
+pub fn Cx.js_at(mut ctx: Cx, r: DomRef, name: str, data: [u8], reply: Handler) -> u32 {
+    queue_js(mut ctx, r.id, name, slice_copy_range(data, 0u64, data.len()), .Some(reply.clone()))
 }
 
-pub fn Cx.post_js(mut cx: Cx, r: Option<DomRef>, name: str, data: [u8]) {
+pub fn Cx.post_js(mut ctx: Cx, r: Option<DomRef>, name: str, data: [u8]) {
     let ref_id = match r { .Some(dr) => dr.id, .None => 0u32 }
-    let _ = queue_js(mut cx, ref_id, name, slice_copy_range(data, 0u64, data.len()), .None)
+    let _ = queue_js(mut ctx, ref_id, name, slice_copy_range(data, 0u64, data.len()), .None)
 }
 
 /// Reads the current browser URL and subscribes this owner to route changes.
-pub fn Cx.url(mut cx: Cx) -> Url {
-    cx.read(URL_DEP)
-    Url.parse(cx.cur_url)
+pub fn Cx.url(mut ctx: Cx) -> Url {
+    ctx.read(URL_DEP)
+    Url.parse(ctx.cur_url)
 }
 
 /// Reads the current browser URL without creating a reactive subscription.
-pub fn Cx.untrack_url(cx: Cx) -> Url {
-    Url.parse(cx.cur_url)
+pub fn Cx.untrack_url(ctx: Cx) -> Url {
+    Url.parse(ctx.cur_url)
 }
 
 /// Update the route immediately so later reads in the same handler see it. The
 /// command changes browser history when the host applies this event's batch.
-priv fn Cx.set_url(mut cx: Cx, url: str, replace: bool) {
+priv fn Cx.set_url(mut ctx: Cx, url: str, replace: bool) {
     let next = if url.is_empty() { "/" } else { url }
-    if !str_eq(cx.cur_url, next) { cx.url_moved = true }
-    cx.cur_url = next.clone()
-    cx.wrote(URL_DEP)
-    cx.cmds.push(Cmd.Navigate { url: cx.cur_url.clone(), replace })
+    if !str_eq(ctx.cur_url, next) { ctx.url_moved = true }
+    ctx.cur_url = next.clone()
+    ctx.wrote(URL_DEP)
+    ctx.cmds.push(Cmd.Navigate { url: ctx.cur_url.clone(), replace })
 }
 
-pub fn Cx.navigate(mut cx: Cx, url: str) {
-    cx.set_url(url, false)
+pub fn Cx.navigate(mut ctx: Cx, url: str) {
+    ctx.set_url(url, false)
 }
 
-pub fn Cx.replace_url(mut cx: Cx, url: str) {
-    cx.set_url(url, true)
+pub fn Cx.replace_url(mut ctx: Cx, url: str) {
+    ctx.set_url(url, true)
 }
 
 /// Wraps this event's DOM patch batch in the browser View Transitions API,
 /// setting `html[data-transition="<name>"]` while active (empty name uses
 /// the default crossfade). Automatically skipped under reduced motion.
-pub fn Cx.view_transition(mut cx: Cx, name: str) {
-    cx.cmds.push(Cmd.ViewTransition { name: name.clone() })
+pub fn Cx.view_transition(mut ctx: Cx, name: str) {
+    ctx.cmds.push(Cmd.ViewTransition { name: name.clone() })
 }
 
 /// Navigates via History API pushState and animates the DOM update with a View Transition.
-pub fn Cx.navigate_transition(mut cx: Cx, url: str, transition: str) {
-    cx.view_transition(transition)
-    cx.set_url(url, false)
+pub fn Cx.navigate_transition(mut ctx: Cx, url: str, transition: str) {
+    ctx.view_transition(transition)
+    ctx.set_url(url, false)
 }
 
 /// Navigates via History API replaceState and animates the DOM update with a View Transition.
-pub fn Cx.replace_url_transition(mut cx: Cx, url: str, transition: str) {
-    cx.view_transition(transition)
-    cx.set_url(url, true)
+pub fn Cx.replace_url_transition(mut ctx: Cx, url: str, transition: str) {
+    ctx.view_transition(transition)
+    ctx.set_url(url, true)
 }
 
 /// Single reactive value, like Solid's `createSignal` (packable on `App`).
@@ -317,8 +317,8 @@ pub fn Signal.new<T>(source: u32, move val: T) -> Signal<T> {
     Signal { source, val }
 }
 
-pub fn Signal.get<T: std.Clone>(c: Signal<T>, mut cx: Cx) -> T {
-    cx.read(Dep { source: c.source, key: 0u64 })
+pub fn Signal.get<T: std.Clone>(c: Signal<T>, mut ctx: Cx) -> T {
+    ctx.read(Dep { source: c.source, key: 0u64 })
     c.val.clone()
 }
 
@@ -327,10 +327,10 @@ pub fn Signal.untrack<T: std.Clone>(c: Signal<T>) -> T {
 }
 
 /// Setting an equal value wakes nobody, as in Solid.
-pub fn Signal.set<T: Eq>(mut c: Signal<T>, mut cx: Cx, move v: T) {
+pub fn Signal.set<T: Eq>(mut c: Signal<T>, mut ctx: Cx, move v: T) {
     if c.val == v { return }
     c.val = move v
-    cx.wrote(Dep { source: c.source, key: 0u64 })
+    ctx.wrote(Dep { source: c.source, key: 0u64 })
 }
 
 /// Tracks one active ID, a common use of Solid's `createProjection`.
@@ -344,13 +344,13 @@ pub fn Projection.new(source: u32, val: Option<u64>) -> Projection {
     Projection { source, val }
 }
 
-pub fn Projection.is_selected(s: Projection, mut cx: Cx, id: u64) -> bool {
-    cx.read(Dep { source: s.source, key: id })
+pub fn Projection.is_selected(s: Projection, mut ctx: Cx, id: u64) -> bool {
+    ctx.read(Dep { source: s.source, key: id })
     s.val == .Some(id)
 }
 
-pub fn Projection.get(s: Projection, mut cx: Cx) -> Option<u64> {
-    cx.read(Dep { source: s.source, key: ORDER_KEY })
+pub fn Projection.get(s: Projection, mut ctx: Cx) -> Option<u64> {
+    ctx.read(Dep { source: s.source, key: ORDER_KEY })
     s.val
 }
 
@@ -358,21 +358,21 @@ pub fn Projection.untrack(s: Projection) -> Option<u64> {
     s.val
 }
 
-pub fn Projection.set(mut s: Projection, mut cx: Cx, next: Option<u64>) {
+pub fn Projection.set(mut s: Projection, mut ctx: Cx, next: Option<u64>) {
     if s.val == next { return }
     let prev = s.val
     s.val = next
     if prev is .Some(old_id) {
-        cx.wrote(Dep { source: s.source, key: old_id })
+        ctx.wrote(Dep { source: s.source, key: old_id })
     }
     if next is .Some(new_id) {
-        cx.wrote(Dep { source: s.source, key: new_id })
+        ctx.wrote(Dep { source: s.source, key: new_id })
     }
-    cx.wrote(Dep { source: s.source, key: ORDER_KEY })
+    ctx.wrote(Dep { source: s.source, key: ORDER_KEY })
 }
 
-pub fn Projection.clear(mut s: Projection, mut cx: Cx) {
-    s.set(mut cx, .None)
+pub fn Projection.clear(mut s: Projection, mut ctx: Cx) {
+    s.set(mut ctx, .None)
 }
 
 /// Keep keys and values in matching sorted positions for binary search. Display
@@ -433,9 +433,9 @@ priv fn Collection.write_row_raw<T>(mut s: Collection<T>, id: u64, move row: T) 
     true
 }
 
-priv fn Collection.write_row<T>(mut s: Collection<T>, mut cx: Cx, id: u64, move row: T) {
+priv fn Collection.write_row<T>(mut s: Collection<T>, mut ctx: Cx, id: u64, move row: T) {
     if s.write_row_raw(id, move row) {
-        cx.wrote(Dep { source: s.source, key: ORDER_KEY })
+        ctx.wrote(Dep { source: s.source, key: ORDER_KEY })
     }
 }
 
@@ -478,8 +478,8 @@ priv fn Collection.insert_group<T>(mut s: Collection<T>, group: u64, id: u64, so
     s.groups.push((group, [id]))
 }
 
-pub fn Collection.get<T>(s: Collection<T>, mut cx: Cx, id: u64) -> Option<view T> {
-    cx.read(Dep { source: s.source, key: id })
+pub fn Collection.get<T>(s: Collection<T>, mut ctx: Cx, id: u64) -> Option<view T> {
+    ctx.read(Dep { source: s.source, key: id })
     s.untrack(id)
 }
 
@@ -492,8 +492,8 @@ pub fn Collection.untrack<T>(s: Collection<T>, id: u64) -> Option<view T> {
     }
 }
 
-pub fn Collection.ids<T>(s: Collection<T>, mut cx: Cx) -> Vec<u64> {
-    cx.read(Dep { source: s.source, key: ORDER_KEY })
+pub fn Collection.ids<T>(s: Collection<T>, mut ctx: Cx) -> Vec<u64> {
+    ctx.read(Dep { source: s.source, key: ORDER_KEY })
     s.order.clone()
 }
 
@@ -501,8 +501,8 @@ pub fn Collection.untrack_ids<T>(s: Collection<T>) -> Vec<u64> {
     s.order.clone()
 }
 
-pub fn Collection.len<T>(s: Collection<T>, mut cx: Cx) -> u64 {
-    cx.read(Dep { source: s.source, key: ORDER_KEY })
+pub fn Collection.len<T>(s: Collection<T>, mut ctx: Cx) -> u64 {
+    ctx.read(Dep { source: s.source, key: ORDER_KEY })
     s.order.len()
 }
 
@@ -522,42 +522,42 @@ pub fn Collection.seed_grouped<T>(mut s: Collection<T>, id: u64, group: u64, mov
     s.set_row_group(id, group)
 }
 
-pub fn Collection.put<T>(mut s: Collection<T>, mut cx: Cx, id: u64, move row: T) {
-    s.write_row(mut cx, id, move row)
-    cx.wrote(Dep { source: s.source, key: id })
+pub fn Collection.put<T>(mut s: Collection<T>, mut ctx: Cx, id: u64, move row: T) {
+    s.write_row(mut ctx, id, move row)
+    ctx.wrote(Dep { source: s.source, key: id })
 }
 
 /// A content edit in the same group leaves its order alone. Explicit moves
 /// always remove and reinsert, even within a group. Notify both affected lists
 /// so a single flush can adopt the existing owner into its destination.
-priv fn Collection.place<T>(mut s: Collection<T>, mut cx: Cx, id: u64, group: u64, sorted: bool, before: Option<u64>) {
+priv fn Collection.place<T>(mut s: Collection<T>, mut ctx: Cx, id: u64, group: u64, sorted: bool, before: Option<u64>) {
     if s.find_row_group(id) is .Some(old) {
         if old == group && before is .None { return }
         s.remove_from_group(old, id)
-        cx.wrote(Dep { source: s.source, key: GROUP_BASE + old })
+        ctx.wrote(Dep { source: s.source, key: GROUP_BASE + old })
     }
     s.insert_group(group, id, sorted, before ?? 0u64)
     s.set_row_group(id, group)
-    cx.wrote(Dep { source: s.source, key: GROUP_BASE + group })
+    ctx.wrote(Dep { source: s.source, key: GROUP_BASE + group })
 }
 
-pub fn Collection.put_grouped<T>(mut s: Collection<T>, mut cx: Cx, id: u64, group: u64, move row: T) {
-    s.write_row(mut cx, id, move row)
-    s.place(mut cx, id, group, false, .None)
-    cx.wrote(Dep { source: s.source, key: id })
+pub fn Collection.put_grouped<T>(mut s: Collection<T>, mut ctx: Cx, id: u64, group: u64, move row: T) {
+    s.write_row(mut ctx, id, move row)
+    s.place(mut ctx, id, group, false, .None)
+    ctx.wrote(Dep { source: s.source, key: id })
 }
 
 /// Inserts or updates a grouped row keeping IDs in ascending order within the group.
 /// Updating an existing row in the same group writes only its row dependency (never the group list).
-pub fn Collection.put_grouped_sorted<T>(mut s: Collection<T>, mut cx: Cx, id: u64, group: u64, move row: T) {
-    s.write_row(mut cx, id, move row)
-    s.place(mut cx, id, group, true, .None)
-    cx.wrote(Dep { source: s.source, key: id })
+pub fn Collection.put_grouped_sorted<T>(mut s: Collection<T>, mut ctx: Cx, id: u64, group: u64, move row: T) {
+    s.write_row(mut ctx, id, move row)
+    s.place(mut ctx, id, group, true, .None)
+    ctx.wrote(Dep { source: s.source, key: id })
 }
 
 /// Reads the ordered IDs belonging to one group bucket (wakes only when that group's membership/order changes).
-pub fn Collection.group_ids<T>(s: Collection<T>, mut cx: Cx, group: u64) -> Vec<u64> {
-    cx.read(Dep { source: s.source, key: GROUP_BASE + group })
+pub fn Collection.group_ids<T>(s: Collection<T>, mut ctx: Cx, group: u64) -> Vec<u64> {
+    ctx.read(Dep { source: s.source, key: GROUP_BASE + group })
     s.untrack_group_ids(group)
 }
 
@@ -570,11 +570,11 @@ pub fn Collection.untrack_group_ids<T>(s: Collection<T>, group: u64) -> Vec<u64>
 }
 
 /// Moves an existing grouped row to a target group at `before_id` (`0` appends at end).
-pub fn Collection.move_grouped<T>(mut s: Collection<T>, mut cx: Cx, id: u64, dest_group: u64, before_id: u64) {
-    if s.untrack(id) is .Some(_) { s.place(mut cx, id, dest_group, false, .Some(before_id)) }
+pub fn Collection.move_grouped<T>(mut s: Collection<T>, mut ctx: Cx, id: u64, dest_group: u64, before_id: u64) {
+    if s.untrack(id) is .Some(_) { s.place(mut ctx, id, dest_group, false, .Some(before_id)) }
 }
 
-pub fn Collection.remove<T>(mut s: Collection<T>, mut cx: Cx, id: u64) {
+pub fn Collection.remove<T>(mut s: Collection<T>, mut ctx: Cx, id: u64) {
     let pos = bsearch_u64(s.keys, id)
     if pos >= s.keys.len() || s.keys[pos] != id { return }
     let _ = try s.keys.remove_copy(pos)
@@ -583,29 +583,29 @@ pub fn Collection.remove<T>(mut s: Collection<T>, mut cx: Cx, id: u64) {
     if s.find_row_group(id) is .Some(g) {
         s.row_group.retain({ rg => rg.0 != id })
         s.remove_from_group(g, id)
-        cx.wrote(Dep { source: s.source, key: GROUP_BASE + g })
+        ctx.wrote(Dep { source: s.source, key: GROUP_BASE + g })
     }
-    cx.wrote(Dep { source: s.source, key: ORDER_KEY })
-    cx.wrote(Dep { source: s.source, key: id })
+    ctx.wrote(Dep { source: s.source, key: ORDER_KEY })
+    ctx.wrote(Dep { source: s.source, key: id })
 }
 
 /// Drops all rows and invalidates their readers, including readers outside the list.
-pub fn Collection.clear<T>(mut s: Collection<T>, mut cx: Cx) {
+pub fn Collection.clear<T>(mut s: Collection<T>, mut ctx: Cx) {
     if s.keys.is_empty() && s.order.is_empty() { return }
     for g in s.groups {
-        cx.wrote(Dep { source: s.source, key: GROUP_BASE + g.0 })
+        ctx.wrote(Dep { source: s.source, key: GROUP_BASE + g.0 })
     }
-    for id in s.keys { cx.wrote(Dep { source: s.source, key: id }) }
+    for id in s.keys { ctx.wrote(Dep { source: s.source, key: id }) }
     s.keys.clear()
     s.values.clear()
     s.order.clear()
     s.groups.clear()
     s.row_group.clear()
-    cx.wrote(Dep { source: s.source, key: ORDER_KEY })
+    ctx.wrote(Dep { source: s.source, key: ORDER_KEY })
 }
 
 /// Drops all rows belonging to one group so windowed feeds can swap slices cleanly without gaps.
-pub fn Collection.clear_group<T>(mut s: Collection<T>, mut cx: Cx, group: u64) {
+pub fn Collection.clear_group<T>(mut s: Collection<T>, mut ctx: Cx, group: u64) {
     let gids = s.untrack_group_ids(group)
     if gids.is_empty() { return }
     for id in gids {
@@ -613,30 +613,30 @@ pub fn Collection.clear_group<T>(mut s: Collection<T>, mut cx: Cx, group: u64) {
         if pos < s.keys.len() && s.keys[pos] == id {
             let _ = try s.keys.remove_copy(pos)
             let _ = s.values.try_remove(pos)
-            cx.wrote(Dep { source: s.source, key: id })
+            ctx.wrote(Dep { source: s.source, key: id })
         }
         s.order.retain({ x => x != id })
         s.row_group.retain({ rg => rg.0 != id })
     }
     s.groups.retain({ g => g.0 != group })
-    cx.wrote(Dep { source: s.source, key: GROUP_BASE + group })
-    cx.wrote(Dep { source: s.source, key: ORDER_KEY })
+    ctx.wrote(Dep { source: s.source, key: GROUP_BASE + group })
+    ctx.wrote(Dep { source: s.source, key: ORDER_KEY })
 }
 
 /// Swaps two positions in `Collection.order` in O(1) without touching individual row subscriptions.
-pub fn Collection.swap_order<T>(mut s: Collection<T>, mut cx: Cx, a: u64, b: u64) {
+pub fn Collection.swap_order<T>(mut s: Collection<T>, mut ctx: Cx, a: u64, b: u64) {
     if a < s.order.len() && b < s.order.len() && a != b {
         s.order.swap(a, b)
-        cx.wrote(Dep { source: s.source, key: ORDER_KEY })
+        ctx.wrote(Dep { source: s.source, key: ORDER_KEY })
     }
 }
 
 /// Mutates an existing row in-place and wakes only that row's subscribers (never `ORDER_KEY`).
-pub fn Collection.modify<T>(mut s: Collection<T>, mut cx: Cx, id: u64, f: (mut T) -> ()) {
+pub fn Collection.modify<T>(mut s: Collection<T>, mut ctx: Cx, id: u64, f: (mut T) -> ()) {
     let pos = bsearch_u64(s.keys, id)
     if pos < s.keys.len() && s.keys[pos] == id {
         f(mut s.values[pos])
-        cx.wrote(Dep { source: s.source, key: id })
+        ctx.wrote(Dep { source: s.source, key: id })
     }
 }
 
@@ -648,19 +648,19 @@ pub struct Local<T> { pub source: u32 }
 
 pub fn Local.new<T>(source: u32) -> Local<T> { Local { source } }
 
-pub fn Local.of<T: bind.Pack + std.Default>(l: Local<T>, mut cx: Cx) -> T {
-    let k = LocalKey { owner: cx.owner, gen: cx.gen, source: l.source }
-    cx.read(Dep { source: l.source, key: cx.owner.to_u64() })
-    match cx.locals.get(k) {
+pub fn Local.of<T: bind.Pack + std.Default>(l: Local<T>, mut ctx: Cx) -> T {
+    let k = LocalKey { owner: ctx.owner, gen: ctx.gen, source: l.source }
+    ctx.read(Dep { source: l.source, key: ctx.owner.to_u64() })
+    match ctx.locals.get(k) {
         .Some(bytes) => unpack<T>(bytes) ?? Default.default()
         .None => Default.default()
     }
 }
 
-pub fn Local.set<T: bind.Pack>(l: Local<T>, mut cx: Cx, v: T) {
-    let k = LocalKey { owner: cx.owner, gen: cx.gen, source: l.source }
-    cx.locals.set(k, pack(v))
-    cx.wrote(Dep { source: l.source, key: cx.owner.to_u64() })
+pub fn Local.set<T: bind.Pack>(l: Local<T>, mut ctx: Cx, v: T) {
+    let k = LocalKey { owner: ctx.owner, gen: ctx.gen, source: l.source }
+    ctx.locals.set(k, pack(v))
+    ctx.wrote(Dep { source: l.source, key: ctx.owner.to_u64() })
 }
 
 pub const BOUNDARY_READY: u8 = 0u8
@@ -669,10 +669,10 @@ pub const BOUNDARY_ERROR: u8 = 2u8
 
 /// The status belongs to the owner that shows the boundary, so one handle on the
 /// app can serve many component instances.
-priv fn read_bound(mut cx: Cx, source: u32) -> (u8, str) {
-    let k = LocalKey { owner: cx.owner, gen: cx.gen, source }
-    cx.read(Dep { source, key: cx.owner.to_u64() })
-    cx.locals.get_bound(k)
+priv fn read_bound(mut ctx: Cx, source: u32) -> (u8, str) {
+    let k = LocalKey { owner: ctx.owner, gen: ctx.gen, source }
+    ctx.read(Dep { source, key: ctx.owner.to_u64() })
+    ctx.locals.get_bound(k)
 }
 
 /// Handle for a `<Loading>` boundary (packable on `App`, state stored per owner).
@@ -684,17 +684,17 @@ pub fn Loading.new(source: u32) -> Loading { Loading { source } }
 /// Shows `fallback` while any descendant of `body` waits for data. `body` stays
 /// mounted but hidden, so its requests and local state continue. Errors pass
 /// through to the nearest enclosing `Errored`.
-pub fn Loading.show(l: Loading, mut cx: Cx, body: View, fallback: View) -> View {
+pub fn Loading.show(l: Loading, mut ctx: Cx, body: View, fallback: View) -> View {
     let mark = Hole.BoundaryMark { source: l.source, errored: false }
-    if l.is_pending(mut cx) {
+    if l.is_pending(mut ctx) {
         bite.html"${mark}${body}${fallback}"
     } else {
         bite.html"${mark}${body}${empty()}"
     }
 }
 
-pub fn Loading.is_pending(l: Loading, mut cx: Cx) -> bool {
-    read_bound(mut cx, l.source).0 == BOUNDARY_PENDING
+pub fn Loading.is_pending(l: Loading, mut ctx: Cx) -> bool {
+    read_bound(mut ctx, l.source).0 == BOUNDARY_PENDING
 }
 
 /// Handle for an `<Errored>` boundary (packable on `App`, state stored per owner).
@@ -706,32 +706,32 @@ pub fn Errored.new(source: u32) -> Errored { Errored { source } }
 /// Replaces `body` with `fallback` when any descendant fails, and keeps the
 /// fallback until `reset`. Pending descendants pass through to the nearest
 /// enclosing `Loading`.
-pub fn Errored.show(e: Errored, mut cx: Cx, body: View, fallback: (str, mut Cx) -> View) -> View {
+pub fn Errored.show(e: Errored, mut ctx: Cx, body: View, fallback: (str, mut Cx) -> View) -> View {
     let mark = Hole.BoundaryMark { source: e.source, errored: true }
-    if e.error(mut cx) is .Some(err) {
-        let fv = fallback(err, mut cx)
+    if e.error(mut ctx) is .Some(err) {
+        let fv = fallback(err, mut ctx)
         bite.html"${mark}${empty()}${fv}"
     } else {
         bite.html"${mark}${body}${empty()}"
     }
 }
 
-pub fn Errored.error(e: Errored, mut cx: Cx) -> Option<str> {
-    let (status, err) = read_bound(mut cx, e.source)
+pub fn Errored.error(e: Errored, mut ctx: Cx) -> Option<str> {
+    let (status, err) = read_bound(mut ctx, e.source)
     if status == BOUNDARY_ERROR { .Some(err) } else { .None }
 }
 
 /// A retry from the boundary's own owner resets just that occurrence. A retry
 /// from another owner has no local occurrence, so reset every owner using the
 /// same handle. Wake each subscriber without rebuilding the local store.
-pub fn Errored.reset(e: Errored, mut cx: Cx) {
-    let key = LocalKey { owner: cx.owner, gen: cx.gen, source: e.source }
-    let local = bound_index(cx.locals, key)
-    for i in 0..cx.locals.bounds.len() {
-        let k = cx.locals.bounds[i].0
+pub fn Errored.reset(e: Errored, mut ctx: Cx) {
+    let key = LocalKey { owner: ctx.owner, gen: ctx.gen, source: e.source }
+    let local = bound_index(ctx.locals, key)
+    for i in 0..ctx.locals.bounds.len() {
+        let k = ctx.locals.bounds[i].0
         if k.source != e.source || (local is .Some(pos) && i != pos) { continue }
-        cx.locals.bounds[i] = (k, BOUNDARY_READY, "")
-        cx.wrote(Dep { source: e.source, key: k.owner.to_u64() })
+        ctx.locals.bounds[i] = (k, BOUNDARY_READY, "")
+        ctx.wrote(Dep { source: e.source, key: k.owner.to_u64() })
     }
 }
 
@@ -794,7 +794,7 @@ pub trait Ui {
     fn boot() -> Vec<u8> { [] }
     fn url_changed() -> Vec<u8> { [] }
     /// Draws the component that a packed call names.
-    fn draw(a: Self, call: [u8], mut cx: Cx) -> View
+    fn draw(a: Self, call: [u8], mut ctx: Cx) -> View
     /// Runs the event handler that a packed call names.
-    fn act(mut a: Self, call: [u8], ev: Event, mut cx: Cx)
+    fn act(mut a: Self, call: [u8], ev: Event, mut ctx: Cx)
 }

@@ -90,18 +90,18 @@ priv struct HeadTestApp {
 
 impl Ui for HeadTestApp {
     fn root() -> Vec<u8> { pack(test_call(HeadTestNode.Root)) }
-    fn draw(a: Self, call: [u8], mut cx: Cx) -> View {
+    fn draw(a: Self, call: [u8], mut ctx: Cx) -> View {
         let .Some(n) = test_args<HeadTestNode>(call) else { return none() }
         match n {
             .Root => {
-                cx.use_head(bite.html"<title>Root Title</title><meta name=\"description\" content=\"Root\">")
-                let show = a.show_child.get(mut cx)
+                ctx.use_head(bite.html"<title>Root Title</title><meta name=\"description\" content=\"Root\">")
+                let show = a.show_child.get(mut ctx)
                 let body = if show { child(test_node(HeadTestNode.Child)) } else { empty() }
                 bite.html"<main>${body}</main>"
             }
             .Child => {
-                let t = a.title.get(mut cx)
-                cx.use_head(bite.html"<title>${t}</title>")
+                let t = a.title.get(mut ctx)
+                ctx.use_head(bite.html"<title>${t}</title>")
                 bite.html"<p>${t}</p>"
             }
         }
@@ -109,7 +109,7 @@ impl Ui for HeadTestApp {
     fn act(mut _a: Self, _msg: [u8], _ev: Event, mut _cx: Cx) {}
 }
 
-test "render_app_with_head collects cx.use_head and Runtime restores on unmount" {
+test "render_app_with_head collects ctx.use_head and Runtime restores on unmount" {
     let ids = Ids.new()
     let app = HeadTestApp { show_child: ids.signal(true), title: ids.signal("Child <1>") }
     let head = Head.new()
@@ -134,9 +134,9 @@ test "render_app_with_head collects cx.use_head and Runtime restores on unmount"
     assert r1[0u64].tag == "title"
     assert r1[0u64].text == "Child <1>"
 
-    let cx = Cx.new(0u32, 1u32, LocalStore.new())
-    app.show_child.set(mut cx, false)
-    rt.wake(cx.writes.view_of())
+    let ctx = Cx.new(0u32, 1u32, LocalStore.new())
+    app.show_child.set(mut ctx, false)
+    rt.wake(ctx.writes.view_of())
     rt.flush<HeadTestApp>(app)
     let h2 = Head.new()
     for i in 0..rt.owners.len() {

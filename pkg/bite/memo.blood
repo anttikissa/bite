@@ -11,84 +11,84 @@ pub fn Memo.new<T>(source: u32) -> Memo<T> { Memo { source } }
 
 /// Evaluates or returns the cached scalar value for this memo, subscribing the
 /// caller (owner or outer memo) to its output.
-pub fn Memo.get<T: bind.Pack>(m: Memo<T>, mut cx: Cx, compute: (mut Cx) -> T) -> T {
-    m.get_key(mut cx, 0u64, compute)
+pub fn Memo.get<T: bind.Pack>(m: Memo<T>, mut ctx: Cx, compute: (mut Cx) -> T) -> T {
+    m.get_key(mut ctx, 0u64, compute)
 }
 
 /// Evaluates or returns the cached value for one keyed instance of this memo.
-pub fn Memo.get_key<T: bind.Pack>(m: Memo<T>, mut cx: Cx, key: u64, compute: (mut Cx) -> T) -> T {
+pub fn Memo.get_key<T: bind.Pack>(m: Memo<T>, mut ctx: Cx, key: u64, compute: (mut Cx) -> T) -> T {
     let d = Dep { source: m.source, key }
-    let existing = cx.memos.find(d)
+    let existing = ctx.memos.find(d)
     if existing is .Some(idx) {
         let iu = idx.to_u64()
-        if cx.memos.entries[iu].computing {
-            if cx.memos.entries[iu].val_epoch > 0u64 {
-                if unpack<T>(cx.memos.entries[iu].bytes) is .Some(prev) {
-                    cx.read(d)
+        if ctx.memos.entries[iu].computing {
+            if ctx.memos.entries[iu].val_epoch > 0u64 {
+                if unpack<T>(ctx.memos.entries[iu].bytes) is .Some(prev) {
+                    ctx.read(d)
                     return prev
                 }
             }
             assert(false)
         }
-        if cx.memos.try_clean(idx, 0u32) {
-            if unpack<T>(cx.memos.entries[iu].bytes) is .Some(cached) {
-                cx.memos.stat_hits += 1u64
-                cx.read(d)
+        if ctx.memos.try_clean(idx, 0u32) {
+            if unpack<T>(ctx.memos.entries[iu].bytes) is .Some(cached) {
+                ctx.memos.stat_hits += 1u64
+                ctx.read(d)
                 return cached
             }
         }
     }
 
-    let idx = existing ?? cx.memos.alloc(d)
+    let idx = existing ?? ctx.memos.alloc(d)
     let iu = idx.to_u64()
-    cx.memos.stat_computes += 1u64
-    cx.memos.entries[iu].computing = true
-    let saved_reads = std.mem.take(mut cx.reads)
-    let val = compute(mut cx)
-    let new_deps = std.mem.replace(mut cx.reads, move saved_reads)
+    ctx.memos.stat_computes += 1u64
+    ctx.memos.entries[iu].computing = true
+    let saved_reads = std.mem.take(mut ctx.reads)
+    let val = compute(mut ctx)
+    let new_deps = std.mem.replace(mut ctx.reads, move saved_reads)
     let new_bytes = pack(val)
 
     let new_epochs: Vec<u64> = Vec.with_capacity(new_deps.len())
     for dd in new_deps {
-        let ep = match cx.memos.find(dd) {
-            .Some(di) => cx.memos.entries[di.to_u64()].val_epoch
+        let ep = match ctx.memos.find(dd) {
+            .Some(di) => ctx.memos.entries[di.to_u64()].val_epoch
             .None => 0u64
         }
         new_epochs.push(ep)
     }
 
-    let had_val = cx.memos.entries[iu].val_epoch > 0u64
-    if !had_val || !deps_eq(cx.memos.entries[iu].deps, new_deps) {
-        let old_len = cx.memos.entries[iu].deps.len()
+    let had_val = ctx.memos.entries[iu].val_epoch > 0u64
+    if !had_val || !deps_eq(ctx.memos.entries[iu].deps, new_deps) {
+        let old_len = ctx.memos.entries[iu].deps.len()
         for k in 0..old_len {
-            let dd = cx.memos.entries[iu].deps[k]
+            let dd = ctx.memos.entries[iu].deps[k]
             if !new_deps.contains(dd) {
-                cx.memos.rev_deps.remove(dd, idx)
+                ctx.memos.rev_deps.remove(dd, idx)
             }
         }
-        for dd in new_deps { cx.memos.rev_deps.add(dd, idx) }
+        for dd in new_deps { ctx.memos.rev_deps.add(dd, idx) }
     }
 
-    let same = had_val && bytes_eq(cx.memos.entries[iu].bytes, new_bytes)
+    let same = had_val && bytes_eq(ctx.memos.entries[iu].bytes, new_bytes)
     if !same {
-        cx.memos.entries[iu].bytes = move new_bytes
-        cx.memos.entries[iu].val_epoch += 1u64
-        if had_val && cx.in_handler {
-            cx.memos.entries[iu].changed = true
+        ctx.memos.entries[iu].bytes = move new_bytes
+        ctx.memos.entries[iu].val_epoch += 1u64
+        if had_val && ctx.in_handler {
+            ctx.memos.entries[iu].changed = true
         }
     }
-    cx.memos.entries[iu].deps = move new_deps
-    cx.memos.entries[iu].dep_epochs = move new_epochs
-    cx.memos.entries[iu].dirty = false
-    cx.memos.entries[iu].direct_dirty = false
-    cx.memos.entries[iu].computing = false
-    cx.read(d)
+    ctx.memos.entries[iu].deps = move new_deps
+    ctx.memos.entries[iu].dep_epochs = move new_epochs
+    ctx.memos.entries[iu].dirty = false
+    ctx.memos.entries[iu].direct_dirty = false
+    ctx.memos.entries[iu].computing = false
+    ctx.read(d)
     val
 }
 
 /// Drops one cached keyed entry and unlinks its upstream dependencies.
-pub fn Memo.evict_key<T>(m: Memo<T>, mut cx: Cx, key: u64) {
-    cx.memos.evict(Dep { source: m.source, key })
+pub fn Memo.evict_key<T>(m: Memo<T>, mut ctx: Cx, key: u64) {
+    ctx.memos.evict(Dep { source: m.source, key })
 }
 
 pub struct MemoEntry {

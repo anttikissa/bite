@@ -31,21 +31,34 @@ priv fn view_code_example(asset_base: str, source: str) -> bite.View {
     """
 }
 
-priv fn view_featured_card(app: AppMeta) -> bite.View {
+priv fn featured_preview_url(app: AppMeta, asset_base: str) -> str {
+    if app.key == "bite-106" { "${asset_base}/bite-106/preview.png" }
+    else { "${asset_base}/cards/${app.key}.png" }
+}
+
+priv fn view_featured_card(app: AppMeta, asset_base: str) -> bite.View {
     let cls = "app-card featured-${app.key}"
     let route_label = if app.path.ends_with("/") && app.path.len() > 1u64 {
         app.path[0u64..(app.path.len() - 1u64)].clone()
     } else {
         app.path.clone()
     }
+    let preview = featured_preview_url(app, asset_base)
     bite.html"""
     <a class=${cls} href=${app.path}>
-      <div class="card-top">
-        <span class="app-icon" aria-hidden="true">${bite.raw_html(app.icon_svg)}</span>
-        <span class="app-route">${route_label} <span class="arrow">↗</span></span>
+      <div class="card-preview">
+        <img src=${preview} alt="${app.name} preview" width="1200" height="630" loading="lazy" decoding="async" />
       </div>
-      <h3>${app.name}</h3>
-      <p>${app.description}</p>
+      <div class="card-body">
+        <div class="card-top">
+          <span class="app-title">
+            <span class="app-icon" aria-hidden="true">${bite.raw_html(app.icon_svg)}</span>
+            <h3>${app.name}</h3>
+          </span>
+          <span class="app-route">${route_label} <span class="arrow">↗</span></span>
+        </div>
+        <p>${app.description}</p>
+      </div>
     </a>
     """
 }
@@ -75,7 +88,7 @@ pub fn render_landing_page(template: str, version: str, apps: [AppMeta], asset_b
     }
     let topbar = view_site_topbar(version, "home", asset_base)
     let code_box = view_code_example(asset_base, cart_source)
-    let featured_cards = bite.for_each_view(featured, { app => view_featured_card(app) })
+    let featured_cards = bite.for_each_view(featured, { app => view_featured_card(app, asset_base) })
     let bento_cards = bite.for_each_view(others, { app => view_bento_card(app) })
     let total = apps.len()
     let other_count = others.len()

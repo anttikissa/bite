@@ -11,43 +11,43 @@ priv fn push_field(mut b: std.bytes.Bytes, s: str) {
     b.push_str(s)
 }
 
-pub fn storage_get(mut cx: Cx, key: str, reply: Handler) -> u32 {
-    cx.js("web.storage.get", key, reply)
+pub fn storage_get(mut ctx: Cx, key: str, reply: Handler) -> u32 {
+    ctx.js("web.storage.get", key, reply)
 }
 
-pub fn storage_set(mut cx: Cx, key: str, val: str) {
+pub fn storage_set(mut ctx: Cx, key: str, val: str) {
     let b = std.bytes.Bytes.with_capacity(4u64 + key.len() + val.len())
     push_field(mut b, key)
     b.push_str(val)
-    let _ = queue_js(mut cx, 0u32, "web.storage.set", std.bytes.Bytes.into_vec(move b), .None)
+    let _ = queue_js(mut ctx, 0u32, "web.storage.set", std.bytes.Bytes.into_vec(move b), .None)
 }
 
-pub fn storage_remove(mut cx: Cx, key: str) {
-    cx.post_js(.None, "web.storage.remove", key)
+pub fn storage_remove(mut ctx: Cx, key: str) {
+    ctx.post_js(.None, "web.storage.remove", key)
 }
 
-priv fn idb_request(mut cx: Cx, name: str, db: str, key: str, data: [u8], reply: Handler) -> u32 {
+priv fn idb_request(mut ctx: Cx, name: str, db: str, key: str, data: [u8], reply: Handler) -> u32 {
     let b = std.bytes.Bytes.with_capacity(8u64 + db.len() + key.len() + data.len())
     push_field(mut b, db)
     push_field(mut b, key)
     b.push_bytes(data)
-    queue_js(mut cx, 0u32, name, std.bytes.Bytes.into_vec(move b), .Some(reply.clone()))
+    queue_js(mut ctx, 0u32, name, std.bytes.Bytes.into_vec(move b), .Some(reply.clone()))
 }
 
-pub fn idb_get(mut cx: Cx, db: str, key: str, reply: Handler) -> u32 {
-    idb_request(mut cx, "web.idb.get", db, key, [], reply)
+pub fn idb_get(mut ctx: Cx, db: str, key: str, reply: Handler) -> u32 {
+    idb_request(mut ctx, "web.idb.get", db, key, [], reply)
 }
 
-pub fn idb_set(mut cx: Cx, db: str, key: str, data: [u8], reply: Handler) -> u32 {
-    idb_request(mut cx, "web.idb.set", db, key, data, reply)
+pub fn idb_set(mut ctx: Cx, db: str, key: str, data: [u8], reply: Handler) -> u32 {
+    idb_request(mut ctx, "web.idb.set", db, key, data, reply)
 }
 
-pub fn idb_delete(mut cx: Cx, db: str, key: str, reply: Handler) -> u32 {
-    idb_request(mut cx, "web.idb.delete", db, key, [], reply)
+pub fn idb_delete(mut ctx: Cx, db: str, key: str, reply: Handler) -> u32 {
+    idb_request(mut ctx, "web.idb.delete", db, key, [], reply)
 }
 
-pub fn idb_keys(mut cx: Cx, db: str, reply: Handler) -> u32 {
-    cx.js("web.idb.keys", db, reply)
+pub fn idb_keys(mut ctx: Cx, db: str, reply: Handler) -> u32 {
+    ctx.js("web.idb.keys", db, reply)
 }
 
 priv fn read_f32(data: [u8], off: u64) -> f32 {
@@ -99,11 +99,11 @@ pub fn decode_intersect(data: [u8]) -> Option<IntersectInfo> {
 /// The adapter accepts only selected element methods. It interprets the argument
 /// as block alignment for scrollIntoView or a numeric ID for pointer capture and
 /// release. Other methods take no argument. There is no reply for these commands.
-pub fn Cx.dom_call(mut cx: Cx, r: DomRef, method: str, arg: str) {
+pub fn Cx.dom_call(mut ctx: Cx, r: DomRef, method: str, arg: str) {
     let b = std.bytes.Bytes.with_capacity(4u64 + method.len() + arg.len())
     push_field(mut b, method)
     b.push_str(arg)
-    let _ = queue_js(mut cx, r.id, "web.dom.call", std.bytes.Bytes.into_vec(move b), .None)
+    let _ = queue_js(mut ctx, r.id, "web.dom.call", std.bytes.Bytes.into_vec(move b), .None)
 }
 
 pub const CV_RESIZE: u8 = 1u8
@@ -217,6 +217,6 @@ pub fn CanvasCmds.bytes(c: CanvasCmds) -> [u8] {
 }
 
 /// Sends a batch of Canvas 2D draw commands to a mounted `<canvas>` `DomRef`.
-pub fn Cx.canvas_draw(mut cx: Cx, r: DomRef, cmds: CanvasCmds) {
-    cx.post_js(.Some(r), "web.canvas.draw", cmds.bytes())
+pub fn Cx.canvas_draw(mut ctx: Cx, r: DomRef, cmds: CanvasCmds) {
+    ctx.post_js(.Some(r), "web.canvas.draw", cmds.bytes())
 }

@@ -12,33 +12,33 @@ pub fn route(path: str) -> str {
     path[mount(path).len()..path.len()].clone()
 }
 
-pub fn require_auth(mut cx: bite.Cx, signed_in: bool) {
-    let url = cx.url()
+pub fn require_auth(mut ctx: bite.Cx, signed_in: bool) {
+    let url = ctx.url()
     let base = mount(url.path)
     let path = route(url.path)
     if !signed_in {
-        if path != "/login" { cx.replace_url("${base}/login?next=${private_path(path)}") }
+        if path != "/login" { ctx.replace_url("${base}/login?next=${private_path(path)}") }
     } else if path == "/login" {
         let next = private_path(url.query_str("next") ?? "")
-        cx.replace_url("${base}${next}")
+        ctx.replace_url("${base}${next}")
     } else if path != private_path(path) {
-        cx.replace_url("${base}/items")
+        ctx.replace_url("${base}/items")
     }
 }
 
 test "Return paths stay on the private route list" {
-    let cx = bite.Cx.new(0u32, 1u32, bite.LocalStore.new())
-    cx.navigate("/devices")
-    require_auth(mut cx, false)
-    assert cx.cur_url == "/login?next=/devices"
-    require_auth(mut cx, true)
-    assert cx.cur_url == "/devices"
-    cx.navigate("/auth/security")
-    require_auth(mut cx, false)
-    assert cx.cur_url == "/auth/login?next=/security"
-    require_auth(mut cx, true)
-    assert cx.cur_url == "/auth/security"
-    cx.navigate("/login?next=//other.example")
-    require_auth(mut cx, true)
-    assert cx.cur_url == "/items"
+    let ctx = bite.Cx.new(0u32, 1u32, bite.LocalStore.new())
+    ctx.navigate("/devices")
+    require_auth(mut ctx, false)
+    assert ctx.cur_url == "/login?next=/devices"
+    require_auth(mut ctx, true)
+    assert ctx.cur_url == "/devices"
+    ctx.navigate("/auth/security")
+    require_auth(mut ctx, false)
+    assert ctx.cur_url == "/auth/login?next=/security"
+    require_auth(mut ctx, true)
+    assert ctx.cur_url == "/auth/security"
+    ctx.navigate("/login?next=//other.example")
+    require_auth(mut ctx, true)
+    assert ctx.cur_url == "/items"
 }

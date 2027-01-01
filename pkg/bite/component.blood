@@ -100,8 +100,8 @@ priv fn param_of(name: str, ty: std.meta.Ty, convention: std.meta.Convention) ->
 
 /// Says what is wrong with a function's signature, so the error names the author's
 /// function instead of the code written for it.
-priv fn call_problem(s: std.meta.Schema, sig: std.meta.FnSig, action: bool, event: std.meta.Def, cx: std.meta.Def, view: std.meta.Def) -> Option<str> {
-    if sig.params.is_empty() || is_def(s, sig.params[0u64].ty, cx) || is_def(s, sig.params[0u64].ty, event) {
+priv fn call_problem(s: std.meta.Schema, sig: std.meta.FnSig, action: bool, event: std.meta.Def, ctx: std.meta.Def, view: std.meta.Def) -> Option<str> {
+    if sig.params.is_empty() || is_def(s, sig.params[0u64].ty, ctx) || is_def(s, sig.params[0u64].ty, event) {
         return .Some("the first parameter must be the app")
     }
     if action && !(sig.params[0u64].convention is .Inout) { return .Some("an action changes the app: write `mut` before its first parameter") }
@@ -109,7 +109,7 @@ priv fn call_problem(s: std.meta.Schema, sig: std.meta.FnSig, action: bool, even
     let contexts = 0u64
     let events = 0u64
     for p in sig.params {
-        if is_def(s, p.ty, cx) { contexts += 1u64 }
+        if is_def(s, p.ty, ctx) { contexts += 1u64 }
         if is_def(s, p.ty, event) { events += 1u64 }
     }
     if contexts > 1u64 { return .Some("take `bite.Cx` only once") }
@@ -126,8 +126,8 @@ priv fn derive_call(s: std.meta.Schema, action: bool) -> std.meta.DerivePlan {
     let .Fn { sig, .. } = s.defs[s.target.id].shape else {
         return std.meta.DerivePlan.Refuse { field: "", reason: "put this derive on a function" }
     }
-    let (call_of_fn, call_args_fn, call_def, option, event, cx, view, no_args) = (s.uses[0u64], s.uses[1u64], s.uses[2u64], s.uses[3u64], s.uses[4u64], s.uses[5u64], s.uses[6u64], s.uses[7u64])
-    if call_problem(s, sig, action, event, cx, view) is .Some(reason) { return std.meta.DerivePlan.Refuse { field: "", reason } }
+    let (call_of_fn, call_args_fn, call_def, option, event, ctx, view, no_args) = (s.uses[0u64], s.uses[1u64], s.uses[2u64], s.uses[3u64], s.uses[4u64], s.uses[5u64], s.uses[6u64], s.uses[7u64])
+    if call_problem(s, sig, action, event, ctx, view) is .Some(reason) { return std.meta.DerivePlan.Refuse { field: "", reason } }
     let b = std.meta.builder(s)
     let mark = std.meta.push_ty(mut b, .Emitted { item: 0u64 })
 
@@ -138,7 +138,7 @@ priv fn derive_call(s: std.meta.Schema, action: bool) -> std.meta.DerivePlan {
     for i in 0..sig.params.len() {
         let p = sig.params[i]
         let value = if i == 0u64 { std.meta.param(mut b, 0u32) }
-            else if is_def(s, p.ty, cx) { std.meta.param(mut b, 1u32) }
+            else if is_def(s, p.ty, ctx) { std.meta.param(mut b, 1u32) }
             else if is_def(s, p.ty, event) { std.meta.param(mut b, 2u32) }
             else {
                 values.push(std.meta.param(mut b, with_params.len().to_u32()))
@@ -190,11 +190,11 @@ priv fn derive_call(s: std.meta.Schema, action: bool) -> std.meta.DerivePlan {
         std.meta.MatchArm { pat: none, has_guard: false, guard: no, body: nothing }
     ] })
 
-    let cx_ty = std.meta.push_ty(mut b, .Named { def: cx, args: [] })
+    let ctx_ty = std.meta.push_ty(mut b, .Named { def: ctx, args: [] })
     let event_ty = std.meta.push_ty(mut b, .Named { def: event, args: [] })
     let byte = std.meta.push_ty(mut b, .Scalar { kind: .U8 })
     let bytes_ty = std.meta.push_ty(mut b, .Slice { elem: byte })
-    let run_params: Vec<std.meta.ParamSig> = [param_of("app", sig.params[0u64].ty, if action { .Inout } else { .Read }), param_of("ctx", cx_ty, .Inout)]
+    let run_params: Vec<std.meta.ParamSig> = [param_of("app", sig.params[0u64].ty, if action { .Inout } else { .Read }), param_of("ctx", ctx_ty, .Inout)]
     if action { run_params.push(param_of("ev", event_ty, .Read)) }
     run_params.push(param_of("call", bytes_ty, .Read))
     let run_ty = if action { std.meta.push_ty(mut b, .Bool) } else { std.meta.push_ty(mut b, .Named { def: option, args: [view_ty] }) }

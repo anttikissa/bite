@@ -42,30 +42,30 @@ fn Document.placement(d: Document, serial: u64, op: Change) -> Placement {
     p
 }
 
-priv fn Document.rollback_tree(mut d: Document, mut cx: bite.Cx) {
+priv fn Document.rollback_tree(mut d: Document, mut ctx: bite.Cx) {
     while d.placements.try_pop() is .Some(p) {
         let .Some(l) = d.layers.untrack(p.id) else { continue }
         if !p.created && l.parent == p.parent { continue }
         let parent = l.parent
         let ids = d.siblings(parent)
         ids.retain({ x => x != p.id })
-        d.children.put(mut cx, parent, move ids)
+        d.children.put(mut ctx, parent, move ids)
         if p.created { continue }
         let prior = d.siblings(p.parent)
         let inserted = try prior.insert_copy(p.index, p.id)
         assert inserted.ok() is .Some(_)
-        d.children.put(mut cx, p.parent, move prior)
+        d.children.put(mut ctx, p.parent, move prior)
         let row = l.to_owned()
         row.parent = p.parent
-        d.layers.put(mut cx, p.id, move row)
+        d.layers.put(mut ctx, p.id, move row)
     }
 }
 
-pub fn Document.receive(mut d: Document, changes: Vec<Change>, mut cx: bite.Cx) -> Vec<Change> {
+pub fn Document.receive(mut d: Document, changes: Vec<Change>, mut ctx: bite.Cx) -> Vec<Change> {
     let replay = !d.placements.is_empty() && changes.any({ op => op.field == "create" || op.field == "parent" })
-    if replay { d.rollback_tree(mut cx) }
+    if replay { d.rollback_tree(mut ctx) }
     let result: Vec<Change> = []
-    for op in changes { result.push(d.remote(op, mut cx)) }
+    for op in changes { result.push(d.remote(op, mut ctx)) }
     if replay {
         for i in 0u64..d.pending.len() {
             for k in 0u64..d.pending[i].changes.len() {
@@ -74,8 +74,8 @@ pub fn Document.receive(mut d: Document, changes: Vec<Change>, mut cx: bite.Cx) 
                 let p = d.placement(d.pending[i].serial, op)
                 d.placements.push(p)
                 if p.created {
-                    if d.layers.untrack(op.id) is .Some(l) { d.add_child(l.parent, op.id, mut cx) }
-                } else { let _ = d.apply(op, mut cx) }
+                    if d.layers.untrack(op.id) is .Some(l) { d.add_child(l.parent, op.id, mut ctx) }
+                } else { let _ = d.apply(op, mut ctx) }
                 result.push(move op)
             }
         }
@@ -83,7 +83,7 @@ pub fn Document.receive(mut d: Document, changes: Vec<Change>, mut cx: bite.Cx) 
     result
 }
 
-pub fn Document.remote(mut d: Document, change: Change, mut cx: bite.Cx) -> Change {
+pub fn Document.remote(mut d: Document, change: Change, mut ctx: bite.Cx) -> Change {
     let op = change.clone()
     let serial = 0u64
     for i in 0u64..d.pending.len() {
@@ -96,18 +96,18 @@ pub fn Document.remote(mut d: Document, change: Change, mut cx: bite.Cx) -> Chan
     }
     update_history(mut d.past, op, serial)
     update_history(mut d.future, op, serial)
-    if serial == 0u64 || op.field == "parent" { let _ = d.apply(op, mut cx) }
+    if serial == 0u64 || op.field == "parent" { let _ = d.apply(op, mut ctx) }
     op
 }
 
-pub fn Document.commit(mut d: Document, changes: Vec<Change>, mode: str, mut cx: bite.Cx) -> Vec<Change> {
+pub fn Document.commit(mut d: Document, changes: Vec<Change>, mode: str, mut ctx: bite.Cx) -> Vec<Change> {
     let applied: Vec<Change> = []
     let inverse: Vec<Change> = []
     let containers: Vec<u64> = []
     for op in changes {
         let link = op.field == "create" || op.field == "parent"
         let placement: Option<Placement> = if link { .Some(d.placement(d.serial + 1u64, op)) } else { .None }
-        if d.apply(op, mut cx) is .Some(back) {
+        if d.apply(op, mut ctx) is .Some(back) {
             applied.push(op.clone())
             if placement is .Some(p) { d.placements.push(p) }
             if op.field == "create" && d.layers.untrack(op.id) is .Some(l) {
@@ -137,8 +137,8 @@ pub fn Document.ack(mut d: Document, serial: u64) {
     }
 }
 
-pub fn Document.history(mut d: Document, redo: bool, mut cx: bite.Cx) -> Vec<Change> {
+pub fn Document.history(mut d: Document, redo: bool, mut ctx: bite.Cx) -> Vec<Change> {
     let item = if redo { d.future.try_pop() } else { d.past.try_pop() }
     let .Some(batch) = move item else { return [] }
-    d.commit(batch.changes, if redo { "redo" } else { "undo" }, mut cx)
+    d.commit(batch.changes, if redo { "redo" } else { "undo" }, mut ctx)
 }

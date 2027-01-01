@@ -1227,23 +1227,23 @@ priv fn Runtime.run_owner<S: Ui>(
     let locals = move rt.locals
     let memos = move rt.memos
     let url = move rt.url
-    let cx = Cx.new_with_req(id, rt.owners[i].gen, rt.next_req_id, move url, false, move locals, move memos)
-    cx.app = Ui.app<S>()
-    rt.app = cx.app
-    let v = a.draw(rt.owners[i].props, mut cx)
-    rt.next_req_id = cx.next_req_id
-    rt.url = move cx.cur_url
-    rt.locals = move cx.locals
-    rt.memos = move cx.memos
-    if !str_eq(rt.owners[i].head_html, cx.head_html) {
-        rt.owners[i].head_html = cx.head_html.clone()
-        rt.ops.head(id, rt.owners[i].mount_seq.to_u32(), cx.head_html)
+    let ctx = Cx.new_with_req(id, rt.owners[i].gen, rt.next_req_id, move url, false, move locals, move memos)
+    ctx.app = Ui.app<S>()
+    rt.app = ctx.app
+    let v = a.draw(rt.owners[i].props, mut ctx)
+    rt.next_req_id = ctx.next_req_id
+    rt.url = move ctx.cur_url
+    rt.locals = move ctx.locals
+    rt.memos = move ctx.memos
+    if !str_eq(rt.owners[i].head_html, ctx.head_html) {
+        rt.owners[i].head_html = ctx.head_html.clone()
+        rt.ops.head(id, rt.owners[i].mount_seq.to_u32(), ctx.head_html)
     }
     rt.stat_renders += 1u64
 
     rt.owners[i].memo_epochs.clear()
     if !rt.memos.entries.is_empty() {
-        for d in cx.reads {
+        for d in ctx.reads {
             if rt.memos.find(d) is .Some(mi) {
                 rt.owners[i].memo_epochs.push((mi, rt.memos.entries[mi.to_u64()].val_epoch))
             }
@@ -1251,22 +1251,22 @@ priv fn Runtime.run_owner<S: Ui>(
     }
 
     if rt.owners[i].deps.is_empty() {
-        for d in cx.reads { rt.sub_add(d, id) }
-        rt.owners[i].deps = move cx.reads
-    } else if !deps_eq(rt.owners[i].deps, cx.reads) {
+        for d in ctx.reads { rt.sub_add(d, id) }
+        rt.owners[i].deps = move ctx.reads
+    } else if !deps_eq(rt.owners[i].deps, ctx.reads) {
         let old_len = rt.owners[i].deps.len()
         for k in 0..old_len {
             let d = rt.owners[i].deps[k]
-            if !cx.reads.contains(d) {
+            if !ctx.reads.contains(d) {
                 rt.sub_remove(d, id)
             }
         }
-        for d in cx.reads {
+        for d in ctx.reads {
             if !rt.owners[i].deps.contains(d) {
                 rt.sub_add(d, id)
             }
         }
-        rt.owners[i].deps = move cx.reads
+        rt.owners[i].deps = move ctx.reads
     }
 
     if v.chunks.is_empty() {
@@ -1653,18 +1653,18 @@ priv fn Runtime.run_handler<S: Ui + std.Storable>(
     let locals = move rt.locals
     let memos = move rt.memos
     let url = move rt.url
-    let cx = Cx.new_with_req(h.owner, o.gen, rt.next_req_id, move url, true, move locals, move memos)
-    cx.app = Ui.app<S>()
-    a.act(h.msg, ev, mut cx)
-    rt.next_req_id = cx.next_req_id
-    rt.url = move cx.cur_url
-    if cx.url_moved { rt.url_moved = true }
-    rt.locals = move cx.locals
-    rt.memos = move cx.memos
-    rt.wake_from_cx(cx.writes)
-    if cx.prevent_def { rt.ops.flags = rt.ops.flags | FLAG_PREVENT_DEFAULT }
-    if cx.stop_prop { rt.ops.flags = rt.ops.flags | FLAG_STOP_PROPAGATION }
-    for cmd in move cx.cmds { pending_cmds.push(move cmd) }
+    let ctx = Cx.new_with_req(h.owner, o.gen, rt.next_req_id, move url, true, move locals, move memos)
+    ctx.app = Ui.app<S>()
+    a.act(h.msg, ev, mut ctx)
+    rt.next_req_id = ctx.next_req_id
+    rt.url = move ctx.cur_url
+    if ctx.url_moved { rt.url_moved = true }
+    rt.locals = move ctx.locals
+    rt.memos = move ctx.memos
+    rt.wake_from_cx(ctx.writes)
+    if ctx.prevent_def { rt.ops.flags = rt.ops.flags | FLAG_PREVENT_DEFAULT }
+    if ctx.stop_prop { rt.ops.flags = rt.ops.flags | FLAG_STOP_PROPAGATION }
+    for cmd in move ctx.cmds { pending_cmds.push(move cmd) }
     true
 }
 

@@ -23,23 +23,23 @@ pub fn Query.new<K, T>(source: u32) -> Query<K, T> {
     }
 }
 
-pub fn Query.state<K, T: std.Clone>(q: Query<K, T>, mut cx: Cx) -> Async<T> {
-    cx.read(Dep { source: q.source, key: 0u64 })
+pub fn Query.state<K, T: std.Clone>(q: Query<K, T>, mut ctx: Cx) -> Async<T> {
+    ctx.read(Dep { source: q.source, key: 0u64 })
     q.state.clone()
 }
 
-pub fn Query.shown_key<K: std.Clone, T>(q: Query<K, T>, mut cx: Cx) -> Option<K> {
-    cx.read(Dep { source: q.source, key: 0u64 })
+pub fn Query.shown_key<K: std.Clone, T>(q: Query<K, T>, mut ctx: Cx) -> Option<K> {
+    ctx.read(Dep { source: q.source, key: 0u64 })
     q.shown_key.clone()
 }
 
-pub fn Query.pending_key<K: std.Clone, T>(q: Query<K, T>, mut cx: Cx) -> Option<K> {
-    cx.read(Dep { source: q.source, key: 0u64 })
+pub fn Query.pending_key<K: std.Clone, T>(q: Query<K, T>, mut ctx: Cx) -> Option<K> {
+    ctx.read(Dep { source: q.source, key: 0u64 })
     q.pending_key.clone()
 }
 
-pub fn Query.is_loading<K, T>(q: Query<K, T>, mut cx: Cx) -> bool {
-    cx.read(Dep { source: q.source, key: 0u64 })
+pub fn Query.is_loading<K, T>(q: Query<K, T>, mut ctx: Cx) -> bool {
+    ctx.read(Dep { source: q.source, key: 0u64 })
     q.in_flight != 0u32
 }
 
@@ -62,74 +62,74 @@ priv fn Query.previous<K, T: std.Clone>(q: Query<K, T>) -> Option<T> {
 /// The pending key describes the request, while the shown key still describes
 /// the last successful value. Preserve that value even across consecutive failed
 /// attempts. Only a successful reply advances the shown key.
-pub fn Query.start<K: std.Clone, T: std.Clone>(mut q: Query<K, T>, mut cx: Cx, key: K, req_id: u32) {
-    if q.in_flight != req_id { cx.abort(q.in_flight) }
+pub fn Query.start<K: std.Clone, T: std.Clone>(mut q: Query<K, T>, mut ctx: Cx, key: K, req_id: u32) {
+    if q.in_flight != req_id { ctx.abort(q.in_flight) }
     q.in_flight = req_id
     q.pending_key = .Some(key.clone())
     q.state = match q.previous() {
         .Some(v) => Async.Refreshing(move v)
         .None => Async.Pending
     }
-    cx.wrote(Dep { source: q.source, key: 0u64 })
+    ctx.wrote(Dep { source: q.source, key: 0u64 })
 }
 
 /// Emit the old abort before the replacement fetch. Clearing the ID here keeps
 /// start from queuing a second abort when it installs the replacement.
-priv fn Query.request<K: std.Clone, T: std.Clone>(mut q: Query<K, T>, mut cx: Cx, key: K, method: u8, url: str, on_res: Handler) -> u32 {
-    cx.abort(q.in_flight)
+priv fn Query.request<K: std.Clone, T: std.Clone>(mut q: Query<K, T>, mut ctx: Cx, key: K, method: u8, url: str, on_res: Handler) -> u32 {
+    ctx.abort(q.in_flight)
     q.in_flight = 0u32
-    let req_id = cx.fetch(method, url, "", on_res)
-    q.start(mut cx, key, req_id)
+    let req_id = ctx.fetch(method, url, "", on_res)
+    q.start(mut ctx, key, req_id)
     req_id
 }
 
 /// Starts a `GET` fetch for `key`, auto-aborting any prior in-flight request.
 pub fn Query.fetch_get<K: std.Clone, T: std.Clone>(
     mut q: Query<K, T>,
-    mut cx: Cx,
+    mut ctx: Cx,
     key: K,
     url: str,
     on_res: Handler
 ) -> u32 {
-    q.request(mut cx, key, METHOD_GET, url, on_res)
+    q.request(mut ctx, key, METHOD_GET, url, on_res)
 }
 
 /// Starts a streaming `GET` (`ReadableStream`) for `key`, auto-aborting any prior in-flight request.
 pub fn Query.stream_get<K: std.Clone, T: std.Clone>(
     mut q: Query<K, T>,
-    mut cx: Cx,
+    mut ctx: Cx,
     key: K,
     url: str,
     on_res: Handler
 ) -> u32 {
-    q.request(mut cx, key, METHOD_GET_STREAM, url, on_res)
+    q.request(mut ctx, key, METHOD_GET_STREAM, url, on_res)
 }
 
 /// Resolves the query if `req_id` matches the active in-flight request; returns `false` for stale responses.
-pub fn Query.resolve<K: std.Clone, T>(mut q: Query<K, T>, mut cx: Cx, req_id: u32, move val: T) -> bool {
+pub fn Query.resolve<K: std.Clone, T>(mut q: Query<K, T>, mut ctx: Cx, req_id: u32, move val: T) -> bool {
     if !q.accepts(req_id) { return false }
     q.shown_key = q.pending_key.clone()
     q.pending_key = .None
     q.in_flight = 0u32
     q.state = Async.Ready(move val)
-    cx.wrote(Dep { source: q.source, key: 0u64 })
+    ctx.wrote(Dep { source: q.source, key: 0u64 })
     true
 }
 
 /// Fails the query if `req_id` matches the active in-flight request, keeping any previously loaded data.
-pub fn Query.fail<K, T: std.Clone>(mut q: Query<K, T>, mut cx: Cx, req_id: u32, err: str) -> bool {
+pub fn Query.fail<K, T: std.Clone>(mut q: Query<K, T>, mut ctx: Cx, req_id: u32, err: str) -> bool {
     if !q.accepts(req_id) { return false }
     let old = q.previous()
     q.pending_key = .None
     q.in_flight = 0u32
     q.state = Async.Failed { err: err.clone(), old }
-    cx.wrote(Dep { source: q.source, key: 0u64 })
+    ctx.wrote(Dep { source: q.source, key: 0u64 })
     true
 }
 
 /// Aborts any active request and settles `Pending`/`Refreshing` cleanly without losing prior data.
-pub fn Query.cancel<K, T: std.Clone>(mut q: Query<K, T>, mut cx: Cx) {
-    cx.abort(q.in_flight)
+pub fn Query.cancel<K, T: std.Clone>(mut q: Query<K, T>, mut ctx: Cx) {
+    ctx.abort(q.in_flight)
     q.in_flight = 0u32
     q.pending_key = .None
     q.state = match q.state {
@@ -137,7 +137,7 @@ pub fn Query.cancel<K, T: std.Clone>(mut q: Query<K, T>, mut cx: Cx) {
         .Refreshing(v) => Async.Ready(v.clone())
         _ => q.state.clone()
     }
-    cx.wrote(Dep { source: q.source, key: 0u64 })
+    ctx.wrote(Dep { source: q.source, key: 0u64 })
 }
 
 /// A replacement module has a new request table. Preserve the field layout

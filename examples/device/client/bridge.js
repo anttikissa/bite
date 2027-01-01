@@ -1,7 +1,7 @@
 // The browser side of this example. Blood calls each exported function by name:
-//   cx.js("location", "", reply)  ->  export function location({ emit, fail })
+//   ctx.js("location", "", reply)  ->  export function location({ emit, fail })
 // emit(text) sends an update. A returned value is the final answer. A returned
-// function keeps the call open, and Bite runs it when Blood calls cx.abort(id).
+// function keeps the call open, and Bite runs it when Blood calls ctx.abort(id).
 // A thrown error or fail(message) ends the call with an error.
 
 const text = (data) => new TextDecoder().decode(data);

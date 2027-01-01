@@ -33,26 +33,26 @@ priv fn SsrApp.new() -> SsrApp {
     let fail_child = ids.signal(false)
     let theme = ids.signal("dark")
     let show_portal = ids.signal(false)
-    let cx = Cx.new(0u32, 0u32, LocalStore.new())
-    items.put(mut cx, 1u64, "First & Best")
-    items.put(mut cx, 2u64, "Second <Row>")
+    let ctx = Cx.new(0u32, 0u32, LocalStore.new())
+    items.put(mut ctx, 1u64, "First & Best")
+    items.put(mut ctx, 2u64, "Second <Row>")
     SsrApp { title, items, picked, loading, errored, suspend_child, fail_child, theme, show_portal }
 }
 
 impl Ui for SsrApp {
     fn root() -> Vec<u8> { pack(test_call(SsrNode.Root)) }
-    fn draw(a: Self, call: [u8], mut cx: Cx) -> View {
+    fn draw(a: Self, call: [u8], mut ctx: Cx) -> View {
         let .Some(node) = test_args<SsrNode>(call) else { return none() }
         match node {
             .Root => {
-                let heading = a.title.get(mut cx).clone()
-                let picked = a.picked.get(mut cx).clone()
-                let path = cx.url().path.clone()
-                let ids = a.items.ids(mut cx)
+                let heading = a.title.get(mut ctx).clone()
+                let picked = a.picked.get(mut ctx).clone()
+                let path = ctx.url().path.clone()
+                let ids = a.items.ids(mut ctx)
                 let body = bite.html"<div>${bite.child(test_node(SsrNode.Child))}</div>"
-                let guarded = a.loading.show(mut cx, body, bite.html"<p class='loading'>Loading...</p>")
-                let wrapped = a.errored.show(mut cx, guarded, { err, _ => bite.html"<p class='err'>${err.clone()}</p>" })
-                let port = if a.show_portal.get(mut cx) {
+                let guarded = a.loading.show(mut ctx, body, bite.html"<p class='loading'>Loading...</p>")
+                let wrapped = a.errored.show(mut ctx, guarded, { err, _ => bite.html"<p class='err'>${err.clone()}</p>" })
+                let port = if a.show_portal.get(mut ctx) {
                     bite.portal("#modal", test_node(SsrNode.Child))
                 } else {
                     bite.empty()
@@ -72,11 +72,11 @@ impl Ui for SsrApp {
                 """
             }
             .Row { id } => {
-                let txt = match a.items.get(mut cx, id) {
+                let txt = match a.items.get(mut ctx, id) {
                     .Some(s) => s.to_owned()
                     .None => ""
                 }
-                bite.html"<li class='row' class:even=${id == 2u64} on:click=${cx.on(test_call(id))}>${txt}</li>"
+                bite.html"<li class='row' class:even=${id == 2u64} on:click=${ctx.on(test_call(id))}>${txt}</li>"
             }
             .Opt { val } => {
                 if val == 1u64 {
@@ -86,13 +86,13 @@ impl Ui for SsrApp {
                 }
             }
             .Child => {
-                if a.fail_child.get(mut cx) {
+                if a.fail_child.get(mut ctx) {
                     return bite.html"${bite.errored("boom")}"
                 }
-                if a.suspend_child.get(mut cx) {
+                if a.suspend_child.get(mut ctx) {
                     return bite.html"${bite.suspend()}"
                 }
-                let t = a.theme.get(mut cx)
+                let t = a.theme.get(mut ctx)
                 bite.html"<span data-theme=${t}>Ready</span>"
             }
         }
@@ -104,11 +104,11 @@ impl Ui for SsrApp {
 test "render_html escapes text, attributes, classes, styles, void and raw tags" {
     let ids = Ids.new()
     let r = ids.dom_ref()
-    let cx = Cx.new(0u32, 1u32, LocalStore.new())
+    let ctx = Cx.new(0u32, 1u32, LocalStore.new())
     let items: Vec<str> = ["a", "b"]
     let v = bite.html"""
     <!doctype html>
-    <div class="Box base" class:active=${true} class:base=${false} style="color: red; margin: 0" style:color=${"blue"} style:margin=${""} data-x=${"1\"2'3&<>"} hidden=${false} disabled=${true} ${r} on:click=${cx.on(test_call(1u32))}>
+    <div class="Box base" class:active=${true} class:base=${false} style="color: red; margin: 0" style:color=${"blue"} style:margin=${""} data-x=${"1\"2'3&<>"} hidden=${false} disabled=${true} ${r} on:click=${ctx.on(test_call(1u32))}>
       <input type="checkbox" prop:checked=${true} prop:disabled=${false} prop:value=${"hi & \"bye\""} />
       <textarea prop:value=${"\nline1\n<tag>"}></textarea>
       <pre>${"\nfirst\nsecond"}</pre>
@@ -177,22 +177,22 @@ test "render_app renders kids, select across child components, and boundaries" {
 
     // Pending boundary suppresses parked body and emits loading fallback.
     let app_pend = SsrApp.new()
-    let cx = Cx.new(0u32, 0u32, LocalStore.new())
-    app_pend.suspend_child.set(mut cx, true)
+    let ctx = Cx.new(0u32, 0u32, LocalStore.new())
+    app_pend.suspend_child.set(mut ctx, true)
     let html_pend = render_app<SsrApp>(app_pend, "/")?
     assert(html_pend.contains("<p class=\"loading\">Loading...</p>"))
     assert(!html_pend.contains("data-theme=\"dark\""))
 
     // Error boundary emits error fallback.
     let app_err = SsrApp.new()
-    app_err.fail_child.set(mut cx, true)
+    app_err.fail_child.set(mut ctx, true)
     let html_err = render_app<SsrApp>(app_err, "/")?
     assert(html_err.contains("<p class=\"err\">boom</p>"))
     assert(!html_err.contains("data-theme=\"dark\""))
 
     // Visible portal returns explicit RenderError.
     let app_port = SsrApp.new()
-    app_port.show_portal.set(mut cx, true)
+    app_port.show_portal.set(mut ctx, true)
     let port_failed = try { let _ = render_app<SsrApp>(app_port, "/")?; false } catch { RenderError { .. } => true }
     assert(port_failed)
 }
