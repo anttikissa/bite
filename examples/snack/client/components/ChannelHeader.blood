@@ -2,7 +2,7 @@
 namespace snack.client
 
 pub fn view_channel_header(
-    a: SnackApp,
+    app: SnackApp,
     shown_ok: u64,
     ch_name: str,
     ch_topic: str,
@@ -10,23 +10,23 @@ pub fn view_channel_header(
     is_dm: bool,
     pres: str,
     pin_count: u32,
-    mut cx: bite.Cx,
+    mut ctx: bite.Cx,
 ) -> bite.View {
-    let live = a.sse_live.get(mut cx)
+    let live = app.sse_live.get(mut ctx)
     let page_title = if is_dm { "${ch_name} — Snack" } else { "#${ch_name} — Snack" }
-    cx.use_head(bite.html"<title>${page_title}</title>")
+    ctx.use_head(bite.html"<title>${page_title}</title>")
     bite.html"""
     <header class="ChannelHeader">
       <div class="left">
-        <a class="back" href=${a.href("/")} data-transition="slide-out" aria-label="Back to channels">‹</a>
-        ${if is_dm { view_avatar(ch_name, "sm", pres, true, mut cx) } else { bite.none() }}
+        <a class="back" href=${app.href("/")} data-transition="slide-out" aria-label="Back to channels">‹</a>
+        ${if is_dm { view_avatar(ch_name, "sm", pres, true, mut ctx) } else { bite.none() }}
         <div class="titles">
           <div class="row">
             <h2 class="title" data-shown-channel=${"${shown_ok}"} data-shown-slug=${ch_slug}>
               ${if is_dm { ch_name.clone() } else { "# ${ch_name}" }}
             </h2>
             ${if !is_dm {
-                bite.html"<button type='button' class='edit' aria-label='Edit channel' on:click=${cx.on(Msg.OpenChannelModal { mode: 1u8 })} on:pointerover=${cx.on(Msg.TipEnter { text: "Edit channel", kbd: "" })} on:pointerout=${cx.on(Msg.TipLeave)}>✎</button>"
+                bite.html"<button type='button' class='edit' aria-label='Edit channel' on:click=${ctx.on(open_channel_modal.with(1u8))} on:pointerover=${ctx.on(tip_enter.with("Edit channel", ""))} on:pointerout=${ctx.on(tip_leave.with())}>✎</button>"
             } else { bite.none() }}
           </div>
           <p class="topic">${ch_topic}</p>
@@ -34,14 +34,14 @@ pub fn view_channel_header(
       </div>
 
       <div class="right">
-        ${view_server_stats(a, mut cx)}
-        <button type="button" class="pill" on:click=${cx.on(Msg.OpenChannelModal { mode: 3u8 })} on:pointerover=${cx.on(Msg.TipEnter { text: "Channel members", kbd: "" })} on:pointerout=${cx.on(Msg.TipLeave)}>Members</button>
-        <button type="button" class="pill" on:click=${cx.on(Msg.OpenChannelModal { mode: 4u8 })} on:pointerover=${cx.on(Msg.TipEnter { text: "Pinned messages", kbd: "" })} on:pointerout=${cx.on(Msg.TipLeave)}>
+        ${view_server_stats(app, mut ctx)}
+        <button type="button" class="pill" on:click=${ctx.on(open_channel_modal.with(3u8))} on:pointerover=${ctx.on(tip_enter.with("Channel members", ""))} on:pointerout=${ctx.on(tip_leave.with())}>Members</button>
+        <button type="button" class="pill" on:click=${ctx.on(open_channel_modal.with(4u8))} on:pointerover=${ctx.on(tip_enter.with("Pinned messages", ""))} on:pointerout=${ctx.on(tip_leave.with())}>
           ${if pin_count > 0u32 { "📌 ${pin_count}" } else { "📌 Pins" }}
         </button>
-        <button type="button" class="pill shortcut" aria-label="Search (Cmd+F)" on:click=${cx.on(Msg.OpenSearch)} on:pointerover=${cx.on(Msg.TipEnter { text: "Search messages", kbd: "⌘F" })} on:pointerout=${cx.on(Msg.TipLeave)}>Search</button>
-        <button type="button" class="pill shortcut" aria-label="Quick Switcher (Cmd+K)" on:click=${cx.on(Msg.OpenQuickSwitcher)} on:pointerover=${cx.on(Msg.TipEnter { text: "Quick Switcher", kbd: "⌘K" })} on:pointerout=${cx.on(Msg.TipLeave)}>⌘K</button>
-        <button type="button" class="pill shortcut" aria-label="Keyboard shortcuts (Cmd+/)" on:click=${cx.on(Msg.OpenShortcuts)} on:pointerover=${cx.on(Msg.TipEnter { text: "Keyboard shortcuts", kbd: "⌘/" })} on:pointerout=${cx.on(Msg.TipLeave)}>?</button>
+        <button type="button" class="pill shortcut" aria-label="Search (Cmd+F)" on:click=${ctx.on(open_search.with())} on:pointerover=${ctx.on(tip_enter.with("Search messages", "⌘F"))} on:pointerout=${ctx.on(tip_leave.with())}>Search</button>
+        <button type="button" class="pill shortcut" aria-label="Quick Switcher (Cmd+K)" on:click=${ctx.on(open_quick_switcher.with())} on:pointerover=${ctx.on(tip_enter.with("Quick Switcher", "⌘K"))} on:pointerout=${ctx.on(tip_leave.with())}>⌘K</button>
+        <button type="button" class="pill shortcut" aria-label="Keyboard shortcuts (Cmd+/)" on:click=${ctx.on(open_shortcuts.with())} on:pointerover=${ctx.on(tip_enter.with("Keyboard shortcuts", "⌘/"))} on:pointerout=${ctx.on(tip_leave.with())}>?</button>
         ${if !live {
             bite.html"<span class='reconn'>Reconnecting...</span>"
         } else { bite.none() }}

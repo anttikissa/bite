@@ -1,29 +1,46 @@
 /// Inline message editor for Snack Markdown text (with Cmd+Z undo) and drag-to-reorder / click-to-preview attachments.
 namespace snack.client
 
-pub fn view_message_editor(a: SnackApp, mut cx: bite.Cx) -> bite.View {
-    let text = a.edit_text.get(mut cx)
-    let atts = a.edit_atts.get(mut cx)
-    let drag_idx = a.drag_att_active.get(mut cx)
-    let preview = a.edit_preview.get(mut cx)
-    let uploading = a.uploading.get(mut cx)
+// Actions
+
+@derive(bite.Action)
+fn toggle_edit_preview(mut app: SnackApp, mut ctx: bite.Cx) { app.edit_preview.set(mut ctx, !app.edit_preview.untrack()) }
+
+@derive(bite.Action)
+fn edit_file_pick(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event, insert_at: u16) {
+    if ev is .Change { text, .. } { app.upload_staged_files(mut ctx, text, 1u8, insert_at) }
+}
+
+@derive(bite.Action)
+fn edit_file_drop_at(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event, insert_at: u16) {
+    if ev is .Change { text, .. } { app.upload_staged_files(mut ctx, text, 1u8, insert_at) }
+}
+
+// View
+
+pub fn view_message_editor(app: SnackApp, mut ctx: bite.Cx) -> bite.View {
+    let text = app.edit_text.get(mut ctx)
+    let atts = app.edit_atts.get(mut ctx)
+    let drag_idx = app.drag_att_active.get(mut ctx)
+    let preview = app.edit_preview.get(mut ctx)
+    let uploading = app.uploading.get(mut ctx)
     let idxs: Vec<u64> = []
     for i in 0u64..atts.len() { idxs.push(i) }
 
     bite.html"""
-    <div class="MessageEditor" on:drop=${cx.on(Msg.EditFileDropAt { insert_at: 9999u16 })} on:dragover=${cx.on(Msg.Noop)}>
+    <div class="MessageEditor" on:drop=${ctx.on(edit_file_drop_at.with(9999u16))} on:dragover=${ctx.on(noop.with())}>
       <div class="bar">
         <div class="fmt">
-          <button type="button" class="tool" on:click=${cx.on(Msg.EditFormat { kind: 0u8 })} on:pointerover=${cx.on(Msg.TipEnter { text: "Bold (*text*)", kbd: "⌘B" })} on:pointerout=${cx.on(Msg.TipLeave)}><strong>B</strong></button>
-          <button type="button" class="tool" on:click=${cx.on(Msg.EditFormat { kind: 1u8 })} on:pointerover=${cx.on(Msg.TipEnter { text: "Italic (_text_)", kbd: "⌘I" })} on:pointerout=${cx.on(Msg.TipLeave)}><em>I</em></button>
-          <button type="button" class="tool" on:click=${cx.on(Msg.EditFormat { kind: 2u8 })} on:pointerover=${cx.on(Msg.TipEnter { text: "Strikethrough (~text~)", kbd: "⌘⇧X" })} on:pointerout=${cx.on(Msg.TipLeave)}><s>S</s></button>
-          <button type="button" class="tool" on:click=${cx.on(Msg.EditFormat { kind: 3u8 })} on:pointerover=${cx.on(Msg.TipEnter { text: "Inline code", kbd: "⌘E" })} on:pointerout=${cx.on(Msg.TipLeave)}>&lt;/&gt;</button>
-          <button type="button" class="tool" class:active=${preview} on:click=${cx.on(Msg.ToggleEditPreview)}>
+          <button type="button" class="tool" on:click=${ctx.on(edit_format.with(0u8))} on:pointerover=${ctx.on(tip_enter.with("Bold (*text*)", "⌘B"))} on:pointerout=${ctx.on(tip_leave.with())}><strong>B</strong></button>
+          <button type="button" class="tool" on:click=${ctx.on(edit_format.with(1u8))} on:pointerover=${ctx.on(tip_enter.with("Italic (_text_)", "⌘I"))} on:pointerout=${ctx.on(tip_leave.with())}><em>I</em></button>
+          <button type="button" class="tool" on:click=${ctx.on(edit_format.with(2u8))} on:pointerover=${ctx.on(tip_enter.with("Strikethrough (~text~)", "⌘⇧X"))} on:pointerout=${ctx.on(tip_leave.with())}><s>S</s></button>
+          <button type="button" class="tool" on:click=${ctx.on(edit_format.with(3u8))} on:pointerover=${ctx.on(tip_enter.with("Inline code", "⌘E"))} on:pointerout=${ctx.on(tip_leave.with())}>&lt;/&gt;</button>
+          <button type="button" class="tool" class:active=${preview} on:click=${ctx.on(toggle_edit_preview.with())}>
             ${if preview { "Write" } else { "Preview" }}
           </button>
         </div>
-        <label class="upload" class:uploading=${uploading} aria-label=${if uploading { "Uploading images..." } else { "Add images" }} on:pointerover=${cx.on(Msg.TipEnter { text: if uploading { "Uploading images..." } else { "Add images" }, kbd: "" })} on:pointerout=${cx.on(Msg.TipLeave)}>
-          <input type="file" accept="image/*" multiple hidden on:change=${cx.on(Msg.EditFilePick { insert_at: 9999u16 })} />
+        <label class="upload" class:uploading=${uploading} aria-label=${if uploading { "Uploading images..." } else { "Add images" }} on:pointerover=${ctx.on(tip_enter.with(if uploading { "Uploading images..." } else { "Add images" }, ""))} on:pointerout=${ctx.on(tip_leave.with())}>
+          <input type="file" accept="image/*" multiple hidden on:change=${ctx.on(edit_file_pick.with(9999u16))} />
           ${if uploading {
               bite.html"<span class='busy'>…</span>"
           } else {
@@ -46,13 +63,13 @@ pub fn view_message_editor(a: SnackApp, mut cx: bite.Cx) -> bite.View {
             class="editor"
             rows="3"
             placeholder="Edit message (leave empty for image-only)..."
-            ${a.edit_ref}
-            on:beforeinput=${cx.on(Msg.EditBeforeInput)}
-            on:input=${cx.on(Msg.EditTextInput)}
-            on:select=${cx.on(Msg.EditSelect)}
-            on:compositionend=${cx.on(Msg.EditTextInput)}
-            on:keydown=${cx.on(Msg.EditKeyDown)}
-            on:paste=${cx.on(Msg.EditFileDropAt { insert_at: 9999u16 })}
+            ${app.edit_ref}
+            on:beforeinput=${ctx.on(edit_before_input.with())}
+            on:input=${ctx.on(edit_text_input.with())}
+            on:select=${ctx.on(edit_select.with())}
+            on:compositionend=${ctx.on(edit_text_input.with())}
+            on:keydown=${ctx.on(edit_key_down.with())}
+            on:paste=${ctx.on(edit_file_drop_at.with(9999u16))}
           >${text}</textarea>
           """
       }}
@@ -70,29 +87,29 @@ pub fn view_message_editor(a: SnackApp, mut cx: bite.Cx) -> bite.View {
                   <label
                     class="insert-slot"
                     aria-label=${"Insert image before ${lbl}"}
-                    on:drop=${cx.on(Msg.EditFileDropAt { insert_at: i.to_u16() })}
-                    on:dragover=${cx.on(Msg.Noop)}
-                    on:pointerover=${cx.on(Msg.TipEnter { text: "Insert image before", kbd: "" })}
-                    on:pointerout=${cx.on(Msg.TipLeave)}
+                    on:drop=${ctx.on(edit_file_drop_at.with(i.to_u16()))}
+                    on:dragover=${ctx.on(noop.with())}
+                    on:pointerover=${ctx.on(tip_enter.with("Insert image before", ""))}
+                    on:pointerout=${ctx.on(tip_leave.with())}
                   >
-                    <input type="file" accept="image/*" hidden on:change=${cx.on(Msg.EditFilePick { insert_at: i.to_u16() })} />
+                    <input type="file" accept="image/*" hidden on:change=${ctx.on(edit_file_pick.with(i.to_u16()))} />
                     <span>+</span>
                   </label>
                   <div class="att" class:dragging=${is_drag} data-att-idx=${"${i}"}>
                     <div
                       class="thumb-wrap"
-                      on:pointerdown=${cx.on(Msg.AttDragStart { target: 2u8, idx: i.to_u16() })}
-                      on:pointerover=${cx.on(Msg.AttDragOver { target: 2u8, idx: i.to_u16() })}
-                      on:pointerup=${cx.on(Msg.AttDragEnd { target: 2u8, idx: i.to_u16() })}
+                      on:pointerdown=${ctx.on(att_drag_start.with(2u8, i.to_u16()))}
+                      on:pointerover=${ctx.on(att_drag_over.with(2u8, i.to_u16()))}
+                      on:pointerup=${ctx.on(att_drag_end.with(2u8, i.to_u16()))}
                     >
                       <img class="thumb" src=${src} alt=${lbl} draggable="false" />
                       <button
                         type="button"
                         class="remove"
                         aria-label=${"Remove ${lbl}"}
-                        on:pointerdown=${cx.on(Msg.StopProp)}
-                        on:pointerup=${cx.on(Msg.StopProp)}
-                        on:click=${cx.on(Msg.EditAttRemove { idx: i.to_u16() })}
+                        on:pointerdown=${ctx.on(stop_prop.with())}
+                        on:pointerup=${ctx.on(stop_prop.with())}
+                        on:click=${ctx.on(edit_att_remove.with(i.to_u16()))}
                       >×</button>
                     </div>
                     <input
@@ -100,7 +117,7 @@ pub fn view_message_editor(a: SnackApp, mut cx: bite.Cx) -> bite.View {
                       class="alt"
                       placeholder="Caption / alt..."
                       value=${att.alt}
-                      on:input=${cx.on(Msg.EditAttAlt { idx: i.to_u16() })}
+                      on:input=${ctx.on(edit_att_alt.with(i.to_u16()))}
                     />
                   </div>
                 </div>
@@ -112,8 +129,8 @@ pub fn view_message_editor(a: SnackApp, mut cx: bite.Cx) -> bite.View {
       } else { bite.none() }}
 
       <div class="foot">
-        <button type="button" class="btn" on:click=${cx.on(Msg.CancelEditMsg)}>Cancel</button>
-        <button type="button" class="btn primary" on:click=${cx.on(Msg.SaveEditMsg)}>Save changes</button>
+        <button type="button" class="btn" on:click=${ctx.on(cancel_edit_msg.with())}>Cancel</button>
+        <button type="button" class="btn primary" on:click=${ctx.on(save_edit_msg.with())}>Save changes</button>
       </div>
     </div>
     """

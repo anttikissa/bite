@@ -2,30 +2,48 @@
 /// local Undo/Redo (Cmd+Z), drag-to-reorder & click-to-preview image attachments, autocomplete, and typing indicator.
 namespace snack.client
 
-pub fn view_composer(a: SnackApp, mut cx: bite.Cx) -> bite.View {
-    let active = a.active_ch.get(mut cx)
-    let cur = a.channels.get(mut cx, active)
+// Actions
+
+@derive(bite.Action)
+fn toggle_composer_preview(mut app: SnackApp, mut ctx: bite.Cx) { app.composer_preview.set(mut ctx, !app.composer_preview.untrack()) }
+
+@derive(bite.Action)
+fn composer_file_pick(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event, insert_at: u16) {
+    if ev is .Change { text, .. } { app.upload_staged_files(mut ctx, text, 0u8, insert_at) }
+}
+
+@derive(bite.Action)
+fn composer_file_drop_at(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event, insert_at: u16) {
+    if ev is .Change { text, .. } { app.upload_staged_files(mut ctx, text, 0u8, insert_at) }
+}
+
+// View
+
+@derive(bite.Component)
+pub fn view_composer(app: SnackApp, mut ctx: bite.Cx) -> bite.View {
+    let active = app.active_ch.get(mut ctx)
+    let cur = app.channels.get(mut ctx, active)
     let ch_name = match cur { .Some(c) => c.name.clone(), .None => "general" }
     let is_dm = match cur { .Some(c) => bite.str_eq(c.kind, "dm"), .None => false }
     let ph = if is_dm { "Message ${ch_name}" } else { "Message #${ch_name}" }
-    let draft = a.draft.get(mut cx)
-    let atts = a.draft_atts.get(mut cx)
-    let drag_idx = a.drag_att_active.get(mut cx)
-    let preview = a.composer_preview.get(mut cx)
-    let uploading = a.uploading.get(mut cx)
-    let ot_rev = a.draft_rev.get(mut cx)
-    let typing_who = a.typing_user.get(mut cx)
-    let ac_mode = a.ac_mode.get(mut cx)
-    let ac_query = a.ac_query.get(mut cx)
-    let ac_idx = a.ac_idx.get(mut cx)
+    let draft = app.draft.get(mut ctx)
+    let atts = app.draft_atts.get(mut ctx)
+    let drag_idx = app.drag_att_active.get(mut ctx)
+    let preview = app.composer_preview.get(mut ctx)
+    let uploading = app.uploading.get(mut ctx)
+    let ot_rev = app.draft_rev.get(mut ctx)
+    let typing_who = app.typing_user.get(mut ctx)
+    let ac_mode = app.ac_mode.get(mut ctx)
+    let ac_query = app.ac_query.get(mut ctx)
+    let ac_idx = app.ac_idx.get(mut ctx)
     let can_send = !draft.trim().is_empty() || !atts.is_empty()
     let idxs: Vec<u64> = []
     for i in 0u64..atts.len() { idxs.push(i) }
 
     bite.html"""
-    <div class="Composer" on:drop=${cx.on(Msg.ComposerFileDropAt { insert_at: 9999u16 })} on:dragover=${cx.on(Msg.Noop)}>
+    <div class="Composer" on:drop=${ctx.on(composer_file_drop_at.with(9999u16))} on:dragover=${ctx.on(noop.with())}>
       ${if ac_mode != 0u8 {
-          let items = autocomplete_candidates(a, mut cx, ac_mode, ac_query)
+          let items = autocomplete_candidates(app, mut ctx, ac_mode, ac_query)
           if !items.is_empty() {
               let sel_idx = ac_idx.to_u64() % items.len()
               let cidxs: Vec<u64> = []
@@ -42,7 +60,7 @@ pub fn view_composer(a: SnackApp, mut cx: bite.Cx) -> bite.View {
                       class:selected=${is_sel}
                       role="option"
                       aria-selected=${if is_sel { "true" } else { "false" }}
-                      on:click=${cx.on(Msg.PickAutocomplete { insert: it.clone() })}
+                      on:click=${ctx.on(pick_autocomplete.with(it.clone()))}
                     >${it}</button>
                     """
                 })}
@@ -53,11 +71,11 @@ pub fn view_composer(a: SnackApp, mut cx: bite.Cx) -> bite.View {
 
       <div class="box">
         <div class="toolbar">
-          <button type="button" class="tool" aria-label="Bold" on:click=${cx.on(Msg.ComposerFormat { kind: 0u8 })} on:pointerover=${cx.on(Msg.TipEnter { text: "Bold (*text*)", kbd: "⌘B" })} on:pointerout=${cx.on(Msg.TipLeave)}><strong>B</strong></button>
-          <button type="button" class="tool" aria-label="Italic" on:click=${cx.on(Msg.ComposerFormat { kind: 1u8 })} on:pointerover=${cx.on(Msg.TipEnter { text: "Italic (_text_)", kbd: "⌘I" })} on:pointerout=${cx.on(Msg.TipLeave)}><em>I</em></button>
-          <button type="button" class="tool" aria-label="Strikethrough" on:click=${cx.on(Msg.ComposerFormat { kind: 2u8 })} on:pointerover=${cx.on(Msg.TipEnter { text: "Strikethrough (~text~)", kbd: "⌘⇧X" })} on:pointerout=${cx.on(Msg.TipLeave)}><s>S</s></button>
-          <button type="button" class="tool" aria-label="Inline code" on:click=${cx.on(Msg.ComposerFormat { kind: 3u8 })} on:pointerover=${cx.on(Msg.TipEnter { text: "Inline code", kbd: "⌘E" })} on:pointerout=${cx.on(Msg.TipLeave)}>&lt;/&gt;</button>
-          <button type="button" class="tool" class:active=${preview} on:click=${cx.on(Msg.ToggleComposerPreview)} on:pointerover=${cx.on(Msg.TipEnter { text: if preview { "Back to editor" } else { "Preview Markdown" }, kbd: "" })} on:pointerout=${cx.on(Msg.TipLeave)}>
+          <button type="button" class="tool" aria-label="Bold" on:click=${ctx.on(composer_format.with(0u8))} on:pointerover=${ctx.on(tip_enter.with("Bold (*text*)", "⌘B"))} on:pointerout=${ctx.on(tip_leave.with())}><strong>B</strong></button>
+          <button type="button" class="tool" aria-label="Italic" on:click=${ctx.on(composer_format.with(1u8))} on:pointerover=${ctx.on(tip_enter.with("Italic (_text_)", "⌘I"))} on:pointerout=${ctx.on(tip_leave.with())}><em>I</em></button>
+          <button type="button" class="tool" aria-label="Strikethrough" on:click=${ctx.on(composer_format.with(2u8))} on:pointerover=${ctx.on(tip_enter.with("Strikethrough (~text~)", "⌘⇧X"))} on:pointerout=${ctx.on(tip_leave.with())}><s>S</s></button>
+          <button type="button" class="tool" aria-label="Inline code" on:click=${ctx.on(composer_format.with(3u8))} on:pointerover=${ctx.on(tip_enter.with("Inline code", "⌘E"))} on:pointerout=${ctx.on(tip_leave.with())}>&lt;/&gt;</button>
+          <button type="button" class="tool" class:active=${preview} on:click=${ctx.on(toggle_composer_preview.with())} on:pointerover=${ctx.on(tip_enter.with(if preview { "Back to editor" } else { "Preview Markdown" }, ""))} on:pointerout=${ctx.on(tip_leave.with())}>
             ${if preview { "Write" } else { "Preview" }}
           </button>
           <span class="spacer"></span>
@@ -82,13 +100,13 @@ pub fn view_composer(a: SnackApp, mut cx: bite.Cx) -> bite.View {
               class="field"
               rows="2"
               placeholder=${ph}
-              ${a.composer_ref}
-              on:beforeinput=${cx.on(Msg.DraftBeforeInput)}
-              on:input=${cx.on(Msg.DraftInput)}
-              on:select=${cx.on(Msg.DraftSelect)}
-              on:compositionend=${cx.on(Msg.DraftInput)}
-              on:keydown=${cx.on(Msg.ComposerKeyDown)}
-              on:paste=${cx.on(Msg.ComposerFileDropAt { insert_at: 9999u16 })}
+              ${app.composer_ref}
+              on:beforeinput=${ctx.on(draft_before_input.with())}
+              on:input=${ctx.on(draft_input.with())}
+              on:select=${ctx.on(draft_select.with())}
+              on:compositionend=${ctx.on(draft_input.with())}
+              on:keydown=${ctx.on(composer_key_down.with())}
+              on:paste=${ctx.on(composer_file_drop_at.with(9999u16))}
             >${draft}</textarea>
             """
         }}
@@ -106,32 +124,32 @@ pub fn view_composer(a: SnackApp, mut cx: bite.Cx) -> bite.View {
                     <label
                       class="insert-slot"
                       aria-label=${"Insert image before ${lbl}"}
-                      on:drop=${cx.on(Msg.ComposerFileDropAt { insert_at: i.to_u16() })}
-                      on:dragover=${cx.on(Msg.Noop)}
-                      on:pointerover=${cx.on(Msg.TipEnter { text: "Insert image here", kbd: "" })}
-                      on:pointerout=${cx.on(Msg.TipLeave)}
+                      on:drop=${ctx.on(composer_file_drop_at.with(i.to_u16()))}
+                      on:dragover=${ctx.on(noop.with())}
+                      on:pointerover=${ctx.on(tip_enter.with("Insert image here", ""))}
+                      on:pointerout=${ctx.on(tip_leave.with())}
                     >
-                      <input type="file" accept="image/*" hidden on:change=${cx.on(Msg.ComposerFilePick { insert_at: i.to_u16() })} />
+                      <input type="file" accept="image/*" hidden on:change=${ctx.on(composer_file_pick.with(i.to_u16()))} />
                       <span>+</span>
                     </label>
                     <div
                       class="att"
                       class:dragging=${is_drag}
                       data-att-idx=${"${i}"}
-                      on:pointerdown=${cx.on(Msg.AttDragStart { target: 1u8, idx: i.to_u16() })}
-                      on:pointerover=${cx.on(Msg.AttDragOver { target: 1u8, idx: i.to_u16() })}
-                      on:pointerup=${cx.on(Msg.AttDragEnd { target: 1u8, idx: i.to_u16() })}
+                      on:pointerdown=${ctx.on(att_drag_start.with(1u8, i.to_u16()))}
+                      on:pointerover=${ctx.on(att_drag_over.with(1u8, i.to_u16()))}
+                      on:pointerup=${ctx.on(att_drag_end.with(1u8, i.to_u16()))}
                     >
                       <img class="img" src=${src} alt=${lbl} draggable="false" />
                       <button
                         type="button"
                         class="remove"
                         aria-label=${"Remove ${lbl}"}
-                        on:pointerdown=${cx.on(Msg.StopProp)}
-                        on:pointerup=${cx.on(Msg.StopProp)}
-                        on:click=${cx.on(Msg.DraftAttRemove { idx: i.to_u16() })}
-                        on:pointerover=${cx.on(Msg.TipEnter { text: "Remove image", kbd: "" })}
-                        on:pointerout=${cx.on(Msg.TipLeave)}
+                        on:pointerdown=${ctx.on(stop_prop.with())}
+                        on:pointerup=${ctx.on(stop_prop.with())}
+                        on:click=${ctx.on(draft_att_remove.with(i.to_u16()))}
+                        on:pointerover=${ctx.on(tip_enter.with("Remove image", ""))}
+                        on:pointerout=${ctx.on(tip_leave.with())}
                       >×</button>
                     </div>
                   </div>
@@ -144,8 +162,8 @@ pub fn view_composer(a: SnackApp, mut cx: bite.Cx) -> bite.View {
 
         <div class="bottom">
           <div class="left">
-            <label class="attach" class:uploading=${uploading} aria-label=${if uploading { "Uploading images..." } else { "Attach images" }} on:pointerover=${cx.on(Msg.TipEnter { text: if uploading { "Uploading images..." } else { "Attach images" }, kbd: "" })} on:pointerout=${cx.on(Msg.TipLeave)}>
-              <input type="file" accept="image/*" multiple hidden on:change=${cx.on(Msg.ComposerFilePick { insert_at: 9999u16 })} />
+            <label class="attach" class:uploading=${uploading} aria-label=${if uploading { "Uploading images..." } else { "Attach images" }} on:pointerover=${ctx.on(tip_enter.with(if uploading { "Uploading images..." } else { "Attach images" }, ""))} on:pointerout=${ctx.on(tip_leave.with())}>
+              <input type="file" accept="image/*" multiple hidden on:change=${ctx.on(composer_file_pick.with(9999u16))} />
               ${if uploading {
                   bite.html"<span class='busy'>…</span>"
               } else {
@@ -160,7 +178,7 @@ pub fn view_composer(a: SnackApp, mut cx: bite.Cx) -> bite.View {
             </label>
             <span class="hint">Cmd+B/I/E/Z · Paste or drop images · ↑ edits last</span>
           </div>
-          <button type="button" class="send" disabled=${!can_send} on:click=${cx.on(Msg.SendMessage)}>Send</button>
+          <button type="button" class="send" disabled=${!can_send} on:click=${ctx.on(send_message.with())}>Send</button>
         </div>
       </div>
 

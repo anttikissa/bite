@@ -1,28 +1,28 @@
 /// Viewport-aware anchored Popover surfaces (EmojiPicker + UserCard).
 namespace snack.client
 
-pub fn view_emoji_popover(a: SnackApp, mut cx: bite.Cx) -> bite.View {
-    let mid = a.picker_msg.get(mut cx)
+pub fn view_emoji_popover(app: SnackApp, mut ctx: bite.Cx) -> bite.View {
+    let mid = app.picker_msg.get(mut ctx)
     if mid == 0u64 { return bite.none() }
-    let px = a.picker_x.get(mut cx)
-    let py = a.picker_y.get(mut cx)
+    let px = app.picker_x.get(mut ctx)
+    let py = app.picker_y.get(mut ctx)
     let pal = palette_emojis()
     let idxs: Vec<u64> = []
     for i in 0u64..pal.len() { idxs.push(i) }
     let pos_style = "left:${px}px;top:${py}px;"
 
     bite.html"""
-    <div class="Popover" on:click=${cx.on(Msg.ClosePopovers)}>
-      <div class="EmojiPicker" style=${pos_style} on:click=${cx.on(Msg.StopProp)}>
+    <div class="Popover" on:click=${ctx.on(close_popovers.with())}>
+      <div class="EmojiPicker" style=${pos_style} on:click=${ctx.on(stop_prop.with())}>
         <div class="head">
           <span>Add reaction</span>
-          <button type="button" class="x" on:click=${cx.on(Msg.ClosePopovers)}>×</button>
+          <button type="button" class="x" on:click=${ctx.on(close_popovers.with())}>×</button>
         </div>
         <div class="grid">
           ${bite.for_each_view(idxs, |i| {
               let em = pal[i]
               bite.html"""
-              <button type="button" class="item" on:click=${cx.on(Msg.AddPaletteEmoji { id: mid, emoji_idx: i.to_u8() })}>${em}</button>
+              <button type="button" class="item" on:click=${ctx.on(add_palette_emoji.with(mid, i.to_u8()))}>${em}</button>
               """
           })}
         </div>
@@ -31,14 +31,14 @@ pub fn view_emoji_popover(a: SnackApp, mut cx: bite.Cx) -> bite.View {
     """
 }
 
-pub fn view_user_card_popover(a: SnackApp, mut cx: bite.Cx) -> bite.View {
-    let target = a.user_card_name.get(mut cx)
+pub fn view_user_card_popover(app: SnackApp, mut ctx: bite.Cx) -> bite.View {
+    let target = app.user_card_name.get(mut ctx)
     if target.is_empty() { return bite.none() }
-    let ux = a.user_card_x.get(mut cx)
-    let uy = a.user_card_y.get(mut cx)
-    let me_name = a.me_display_name.get(mut cx)
+    let ux = app.user_card_x.get(mut ctx)
+    let uy = app.user_card_y.get(mut ctx)
+    let me_name = app.me_display_name.get(mut ctx)
     let is_me = bite.str_eq(target, me_name) || bite.str_eq(target, "You")
-    let u = find_user_by_name(a, mut cx, target)
+    let u = find_user_by_name(app, mut ctx, target)
     let display = if !u.display_name.is_empty() { u.display_name.clone() } else { target.clone() }
     let title = if !u.title.is_empty() { u.title.clone() } else { "Workspace Member" }
     let bio = if !u.bio.is_empty() { u.bio.clone() } else { "Active on Bite Snack." }
@@ -48,15 +48,15 @@ pub fn view_user_card_popover(a: SnackApp, mut cx: bite.Cx) -> bite.View {
 
     bite.html"""
     <div class="Popover floating">
-      <div class="UserCard" style=${pos_style} on:click=${cx.on(Msg.StopProp)}>
+      <div class="UserCard" style=${pos_style} on:click=${ctx.on(stop_prop.with())}>
         <div class="top">
-          ${view_avatar(display, "lg", pres, false, mut cx)}
+          ${view_avatar(display, "lg", pres, false, mut ctx)}
           <div class="id">
             <h4>${display}</h4>
             <p>${title}</p>
             <span>${pres} · ${tz}</span>
           </div>
-          <button type="button" class="x" on:click=${cx.on(Msg.ClosePopovers)}>×</button>
+          <button type="button" class="x" on:click=${ctx.on(close_popovers.with())}>×</button>
         </div>
 
         ${if !u.status_emoji.is_empty() || !u.status_text.is_empty() {
@@ -67,9 +67,9 @@ pub fn view_user_card_popover(a: SnackApp, mut cx: bite.Cx) -> bite.View {
 
         <div class="actions">
           ${if is_me {
-              bite.html"<button type='button' class='btn primary' on:click=${cx.on(Msg.OpenSettings { tab: 0u8 })}>Edit profile &amp; status</button>"
+              bite.html"<button type='button' class='btn primary' on:click=${ctx.on(open_settings.with(0u8))}>Edit profile &amp; status</button>"
           } else {
-              bite.html"<button type='button' class='btn primary' on:click=${cx.on(Msg.StartDmWith { name: display.clone() })}>Message ${display}</button>"
+              bite.html"<button type='button' class='btn primary' on:click=${ctx.on(start_dm_with.with(display.clone()))}>Message ${display}</button>"
           }}
         </div>
       </div>

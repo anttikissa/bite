@@ -105,187 +105,199 @@ pub fn render_search_excerpt(text: str, query: str) -> str {
     highlight_terms_in_html(rendered, extract_search_terms(query))
 }
 
-pub fn SnackApp.run_search_fetch(mut a: SnackApp, mut cx: bite.Cx) {
-    let q = a.search_query.untrack().trim().clone()
-    if a.search_req_id != 0u32 { cx.abort(a.search_req_id); a.search_req_id = 0u32 }
-    if a.search_spinner_timer != 0u32 { cx.abort(a.search_spinner_timer); a.search_spinner_timer = 0u32 }
+pub fn SnackApp.run_search_fetch(mut app: SnackApp, mut ctx: bite.Cx) {
+    let q = app.search_query.untrack().trim().clone()
+    if app.search_req_id != 0u32 { ctx.abort(app.search_req_id); app.search_req_id = 0u32 }
+    if app.search_spinner_timer != 0u32 { ctx.abort(app.search_spinner_timer); app.search_spinner_timer = 0u32 }
     if q.is_empty() {
-        a.search_loading.set(mut cx, false)
-        a.search_spinner_vis.set(mut cx, false)
-        a.search_settled.set(mut cx, false)
-        a.search_hits.set(mut cx, [])
-        a.search_total.set(mut cx, 0u32)
+        app.search_loading.set(mut ctx, false)
+        app.search_spinner_vis.set(mut ctx, false)
+        app.search_settled.set(mut ctx, false)
+        app.search_hits.set(mut ctx, [])
+        app.search_total.set(mut ctx, 0u32)
         return
     }
-    a.search_loading.set(mut cx, true)
-    a.search_spinner_vis.set(mut cx, false)
-    a.search_spinner_timer = cx.timer(300u32, cx.on(Msg.SearchSpinnerTimer))
-    let ch_q = if a.search_only_ch.untrack() { "&channel=${a.active_ch.untrack()}" } else { "" }
-    a.search_req_id = cx.fetch_get("/api/snack/search?q=${url_encode_leaf(q)}${ch_q}", cx.on(Msg.SearchRes))
+    app.search_loading.set(mut ctx, true)
+    app.search_spinner_vis.set(mut ctx, false)
+    app.search_spinner_timer = ctx.timer(300u32, ctx.on(search_spinner_timer.with()))
+    let ch_q = if app.search_only_ch.untrack() { "&channel=${app.active_ch.untrack()}" } else { "" }
+    app.search_req_id = ctx.fetch_get("/api/snack/search?q=${url_encode_leaf(q)}${ch_q}", ctx.on(search_loaded.with()))
 }
 
-priv fn SnackApp.schedule_search(mut a: SnackApp, mut cx: bite.Cx) {
-    if a.search_debounce_timer != 0u32 {
-        cx.abort(a.search_debounce_timer)
-        a.search_debounce_timer = 0u32
+priv fn SnackApp.schedule_search(mut app: SnackApp, mut ctx: bite.Cx) {
+    if app.search_debounce_timer != 0u32 {
+        ctx.abort(app.search_debounce_timer)
+        app.search_debounce_timer = 0u32
     }
-    let q = a.search_query.untrack().trim().clone()
+    let q = app.search_query.untrack().trim().clone()
     if q.is_empty() {
-        if a.search_req_id != 0u32 { cx.abort(a.search_req_id); a.search_req_id = 0u32 }
-        if a.search_spinner_timer != 0u32 { cx.abort(a.search_spinner_timer); a.search_spinner_timer = 0u32 }
-        a.search_loading.set(mut cx, false)
-        a.search_spinner_vis.set(mut cx, false)
-        a.search_settled.set(mut cx, false)
-        a.search_hits.set(mut cx, [])
-        a.search_total.set(mut cx, 0u32)
+        if app.search_req_id != 0u32 { ctx.abort(app.search_req_id); app.search_req_id = 0u32 }
+        if app.search_spinner_timer != 0u32 { ctx.abort(app.search_spinner_timer); app.search_spinner_timer = 0u32 }
+        app.search_loading.set(mut ctx, false)
+        app.search_spinner_vis.set(mut ctx, false)
+        app.search_settled.set(mut ctx, false)
+        app.search_hits.set(mut ctx, [])
+        app.search_total.set(mut ctx, 0u32)
         return
     }
-    a.search_debounce_timer = cx.timer(80u32, cx.on(Msg.SearchDebounceTimer))
+    app.search_debounce_timer = ctx.timer(80u32, ctx.on(search_debounce_timer.with()))
 }
 
-pub fn SnackApp.on_open_search(mut a: SnackApp, mut cx: bite.Cx) {
-    a.clear_tooltip(mut cx)
-    if a.active_tab.untrack() == TAB_SEARCH {
-        cx.focus(a.search_page_ref)
+@derive(bite.Action)
+fn open_search(mut app: SnackApp, mut ctx: bite.Cx) {
+    app.clear_tooltip(mut ctx)
+    if app.active_tab.untrack() == TAB_SEARCH {
+        ctx.focus(app.search_page_ref)
     } else {
-        a.search_open.set(mut cx, true)
-        a.search_idx.set(mut cx, 0u32)
-        cx.focus(a.search_ref)
+        app.search_open.set(mut ctx, true)
+        app.search_idx.set(mut ctx, 0u32)
+        ctx.focus(app.search_ref)
     }
 }
 
-pub fn SnackApp.on_search_input(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) {
+@derive(bite.Action)
+fn search_input(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     let text = match ev {
         .Input { text, composing, .. } => { if composing { return }; text.clone() }
         .CompositionEnd { text, .. } => text.clone(),
         _ => return,
     }
-    a.search_query.set(mut cx, text.clone())
-    a.search_idx.set(mut cx, 0u32)
-    if a.active_tab.untrack() == TAB_SEARCH {
+    app.search_query.set(mut ctx, text.clone())
+    app.search_idx.set(mut ctx, 0u32)
+    if app.active_tab.untrack() == TAB_SEARCH {
         let trimmed = text.trim()
-        let next_url = if trimmed.is_empty() { a.href("/search") } else { a.href("/search?q=${url_encode_leaf(trimmed)}") }
-        cx.replace_url(next_url)
+        let next_url = if trimmed.is_empty() { app.href("/search") } else { app.href("/search?q=${url_encode_leaf(trimmed)}") }
+        ctx.replace_url(next_url)
     }
-    a.schedule_search(mut cx)
+    app.schedule_search(mut ctx)
 }
 
-pub fn SnackApp.on_search_debounce_timer(mut a: SnackApp, mut cx: bite.Cx) {
-    a.search_debounce_timer = 0u32
-    a.run_search_fetch(mut cx)
+@derive(bite.Action)
+fn search_debounce_timer(mut app: SnackApp, mut ctx: bite.Cx) {
+    app.search_debounce_timer = 0u32
+    app.run_search_fetch(mut ctx)
 }
 
-pub fn SnackApp.on_search_spinner_timer(mut a: SnackApp, mut cx: bite.Cx) {
-    a.search_spinner_timer = 0u32
-    if a.search_loading.untrack() {
-        a.search_spinner_vis.set(mut cx, true)
+@derive(bite.Action)
+fn search_spinner_timer(mut app: SnackApp, mut ctx: bite.Cx) {
+    app.search_spinner_timer = 0u32
+    if app.search_loading.untrack() {
+        app.search_spinner_vis.set(mut ctx, true)
     }
 }
 
-pub fn SnackApp.on_clear_search(mut a: SnackApp, mut cx: bite.Cx) {
-    a.search_query.set(mut cx, "")
-    a.search_idx.set(mut cx, 0u32)
-    a.schedule_search(mut cx)
-    if a.active_tab.untrack() == TAB_SEARCH {
-        cx.replace_url(a.href("/search"))
-        cx.focus(a.search_page_ref)
+@derive(bite.Action)
+fn clear_search(mut app: SnackApp, mut ctx: bite.Cx) {
+    app.search_query.set(mut ctx, "")
+    app.search_idx.set(mut ctx, 0u32)
+    app.schedule_search(mut ctx)
+    if app.active_tab.untrack() == TAB_SEARCH {
+        ctx.replace_url(app.href("/search"))
+        ctx.focus(app.search_page_ref)
     } else {
-        cx.focus(a.search_ref)
+        ctx.focus(app.search_ref)
     }
 }
 
-pub fn SnackApp.on_toggle_search_chip(mut a: SnackApp, mut cx: bite.Cx, token: str) {
-    let next_q = toggle_search_token(a.search_query.untrack(), token)
-    a.search_query.set(mut cx, next_q.clone())
-    a.search_idx.set(mut cx, 0u32)
-    if a.active_tab.untrack() == TAB_SEARCH {
+@derive(bite.Action)
+fn toggle_search_chip(mut app: SnackApp, mut ctx: bite.Cx, token: str) {
+    let next_q = toggle_search_token(app.search_query.untrack(), token)
+    app.search_query.set(mut ctx, next_q.clone())
+    app.search_idx.set(mut ctx, 0u32)
+    if app.active_tab.untrack() == TAB_SEARCH {
         let trimmed = next_q.trim()
-        let next_url = if trimmed.is_empty() { a.href("/search") } else { a.href("/search?q=${url_encode_leaf(trimmed)}") }
-        cx.replace_url(next_url)
-        cx.focus(a.search_page_ref)
+        let next_url = if trimmed.is_empty() { app.href("/search") } else { app.href("/search?q=${url_encode_leaf(trimmed)}") }
+        ctx.replace_url(next_url)
+        ctx.focus(app.search_page_ref)
     } else {
-        cx.focus(a.search_ref)
+        ctx.focus(app.search_ref)
     }
-    a.run_search_fetch(mut cx)
+    app.run_search_fetch(mut ctx)
 }
 
-pub fn SnackApp.on_apply_search_preset(mut a: SnackApp, mut cx: bite.Cx, query: str) {
-    a.search_query.set(mut cx, query.clone())
-    a.search_idx.set(mut cx, 0u32)
-    a.run_search_fetch(mut cx)
-    cx.focus(a.search_ref)
+@derive(bite.Action)
+fn apply_search_preset(mut app: SnackApp, mut ctx: bite.Cx, query: str) {
+    app.search_query.set(mut ctx, query.clone())
+    app.search_idx.set(mut ctx, 0u32)
+    app.run_search_fetch(mut ctx)
+    ctx.focus(app.search_ref)
 }
 
-pub fn SnackApp.on_open_search_page(mut a: SnackApp, mut cx: bite.Cx) {
-    let q = a.search_query.untrack().trim().clone()
-    a.search_open.set(mut cx, false)
-    a.active_tab.set(mut cx, TAB_SEARCH)
-    a.thread_parent.set(mut cx, 0u64)
-    let href = if q.is_empty() { a.href("/search") } else { a.href("/search?q=${url_encode_leaf(q)}") }
-    cx.navigate(href)
-    if !q.is_empty() { a.run_search_fetch(mut cx) }
-    cx.focus(a.search_page_ref)
+@derive(bite.Action)
+fn open_search_page(mut app: SnackApp, mut ctx: bite.Cx) {
+    let q = app.search_query.untrack().trim().clone()
+    app.search_open.set(mut ctx, false)
+    app.active_tab.set(mut ctx, TAB_SEARCH)
+    app.thread_parent.set(mut ctx, 0u64)
+    let href = if q.is_empty() { app.href("/search") } else { app.href("/search?q=${url_encode_leaf(q)}") }
+    ctx.navigate(href)
+    if !q.is_empty() { app.run_search_fetch(mut ctx) }
+    ctx.focus(app.search_page_ref)
 }
 
-pub fn SnackApp.on_search_key_down(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) {
+@derive(bite.Action)
+fn search_key_down(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     if ev is .Key { key, composing, .. } {
         if composing { return }
-        if bite.str_eq(key, "Escape") { cx.prevent_default(); a.search_open.set(mut cx, false); return }
-        let hits = a.search_hits.untrack()
+        if bite.str_eq(key, "Escape") { ctx.prevent_default(); app.search_open.set(mut ctx, false); return }
+        let hits = app.search_hits.untrack()
         let max_preview = if hits.len() > 8u64 { 8u64 } else { hits.len() }
         let count = 1u64 + max_preview
-        let idx = a.search_idx.untrack().to_u64() % count
+        let idx = app.search_idx.untrack().to_u64() % count
         if bite.str_eq(key, "ArrowDown") {
-            cx.prevent_default()
-            a.search_idx.set(mut cx, ((idx + 1u64) % count).to_u32())
+            ctx.prevent_default()
+            app.search_idx.set(mut ctx, ((idx + 1u64) % count).to_u32())
         } else if bite.str_eq(key, "ArrowUp") {
-            cx.prevent_default()
-            a.search_idx.set(mut cx, ((idx + count - 1u64) % count).to_u32())
+            ctx.prevent_default()
+            app.search_idx.set(mut ctx, ((idx + count - 1u64) % count).to_u32())
         } else if bite.str_eq(key, "Enter") {
-            cx.prevent_default()
+            ctx.prevent_default()
             if idx == 0u64 {
-                a.on(Node.Workspace, bite.pack(Msg.OpenSearchPage), bite.Event.None, mut cx)
+                open_search_page(mut app, mut ctx)
             } else if idx - 1u64 < hits.len() {
                 let h = hits[idx - 1u64]
-                a.search_open.set(mut cx, false)
-                let href = a.ch_href(h.slug, h.parent_id)
-                cx.navigate(href)
-                a.apply_route(mut cx, bite.Url.parse(href))
+                app.search_open.set(mut ctx, false)
+                let href = app.ch_href(h.slug, h.parent_id)
+                ctx.navigate(href)
+                app.apply_route(mut ctx, bite.Url.parse(href))
             }
         }
     }
 }
 
-pub fn SnackApp.on_search_page_key_down(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) {
+@derive(bite.Action)
+fn search_page_key_down(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     if ev is .Key { key, composing, .. } {
         if composing { return }
         if bite.str_eq(key, "Enter") {
-            cx.prevent_default()
-            a.run_search_fetch(mut cx)
+            ctx.prevent_default()
+            app.run_search_fetch(mut ctx)
         } else if bite.str_eq(key, "Escape") {
-            cx.prevent_default()
-            let active = a.active_ch.untrack()
-            let slug = match a.channels.untrack(active) { .Some(c) => c.slug.clone(), .None => "c7k9m2x" }
-            let href = a.ch_href(slug, 0u64)
-            cx.navigate(href)
-            a.apply_route(mut cx, bite.Url.parse(href))
+            ctx.prevent_default()
+            let active = app.active_ch.untrack()
+            let slug = match app.channels.untrack(active) { .Some(c) => c.slug.clone(), .None => "c7k9m2x" }
+            let href = app.ch_href(slug, 0u64)
+            ctx.navigate(href)
+            app.apply_route(mut ctx, bite.Url.parse(href))
         }
     }
 }
 
-pub fn SnackApp.on_toggle_search_scope(mut a: SnackApp, mut cx: bite.Cx) {
-    let next = !a.search_only_ch.untrack()
-    a.search_only_ch.set(mut cx, next)
-    a.run_search_fetch(mut cx)
+@derive(bite.Action)
+fn toggle_search_scope(mut app: SnackApp, mut ctx: bite.Cx) {
+    let next = !app.search_only_ch.untrack()
+    app.search_only_ch.set(mut ctx, next)
+    app.run_search_fetch(mut ctx)
 }
 
-pub fn SnackApp.on_search_res(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) {
+@derive(bite.Action)
+fn search_loaded(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     if ev is .Net { req_id, kind, data, .. } {
-        if req_id != a.search_req_id { return }
-        a.search_req_id = 0u32
-        a.search_loading.set(mut cx, false)
-        a.search_spinner_vis.set(mut cx, false)
-        if a.search_spinner_timer != 0u32 { cx.abort(a.search_spinner_timer); a.search_spinner_timer = 0u32 }
+        if req_id != app.search_req_id { return }
+        app.search_req_id = 0u32
+        app.search_loading.set(mut ctx, false)
+        app.search_spinner_vis.set(mut ctx, false)
+        if app.search_spinner_timer != 0u32 { ctx.abort(app.search_spinner_timer); app.search_spinner_timer = 0u32 }
         if kind is .Done {
             let txt = bite.bytes_to_str(data)
             let out: Vec<SearchHit> = []
@@ -318,9 +330,9 @@ pub fn SnackApp.on_search_res(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) 
                 }
             }
             let final_tot = if has_meta { meta_total } else { out.len().to_u32() }
-            a.search_total.set(mut cx, final_tot)
-            a.search_hits.set(mut cx, move out)
-            a.search_settled.set(mut cx, true)
+            app.search_total.set(mut ctx, final_tot)
+            app.search_hits.set(mut ctx, move out)
+            app.search_settled.set(mut ctx, true)
         }
     }
 }

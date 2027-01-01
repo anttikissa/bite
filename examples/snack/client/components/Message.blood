@@ -1,24 +1,25 @@
 /// Message component composing Avatar, Markdown body, Gallery, Reactions, MessageActions, and MessageEditor.
 namespace snack.client
 
+@derive(bite.Component)
 pub fn view_message(
-    a: SnackApp,
+    app: SnackApp,
     id: u64,
     grouped: bool,
     show_new_line: bool,
     is_unread: bool,
-    mut cx: bite.Cx,
+    mut ctx: bite.Cx,
 ) -> bite.View {
-    let .Some(m) = a.messages.get(mut cx, id) else { return bite.none() }
-    let is_editing = a.editing_msg.is_selected(mut cx, id)
-    let is_entering = a.live_enter.is_selected(mut cx, id)
-    let line_drawn = if show_new_line { a.divider_drawn.get(mut cx) } else { false }
-    let line_fading = if show_new_line { a.divider_fading.get(mut cx) } else { false }
-    let compact = a.pref_compact.get(mut cx)
-    let me_logged_in = a.me_logged_in.get(mut cx)
-    let me_id = a.me_id.get(mut cx)
+    let .Some(m) = app.messages.get(mut ctx, id) else { return bite.none() }
+    let is_editing = app.editing_msg.is_selected(mut ctx, id)
+    let is_entering = app.live_enter.is_selected(mut ctx, id)
+    let line_drawn = if show_new_line { app.divider_drawn.get(mut ctx) } else { false }
+    let line_fading = if show_new_line { app.divider_fading.get(mut ctx) } else { false }
+    let compact = app.pref_compact.get(mut ctx)
+    let me_logged_in = app.me_logged_in.get(mut ctx)
+    let me_id = app.me_id.get(mut ctx)
     let can_edit = !m.pending && !m.deleted && (is_demo_msg(id) || (me_logged_in && m.author_id != 0u64 && m.author_id == me_id))
-    let pres = user_presence_of(a, mut cx, m.author)
+    let pres = user_presence_of(app, mut ctx, m.author)
     let body_html = if m.deleted { "" } else { render_snack_markdown(m.text) }
     let cls = if grouped {
         if compact { "Message grouped compact" } else { "Message grouped" }
@@ -31,16 +32,16 @@ pub fn view_message(
     bite.html"""
     <div class="msg-slot">
       ${if show_new_line {
-          view_unread_line(line_drawn, line_fading, mut cx)
+          view_unread_line(line_drawn, line_fading, mut ctx)
       } else { bite.none() }}
       <article class=${cls} data-msg-id=${"${id}"} class:unread=${is_unread && !m.deleted} class:enter=${is_entering} class:pinned=${m.pinned} class:pending=${m.pending} class:deleted=${m.deleted}>
-        ${if !is_editing { view_message_actions(m, can_edit, mut cx) } else { bite.none() }}
+        ${if !is_editing { view_message_actions(m, can_edit, mut ctx) } else { bite.none() }}
 
         <div class="gutter">
           ${if grouped {
               bite.html"<span class='hover-time'>${m.time}</span>"
           } else {
-              view_avatar(m.author, "md", pres, true, mut cx)
+              view_avatar(m.author, "md", pres, true, mut ctx)
           }}
         </div>
 
@@ -50,7 +51,7 @@ pub fn view_message(
           } else { bite.none() }}
           ${if m.broadcast_root_id != 0u64 {
               bite.html"""
-              <button type="button" class="broadcast" on:click=${cx.on(Msg.OpenThread { id: m.broadcast_root_id })}>
+              <button type="button" class="broadcast" on:click=${ctx.on(open_thread.with(m.broadcast_root_id))}>
                 ↩ Also sent to channel · ${m.broadcast_preview}
               </button>
               """
@@ -62,8 +63,8 @@ pub fn view_message(
                 <button
                   type="button"
                   class="author"
-                  on:click=${cx.on(Msg.OpenUserCard { name: m.author.clone() })}
-                  on:pointerover=${cx.on(Msg.HoverUserCard { name: m.author.clone() })}
+                  on:click=${ctx.on(open_user_card.with(m.author.clone()))}
+                  on:pointerover=${ctx.on(open_user_card.with(m.author.clone()))}
                 >${m.author}</button>
                 ${if bite.str_eq(m.author, "BiteBot") {
                     bite.html"<span class='app-tag'>APP</span>"
@@ -80,7 +81,7 @@ pub fn view_message(
           } else { bite.none() }}
 
           ${if is_editing {
-              view_message_editor(a, mut cx)
+              view_message_editor(app, mut ctx)
           } else if m.deleted {
               bite.html"<p class='tombstone'>Message deleted</p>"
           } else {
@@ -89,17 +90,17 @@ pub fn view_message(
                 ${if !m.text.is_empty() {
                     bite.html"<div class='body rich'>${bite.raw_html(body_html)}</div>"
                 } else { bite.none() }}
-                ${view_gallery(id, m.attachments, mut cx)}
-                ${view_reactions(m, mut cx)}
+                ${view_gallery(id, m.attachments, mut ctx)}
+                ${view_reactions(m, mut ctx)}
                 ${if m.replies > 0u32 {
                     let rep_tip = if m.replies == 1u32 { "View thread · 1 reply" } else { "View thread · ${m.replies} replies" }
                     bite.html"""
                     <button
                       type="button"
                       class="thread-link"
-                      on:click=${cx.on(Msg.OpenThread { id })}
-                      on:pointerover=${cx.on(Msg.TipEnter { text: move rep_tip, kbd: "" })}
-                      on:pointerout=${cx.on(Msg.TipLeave)}
+                      on:click=${ctx.on(open_thread.with(id))}
+                      on:pointerover=${ctx.on(tip_enter.with(move rep_tip, ""))}
+                      on:pointerout=${ctx.on(tip_leave.with())}
                     >
                       <span class="count">${if m.replies == 1u32 { "1 reply" } else { "${m.replies} replies" }}</span>
                       <span class="hint">View thread ›</span>

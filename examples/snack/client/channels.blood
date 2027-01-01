@@ -1,14 +1,14 @@
 namespace snack.client
 
 /// Sidebar order: channels by name (unread ones first when the user prefers that), then DMs.
-pub fn SnackApp.sidebar_order(a: SnackApp, mut cx: bite.Cx) -> SidebarLists {
-    a.sidebar_lists.get(mut cx, { mut cx =>
-        let unread_first = a.pref_unread_first.get(mut cx)
+pub fn SnackApp.sidebar_order(app: SnackApp, mut ctx: bite.Cx) -> SidebarLists {
+    app.sidebar_lists.get(mut ctx, { mut ctx =>
+        let unread_first = app.pref_unread_first.get(mut ctx)
         let ch_ids: Vec<u64> = []
         let ch_keys: Vec<str> = []
         let dm_ids: Vec<u64> = []
-        for cid in a.channels.ids(mut cx) {
-            let .Some(c) = a.channels.get(mut cx, cid) else { continue }
+        for cid in app.channels.ids(mut ctx) {
+            let .Some(c) = app.channels.get(mut ctx, cid) else { continue }
             if bite.str_eq(c.kind, "dm") {
                 dm_ids.push(cid)
                 continue
@@ -28,7 +28,7 @@ pub fn SnackApp.sidebar_order(a: SnackApp, mut cx: bite.Cx) -> SidebarLists {
 }
 
 /// Remembers opened channels, newest first, in this browser.
-pub fn SnackApp.set_recent_channels(mut a: SnackApp, mut cx: bite.Cx, newest: Vec<u64>, older: Vec<u64>) {
+pub fn SnackApp.set_recent_channels(mut app: SnackApp, mut ctx: bite.Cx, newest: Vec<u64>, older: Vec<u64>) {
     let out: Vec<u64> = []
     for ids in [newest.clone(), older.clone()] {
         for cid in ids {
@@ -37,26 +37,27 @@ pub fn SnackApp.set_recent_channels(mut a: SnackApp, mut cx: bite.Cx, newest: Ve
     }
     let saved = ""
     for cid in out { saved = if saved.is_empty() { "${cid}" } else { "${saved},${cid}" } }
-    a.recent_chs.set(mut cx, move out)
-    bite.storage_set(mut cx, "snack.recent", saved)
+    app.recent_chs.set(mut ctx, move out)
+    bite.storage_set(mut ctx, "snack.recent", saved)
 }
 
-pub fn SnackApp.on_recent_res(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) {
+@derive(bite.Action)
+fn recent_loaded(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     if ev is .Js { kind: .Done, data, .. } {
         let stored: Vec<u64> = []
         for s in bite.bytes_to_str(data).split(",") { stored.push(snack.common.parse_u64_default(s, 0u64)) }
-        a.set_recent_channels(mut cx, a.recent_chs.untrack(), stored)
+        app.set_recent_channels(mut ctx, app.recent_chs.untrack(), stored)
     }
 }
 
 /// Quick Switcher results: recently opened channels, then the sidebar order.
 /// The open channel is not listed as recent, so Enter jumps to the previous one.
-pub fn SnackApp.switcher_matches(a: SnackApp, mut cx: bite.Cx) -> Vec<u64> {
-    let ql = a.switcher_query.get(mut cx).trim().lower()
-    let active = a.active_ch.get(mut cx)
-    let lists = a.sidebar_order(mut cx)
+pub fn SnackApp.switcher_matches(app: SnackApp, mut ctx: bite.Cx) -> Vec<u64> {
+    let ql = app.switcher_query.get(mut ctx).trim().lower()
+    let active = app.active_ch.get(mut ctx)
+    let lists = app.sidebar_order(mut ctx)
     let order: Vec<u64> = []
-    for cid in a.recent_chs.get(mut cx) {
+    for cid in app.recent_chs.get(mut ctx) {
         if cid != active { order.push(cid) }
     }
     for ids in [lists.ch_ids, lists.dm_ids] {
@@ -67,7 +68,7 @@ pub fn SnackApp.switcher_matches(a: SnackApp, mut cx: bite.Cx) -> Vec<u64> {
     let matched: Vec<u64> = []
     for cid in order {
         if matched.len() >= 18u64 { break }
-        let .Some(c) = a.channels.get(mut cx, cid) else { continue }
+        let .Some(c) = app.channels.get(mut ctx, cid) else { continue }
         if ql.is_empty() || c.name.lower().contains(ql) || c.topic.lower().contains(ql) {
             matched.push(cid)
         }
@@ -75,59 +76,64 @@ pub fn SnackApp.switcher_matches(a: SnackApp, mut cx: bite.Cx) -> Vec<u64> {
     matched
 }
 
-pub fn SnackApp.on_open_channel_modal(mut a: SnackApp, mut cx: bite.Cx, mode: u8) {
-    a.ch_modal_open.set(mut cx, true)
-    a.ch_modal_mode.set(mut cx, mode)
-    let cid = a.active_ch.untrack()
+@derive(bite.Action)
+fn open_channel_modal(mut app: SnackApp, mut ctx: bite.Cx, mode: u8) {
+    app.ch_modal_open.set(mut ctx, true)
+    app.ch_modal_mode.set(mut ctx, mode)
+    let cid = app.active_ch.untrack()
     if mode == 0u8 {
-        a.ch_form_name.set(mut cx, "")
-        a.ch_form_topic.set(mut cx, "")
+        app.ch_form_name.set(mut ctx, "")
+        app.ch_form_topic.set(mut ctx, "")
     } else if mode == 1u8 {
-        if a.channels.untrack(cid) is .Some(c) {
-            a.ch_form_name.set(mut cx, c.name.clone())
-            a.ch_form_topic.set(mut cx, c.topic.clone())
+        if app.channels.untrack(cid) is .Some(c) {
+            app.ch_form_name.set(mut ctx, c.name.clone())
+            app.ch_form_topic.set(mut ctx, c.topic.clone())
         }
     } else if mode == 3u8 {
-        let _ = cx.fetch_get("/api/snack/channels/${cid}/members", cx.on(Msg.MembersRes))
+        let _ = ctx.fetch_get("/api/snack/channels/${cid}/members", ctx.on(members_loaded.with()))
     } else if mode == 4u8 {
-        let _ = cx.fetch_get("/api/snack/channels/${cid}/pins", cx.on(Msg.PinsRes))
+        let _ = ctx.fetch_get("/api/snack/channels/${cid}/pins", ctx.on(pins_loaded.with()))
     }
 }
 
-pub fn SnackApp.on_set_ch_form_field(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event, field: u8) {
+@derive(bite.Action)
+fn set_ch_form_field(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event, field: u8) {
     if ev is .Input { text, .. } {
-        if field == 0u8 { a.ch_form_name.set(mut cx, text.clone()) }
-        else { a.ch_form_topic.set(mut cx, text.clone()) }
+        if field == 0u8 { app.ch_form_name.set(mut ctx, text.clone()) }
+        else { app.ch_form_topic.set(mut ctx, text.clone()) }
     }
 }
 
-pub fn SnackApp.on_submit_channel_modal(mut a: SnackApp, mut cx: bite.Cx) {
-    let mode = a.ch_modal_mode.untrack()
-    let name = a.ch_form_name.untrack().trim().clone()
-    let topic = a.ch_form_topic.untrack().trim().clone()
+@derive(bite.Action)
+fn submit_channel_modal(mut app: SnackApp, mut ctx: bite.Cx) {
+    let mode = app.ch_modal_mode.untrack()
+    let name = app.ch_form_name.untrack().trim().clone()
+    let topic = app.ch_form_topic.untrack().trim().clone()
     if name.is_empty() { return }
-    a.ch_modal_open.set(mut cx, false)
+    app.ch_modal_open.set(mut ctx, false)
     if mode == 0u8 {
-        let _ = cx.fetch_post("/api/snack/channels", "${name}\t${topic}", cx.on(Msg.ChannelMutRes))
+        let _ = ctx.fetch_post("/api/snack/channels", "${name}\t${topic}", ctx.on(channel_saved.with()))
     } else {
-        let _ = cx.fetch(bite.METHOD_PUT, "/api/snack/channels/${a.active_ch.untrack()}", "${name}\t${topic}", cx.on(Msg.ChannelMutRes))
+        let _ = ctx.fetch(bite.METHOD_PUT, "/api/snack/channels/${app.active_ch.untrack()}", "${name}\t${topic}", ctx.on(channel_saved.with()))
     }
 }
 
-pub fn SnackApp.on_channel_mut_res(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) {
+@derive(bite.Action)
+fn channel_saved(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     if ev is .Net { kind: .Done, data, .. } {
         let line = bite.bytes_to_str(data).trim()
-        let _ = a.apply_record(mut cx, line, false)
+        let _ = app.apply_record(mut ctx, line, false)
         let p = line.split("\t")
         if p.len() >= 3u64 && bite.str_eq(p[0u64], "ch") {
-            let href = a.ch_href(p[2u64], 0u64)
-            cx.navigate(href)
-            a.apply_route(mut cx, bite.Url.parse(href))
+            let href = app.ch_href(p[2u64], 0u64)
+            ctx.navigate(href)
+            app.apply_route(mut ctx, bite.Url.parse(href))
         }
     }
 }
 
-pub fn SnackApp.on_members_res(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) {
+@derive(bite.Action)
+fn members_loaded(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     if ev is .Net { kind: .Done, data, .. } {
         let txt = bite.bytes_to_str(data)
         let out: Vec<UserInfo> = []
@@ -143,11 +149,12 @@ pub fn SnackApp.on_members_res(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event)
                 })
             }
         }
-        a.ch_members.set(mut cx, move out)
+        app.ch_members.set(mut ctx, move out)
     }
 }
 
-pub fn SnackApp.on_pins_res(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) {
+@derive(bite.Action)
+fn pins_loaded(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     if ev is .Net { kind: .Done, data, .. } {
         let txt = bite.bytes_to_str(data)
         let out: Vec<PinItem> = []
@@ -162,12 +169,13 @@ pub fn SnackApp.on_pins_res(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) {
                 })
             }
         }
-        a.ch_pins.set(mut cx, move out)
+        app.ch_pins.set(mut ctx, move out)
     }
 }
 
-pub fn SnackApp.on_start_dm_with(mut a: SnackApp, mut cx: bite.Cx, name: str) {
-    a.user_card_name.set(mut cx, "")
-    a.ch_modal_open.set(mut cx, false)
-    let _ = cx.fetch_post("/api/snack/dm", name, cx.on(Msg.ChannelMutRes))
+@derive(bite.Action)
+fn start_dm_with(mut app: SnackApp, mut ctx: bite.Cx, name: str) {
+    app.user_card_name.set(mut ctx, "")
+    app.ch_modal_open.set(mut ctx, false)
+    let _ = ctx.fetch_post("/api/snack/dm", name, ctx.on(channel_saved.with()))
 }

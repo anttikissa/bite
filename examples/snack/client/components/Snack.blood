@@ -1,0 +1,92 @@
+namespace snack.client
+
+// State
+
+// Actions
+
+@derive(bite.Action)
+fn noop(mut app: SnackApp, mut ctx: bite.Cx) {  }
+
+@derive(bite.Action)
+fn stop_prop(mut app: SnackApp, mut ctx: bite.Cx) { ctx.stop_propagation() }
+
+@derive(bite.Action)
+fn open_shortcuts(mut app: SnackApp, mut ctx: bite.Cx) {
+    app.clear_tooltip(mut ctx)
+    app.shortcuts_open.set(mut ctx, true)
+}
+
+// View
+
+@derive(bite.Component)
+fn view(app: SnackApp, mut ctx: bite.Cx) -> bite.View {
+    let tab = app.active_tab.get(mut ctx)
+    let thread_pid = app.thread_parent.get(mut ctx)
+    let toast = app.toast.get(mut ctx)
+    let theme = app.pref_theme.get(mut ctx)
+    let root_cls = if app.in_showcase { "Snack in-showcase" } else { "Snack" }
+
+    bite.html"""
+    <section
+      class=${root_cls}
+      class:home=${tab == TAB_HOME}
+      class:has-thread=${thread_pid != 0u64}
+      data-theme=${theme}
+      on:globalkey=${ctx.on(global_key.with())}
+      on:pointerup=${ctx.on(att_drag_cancel.with())}
+    >
+      ${bite.child(view_sidebar.with())}
+
+      ${if tab == TAB_CHANNEL || tab == TAB_HOME {
+          bite.child(snack.routes.view_channel_stage.with())
+      } else {
+          bite.child(view_tab_stage.with(tab))
+      }}
+
+      ${if thread_pid != 0u64 {
+          bite.child(view_thread.with(thread_pid))
+      } else { bite.empty() }}
+
+      ${view_mobile_nav(app, mut ctx)}
+      ${bite.child(view_overlays.with())}
+      ${bite.child(view_tooltip.with())}
+
+      ${if !toast.is_empty() {
+          bite.html"<div class='toast' role='status'>${toast}</div>"
+      } else { bite.none() }}
+    </section>
+    """
+}
+
+@derive(bite.Component)
+fn view_tab_stage(app: SnackApp, mut ctx: bite.Cx, tab: u8) -> bite.View {
+    if tab == TAB_COMPONENTS {
+        view_components_page(app, mut ctx)
+    } else if tab == TAB_SEARCH {
+        view_search_page(app, mut ctx)
+    } else if tab == TAB_DRAFTS {
+        view_drafts(app, mut ctx)
+    } else if tab == TAB_DMS {
+        view_dms_page(app, mut ctx)
+    } else if tab == TAB_ACTIVITY {
+        view_activity_page(app, mut ctx)
+    } else if tab == TAB_LATER {
+        snack.routes.view_overview_page(app, "Later", "Messages you bookmarked to follow up on", true, false, mut ctx)
+    } else {
+        view_threads_page(app, mut ctx)
+    }
+}
+
+@derive(bite.Component)
+fn view_overlays(app: SnackApp, mut ctx: bite.Cx) -> bite.View {
+    bite.html"""
+    ${view_emoji_popover(app, mut ctx)}
+    ${view_user_card_popover(app, mut ctx)}
+    ${view_lightbox(app, mut ctx)}
+    ${view_search(app, mut ctx)}
+    ${view_quick_switcher(app, mut ctx)}
+    ${view_settings(app, mut ctx)}
+    ${view_channel_modal(app, mut ctx)}
+    ${view_shortcuts(app, mut ctx)}
+    """
+}

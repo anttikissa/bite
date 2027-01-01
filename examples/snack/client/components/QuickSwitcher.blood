@@ -1,26 +1,26 @@
 /// Quick Switcher modal (Cmd+K) to jump to any channel or DM.
 namespace snack.client
 
-pub fn view_quick_switcher(a: SnackApp, mut cx: bite.Cx) -> bite.View {
-    if !a.switcher_open.get(mut cx) { return bite.none() }
-    let q = a.switcher_query.get(mut cx)
-    let sel = a.switcher_idx.get(mut cx)
-    let matched = a.switcher_matches(mut cx)
+pub fn view_quick_switcher(app: SnackApp, mut ctx: bite.Cx) -> bite.View {
+    if !app.switcher_open.get(mut ctx) { return bite.none() }
+    let q = app.switcher_query.get(mut ctx)
+    let sel = app.switcher_idx.get(mut ctx)
+    let matched = app.switcher_matches(mut ctx)
     let idxs: Vec<u64> = []
     for i in 0u64..matched.len() { idxs.push(i) }
 
     bite.html"""
-    <div class="modal" on:click=${cx.on(Msg.CloseModals)}>
-      <div class="card QuickSwitcher" role="dialog" aria-label="Quick Switcher" on:click=${cx.on(Msg.StopProp)}>
+    <div class="modal" on:click=${ctx.on(close_modals.with())}>
+      <div class="card QuickSwitcher" role="dialog" aria-label="Quick Switcher" on:click=${ctx.on(stop_prop.with())}>
         <div class="top">
           <input
             type="text"
             class="input"
             placeholder="Jump to channel or direct message..."
             value=${q}
-            ${a.switcher_ref}
-            on:input=${cx.on(Msg.SwitcherInput)}
-            on:keydown=${cx.on(Msg.SwitcherKeyDown)}
+            ${app.switcher_ref}
+            on:input=${ctx.on(switcher_input.with())}
+            on:keydown=${ctx.on(switcher_key_down.with())}
           />
         </div>
         <div class="body">
@@ -31,11 +31,11 @@ pub fn view_quick_switcher(a: SnackApp, mut cx: bite.Cx) -> bite.View {
               <div class="list">
                 ${bite.for_each_view(idxs, |i| {
                     let cid = matched[i]
-                    let .Some(c) = a.channels.get(mut cx, cid) else { return bite.none() }
+                    let .Some(c) = app.channels.get(mut ctx, cid) else { return bite.none() }
                     let is_dm = bite.str_eq(c.kind, "dm")
                     let is_sel = i == sel.to_u64()
                     bite.html"""
-                    <a class="item" class:selected=${is_sel} href=${a.ch_href(c.slug, 0u64)} on:click=${cx.on(Msg.CloseModals)}>
+                    <a class="item" class:selected=${is_sel} href=${app.ch_href(c.slug, 0u64)} on:click=${ctx.on(close_modals.with())}>
                       <span class="prefix">${if is_dm { "@" } else { "#" }}</span>
                       <span class="name">${c.name}</span>
                       <span class="topic">${c.topic}</span>

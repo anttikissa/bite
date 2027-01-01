@@ -2,10 +2,10 @@
 /// Debounced, zero height flicker on keypress, delayed loading indicator (>300ms), supports from:, in:#, has:image, is:thread.
 namespace snack.client
 
-pub fn view_search_chips(a: SnackApp, q: str, mut cx: bite.Cx) -> bite.View {
-    let active = a.active_ch.get(mut cx)
-    let cur_name = match a.channels.get(mut cx, active) { .Some(c) => c.name.clone(), .None => "general" }
-    let me_name = a.me_display_name.get(mut cx)
+pub fn view_search_chips(app: SnackApp, q: str, mut ctx: bite.Cx) -> bite.View {
+    let active = app.active_ch.get(mut ctx)
+    let cur_name = match app.channels.get(mut ctx, active) { .Some(c) => c.name.clone(), .None => "general" }
+    let me_name = app.me_display_name.get(mut ctx)
     let in_tok = "in:#${cur_name}"
     let from_tok = "from:${me_name}"
     let has_in = search_has_token(q, in_tok)
@@ -15,31 +15,31 @@ pub fn view_search_chips(a: SnackApp, q: str, mut cx: bite.Cx) -> bite.View {
 
     bite.html"""
     <div class="chips" role="group" aria-label="Search filters">
-      <button type="button" class="chip" class:active=${has_in} on:click=${cx.on(Msg.ToggleSearchChip { token: in_tok })}># In #${cur_name}</button>
-      <button type="button" class="chip" class:active=${has_from} on:click=${cx.on(Msg.ToggleSearchChip { token: from_tok })}>From me</button>
-      <button type="button" class="chip" class:active=${has_img} on:click=${cx.on(Msg.ToggleSearchChip { token: "has:image" })}>Has image</button>
-      <button type="button" class="chip" class:active=${has_th} on:click=${cx.on(Msg.ToggleSearchChip { token: "is:thread" })}>Threads only</button>
+      <button type="button" class="chip" class:active=${has_in} on:click=${ctx.on(toggle_search_chip.with(in_tok))}># In #${cur_name}</button>
+      <button type="button" class="chip" class:active=${has_from} on:click=${ctx.on(toggle_search_chip.with(from_tok))}>From me</button>
+      <button type="button" class="chip" class:active=${has_img} on:click=${ctx.on(toggle_search_chip.with("has:image"))}>Has image</button>
+      <button type="button" class="chip" class:active=${has_th} on:click=${ctx.on(toggle_search_chip.with("is:thread"))}>Threads only</button>
     </div>
     """
 }
 
 /// Top-anchored quick search bar (Cmd+F). Stable height so typing never causes frame-to-frame layout jumps.
-pub fn view_search(a: SnackApp, mut cx: bite.Cx) -> bite.View {
-    if !a.search_open.get(mut cx) { return bite.none() }
-    let q = a.search_query.get(mut cx)
+pub fn view_search(app: SnackApp, mut ctx: bite.Cx) -> bite.View {
+    if !app.search_open.get(mut ctx) { return bite.none() }
+    let q = app.search_query.get(mut ctx)
     let trimmed = q.trim()
-    let hits = a.search_hits.get(mut cx)
-    let total = a.search_total.get(mut cx)
-    let spinner = a.search_spinner_vis.get(mut cx)
-    let settled = a.search_settled.get(mut cx)
-    let sel_idx = a.search_idx.get(mut cx)
+    let hits = app.search_hits.get(mut ctx)
+    let total = app.search_total.get(mut ctx)
+    let spinner = app.search_spinner_vis.get(mut ctx)
+    let settled = app.search_settled.get(mut ctx)
+    let sel_idx = app.search_idx.get(mut ctx)
     let max_preview = if hits.len() > 8u64 { 8u64 } else { hits.len() }
     let idxs: Vec<u64> = []
     for i in 0u64..max_preview { idxs.push(i) }
 
     bite.html"""
-    <div class="SearchOverlay" on:click=${cx.on(Msg.CloseModals)}>
-      <div class="Search" role="dialog" aria-label="Search messages" on:click=${cx.on(Msg.StopProp)}>
+    <div class="SearchOverlay" on:click=${ctx.on(close_modals.with())}>
+      <div class="Search" role="dialog" aria-label="Search messages" on:click=${ctx.on(stop_prop.with())}>
         <div class="field">
           <span class="icon" aria-hidden="true">🔍</span>
           <input
@@ -47,18 +47,18 @@ pub fn view_search(a: SnackApp, mut cx: bite.Cx) -> bite.View {
             class="query"
             placeholder="Search messages, from:BiteBot, in:#general..."
             value=${q}
-            ${a.search_ref}
-            on:input=${cx.on(Msg.SearchInput)}
-            on:compositionend=${cx.on(Msg.SearchInput)}
-            on:keydown=${cx.on(Msg.SearchKeyDown)}
+            ${app.search_ref}
+            on:input=${ctx.on(search_input.with())}
+            on:compositionend=${ctx.on(search_input.with())}
+            on:keydown=${ctx.on(search_key_down.with())}
           />
           ${if !q.is_empty() {
-              bite.html"<button type='button' class='clear' on:click=${cx.on(Msg.ClearSearch)}>Clear</button>"
+              bite.html"<button type='button' class='clear' on:click=${ctx.on(clear_search.with())}>Clear</button>"
           } else { bite.none() }}
-          <button type="button" class="close" aria-label="Close search" on:click=${cx.on(Msg.CloseModals)}>×</button>
+          <button type="button" class="close" aria-label="Close search" on:click=${ctx.on(close_modals.with())}>×</button>
         </div>
 
-        ${view_search_chips(a, q.clone(), mut cx)}
+        ${view_search_chips(app, q.clone(), mut ctx)}
 
         <div class="results">
           ${if trimmed.is_empty() {
@@ -66,10 +66,10 @@ pub fn view_search(a: SnackApp, mut cx: bite.Cx) -> bite.View {
               <div class="empty">
                 <p>Filter by person, channel, or keyword.</p>
                 <div class="examples">
-                  <button type="button" class="ex" on:click=${cx.on(Msg.ApplySearchPreset { query: "from:BiteBot" })}>from:BiteBot</button>
-                  <button type="button" class="ex" on:click=${cx.on(Msg.ApplySearchPreset { query: "in:#engineering" })}>in:#engineering</button>
-                  <button type="button" class="ex" on:click=${cx.on(Msg.ApplySearchPreset { query: "has:image" })}>has:image</button>
-                  <button type="button" class="ex" on:click=${cx.on(Msg.ApplySearchPreset { query: "WASM" })}>WASM</button>
+                  <button type="button" class="ex" on:click=${ctx.on(apply_search_preset.with("from:BiteBot"))}>from:BiteBot</button>
+                  <button type="button" class="ex" on:click=${ctx.on(apply_search_preset.with("in:#engineering"))}>in:#engineering</button>
+                  <button type="button" class="ex" on:click=${ctx.on(apply_search_preset.with("has:image"))}>has:image</button>
+                  <button type="button" class="ex" on:click=${ctx.on(apply_search_preset.with("WASM"))}>WASM</button>
                 </div>
               </div>
               """
@@ -80,7 +80,7 @@ pub fn view_search(a: SnackApp, mut cx: bite.Cx) -> bite.View {
                   type="button"
                   class="all"
                   class:selected=${sel_idx == 0u32}
-                  on:click=${cx.on(Msg.OpenSearchPage)}
+                  on:click=${ctx.on(open_search_page.with())}
                 >
                   <span class="lbl">Show all results for <strong>${trimmed}</strong></span>
                   <span class="right">
@@ -99,16 +99,16 @@ pub fn view_search(a: SnackApp, mut cx: bite.Cx) -> bite.View {
                       ${bite.for_each_view(idxs, |i| {
                           let h = hits[i]
                           let row_idx = (i + 1u64).to_u32()
-                          let href = a.ch_href(h.slug, h.parent_id)
+                          let href = app.ch_href(h.slug, h.parent_id)
                           let snippet = render_search_excerpt(h.text, q)
                           bite.html"""
                           <a
                             class="row"
                             class:selected=${sel_idx == row_idx}
                             href=${href}
-                            on:click=${cx.on(Msg.CloseModals)}
+                            on:click=${ctx.on(close_modals.with())}
                           >
-                            ${view_avatar(h.author, "xs", "", false, mut cx)}
+                            ${view_avatar(h.author, "xs", "", false, mut ctx)}
                             <div class="copy">
                               <div class="top">
                                 <strong>${h.author}</strong>
@@ -139,17 +139,17 @@ pub fn view_search(a: SnackApp, mut cx: bite.Cx) -> bite.View {
 }
 
 /// Full-stage high-density Search Results view (`/search?q=...`), matching real Slack's full-width results page.
-pub fn view_search_page(a: SnackApp, mut cx: bite.Cx) -> bite.View {
-    let q = a.search_query.get(mut cx)
+pub fn view_search_page(app: SnackApp, mut ctx: bite.Cx) -> bite.View {
+    let q = app.search_query.get(mut ctx)
     let trimmed = q.trim()
-    let hits = a.search_hits.get(mut cx)
-    let total = a.search_total.get(mut cx)
-    let spinner = a.search_spinner_vis.get(mut cx)
-    let settled = a.search_settled.get(mut cx)
-    let active = a.active_ch.get(mut cx)
-    let back_href = match a.channels.get(mut cx, active) {
-        .Some(c) => a.ch_href(c.slug, 0u64),
-        .None => a.ch_href("c7k9m2x", 0u64),
+    let hits = app.search_hits.get(mut ctx)
+    let total = app.search_total.get(mut ctx)
+    let spinner = app.search_spinner_vis.get(mut ctx)
+    let settled = app.search_settled.get(mut ctx)
+    let active = app.active_ch.get(mut ctx)
+    let back_href = match app.channels.get(mut ctx, active) {
+        .Some(c) => app.ch_href(c.slug, 0u64),
+        .None => app.ch_href("c7k9m2x", 0u64),
     }
     let idxs: Vec<u64> = []
     for i in 0u64..hits.len() { idxs.push(i) }
@@ -165,13 +165,13 @@ pub fn view_search_page(a: SnackApp, mut cx: bite.Cx) -> bite.View {
             class="query"
             placeholder="Search messages, from:BiteBot, in:#general..."
             value=${q}
-            ${a.search_page_ref}
-            on:input=${cx.on(Msg.SearchInput)}
-            on:compositionend=${cx.on(Msg.SearchInput)}
-            on:keydown=${cx.on(Msg.SearchPageKeyDown)}
+            ${app.search_page_ref}
+            on:input=${ctx.on(search_input.with())}
+            on:compositionend=${ctx.on(search_input.with())}
+            on:keydown=${ctx.on(search_page_key_down.with())}
           />
           ${if !q.is_empty() {
-              bite.html"<button type='button' class='clear' on:click=${cx.on(Msg.ClearSearch)}>Clear</button>"
+              bite.html"<button type='button' class='clear' on:click=${ctx.on(clear_search.with())}>Clear</button>"
           } else { bite.none() }}
         </div>
       </header>
@@ -191,7 +191,7 @@ pub fn view_search_page(a: SnackApp, mut cx: bite.Cx) -> bite.View {
             } else { "" }}
           </span>
         </div>
-        ${view_search_chips(a, q.clone(), mut cx)}
+        ${view_search_chips(app, q.clone(), mut ctx)}
       </div>
 
       <div class="scroll">
@@ -213,9 +213,9 @@ pub fn view_search_page(a: SnackApp, mut cx: bite.Cx) -> bite.View {
             <div class="cards">
               ${bite.for_each_view(idxs, |i| {
                   let h = hits[i]
-                  let href = a.ch_href(h.slug, h.parent_id)
+                  let href = app.ch_href(h.slug, h.parent_id)
                   let snippet = render_search_excerpt(h.text, q)
-                  let pres = user_presence_of(a, mut cx, h.author)
+                  let pres = user_presence_of(app, mut ctx, h.author)
                   let has_pills = h.reply_count > 0u32 || h.react_total > 0u32 || h.att_count > 0u32
                   let rep_tip = if !h.last_reply_time.is_empty() {
                       "Last reply at ${h.last_reply_time}"
@@ -234,7 +234,7 @@ pub fn view_search_page(a: SnackApp, mut cx: bite.Cx) -> bite.View {
                   bite.html"""
                   <a class="hit" href=${href}>
                     <div class="row">
-                      ${view_avatar(h.author, "sm", pres, false, mut cx)}
+                      ${view_avatar(h.author, "sm", pres, false, mut ctx)}
                       <div class="body">
                         <div class="meta">
                           <strong class="author">${h.author}</strong>
@@ -249,8 +249,8 @@ pub fn view_search_page(a: SnackApp, mut cx: bite.Cx) -> bite.View {
                                   bite.html"""
                                   <span
                                     class="pill"
-                                    on:pointerover=${cx.on(Msg.TipEnter { text: move rep_tip, kbd: "" })}
-                                    on:pointerout=${cx.on(Msg.TipLeave)}
+                                    on:pointerover=${ctx.on(tip_enter.with(move rep_tip, ""))}
+                                    on:pointerout=${ctx.on(tip_leave.with())}
                                   >💬 ${h.reply_count}</span>
                                   """
                               } else { bite.none() }}
@@ -258,8 +258,8 @@ pub fn view_search_page(a: SnackApp, mut cx: bite.Cx) -> bite.View {
                                   bite.html"""
                                   <span
                                     class="pill"
-                                    on:pointerover=${cx.on(Msg.TipEnter { text: move react_tip, kbd: "" })}
-                                    on:pointerout=${cx.on(Msg.TipLeave)}
+                                    on:pointerover=${ctx.on(tip_enter.with(move react_tip, ""))}
+                                    on:pointerout=${ctx.on(tip_leave.with())}
                                   >☺ ${h.react_total}</span>
                                   """
                               } else { bite.none() }}
@@ -267,8 +267,8 @@ pub fn view_search_page(a: SnackApp, mut cx: bite.Cx) -> bite.View {
                                   bite.html"""
                                   <span
                                     class="pill"
-                                    on:pointerover=${cx.on(Msg.TipEnter { text: move att_tip, kbd: "" })}
-                                    on:pointerout=${cx.on(Msg.TipLeave)}
+                                    on:pointerover=${ctx.on(tip_enter.with(move att_tip, ""))}
+                                    on:pointerout=${ctx.on(tip_leave.with())}
                                   >📎 ${h.att_count}</span>
                                   """
                               } else { bite.none() }}

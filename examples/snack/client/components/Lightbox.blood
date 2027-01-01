@@ -2,15 +2,25 @@
 /// with left/right arrows, keyboard navigation, mobile swipe, zoom controls, and inline caption editing.
 namespace snack.client
 
-pub fn view_lightbox(a: SnackApp, mut cx: bite.Cx) -> bite.View {
-    let src_kind = a.lightbox_source.get(mut cx)
-    let mid = a.lightbox_msg.get(mut cx)
+// Actions
+
+@derive(bite.Action)
+fn toggle_lightbox_details(mut app: SnackApp, mut ctx: bite.Cx) { app.lightbox_edit_details.set(mut ctx, !app.lightbox_edit_details.untrack()) }
+
+@derive(bite.Action)
+fn lightbox_pointer_down(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) { if ev is .Pointer { x, .. } { app.swipe_start_x = x } }
+
+// View
+
+pub fn view_lightbox(app: SnackApp, mut ctx: bite.Cx) -> bite.View {
+    let src_kind = app.lightbox_source.get(mut ctx)
+    let mid = app.lightbox_msg.get(mut ctx)
     let (atts, author_label): (Vec<Attachment>, str) = if src_kind == 1u8 {
-        (a.draft_atts.get(mut cx), "Draft attachment")
+        (app.draft_atts.get(mut ctx), "Draft attachment")
     } else if src_kind == 2u8 {
-        (a.edit_atts.get(mut cx), "Editing message")
+        (app.edit_atts.get(mut ctx), "Editing message")
     } else if mid != 0u64 {
-        match a.messages.get(mut cx, mid) {
+        match app.messages.get(mut ctx, mid) {
             .Some(m) => (m.attachments.clone(), m.author.clone()),
             .None => ([], ""),
         }
@@ -19,7 +29,7 @@ pub fn view_lightbox(a: SnackApp, mut cx: bite.Cx) -> bite.View {
     }
     if atts.is_empty() { return bite.none() }
 
-    let idx = a.lightbox_idx.get(mut cx).to_u64()
+    let idx = app.lightbox_idx.get(mut ctx).to_u64()
     let safe_idx = if idx >= atts.len() { 0u64 } else { idx }
     let att = atts[safe_idx]
     let total = atts.len()
@@ -27,8 +37,8 @@ pub fn view_lightbox(a: SnackApp, mut cx: bite.Cx) -> bite.View {
     let has_next = total > 1u64 && safe_idx + 1u64 < total
     let src = "/api/snack/blobs/${att.hash}"
     let label = if !att.alt.is_empty() { att.alt.clone() } else { att.filename.clone() }
-    let zoom = a.lightbox_zoom.get(mut cx)
-    let edit_details = a.lightbox_edit_details.get(mut cx)
+    let zoom = app.lightbox_zoom.get(mut ctx)
+    let edit_details = app.lightbox_edit_details.get(mut ctx)
     let can_edit_details = src_kind == 1u8 || src_kind == 2u8
     let img_style = if zoom == 100u16 { "" } else { "transform:scale(${zoom}%);" }
 
@@ -37,11 +47,11 @@ pub fn view_lightbox(a: SnackApp, mut cx: bite.Cx) -> bite.View {
       class="Lightbox"
       role="dialog"
       aria-label="Image preview"
-      on:click=${cx.on(Msg.CloseLightbox)}
-      on:pointerdown=${cx.on(Msg.LightboxPointerDown)}
-      on:pointerup=${cx.on(Msg.LightboxPointerUp)}
+      on:click=${ctx.on(close_lightbox.with())}
+      on:pointerdown=${ctx.on(lightbox_pointer_down.with())}
+      on:pointerup=${ctx.on(lightbox_pointer_up.with())}
     >
-      <div class="sheet" on:click=${cx.on(Msg.StopProp)}>
+      <div class="sheet" on:click=${ctx.on(stop_prop.with())}>
         <div class="bar">
           <div class="meta">
             <div class="title-row">
@@ -57,14 +67,14 @@ pub fn view_lightbox(a: SnackApp, mut cx: bite.Cx) -> bite.View {
                         class="caption-input"
                         placeholder="Add alt text or caption..."
                         value=${att.alt}
-                        on:input=${cx.on(Msg.LightboxAltInput { idx: safe_idx.to_u16() })}
+                        on:input=${ctx.on(lightbox_alt_input.with(safe_idx.to_u16()))}
                       />
-                      <button type="button" class="link-btn" on:click=${cx.on(Msg.ToggleLightboxDetails)}>Done</button>
+                      <button type="button" class="link-btn" on:click=${ctx.on(toggle_lightbox_details.with())}>Done</button>
                     </div>
                     """
                 } else {
                     bite.html"""
-                    <button type="button" class="link-btn" on:click=${cx.on(Msg.ToggleLightboxDetails)}>
+                    <button type="button" class="link-btn" on:click=${ctx.on(toggle_lightbox_details.with())}>
                       ${if att.alt.is_empty() { "Edit file details" } else { "Caption: ${att.alt} · Edit" }}
                     </button>
                     """
@@ -75,26 +85,26 @@ pub fn view_lightbox(a: SnackApp, mut cx: bite.Cx) -> bite.View {
           </div>
           <div class="controls">
             <a class="btn" href=${src} download=${att.filename}>Download</a>
-            <button type="button" class="close" aria-label="Close preview" on:click=${cx.on(Msg.CloseLightbox)}>×</button>
+            <button type="button" class="close" aria-label="Close preview" on:click=${ctx.on(close_lightbox.with())}>×</button>
           </div>
         </div>
 
         <div class="stage">
           ${if has_prev {
-              bite.html"<button type='button' class='nav prev' aria-label='Previous image' on:click=${cx.on(Msg.LightboxStep { delta: -1i8 })}>←</button>"
+              bite.html"<button type='button' class='nav prev' aria-label='Previous image' on:click=${ctx.on(lightbox_step.with(-1i8))}>←</button>"
           } else { bite.none() }}
           <img class="img" src=${src} alt=${label} style=${img_style} draggable="false" />
           ${if has_next {
-              bite.html"<button type='button' class='nav next' aria-label='Next image' on:click=${cx.on(Msg.LightboxStep { delta: 1i8 })}>→</button>"
+              bite.html"<button type='button' class='nav next' aria-label='Next image' on:click=${ctx.on(lightbox_step.with(1i8))}>→</button>"
           } else { bite.none() }}
         </div>
 
         <div class="zoom-bar" role="toolbar" aria-label="Zoom controls">
-          <button type="button" class="zbtn" aria-label="Reset zoom" on:click=${cx.on(Msg.LightboxZoom { delta: 0i16 })}>↺</button>
+          <button type="button" class="zbtn" aria-label="Reset zoom" on:click=${ctx.on(lightbox_zoom.with(0i16))}>↺</button>
           <span class="sep"></span>
-          <button type="button" class="zbtn" aria-label="Zoom out" on:click=${cx.on(Msg.LightboxZoom { delta: -25i16 })}>−</button>
+          <button type="button" class="zbtn" aria-label="Zoom out" on:click=${ctx.on(lightbox_zoom.with(-25i16))}>−</button>
           <span class="pct">${"${zoom}%"}</span>
-          <button type="button" class="zbtn" aria-label="Zoom in" on:click=${cx.on(Msg.LightboxZoom { delta: 25i16 })}>+</button>
+          <button type="button" class="zbtn" aria-label="Zoom in" on:click=${ctx.on(lightbox_zoom.with(25i16))}>+</button>
         </div>
       </div>
     </div>

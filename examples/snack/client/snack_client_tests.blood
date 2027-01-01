@@ -5,14 +5,14 @@ test "snack isolates composer input, memoizes layout, and emits depth-based view
     let app = SnackApp.new()
     let rt = bite.Runtime.new()
     rt.url = "/snack"
-    let root_id = rt.mount_root<SnackApp, Node>(app, Node.Workspace)
+    let root_id = rt.mount_root<SnackApp>(app)
     let root_gen = rt.owners[root_id.to_u64()].gen
 
     // Boot at /snack (depth 0) — initial boot should not emit a view transition.
     rt.ops.clear()
-    rt.dispatch_handler<SnackApp, Node>(
+    rt.dispatch_handler<SnackApp>(
         mut app,
-        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(Msg.Boot) },
+        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(boot.with()) },
         bite.Event.None,
     )
     assert app.route_ready
@@ -24,9 +24,9 @@ test "snack isolates composer input, memoizes layout, and emits depth-based view
     // Navigate depth 0 -> 1 (/snack -> /snack/channel/c7k9m2x): emits slide-in.
     rt.ops.clear()
     rt.url = "/snack/channel/c7k9m2x"
-    rt.dispatch_handler<SnackApp, Node>(
+    rt.dispatch_handler<SnackApp>(
         mut app,
-        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(Msg.Navigate) },
+        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(navigate.with()) },
         bite.Event.Navigate { url: bite.Url.parse("/snack/channel/c7k9m2x") },
     )
     assert app.route_depth == 1u8
@@ -36,9 +36,9 @@ test "snack isolates composer input, memoizes layout, and emits depth-based view
     // Navigate same depth 1 -> 1 (/snack/channel/c7k9m2x -> /snack/channel/c4p8n3q): no transition.
     rt.ops.clear()
     rt.url = "/snack/channel/c4p8n3q"
-    rt.dispatch_handler<SnackApp, Node>(
+    rt.dispatch_handler<SnackApp>(
         mut app,
-        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(Msg.Navigate) },
+        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(navigate.with()) },
         bite.Event.Navigate { url: bite.Url.parse("/snack/channel/c4p8n3q") },
     )
     assert app.route_depth == 1u8
@@ -46,9 +46,9 @@ test "snack isolates composer input, memoizes layout, and emits depth-based view
 
     // Open thread (depth 1 -> 2): emits slide-in.
     rt.ops.clear()
-    rt.dispatch_handler<SnackApp, Node>(
+    rt.dispatch_handler<SnackApp>(
         mut app,
-        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(Msg.OpenThread { id: 10u64 }) },
+        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(open_thread.with(10u64)) },
         bite.Event.None,
     )
     assert app.route_depth == 2u8
@@ -63,9 +63,9 @@ test "snack isolates composer input, memoizes layout, and emits depth-based view
     })
     app.active_ch.set(mut cx0, 1u64)
     rt.ops.clear()
-    rt.dispatch_handler<SnackApp, Node>(
+    rt.dispatch_handler<SnackApp>(
         mut app,
-        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(Msg.CloseThread) },
+        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(close_thread.with()) },
         bite.Event.None,
     )
     assert app.route_depth == 1u8
@@ -75,9 +75,9 @@ test "snack isolates composer input, memoizes layout, and emits depth-based view
     // Navigate back to Home (depth 1 -> 0): emits slide-out.
     rt.ops.clear()
     rt.url = "/snack"
-    rt.dispatch_handler<SnackApp, Node>(
+    rt.dispatch_handler<SnackApp>(
         mut app,
-        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(Msg.Navigate) },
+        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(navigate.with()) },
         bite.Event.Navigate { url: bite.Url.parse("/snack") },
     )
     assert app.route_depth == 0u8
@@ -87,9 +87,9 @@ test "snack isolates composer input, memoizes layout, and emits depth-based view
     // Typing in Composer updates draft without recreating Workspace/Sidebar/ChannelStage owners.
     let owners_before = rt.owners.len()
     rt.ops.clear()
-    rt.dispatch_handler<SnackApp, Node>(
+    rt.dispatch_handler<SnackApp>(
         mut app,
-        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(Msg.DraftInput) },
+        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(draft_input.with()) },
         bite.Event.Input { text: "hello bite", sel_start_u16: 10u32, sel_end_u16: 10u32, input_type: "insertText", composing: false },
     )
     assert bite.str_eq(app.draft.untrack(), "hello bite")
@@ -114,7 +114,7 @@ test "snack handles Home, End, PageUp, and PageDown for feed scrolling" {
     let app = SnackApp.new()
     let rt = bite.Runtime.new()
     rt.url = "/snack/channel/c7k9m2x"
-    let root_id = rt.mount_root<SnackApp, Node>(app, Node.Workspace)
+    let root_id = rt.mount_root<SnackApp>(app)
     let root_gen = rt.owners[root_id.to_u64()].gen
     app.at_bottom = true
     app.last_scroll_height = 2000.0f32
@@ -122,9 +122,9 @@ test "snack handles Home, End, PageUp, and PageDown for feed scrolling" {
 
     // GlobalKey Home scrolls feed to top and prevents default.
     rt.ops.clear()
-    rt.dispatch_handler<SnackApp, Node>(
+    rt.dispatch_handler<SnackApp>(
         mut app,
-        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(Msg.GlobalKey) },
+        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(global_key.with()) },
         bite.Event.Key { key: "Home", mods: 0u8, composing: false },
     )
     assert !app.at_bottom
@@ -133,9 +133,9 @@ test "snack handles Home, End, PageUp, and PageDown for feed scrolling" {
 
     // GlobalKey End jumps to bottom and prevents default.
     rt.ops.clear()
-    rt.dispatch_handler<SnackApp, Node>(
+    rt.dispatch_handler<SnackApp>(
         mut app,
-        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(Msg.GlobalKey) },
+        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(global_key.with()) },
         bite.Event.Key { key: "End", mods: 0u8, composing: false },
     )
     assert app.at_bottom
@@ -144,9 +144,9 @@ test "snack handles Home, End, PageUp, and PageDown for feed scrolling" {
 
     // GlobalKey PageUp scrolls up one page.
     rt.ops.clear()
-    rt.dispatch_handler<SnackApp, Node>(
+    rt.dispatch_handler<SnackApp>(
         mut app,
-        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(Msg.GlobalKey) },
+        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(global_key.with()) },
         bite.Event.Key { key: "PageUp", mods: 0u8, composing: false },
     )
     assert !app.at_bottom
@@ -155,25 +155,25 @@ test "snack handles Home, End, PageUp, and PageDown for feed scrolling" {
 
     // ComposerKeyDown Home with empty draft scrolls feed.
     rt.ops.clear()
-    rt.dispatch_handler<SnackApp, Node>(
+    rt.dispatch_handler<SnackApp>(
         mut app,
-        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(Msg.ComposerKeyDown) },
+        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(composer_key_down.with()) },
         bite.Event.Key { key: "Home", mods: bite.MOD_EDITING, composing: false },
     )
     assert (rt.ops.flags & bite.FLAG_PREVENT_DEFAULT) != 0u32
     assert bytes_contains_ascii(rt.ops.ops.view_of(), "scrollToTop")
 
     // Non-empty draft on non-Mac leaves Home to native caret movement.
-    rt.dispatch_handler<SnackApp, Node>(
+    rt.dispatch_handler<SnackApp>(
         mut app,
-        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(Msg.DraftInput) },
+        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(draft_input.with()) },
         bite.Event.Input { text: "hello", sel_start_u16: 5u32, sel_end_u16: 5u32, input_type: "insertText", composing: false },
     )
     app.is_mac = false
     rt.ops.clear()
-    rt.dispatch_handler<SnackApp, Node>(
+    rt.dispatch_handler<SnackApp>(
         mut app,
-        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(Msg.ComposerKeyDown) },
+        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(composer_key_down.with()) },
         bite.Event.Key { key: "Home", mods: bite.MOD_EDITING, composing: false },
     )
     assert (rt.ops.flags & bite.FLAG_PREVENT_DEFAULT) == 0u32
@@ -182,9 +182,9 @@ test "snack handles Home, End, PageUp, and PageDown for feed scrolling" {
     // Non-empty draft on Mac scrolls feed unless textarea overflows.
     app.is_mac = true
     rt.ops.clear()
-    rt.dispatch_handler<SnackApp, Node>(
+    rt.dispatch_handler<SnackApp>(
         mut app,
-        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(Msg.ComposerKeyDown) },
+        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(composer_key_down.with()) },
         bite.Event.Key { key: "Home", mods: bite.MOD_EDITING, composing: false },
     )
     assert (rt.ops.flags & bite.FLAG_PREVENT_DEFAULT) == 0u32
@@ -194,9 +194,9 @@ test "snack handles Home, End, PageUp, and PageDown for feed scrolling" {
     let cx0 = bite.Cx.new(0u32, 0u32, bite.LocalStore.new())
     app.search_open.set(mut cx0, true)
     rt.ops.clear()
-    rt.dispatch_handler<SnackApp, Node>(
+    rt.dispatch_handler<SnackApp>(
         mut app,
-        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(Msg.GlobalKey) },
+        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(global_key.with()) },
         bite.Event.Key { key: "Home", mods: 0u8, composing: false },
     )
     assert (rt.ops.flags & bite.FLAG_PREVENT_DEFAULT) == 0u32
@@ -206,14 +206,14 @@ test "snack components/ route seeds interactive demos and keeps demo actions loc
     let app = SnackApp.new()
     let rt = bite.Runtime.new()
     rt.url = "/snack/components/"
-    let root_id = rt.mount_root<SnackApp, Node>(app, Node.Workspace)
+    let root_id = rt.mount_root<SnackApp>(app)
     let root_gen = rt.owners[root_id.to_u64()].gen
 
     // Boot directly on /snack/components/ activates TAB_COMPONENTS and seeds demo messages + replies.
     rt.ops.clear()
-    rt.dispatch_handler<SnackApp, Node>(
+    rt.dispatch_handler<SnackApp>(
         mut app,
-        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(Msg.Boot) },
+        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(boot.with()) },
         bite.Event.None,
     )
     assert app.active_tab.untrack() == TAB_COMPONENTS
@@ -223,9 +223,9 @@ test "snack components/ route seeds interactive demos and keeps demo actions loc
     assert app.replies.untrack_group_ids(DEMO_MSG_BASE + 1u64).len() == 2u64
 
     // Trailing-slash-free /components route also works.
-    rt.dispatch_handler<SnackApp, Node>(
+    rt.dispatch_handler<SnackApp>(
         mut app,
-        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(Msg.Navigate) },
+        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(navigate.with()) },
         bite.Event.Navigate { url: bite.Url.parse("/snack/components") },
     )
     assert app.active_tab.untrack() == TAB_COMPONENTS
@@ -235,9 +235,9 @@ test "snack components/ route seeds interactive demos and keeps demo actions loc
         .Some(m) => m.reactions[0u64].count,
         .None => 0u32,
     }
-    rt.dispatch_handler<SnackApp, Node>(
+    rt.dispatch_handler<SnackApp>(
         mut app,
-        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(Msg.ToggleReactionIdx { id: DEMO_MSG_BASE + 1u64, idx: 0u8 }) },
+        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(toggle_reaction_idx.with(DEMO_MSG_BASE + 1u64, 0u8)) },
         bite.Event.None,
     )
     let after_count = match app.messages.untrack(DEMO_MSG_BASE + 1u64) {
@@ -247,35 +247,35 @@ test "snack components/ route seeds interactive demos and keeps demo actions loc
     assert after_count + 1u32 == before_count
 
     // Open demo thread and append a local reply without leaving TAB_COMPONENTS.
-    rt.dispatch_handler<SnackApp, Node>(
+    rt.dispatch_handler<SnackApp>(
         mut app,
-        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(Msg.OpenThread { id: DEMO_MSG_BASE + 1u64 }) },
+        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(open_thread.with(DEMO_MSG_BASE + 1u64)) },
         bite.Event.None,
     )
     assert app.thread_parent.untrack() == DEMO_MSG_BASE + 1u64
-    rt.dispatch_handler<SnackApp, Node>(
+    rt.dispatch_handler<SnackApp>(
         mut app,
-        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(Msg.ReplyInput) },
+        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(reply_input.with()) },
         bite.Event.Input { text: "Demo thread reply", sel_start_u16: 17u32, sel_end_u16: 17u32, input_type: "insertText", composing: false },
     )
-    rt.dispatch_handler<SnackApp, Node>(
+    rt.dispatch_handler<SnackApp>(
         mut app,
-        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(Msg.SendReply) },
+        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(send_reply.with()) },
         bite.Event.None,
     )
     assert app.replies.untrack_group_ids(DEMO_MSG_BASE + 1u64).len() == 3u64
 
     // Filter tabs & reset demos work cleanly.
-    rt.dispatch_handler<SnackApp, Node>(
+    rt.dispatch_handler<SnackApp>(
         mut app,
-        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(Msg.SetCompFilter { kind: 2u8 }) },
+        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(set_comp_filter.with(2u8)) },
         bite.Event.None,
     )
     assert app.comp_filter.untrack() == 2u8
 
-    rt.dispatch_handler<SnackApp, Node>(
+    rt.dispatch_handler<SnackApp>(
         mut app,
-        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(Msg.CloseThread) },
+        bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(close_thread.with()) },
         bite.Event.None,
     )
     assert app.thread_parent.untrack() == 0u64

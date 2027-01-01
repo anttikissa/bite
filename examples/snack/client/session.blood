@@ -1,7 +1,7 @@
 namespace snack.client
 
-pub fn user_presence_of(a: SnackApp, mut cx: bite.Cx, name: str) -> str {
-    let users = a.users_list.get(mut cx)
+pub fn user_presence_of(app: SnackApp, mut ctx: bite.Cx, name: str) -> str {
+    let users = app.users_list.get(mut ctx)
     for u in users {
         if bite.str_eq(u.display_name, name) || bite.str_eq(u.username, name) {
             return u.presence.clone()
@@ -11,8 +11,8 @@ pub fn user_presence_of(a: SnackApp, mut cx: bite.Cx, name: str) -> str {
     ""
 }
 
-pub fn find_user_by_name(a: SnackApp, mut cx: bite.Cx, name: str) -> UserInfo {
-    let users = a.users_list.get(mut cx)
+pub fn find_user_by_name(app: SnackApp, mut ctx: bite.Cx, name: str) -> UserInfo {
+    let users = app.users_list.get(mut ctx)
     for u in users {
         if bite.str_eq(u.display_name, name) || bite.str_eq(u.username, name) {
             return u.clone()
@@ -25,69 +25,75 @@ pub fn find_user_by_name(a: SnackApp, mut cx: bite.Cx, name: str) -> UserInfo {
     }
 }
 
-pub fn SnackApp.apply_me_json(mut a: SnackApp, mut cx: bite.Cx, body: str) {
+pub fn SnackApp.apply_me_json(mut app: SnackApp, mut ctx: bite.Cx, body: str) {
     let id = json_get_u64(body, "id", 1u64)
-    a.me_id.set(mut cx, id)
+    app.me_id.set(mut ctx, id)
     let u = json_get_str(body, "username")
-    if !u.is_empty() { a.me_username.set(mut cx, u) }
+    if !u.is_empty() { app.me_username.set(mut ctx, u) }
     let d = json_get_str(body, "display_name")
-    if !d.is_empty() { a.me_display_name.set(mut cx, d) }
-    a.me_title.set(mut cx, json_get_str(body, "title"))
-    a.me_bio.set(mut cx, json_get_str(body, "bio"))
+    if !d.is_empty() { app.me_display_name.set(mut ctx, d) }
+    app.me_title.set(mut ctx, json_get_str(body, "title"))
+    app.me_bio.set(mut ctx, json_get_str(body, "bio"))
     let tz = json_get_str(body, "timezone")
-    if !tz.is_empty() { a.me_timezone.set(mut cx, tz) }
-    a.me_status_emoji.set(mut cx, json_get_str(body, "status_emoji"))
-    a.me_status_text.set(mut cx, json_get_str(body, "status_text"))
+    if !tz.is_empty() { app.me_timezone.set(mut ctx, tz) }
+    app.me_status_emoji.set(mut ctx, json_get_str(body, "status_emoji"))
+    app.me_status_text.set(mut ctx, json_get_str(body, "status_text"))
     let pr = json_get_str(body, "presence")
-    if !pr.is_empty() { a.me_presence.set(mut cx, pr) }
-    a.me_is_anon.set(mut cx, json_get_bool(body, "is_anon", true))
-    a.me_logged_in.set(mut cx, json_get_bool(body, "logged_in", false))
+    if !pr.is_empty() { app.me_presence.set(mut ctx, pr) }
+    app.me_is_anon.set(mut ctx, json_get_bool(body, "is_anon", true))
+    app.me_logged_in.set(mut ctx, json_get_bool(body, "logged_in", false))
     let th = json_get_str(body, "theme")
-    if !th.is_empty() { a.pref_theme.set(mut cx, th) }
-    a.pref_compact.set(mut cx, json_get_bool(body, "compact_mode", false))
-    a.pref_enter_sends.set(mut cx, json_get_bool(body, "enter_sends", true))
-    a.pref_unread_first.set(mut cx, json_get_bool(body, "unread_first", false))
+    if !th.is_empty() { app.pref_theme.set(mut ctx, th) }
+    app.pref_compact.set(mut ctx, json_get_bool(body, "compact_mode", false))
+    app.pref_enter_sends.set(mut ctx, json_get_bool(body, "enter_sends", true))
+    app.pref_unread_first.set(mut ctx, json_get_bool(body, "unread_first", false))
 }
 
-pub fn SnackApp.on_open_settings(mut a: SnackApp, mut cx: bite.Cx, tab: u8) {
-    a.user_card_name.set(mut cx, "")
-    a.settings_open.set(mut cx, true)
-    a.settings_tab.set(mut cx, tab)
-    a.auth_error.set(mut cx, "")
+@derive(bite.Action)
+fn open_settings(mut app: SnackApp, mut ctx: bite.Cx, tab: u8) {
+    app.user_card_name.set(mut ctx, "")
+    app.settings_open.set(mut ctx, true)
+    app.settings_tab.set(mut ctx, tab)
+    app.auth_error.set(mut ctx, "")
     if tab == 3u8 {
-        let _ = cx.fetch_get("/api/snack/agent-tokens", cx.on(Msg.AgentTokensRes))
+        let _ = ctx.fetch_get("/api/snack/agent-tokens", ctx.on(agent_tokens_loaded.with()))
     }
 }
 
-pub fn SnackApp.on_set_profile_field(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event, field: u8) {
+@derive(bite.Action)
+fn set_profile_field(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event, field: u8) {
     if ev is .Input { text, .. } {
-        if field == 0u8 { a.me_display_name.set(mut cx, text.clone()) }
-        else if field == 1u8 { a.me_title.set(mut cx, text.clone()) }
-        else if field == 2u8 { a.me_bio.set(mut cx, text.clone()) }
-        else if field == 3u8 { a.me_timezone.set(mut cx, text.clone()) }
-        else if field == 4u8 { a.me_status_emoji.set(mut cx, text.clone()) }
-        else if field == 5u8 { a.me_status_text.set(mut cx, text.clone()) }
+        if field == 0u8 { app.me_display_name.set(mut ctx, text.clone()) }
+        else if field == 1u8 { app.me_title.set(mut ctx, text.clone()) }
+        else if field == 2u8 { app.me_bio.set(mut ctx, text.clone()) }
+        else if field == 3u8 { app.me_timezone.set(mut ctx, text.clone()) }
+        else if field == 4u8 { app.me_status_emoji.set(mut ctx, text.clone()) }
+        else if field == 5u8 { app.me_status_text.set(mut ctx, text.clone()) }
     }
 }
 
-pub fn SnackApp.on_set_presence(mut a: SnackApp, mut cx: bite.Cx, kind: u8) {
+@derive(bite.Action)
+fn set_presence(mut app: SnackApp, mut ctx: bite.Cx, kind: u8) {
     let p = if kind == 1u8 { "away" } else if kind == 2u8 { "dnd" } else { "online" }
-    a.me_presence.set(mut cx, p)
+    app.me_presence.set(mut ctx, p)
 }
 
-pub fn SnackApp.on_save_profile(mut a: SnackApp, mut cx: bite.Cx) {
-    let json = "{\"display_name\":\"${json_esc(a.me_display_name.untrack())}\",\"title\":\"${json_esc(a.me_title.untrack())}\",\"bio\":\"${json_esc(a.me_bio.untrack())}\",\"timezone\":\"${json_esc(a.me_timezone.untrack())}\"}"
-    let _ = cx.fetch(bite.METHOD_PUT, "/api/snack/me/profile", json, cx.on(Msg.MeRes))
-    a.show_toast(mut cx, "Profile saved")
+@derive(bite.Action)
+fn save_profile(mut app: SnackApp, mut ctx: bite.Cx) {
+    let json = "{\"display_name\":\"${json_esc(app.me_display_name.untrack())}\",\"title\":\"${json_esc(app.me_title.untrack())}\",\"bio\":\"${json_esc(app.me_bio.untrack())}\",\"timezone\":\"${json_esc(app.me_timezone.untrack())}\"}"
+    let _ = ctx.fetch(bite.METHOD_PUT, "/api/snack/me/profile", json, ctx.on(me_loaded.with()))
+    app.show_toast(mut ctx, "Profile saved")
 }
 
-pub fn SnackApp.on_save_status(mut a: SnackApp, mut cx: bite.Cx) {
-    let json = "{\"status_emoji\":\"${json_esc(a.me_status_emoji.untrack())}\",\"status_text\":\"${json_esc(a.me_status_text.untrack())}\",\"presence\":\"${json_esc(a.me_presence.untrack())}\"}"
-    let _ = cx.fetch(bite.METHOD_PUT, "/api/snack/me/status", json, cx.on(Msg.MeRes))
-    a.show_toast(mut cx, "Status updated")
+@derive(bite.Action)
+fn save_status(mut app: SnackApp, mut ctx: bite.Cx) {
+    let json = "{\"status_emoji\":\"${json_esc(app.me_status_emoji.untrack())}\",\"status_text\":\"${json_esc(app.me_status_text.untrack())}\",\"presence\":\"${json_esc(app.me_presence.untrack())}\"}"
+    let _ = ctx.fetch(bite.METHOD_PUT, "/api/snack/me/status", json, ctx.on(me_loaded.with()))
+    app.show_toast(mut ctx, "Status updated")
 }
 
-pub fn SnackApp.on_upload_avatar_file(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) {
+@derive(bite.Action)
+fn upload_avatar_file(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     if ev is .Change { text, .. } {
         for line in text.split("\n") {
             let t = line.trim()
@@ -95,7 +101,7 @@ pub fn SnackApp.on_upload_avatar_file(mut a: SnackApp, mut cx: bite.Cx, ev: bite
                 let rest = t[5u64..].clone()
                 let parts = rest.split("|")
                 if !parts.is_empty() && !parts[0u64].is_empty() {
-                    let _ = cx.fetch_post("/api/snack/me/avatar", "@upload:${parts[0u64]}", cx.on(Msg.AvatarUploadRes))
+                    let _ = ctx.fetch_post("/api/snack/me/avatar", "@upload:${parts[0u64]}", ctx.on(avatar_uploaded.with()))
                     break
                 }
             }
@@ -103,110 +109,122 @@ pub fn SnackApp.on_upload_avatar_file(mut a: SnackApp, mut cx: bite.Cx, ev: bite
     }
 }
 
-pub fn SnackApp.on_avatar_upload_res(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) {
+@derive(bite.Action)
+fn avatar_uploaded(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     if ev is .Net { kind: .Done, .. } {
-        let _ = cx.js("web.env.platform", [], cx.on(Msg.PlatformRes))
-    let _ = cx.fetch_get("/api/snack/me", cx.on(Msg.MeRes))
-        let _ = cx.fetch_get("/api/snack/users", cx.on(Msg.UsersRes))
-        a.show_toast(mut cx, "Profile photo updated")
+        let _ = ctx.js("web.env.platform", [], ctx.on(platform_loaded.with()))
+    let _ = ctx.fetch_get("/api/snack/me", ctx.on(me_loaded.with()))
+        let _ = ctx.fetch_get("/api/snack/users", ctx.on(users_loaded.with()))
+        app.show_toast(mut ctx, "Profile photo updated")
     }
 }
 
-pub fn SnackApp.on_set_auth_field(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event, field: u8) {
+@derive(bite.Action)
+fn set_auth_field(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event, field: u8) {
     if ev is .Input { text, .. } {
-        if field == 0u8 { a.auth_username.set(mut cx, text.clone()) }
-        else if field == 1u8 { a.auth_display.set(mut cx, text.clone()) }
-        else if field == 2u8 { a.auth_password.set(mut cx, text.clone()) }
-        else if field == 3u8 { a.auth_new_password.set(mut cx, text.clone()) }
+        if field == 0u8 { app.auth_username.set(mut ctx, text.clone()) }
+        else if field == 1u8 { app.auth_display.set(mut ctx, text.clone()) }
+        else if field == 2u8 { app.auth_password.set(mut ctx, text.clone()) }
+        else if field == 3u8 { app.auth_new_password.set(mut ctx, text.clone()) }
     }
 }
 
-pub fn SnackApp.on_submit_login(mut a: SnackApp, mut cx: bite.Cx) {
-    a.auth_error.set(mut cx, "")
-    let json = "{\"username\":\"${json_esc(a.auth_username.untrack())}\",\"password\":\"${json_esc(a.auth_password.untrack())}\"}"
-    let _ = cx.fetch_post("/api/snack/auth/login", json, cx.on(Msg.AuthRes))
+@derive(bite.Action)
+fn submit_login(mut app: SnackApp, mut ctx: bite.Cx) {
+    app.auth_error.set(mut ctx, "")
+    let json = "{\"username\":\"${json_esc(app.auth_username.untrack())}\",\"password\":\"${json_esc(app.auth_password.untrack())}\"}"
+    let _ = ctx.fetch_post("/api/snack/auth/login", json, ctx.on(auth_changed.with()))
 }
 
-pub fn SnackApp.on_submit_register(mut a: SnackApp, mut cx: bite.Cx) {
-    a.auth_error.set(mut cx, "")
-    let dn = a.auth_display.untrack().trim().clone()
-    let un = a.auth_username.untrack().trim().clone()
+@derive(bite.Action)
+fn submit_register(mut app: SnackApp, mut ctx: bite.Cx) {
+    app.auth_error.set(mut ctx, "")
+    let dn = app.auth_display.untrack().trim().clone()
+    let un = app.auth_username.untrack().trim().clone()
     let final_dn = if dn.is_empty() { un.clone() } else { dn }
-    let json = "{\"username\":\"${json_esc(un)}\",\"display_name\":\"${json_esc(final_dn)}\",\"password\":\"${json_esc(a.auth_password.untrack())}\"}"
-    let _ = cx.fetch_post("/api/snack/auth/register", json, cx.on(Msg.AuthRes))
+    let json = "{\"username\":\"${json_esc(un)}\",\"display_name\":\"${json_esc(final_dn)}\",\"password\":\"${json_esc(app.auth_password.untrack())}\"}"
+    let _ = ctx.fetch_post("/api/snack/auth/register", json, ctx.on(auth_changed.with()))
 }
 
-pub fn SnackApp.on_submit_change_password(mut a: SnackApp, mut cx: bite.Cx) {
-    a.auth_error.set(mut cx, "")
-    let json = "{\"current_password\":\"${json_esc(a.auth_password.untrack())}\",\"new_password\":\"${json_esc(a.auth_new_password.untrack())}\"}"
-    let _ = cx.fetch(bite.METHOD_PUT, "/api/snack/me/password", json, cx.on(Msg.AuthRes))
+@derive(bite.Action)
+fn submit_change_password(mut app: SnackApp, mut ctx: bite.Cx) {
+    app.auth_error.set(mut ctx, "")
+    let json = "{\"current_password\":\"${json_esc(app.auth_password.untrack())}\",\"new_password\":\"${json_esc(app.auth_new_password.untrack())}\"}"
+    let _ = ctx.fetch(bite.METHOD_PUT, "/api/snack/me/password", json, ctx.on(auth_changed.with()))
 }
 
-pub fn SnackApp.on_join_anon(mut a: SnackApp, mut cx: bite.Cx) {
-    a.auth_error.set(mut cx, "")
-    let dn = a.auth_display.untrack().trim().clone()
+@derive(bite.Action)
+fn join_anon(mut app: SnackApp, mut ctx: bite.Cx) {
+    app.auth_error.set(mut ctx, "")
+    let dn = app.auth_display.untrack().trim().clone()
     let json = "{\"display_name\":\"${json_esc(dn)}\"}"
-    let _ = cx.fetch_post("/api/snack/auth/anon", json, cx.on(Msg.AuthRes))
+    let _ = ctx.fetch_post("/api/snack/auth/anon", json, ctx.on(auth_changed.with()))
 }
 
-pub fn SnackApp.on_auth_res(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) {
+@derive(bite.Action)
+fn auth_changed(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     if ev is .Net { kind, data, .. } {
         match kind {
             .Done => {
-                a.auth_password.set(mut cx, "")
-                a.auth_new_password.set(mut cx, "")
-                a.auth_error.set(mut cx, "")
-                let _ = cx.js("web.env.platform", [], cx.on(Msg.PlatformRes))
-    let _ = cx.fetch_get("/api/snack/me", cx.on(Msg.MeRes))
-                let _ = cx.fetch_get("/api/snack/users", cx.on(Msg.UsersRes))
-                let _ = cx.fetch_get("/api/snack/drafts", cx.on(Msg.DraftsRes))
-                a.start_sse(mut cx, a.active_ch.untrack())
-                a.show_toast(mut cx, "Account session updated")
+                app.auth_password.set(mut ctx, "")
+                app.auth_new_password.set(mut ctx, "")
+                app.auth_error.set(mut ctx, "")
+                let _ = ctx.js("web.env.platform", [], ctx.on(platform_loaded.with()))
+    let _ = ctx.fetch_get("/api/snack/me", ctx.on(me_loaded.with()))
+                let _ = ctx.fetch_get("/api/snack/users", ctx.on(users_loaded.with()))
+                let _ = ctx.fetch_get("/api/snack/drafts", ctx.on(drafts_loaded.with()))
+                app.start_sse(mut ctx, app.active_ch.untrack())
+                app.show_toast(mut ctx, "Account session updated")
             }
             .Error => {
-                a.auth_error.set(mut cx, bite.bytes_to_str(data))
+                app.auth_error.set(mut ctx, bite.bytes_to_str(data))
             }
             .Data => {}
         }
     }
 }
 
-pub fn SnackApp.on_toggle_pref(mut a: SnackApp, mut cx: bite.Cx, kind: u8) {
-    if kind == 0u8 { a.pref_theme.set(mut cx, "dark") }
-    else if kind == 1u8 { a.pref_theme.set(mut cx, "light") }
-    else if kind == 2u8 { a.pref_compact.set(mut cx, !a.pref_compact.untrack()) }
-    else if kind == 3u8 { a.pref_enter_sends.set(mut cx, !a.pref_enter_sends.untrack()) }
-    else if kind == 4u8 { a.pref_unread_first.set(mut cx, !a.pref_unread_first.untrack()) }
-    let cm = if a.pref_compact.untrack() { "true" } else { "false" }
-    let es = if a.pref_enter_sends.untrack() { "true" } else { "false" }
-    let uf = if a.pref_unread_first.untrack() { "true" } else { "false" }
-    let json = "{\"theme\":\"${a.pref_theme.untrack()}\",\"compact_mode\":${cm},\"enter_sends\":${es},\"unread_first\":${uf}}"
-    let _ = cx.fetch(bite.METHOD_PUT, "/api/snack/me/preferences", json, cx.on(Msg.MutRes))
+@derive(bite.Action)
+fn toggle_pref(mut app: SnackApp, mut ctx: bite.Cx, kind: u8) {
+    if kind == 0u8 { app.pref_theme.set(mut ctx, "dark") }
+    else if kind == 1u8 { app.pref_theme.set(mut ctx, "light") }
+    else if kind == 2u8 { app.pref_compact.set(mut ctx, !app.pref_compact.untrack()) }
+    else if kind == 3u8 { app.pref_enter_sends.set(mut ctx, !app.pref_enter_sends.untrack()) }
+    else if kind == 4u8 { app.pref_unread_first.set(mut ctx, !app.pref_unread_first.untrack()) }
+    let cm = if app.pref_compact.untrack() { "true" } else { "false" }
+    let es = if app.pref_enter_sends.untrack() { "true" } else { "false" }
+    let uf = if app.pref_unread_first.untrack() { "true" } else { "false" }
+    let json = "{\"theme\":\"${app.pref_theme.untrack()}\",\"compact_mode\":${cm},\"enter_sends\":${es},\"unread_first\":${uf}}"
+    let _ = ctx.fetch(bite.METHOD_PUT, "/api/snack/me/preferences", json, ctx.on(change_saved.with()))
 }
 
-pub fn SnackApp.on_create_pairing_code(mut a: SnackApp, mut cx: bite.Cx) {
-    let ro = if a.pairing_read_only.untrack() { "true" } else { "false" }
-    let _ = cx.fetch_post("/api/snack/pairing-codes", "{\"read_only\":${ro}}", cx.on(Msg.PairingCodeRes))
+@derive(bite.Action)
+fn create_pairing_code(mut app: SnackApp, mut ctx: bite.Cx) {
+    let ro = if app.pairing_read_only.untrack() { "true" } else { "false" }
+    let _ = ctx.fetch_post("/api/snack/pairing-codes", "{\"read_only\":${ro}}", ctx.on(pairing_code_created.with()))
 }
 
-pub fn SnackApp.on_pairing_code_res(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) {
+@derive(bite.Action)
+fn pairing_code_created(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     if ev is .Net { kind: .Done, data, .. } {
         let body = bite.bytes_to_str(data)
         let code = json_get_str(body, "code")
-        a.pairing_code.set(mut cx, code)
-        let _ = cx.fetch_get("/api/snack/agent-tokens", cx.on(Msg.AgentTokensRes))
+        app.pairing_code.set(mut ctx, code)
+        let _ = ctx.fetch_get("/api/snack/agent-tokens", ctx.on(agent_tokens_loaded.with()))
     }
 }
 
-pub fn SnackApp.on_copy_pairing_code(mut a: SnackApp, mut cx: bite.Cx) {
-    let code = a.pairing_code.untrack()
+@derive(bite.Action)
+fn copy_pairing_code(mut app: SnackApp, mut ctx: bite.Cx) {
+    let code = app.pairing_code.untrack()
     if !code.is_empty() {
-        copy_to_clipboard(mut cx, code.clone())
-        a.show_toast(mut cx, "Copied pairing code ${code}")
+        copy_to_clipboard(mut ctx, code.clone())
+        app.show_toast(mut ctx, "Copied pairing code ${code}")
     }
 }
 
-pub fn SnackApp.on_agent_tokens_res(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) {
+@derive(bite.Action)
+fn agent_tokens_loaded(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     if ev is .Net { kind: .Done, data, .. } {
         let txt = bite.bytes_to_str(data)
         let out: Vec<AgentTokenItem> = []
@@ -220,15 +238,16 @@ pub fn SnackApp.on_agent_tokens_res(mut a: SnackApp, mut cx: bite.Cx, ev: bite.E
                 })
             }
         }
-        a.agent_tokens.set(mut cx, move out)
+        app.agent_tokens.set(mut ctx, move out)
     }
 }
 
-pub fn SnackApp.on_revoke_agent_token(mut a: SnackApp, mut cx: bite.Cx, id: u64) {
-    let _ = cx.fetch(bite.METHOD_DELETE, "/api/snack/agent-tokens/${id}", "", cx.on(Msg.MutRes))
-    let cur = a.agent_tokens.untrack()
+@derive(bite.Action)
+fn revoke_agent_token(mut app: SnackApp, mut ctx: bite.Cx, id: u64) {
+    let _ = ctx.fetch(bite.METHOD_DELETE, "/api/snack/agent-tokens/${id}", "", ctx.on(change_saved.with()))
+    let cur = app.agent_tokens.untrack()
     let next: Vec<AgentTokenItem> = []
     for tk in cur { if tk.id != id { next.push(tk.clone()) } }
-    a.agent_tokens.set(mut cx, move next)
-    a.show_toast(mut cx, "Agent token revoked")
+    app.agent_tokens.set(mut ctx, move next)
+    app.show_toast(mut ctx, "Agent token revoked")
 }

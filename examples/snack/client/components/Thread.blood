@@ -1,19 +1,33 @@
 /// Right-hand Thread pane (full-screen on mobile) with Also send to #channel checkbox.
 namespace snack.client
 
-pub fn view_thread(a: SnackApp, parent_id: u64, mut cx: bite.Cx) -> bite.View {
-    let .Some(root) = a.messages.get(mut cx, parent_id) else { return bite.none() }
-    let reply_ids = a.replies.group_ids(mut cx, parent_id)
-    let r_draft = a.reply_draft.get(mut cx)
-    let also = a.reply_also_channel.get(mut cx)
-    let ch = a.channels.get(mut cx, root.channel)
-    let ch_name = match ch { .Some(c) => c.name.clone(), .None => "general" }
-    let pres = user_presence_of(a, mut cx, root.author)
+// Actions
 
-    let editing_rid = a.editing_reply.get(mut cx)
-    let edit_rtxt = a.edit_reply_text.get(mut cx)
-    let me_logged = a.me_logged_in.get(mut cx)
-    let me_id = a.me_id.get(mut cx)
+@derive(bite.Action)
+fn toggle_reply_also_channel(mut app: SnackApp, mut ctx: bite.Cx) { app.reply_also_channel.set(mut ctx, !app.reply_also_channel.untrack()) }
+
+@derive(bite.Action)
+fn cancel_edit_reply(mut app: SnackApp, mut ctx: bite.Cx) {
+    app.editing_reply.set(mut ctx, 0u64)
+    app.edit_reply_text.set(mut ctx, "")
+}
+
+// View
+
+@derive(bite.Component)
+fn view_thread(app: SnackApp, parent_id: u64, mut ctx: bite.Cx) -> bite.View {
+    let .Some(root) = app.messages.get(mut ctx, parent_id) else { return bite.none() }
+    let reply_ids = app.replies.group_ids(mut ctx, parent_id)
+    let r_draft = app.reply_draft.get(mut ctx)
+    let also = app.reply_also_channel.get(mut ctx)
+    let ch = app.channels.get(mut ctx, root.channel)
+    let ch_name = match ch { .Some(c) => c.name.clone(), .None => "general" }
+    let pres = user_presence_of(app, mut ctx, root.author)
+
+    let editing_rid = app.editing_reply.get(mut ctx)
+    let edit_rtxt = app.edit_reply_text.get(mut ctx)
+    let me_logged = app.me_logged_in.get(mut ctx)
+    let me_id = app.me_id.get(mut ctx)
 
     bite.html"""
     <aside class="Thread" aria-label="Thread">
@@ -22,19 +36,19 @@ pub fn view_thread(a: SnackApp, parent_id: u64, mut cx: bite.Cx) -> bite.View {
           <h3>Thread</h3>
           <span>#${ch_name}</span>
         </div>
-        <button type="button" class="close" aria-label="Close thread" on:click=${cx.on(Msg.CloseThread)}>×</button>
+        <button type="button" class="close" aria-label="Close thread" on:click=${ctx.on(close_thread.with())}>×</button>
       </header>
 
-      <div class="scroll" ${a.thread_scroll_ref}>
+      <div class="scroll" ${app.thread_scroll_ref}>
         <div class="root">
           <div class="entry">
-            ${view_avatar(root.author, "md", pres, true, mut cx)}
+            ${view_avatar(root.author, "md", pres, true, mut ctx)}
             <div class="content">
               <div class="meta"><strong>${root.author}</strong><span>${root.time}</span></div>
               ${if !root.text.is_empty() {
                   bite.html"<div class='rich'>${bite.raw_html(render_snack_markdown(root.text))}</div>"
               } else { bite.none() }}
-              ${view_gallery(root.id, root.attachments, mut cx)}
+              ${view_gallery(root.id, root.attachments, mut ctx)}
             </div>
           </div>
         </div>
@@ -45,13 +59,13 @@ pub fn view_thread(a: SnackApp, parent_id: u64, mut cx: bite.Cx) -> bite.View {
 
         <div class="list">
           ${bite.for_each_view(reply_ids, |rid| {
-              let .Some(rp) = a.replies.get(mut cx, rid) else { return bite.none() }
-              let rpres = user_presence_of(a, mut cx, rp.author)
+              let .Some(rp) = app.replies.get(mut ctx, rid) else { return bite.none() }
+              let rpres = user_presence_of(app, mut ctx, rp.author)
               let can_edit_r = !rp.deleted && (rid >= DEMO_REPLY_BASE || (me_logged && rp.author_id != 0u64 && rp.author_id == me_id))
               let is_editing_r = editing_rid == rid
               bite.html"""
               <div class="entry">
-                ${view_avatar(rp.author, "sm", rpres, true, mut cx)}
+                ${view_avatar(rp.author, "sm", rpres, true, mut ctx)}
                 <div class="content">
                   <div class="meta">
                     <strong>${rp.author}</strong>
@@ -60,8 +74,8 @@ pub fn view_thread(a: SnackApp, parent_id: u64, mut cx: bite.Cx) -> bite.View {
                     ${if can_edit_r && !is_editing_r {
                         bite.html"""
                         <span class="actions">
-                          <button type="button" class="act" aria-label="Edit reply" on:click=${cx.on(Msg.StartEditReply { id: rid })}>Edit</button>
-                          <button type="button" class="act danger" aria-label="Delete reply" on:click=${cx.on(Msg.DeleteReply { id: rid })}>Delete</button>
+                          <button type="button" class="act" aria-label="Edit reply" on:click=${ctx.on(start_edit_reply.with(rid))}>Edit</button>
+                          <button type="button" class="act danger" aria-label="Delete reply" on:click=${ctx.on(delete_reply.with(rid))}>Delete</button>
                         </span>
                         """
                     } else { bite.none() }}
@@ -72,13 +86,13 @@ pub fn view_thread(a: SnackApp, parent_id: u64, mut cx: bite.Cx) -> bite.View {
                         <textarea
                           class="input"
                           rows="2"
-                          on:input=${cx.on(Msg.EditReplyInput)}
-                          on:compositionend=${cx.on(Msg.EditReplyInput)}
-                          on:keydown=${cx.on(Msg.EditReplyKeyDown)}
+                          on:input=${ctx.on(edit_reply_input.with())}
+                          on:compositionend=${ctx.on(edit_reply_input.with())}
+                          on:keydown=${ctx.on(edit_reply_key_down.with())}
                         >${edit_rtxt}</textarea>
                         <div class="controls">
-                          <button type="button" class="btn" on:click=${cx.on(Msg.CancelEditReply)}>Cancel</button>
-                          <button type="button" class="btn primary" on:click=${cx.on(Msg.SaveEditReply)}>Save</button>
+                          <button type="button" class="btn" on:click=${ctx.on(cancel_edit_reply.with())}>Cancel</button>
+                          <button type="button" class="btn primary" on:click=${ctx.on(save_edit_reply.with())}>Save</button>
                         </div>
                       </div>
                       """
@@ -94,19 +108,19 @@ pub fn view_thread(a: SnackApp, parent_id: u64, mut cx: bite.Cx) -> bite.View {
         </div>
       </div>
 
-      <form class="form" on:submit=${cx.on(Msg.SendReply)}>
+      <form class="form" on:submit=${ctx.on(send_reply.with())}>
         <textarea
           class="input"
           rows="2"
           placeholder="Reply in thread..."
-          ${a.reply_ref}
-          on:input=${cx.on(Msg.ReplyInput)}
-          on:compositionend=${cx.on(Msg.ReplyInput)}
-          on:keydown=${cx.on(Msg.ReplyKeyDown)}
+          ${app.reply_ref}
+          on:input=${ctx.on(reply_input.with())}
+          on:compositionend=${ctx.on(reply_input.with())}
+          on:keydown=${ctx.on(reply_key_down.with())}
         >${r_draft}</textarea>
         <div class="foot">
           <label class="also">
-            <input type="checkbox" checked=${also} on:change=${cx.on(Msg.ToggleReplyAlsoChannel)} />
+            <input type="checkbox" checked=${also} on:change=${ctx.on(toggle_reply_also_channel.with())} />
             <span>Also send to #${ch_name}</span>
           </label>
           <button type="submit" class="btn primary" disabled=${r_draft.trim().is_empty()}>Reply</button>

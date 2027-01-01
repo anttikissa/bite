@@ -1,6 +1,6 @@
 namespace snack.client
 
-pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is_live: bool) -> bool {
+pub fn SnackApp.apply_record(mut app: SnackApp, mut ctx: bite.Cx, raw_line: str, is_live: bool) -> bool {
     let line = snack.common.trim_cr(raw_line)
     if line.is_empty() { return false }
     let p = line.split("\t")
@@ -8,15 +8,15 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
     let tag = p[0u64]
 
     if bite.str_eq(tag, "reset") {
-        a.sse_sync.last_event_id = 0u64
-        a.messages.clear(mut cx)
-        a.replies.clear(mut cx)
-        a.thread_parent.set(mut cx, 0u64)
-        a.oldest_id = 0u64
-        a.newest_id = 0u64
-        a.toast.set(mut cx, "Workspace reset to clean baseline")
-        let _ = cx.fetch_get("/api/snack/channels", cx.on(Msg.ChannelsRes))
-        a.load_channel(mut cx, a.active_ch.untrack(), "")
+        app.sse_sync.last_event_id = 0u64
+        app.messages.clear(mut ctx)
+        app.replies.clear(mut ctx)
+        app.thread_parent.set(mut ctx, 0u64)
+        app.oldest_id = 0u64
+        app.newest_id = 0u64
+        app.toast.set(mut ctx, "Workspace reset to clean baseline")
+        let _ = ctx.fetch_get("/api/snack/channels", ctx.on(channels_loaded.with()))
+        app.load_channel(mut ctx, app.active_ch.untrack(), "")
         return true
     }
 
@@ -24,29 +24,29 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
         if p.len() >= 4u64 {
             let last_tok = p[p.len() - 1u64]
             if last_tok.starts_with("c") {
-                a.client_id = last_tok.clone()
+                app.client_id = last_tok.clone()
                 let seq = snack.common.parse_u64_default(p[p.len() - 2u64], 0u64)
-                if seq > a.sse_sync.last_event_id { a.sse_sync.last_event_id = seq }
+                if seq > app.sse_sync.last_event_id { app.sse_sync.last_event_id = seq }
             } else {
                 let seq = snack.common.parse_u64_default(last_tok, 0u64)
-                if seq > a.sse_sync.last_event_id { a.sse_sync.last_event_id = seq }
+                if seq > app.sse_sync.last_event_id { app.sse_sync.last_event_id = seq }
             }
         }
-        a.sse_sync.on_open()
-        a.sse_live.set(mut cx, true)
+        app.sse_sync.on_open()
+        app.sse_live.set(mut ctx, true)
         return true
     }
 
     if bite.str_eq(tag, "change") && p.len() >= 5u64 {
         let seq = snack.common.parse_u64_default(p[1u64], 0u64)
-        if a.sse_sync.on_event(seq) {
+        if app.sse_sync.on_event(seq) {
             // Reconstruct inner payload after the 4th tab
             let inner = std.bytes.Bytes.with_capacity(line.len())
             for i in 4u64..p.len() {
                 if i > 4u64 { inner.push_byte(9u8) }
                 inner.push_str(p[i])
             }
-            return a.apply_record(mut cx, std.text.from_utf8_lossy(inner.view_of()), true)
+            return app.apply_record(mut ctx, std.text.from_utf8_lossy(inner.view_of()), true)
         }
         return false
     }
@@ -62,53 +62,53 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
             topic: p[5u64].clone(), unread: snack.common.parse_u64_default(p[6u64], 0u64).to_u32(),
             presence: p[7u64].clone(), last_read_id: lr, marked_unread: mu, pin_count: pc,
         }
-        a.channels.put(mut cx, id, move ch)
+        app.channels.put(mut ctx, id, move ch)
         return true
     }
 
     if bite.str_eq(tag, "ch_edit") && p.len() >= 7u64 {
         let id = snack.common.parse_u64_default(p[1u64], 0u64)
-        if a.channels.untrack(id) is .Some(c0) {
+        if app.channels.untrack(id) is .Some(c0) {
             let c1 = Channel {
                 id, slug: p[2u64].clone(), kind: p[3u64].clone(), name: p[4u64].clone(),
                 topic: p[5u64].clone(), unread: c0.unread, presence: p[6u64].clone(),
                 last_read_id: c0.last_read_id, marked_unread: c0.marked_unread, pin_count: c0.pin_count,
             }
-            a.channels.put(mut cx, id, move c1)
+            app.channels.put(mut ctx, id, move c1)
         }
         return true
     }
 
     if bite.str_eq(tag, "notfound") && p.len() >= 2u64 {
-        a.missing_slug.set(mut cx, p[1u64].clone())
+        app.missing_slug.set(mut ctx, p[1u64].clone())
         return true
     }
 
     if bite.str_eq(tag, "meta") && p.len() >= 4u64 {
         let cid = snack.common.parse_u64_default(p[1u64], 1u64)
-        a.active_ch.set(mut cx, cid)
-        a.set_recent_channels(mut cx, [cid], a.recent_chs.untrack())
-        if a.sse_ch != cid { a.start_sse(mut cx, cid) }
-        if a.clear_on_feed_res {
-            a.clear_on_feed_res = false
-            a.messages.clear_group(mut cx, cid)
-            a.oldest_id = 0u64
-            a.newest_id = 0u64
-            a.has_more.set(mut cx, p[2u64] == "1")
+        app.active_ch.set(mut ctx, cid)
+        app.set_recent_channels(mut ctx, [cid], app.recent_chs.untrack())
+        if app.sse_ch != cid { app.start_sse(mut ctx, cid) }
+        if app.clear_on_feed_res {
+            app.clear_on_feed_res = false
+            app.messages.clear_group(mut ctx, cid)
+            app.oldest_id = 0u64
+            app.newest_id = 0u64
+            app.has_more.set(mut ctx, p[2u64] == "1")
             let has_n = p.len() >= 5u64 && p[4u64] == "1"
-            a.has_newer.set(mut cx, has_n)
-            a.oldest_id = snack.common.parse_u64_default(p[3u64], 0u64)
-            if p.len() >= 6u64 { a.newest_id = snack.common.parse_u64_default(p[5u64], 0u64) }
+            app.has_newer.set(mut ctx, has_n)
+            app.oldest_id = snack.common.parse_u64_default(p[3u64], 0u64)
+            if p.len() >= 6u64 { app.newest_id = snack.common.parse_u64_default(p[5u64], 0u64) }
         } else {
             let old = snack.common.parse_u64_default(p[3u64], 0u64)
             let new_id = if p.len() >= 6u64 { snack.common.parse_u64_default(p[5u64], 0u64) } else { 0u64 }
-            if a.loading_newer.untrack() {
+            if app.loading_newer.untrack() {
                 let has_n = p.len() >= 5u64 && p[4u64] == "1"
-                a.has_newer.set(mut cx, has_n)
-                if new_id > a.newest_id { a.newest_id = new_id }
+                app.has_newer.set(mut ctx, has_n)
+                if new_id > app.newest_id { app.newest_id = new_id }
             } else {
-                a.has_more.set(mut cx, p[2u64] == "1")
-                if a.oldest_id == 0u64 || (old > 0u64 && old < a.oldest_id) { a.oldest_id = old }
+                app.has_more.set(mut ctx, p[2u64] == "1")
+                if app.oldest_id == 0u64 || (old > 0u64 && old < app.oldest_id) { app.oldest_id = old }
             }
         }
         return true
@@ -121,12 +121,12 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
         let nonce = p[8u64].clone()
         // Remove optimistic placeholder with matching nonce
         if !nonce.is_empty() {
-            let cur_ids = a.messages.untrack_group_ids(cid)
+            let cur_ids = app.messages.untrack_group_ids(cid)
             for existing_id in cur_ids {
                 if existing_id >= TEMP_ID_BASE {
-                    if a.messages.untrack(existing_id) is .Some(em) {
+                    if app.messages.untrack(existing_id) is .Some(em) {
                         if bite.str_eq(em.nonce, nonce) {
-                            a.messages.remove(mut cx, existing_id)
+                            app.messages.remove(mut ctx, existing_id)
                         }
                     }
                 }
@@ -140,40 +140,40 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
         let bcast_prev = if p.len() >= 15u64 { p[14u64].clone() } else { "" }
         let atts = if p.len() >= 16u64 { parse_attachments(p[15u64]) } else { [] }
         let author_id = if p.len() >= 17u64 { snack.common.parse_u64_default(p[16u64], 0u64) } else { 0u64 }
-        let me_name = a.me_display_name.untrack()
-        let is_mine = if a.me_logged_in.untrack() && author_id != 0u64 {
-            author_id == a.me_id.untrack()
+        let me_name = app.me_display_name.untrack()
+        let is_mine = if app.me_logged_in.untrack() && author_id != 0u64 {
+            author_id == app.me_id.untrack()
         } else {
             bite.str_eq(author, me_name) || bite.str_eq(author, "You")
         }
-        let is_new = a.messages.untrack(id) is .None
-        let is_active = cid == a.active_ch.untrack()
+        let is_new = app.messages.untrack(id) is .None
+        let is_active = cid == app.active_ch.untrack()
         // For live messages in non-active sidebar channels, only bump the channel unread badge
         // so browser WASM memory stays flat when 100 bots are active across many channels.
         if is_live && !is_active {
             if !is_mine && !deleted {
-                if a.channels.untrack(cid) is .Some(c0) {
+                if app.channels.untrack(cid) is .Some(c0) {
                     let c1 = Channel {
                         id: c0.id, slug: c0.slug.clone(), kind: c0.kind.clone(), name: c0.name.clone(),
                         topic: c0.topic.clone(), unread: c0.unread + 1u32, presence: c0.presence.clone(),
                         last_read_id: c0.last_read_id, marked_unread: c0.marked_unread, pin_count: c0.pin_count,
                     }
-                    a.channels.put(mut cx, cid, move c1)
+                    app.channels.put(mut ctx, cid, move c1)
                 }
             }
             return true
         }
         // When viewing an older window (90+ unreads), keep the live message out of the rendered
         // slice so there is no gap, while still updating the unread count badge.
-        if is_live && is_new && is_active && a.has_newer.untrack() {
+        if is_live && is_new && is_active && app.has_newer.untrack() {
             if !is_mine && !deleted {
-                if a.channels.untrack(cid) is .Some(c0) {
+                if app.channels.untrack(cid) is .Some(c0) {
                     let c1 = Channel {
                         id: c0.id, slug: c0.slug.clone(), kind: c0.kind.clone(), name: c0.name.clone(),
                         topic: c0.topic.clone(), unread: c0.unread + 1u32, presence: c0.presence.clone(),
                         last_read_id: c0.last_read_id, marked_unread: c0.marked_unread, pin_count: c0.pin_count,
                     }
-                    a.channels.put(mut cx, cid, move c1)
+                    app.channels.put(mut ctx, cid, move c1)
                 }
             }
             return true
@@ -187,55 +187,55 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
             edited, pinned, deleted, broadcast_root_id: bcast_root,
             broadcast_preview: bcast_prev, attachments: move atts,
         }
-        a.messages.put_grouped_sorted(mut cx, id, cid, move msg)
-        if is_active && id < TEMP_ID_BASE && id > a.newest_id { a.newest_id = id }
+        app.messages.put_grouped_sorted(mut ctx, id, cid, move msg)
+        if is_active && id < TEMP_ID_BASE && id > app.newest_id { app.newest_id = id }
         if is_live && is_new && !deleted {
             if is_active {
                 if !is_mine {
-                    if a.channels.untrack(cid) is .Some(c0) {
-                        if !a.channel_has_divider.untrack() {
-                            a.channel_divider_id.set(mut cx, c0.last_read_id)
-                            a.channel_has_divider.set(mut cx, true)
-                            a.divider_drawn.set(mut cx, false)
-                            a.divider_fading.set(mut cx, false)
-                        } else if a.divider_fading.untrack() {
-                            if a.fade_timer != 0u32 { cx.abort(a.fade_timer); a.fade_timer = 0u32 }
-                            a.divider_fading.set(mut cx, false)
+                    if app.channels.untrack(cid) is .Some(c0) {
+                        if !app.channel_has_divider.untrack() {
+                            app.channel_divider_id.set(mut ctx, c0.last_read_id)
+                            app.channel_has_divider.set(mut ctx, true)
+                            app.divider_drawn.set(mut ctx, false)
+                            app.divider_fading.set(mut ctx, false)
+                        } else if app.divider_fading.untrack() {
+                            if app.fade_timer != 0u32 { ctx.abort(app.fade_timer); app.fade_timer = 0u32 }
+                            app.divider_fading.set(mut ctx, false)
                         }
                         let c1 = Channel {
                             id: c0.id, slug: c0.slug.clone(), kind: c0.kind.clone(), name: c0.name.clone(),
                             topic: c0.topic.clone(), unread: c0.unread + 1u32, presence: c0.presence.clone(),
                             last_read_id: c0.last_read_id, marked_unread: c0.marked_unread, pin_count: c0.pin_count,
                         }
-                        a.channels.put(mut cx, cid, move c1)
+                        app.channels.put(mut ctx, cid, move c1)
                     }
-                    a.live_enter.set(mut cx, .Some(id))
-                    if a.enter_glow_timer != 0u32 { cx.abort(a.enter_glow_timer) }
-                    a.enter_glow_timer = cx.timer(1300u32, cx.on(Msg.EnterGlowTimer))
+                    app.live_enter.set(mut ctx, .Some(id))
+                    if app.enter_glow_timer != 0u32 { ctx.abort(app.enter_glow_timer) }
+                    app.enter_glow_timer = ctx.timer(1300u32, ctx.on(enter_glow_timer.with()))
                 }
-                if a.at_bottom {
+                if app.at_bottom {
                     // Keep the live DOM slice lean when pinned at the bottom for long sessions
-                    let gids = a.messages.untrack_group_ids(cid)
+                    let gids = app.messages.untrack_group_ids(cid)
                     if gids.len() > 120u64 {
                         let drop_n = gids.len() - 100u64
                         for di in 0u64..drop_n {
-                            a.messages.remove(mut cx, gids[di])
+                            app.messages.remove(mut ctx, gids[di])
                         }
                         if drop_n < gids.len() {
-                            a.oldest_id = gids[drop_n]
-                            a.has_more.set(mut cx, true)
+                            app.oldest_id = gids[drop_n]
+                            app.has_more.set(mut ctx, true)
                         }
                     }
-                    feed_call(mut cx, a.feed_ref, if is_mine { "scrollToBottom" } else { "followBottom" }, "smooth")
+                    feed_call(mut ctx, app.feed_ref, if is_mine { "scrollToBottom" } else { "followBottom" }, "smooth")
                 }
             } else if !is_mine {
-                if a.channels.untrack(cid) is .Some(c0) {
+                if app.channels.untrack(cid) is .Some(c0) {
                     let c1 = Channel {
                         id: c0.id, slug: c0.slug.clone(), kind: c0.kind.clone(), name: c0.name.clone(),
                         topic: c0.topic.clone(), unread: c0.unread + 1u32, presence: c0.presence.clone(),
                         last_read_id: c0.last_read_id, marked_unread: c0.marked_unread, pin_count: c0.pin_count,
                     }
-                    a.channels.put(mut cx, cid, move c1)
+                    app.channels.put(mut ctx, cid, move c1)
                 }
             }
         }
@@ -244,7 +244,7 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
 
     if bite.str_eq(tag, "edit") && p.len() >= 4u64 {
         let mid = snack.common.parse_u64_default(p[2u64], 0u64)
-        if a.messages.untrack(mid) is .Some(m0) {
+        if app.messages.untrack(mid) is .Some(m0) {
             let next_atts = if p.len() >= 5u64 { parse_attachments(p[4u64]) } else { m0.attachments.clone() }
             let m1 = ChatMsg {
                 id: m0.id, channel: m0.channel, author_id: m0.author_id, author: m0.author.clone(), time: m0.time.clone(),
@@ -254,21 +254,21 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
                 broadcast_root_id: m0.broadcast_root_id, broadcast_preview: m0.broadcast_preview.clone(),
                 attachments: move next_atts,
             }
-            a.messages.put_grouped_sorted(mut cx, mid, m0.channel, move m1)
+            app.messages.put_grouped_sorted(mut ctx, mid, m0.channel, move m1)
         }
         return true
     }
 
     if bite.str_eq(tag, "delete") && p.len() >= 3u64 {
         let mid = snack.common.parse_u64_default(p[2u64], 0u64)
-        if a.messages.untrack(mid) is .Some(m0) {
+        if app.messages.untrack(mid) is .Some(m0) {
             let m1 = ChatMsg {
                 id: m0.id, channel: m0.channel, author_id: m0.author_id, author: m0.author.clone(), time: m0.time.clone(),
                 reactions: [], replies: m0.replies, saved: false, nonce: m0.nonce.clone(),
                 pending: false, text: "", edited: false, pinned: false, deleted: true,
                 broadcast_root_id: 0u64, broadcast_preview: "", attachments: [],
             }
-            a.messages.put_grouped_sorted(mut cx, mid, m0.channel, move m1)
+            app.messages.put_grouped_sorted(mut ctx, mid, m0.channel, move m1)
         }
         return true
     }
@@ -277,7 +277,7 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
         let cid = snack.common.parse_u64_default(p[1u64], 0u64)
         let mid = snack.common.parse_u64_default(p[2u64], 0u64)
         let is_pin = p[3u64] == "1"
-        if a.messages.untrack(mid) is .Some(m0) {
+        if app.messages.untrack(mid) is .Some(m0) {
             let changed = m0.pinned != is_pin
             let m1 = ChatMsg {
                 id: m0.id, channel: m0.channel, author_id: m0.author_id, author: m0.author.clone(), time: m0.time.clone(),
@@ -287,16 +287,16 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
                 broadcast_root_id: m0.broadcast_root_id, broadcast_preview: m0.broadcast_preview.clone(),
                 attachments: m0.attachments.clone(),
             }
-            a.messages.put_grouped_sorted(mut cx, mid, m0.channel, move m1)
+            app.messages.put_grouped_sorted(mut ctx, mid, m0.channel, move m1)
             if changed {
-                if a.channels.untrack(cid) is .Some(c0) {
+                if app.channels.untrack(cid) is .Some(c0) {
                     let next_pc = if is_pin { c0.pin_count + 1u32 } else if c0.pin_count > 0u32 { c0.pin_count - 1u32 } else { 0u32 }
                     let c1 = Channel {
                         id: c0.id, slug: c0.slug.clone(), kind: c0.kind.clone(), name: c0.name.clone(),
                         topic: c0.topic.clone(), unread: c0.unread, presence: c0.presence.clone(),
                         last_read_id: c0.last_read_id, marked_unread: c0.marked_unread, pin_count: next_pc,
                     }
-                    a.channels.put(mut cx, cid, move c1)
+                    app.channels.put(mut ctx, cid, move c1)
                 }
             }
         }
@@ -305,7 +305,7 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
 
     if bite.str_eq(tag, "react") && p.len() >= 4u64 {
         let mid = snack.common.parse_u64_default(p[2u64], 0u64)
-        if a.messages.untrack(mid) is .Some(m0) {
+        if app.messages.untrack(mid) is .Some(m0) {
             let next_rx = parse_reactions_merging(p[3u64], m0.reactions.clone())
             let m1 = ChatMsg {
                 id: m0.id, channel: m0.channel, author_id: m0.author_id, author: m0.author.clone(), time: m0.time.clone(),
@@ -315,14 +315,14 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
                 broadcast_root_id: m0.broadcast_root_id, broadcast_preview: m0.broadcast_preview.clone(),
                 attachments: m0.attachments.clone(),
             }
-            a.messages.put_grouped_sorted(mut cx, mid, m0.channel, move m1)
+            app.messages.put_grouped_sorted(mut ctx, mid, m0.channel, move m1)
         }
         return true
     }
 
     if bite.str_eq(tag, "save") && p.len() >= 4u64 {
         let mid = snack.common.parse_u64_default(p[2u64], 0u64)
-        if a.messages.untrack(mid) is .Some(m0) {
+        if app.messages.untrack(mid) is .Some(m0) {
             let m1 = ChatMsg {
                 id: m0.id, channel: m0.channel, author_id: m0.author_id, author: m0.author.clone(), time: m0.time.clone(),
                 reactions: m0.reactions.clone(), replies: m0.replies, saved: p[3u64] == "1",
@@ -331,7 +331,7 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
                 broadcast_root_id: m0.broadcast_root_id, broadcast_preview: m0.broadcast_preview.clone(),
                 attachments: m0.attachments.clone(),
             }
-            a.messages.put_grouped_sorted(mut cx, mid, m0.channel, move m1)
+            app.messages.put_grouped_sorted(mut ctx, mid, m0.channel, move m1)
         }
         return true
     }
@@ -339,7 +339,7 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
     if bite.str_eq(tag, "reply") && p.len() >= 8u64 {
         let cid = snack.common.parse_u64_default(p[1u64], 1u64)
         let pid = snack.common.parse_u64_default(p[2u64], 0u64)
-        if is_live && cid != a.active_ch.untrack() && pid != a.thread_parent.untrack() {
+        if is_live && cid != app.active_ch.untrack() && pid != app.thread_parent.untrack() {
             return true
         }
         let rid = snack.common.parse_u64_default(p[3u64], 0u64)
@@ -351,8 +351,8 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
             id: rid, channel: cid, parent_id: pid, author_id: raid, author: p[4u64].clone(),
             time: p[5u64].clone(), text: unescape_wire_text(p[7u64]), edited: red, deleted: rdel,
         }
-        a.replies.put_grouped_sorted(mut cx, rid, pid, move rep)
-        if a.messages.untrack(pid) is .Some(m0) {
+        app.replies.put_grouped_sorted(mut ctx, rid, pid, move rep)
+        if app.messages.untrack(pid) is .Some(m0) {
             let m1 = ChatMsg {
                 id: m0.id, channel: m0.channel, author_id: m0.author_id, author: m0.author.clone(), time: m0.time.clone(),
                 reactions: m0.reactions.clone(), replies: total, saved: m0.saved,
@@ -361,7 +361,7 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
                 broadcast_root_id: m0.broadcast_root_id, broadcast_preview: m0.broadcast_preview.clone(),
                 attachments: m0.attachments.clone(),
             }
-            a.messages.put_grouped_sorted(mut cx, pid, m0.channel, move m1)
+            app.messages.put_grouped_sorted(mut ctx, pid, m0.channel, move m1)
         }
         return true
     }
@@ -369,13 +369,13 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
     if bite.str_eq(tag, "reply_edit") && p.len() >= 5u64 {
         let pid = snack.common.parse_u64_default(p[2u64], 0u64)
         let rid = snack.common.parse_u64_default(p[3u64], 0u64)
-        if a.replies.untrack(rid) is .Some(r0) {
+        if app.replies.untrack(rid) is .Some(r0) {
             let r1 = Reply {
                 id: r0.id, channel: r0.channel, parent_id: pid, author_id: r0.author_id,
                 author: r0.author.clone(), time: r0.time.clone(),
                 text: unescape_wire_text(p[4u64]), edited: true, deleted: false,
             }
-            a.replies.put_grouped_sorted(mut cx, rid, pid, move r1)
+            app.replies.put_grouped_sorted(mut ctx, rid, pid, move r1)
         }
         return true
     }
@@ -383,13 +383,13 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
     if bite.str_eq(tag, "reply_delete") && p.len() >= 4u64 {
         let pid = snack.common.parse_u64_default(p[2u64], 0u64)
         let rid = snack.common.parse_u64_default(p[3u64], 0u64)
-        if a.replies.untrack(rid) is .Some(r0) {
+        if app.replies.untrack(rid) is .Some(r0) {
             let r1 = Reply {
                 id: r0.id, channel: r0.channel, parent_id: pid, author_id: r0.author_id,
                 author: r0.author.clone(), time: r0.time.clone(),
                 text: "", edited: false, deleted: true,
             }
-            a.replies.put_grouped_sorted(mut cx, rid, pid, move r1)
+            app.replies.put_grouped_sorted(mut ctx, rid, pid, move r1)
         }
         return true
     }
@@ -398,13 +398,13 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
         let cid = snack.common.parse_u64_default(p[1u64], 0u64)
         let who = p[2u64].clone()
         let on = p[3u64] == "1"
-        if cid == a.active_ch.untrack() && !bite.str_eq(who, a.me_display_name.untrack()) {
+        if cid == app.active_ch.untrack() && !bite.str_eq(who, app.me_display_name.untrack()) {
             if on {
-                a.typing_user.set(mut cx, who)
-                if a.typing_timer_id != 0u32 { cx.abort(a.typing_timer_id) }
-                a.typing_timer_id = cx.timer(3000u32, cx.on(Msg.TypingTimer))
+                app.typing_user.set(mut ctx, who)
+                if app.typing_timer_id != 0u32 { ctx.abort(app.typing_timer_id) }
+                app.typing_timer_id = ctx.timer(3000u32, ctx.on(typing_timer.with()))
             } else {
-                a.typing_user.set(mut cx, "")
+                app.typing_user.set(mut ctx, "")
             }
         }
         return true
@@ -416,26 +416,26 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
         let mu = p[3u64] == "1"
         let has_cnt = p.len() >= 5u64
         let cnt = if has_cnt { snack.common.parse_u64_default(p[4u64], 0u64).to_u32() } else if mu { 1u32 } else { 0u32 }
-        if a.channels.untrack(cid) is .Some(c0) {
+        if app.channels.untrack(cid) is .Some(c0) {
             let c1 = Channel {
                 id: c0.id, slug: c0.slug.clone(), kind: c0.kind.clone(), name: c0.name.clone(),
                 topic: c0.topic.clone(), unread: cnt,
                 presence: c0.presence.clone(), last_read_id: lr, marked_unread: mu, pin_count: c0.pin_count,
             }
-            a.channels.put(mut cx, cid, move c1)
+            app.channels.put(mut ctx, cid, move c1)
         }
-        if cid == a.active_ch.untrack() {
-            if a.feed_opening {
+        if cid == app.active_ch.untrack() {
+            if app.feed_opening {
                 let has_un = cnt > 0u32 || mu
-                a.channel_has_divider.set(mut cx, has_un)
-                a.channel_divider_id.set(mut cx, if has_un { lr } else { 0u64 })
-                a.divider_fading.set(mut cx, false)
+                app.channel_has_divider.set(mut ctx, has_un)
+                app.channel_divider_id.set(mut ctx, if has_un { lr } else { 0u64 })
+                app.divider_fading.set(mut ctx, false)
             } else if mu {
-                a.channel_has_divider.set(mut cx, true)
-                a.channel_divider_id.set(mut cx, lr)
-                a.divider_fading.set(mut cx, false)
-            } else if cnt == 0u32 && !mu && !a.has_newer.untrack() && a.at_bottom {
-                a.schedule_bottom_settle(mut cx)
+                app.channel_has_divider.set(mut ctx, true)
+                app.channel_divider_id.set(mut ctx, lr)
+                app.divider_fading.set(mut ctx, false)
+            } else if cnt == 0u32 && !mu && !app.has_newer.untrack() && app.at_bottom {
+                app.schedule_bottom_settle(mut ctx)
             }
         }
         return true
@@ -452,7 +452,7 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
         // Update drafts_list cache
         let next_list: Vec<DraftEntry> = []
         let updated = false
-        for d in a.drafts_list.untrack() {
+        for d in app.drafts_list.untrack() {
             if bite.str_eq(d.scope, scope) {
                 updated = true
                 if !preview_txt.trim().is_empty() {
@@ -465,31 +465,31 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
         if !updated && !preview_txt.trim().is_empty() {
             next_list.push(DraftEntry { scope: scope.clone(), rev, text: preview_txt.clone() })
         }
-        a.drafts_list.set(mut cx, move next_list)
+        app.drafts_list.set(mut ctx, move next_list)
 
-        let cur_scope = "ch:${a.active_ch.untrack()}"
-        if bite.str_eq(scope, cur_scope) && !bite.str_eq(src_cid, a.client_id) {
+        let cur_scope = "ch:${app.active_ch.untrack()}"
+        if bite.str_eq(scope, cur_scope) && !bite.str_eq(src_cid, app.client_id) {
             if bite.ot_decode(op_wire) is .Some(remote0) {
                 let remote = move remote0
                 // Transform incoming remote op against any local inflight & pending ops!
-                if a.ot_inflight && !a.ot_inflight_op.value.is_empty() {
-                    if bite.ot_decode(a.ot_inflight_op.value) is .Some(inf) {
+                if app.ot_inflight && !app.ot_inflight_op.value.is_empty() {
+                    if bite.ot_decode(app.ot_inflight_op.value) is .Some(inf) {
                         let (r1, inf1) = bite.ot_transform(remote, inf)
                         remote = move r1
-                        a.ot_inflight_op = StringHolder { value: bite.ot_encode(inf1) }
+                        app.ot_inflight_op = StringHolder { value: bite.ot_encode(inf1) }
                     }
                 }
-                if !a.ot_pending_op.value.is_empty() {
-                    if bite.ot_decode(a.ot_pending_op.value) is .Some(pend) {
+                if !app.ot_pending_op.value.is_empty() {
+                    if bite.ot_decode(app.ot_pending_op.value) is .Some(pend) {
                         let (r2, pend1) = bite.ot_transform(remote, pend)
                         remote = move r2
-                        a.ot_pending_op = StringHolder { value: bite.ot_encode(pend1) }
+                        app.ot_pending_op = StringHolder { value: bite.ot_encode(pend1) }
                     }
                 }
-                let old_draft = a.draft.untrack()
+                let old_draft = app.draft.untrack()
                 let next_draft = bite.ot_apply(old_draft, remote)
-                a.draft.set(mut cx, next_draft)
-                a.draft_rev.set(mut cx, rev)
+                app.draft.set(mut ctx, next_draft)
+                app.draft_rev.set(mut ctx, rev)
             }
         }
         return true
@@ -497,3 +497,10 @@ pub fn SnackApp.apply_record(mut a: SnackApp, mut cx: bite.Cx, raw_line: str, is
 
     false
 }
+// Actions
+
+@derive(bite.Action)
+fn typing_timer(mut app: SnackApp, mut ctx: bite.Cx) { app.typing_user.set(mut ctx, "") }
+
+// View
+

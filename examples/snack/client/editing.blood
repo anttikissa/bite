@@ -1,71 +1,78 @@
 namespace snack.client
 
-pub fn SnackApp.do_edit_undo(mut a: SnackApp, mut cx: bite.Cx) {
-    let .Some(op) = (try a.edit_undo.pop()).ok() else { return }
-    let cur = a.edit_text.untrack()
+@derive(bite.Action)
+fn edit_undo(mut app: SnackApp, mut ctx: bite.Cx) {
+    let .Some(op) = (try app.edit_undo.pop()).ok() else { return }
+    let cur = app.edit_text.untrack()
     let del_u16 = bite.utf16_len(op.ins)
     let restored = bite.apply_utf16_splice(cur, op.at_u16, del_u16, op.prev_text)
-    a.edit_text.set(mut cx, restored)
-    a.edit_sel_start = op.sel_before
-    a.edit_sel_end = op.sel_before
-    cx.set_selection(a.edit_ref, op.sel_before, op.sel_before)
-    cx.focus_no_scroll(a.edit_ref)
-    a.edit_redo.push(move op)
+    app.edit_text.set(mut ctx, restored)
+    app.edit_sel_start = op.sel_before
+    app.edit_sel_end = op.sel_before
+    ctx.set_selection(app.edit_ref, op.sel_before, op.sel_before)
+    ctx.focus_no_scroll(app.edit_ref)
+    app.edit_redo.push(move op)
 }
 
-pub fn SnackApp.do_edit_redo(mut a: SnackApp, mut cx: bite.Cx) {
-    let .Some(op) = (try a.edit_redo.pop()).ok() else { return }
-    let cur = a.edit_text.untrack()
+@derive(bite.Action)
+fn edit_redo(mut app: SnackApp, mut ctx: bite.Cx) {
+    let .Some(op) = (try app.edit_redo.pop()).ok() else { return }
+    let cur = app.edit_text.untrack()
     let del_u16 = bite.utf16_len(op.prev_text)
     let reapplied = bite.apply_utf16_splice(cur, op.at_u16, del_u16, op.ins)
-    a.edit_text.set(mut cx, reapplied)
-    a.edit_sel_start = op.sel_after
-    a.edit_sel_end = op.sel_after
-    cx.set_selection(a.edit_ref, op.sel_after, op.sel_after)
-    cx.focus_no_scroll(a.edit_ref)
-    a.edit_undo.push(move op)
+    app.edit_text.set(mut ctx, reapplied)
+    app.edit_sel_start = op.sel_after
+    app.edit_sel_end = op.sel_after
+    ctx.set_selection(app.edit_ref, op.sel_after, op.sel_after)
+    ctx.focus_no_scroll(app.edit_ref)
+    app.edit_undo.push(move op)
 }
 
-pub fn SnackApp.on_start_edit_msg(mut a: SnackApp, mut cx: bite.Cx, id: u64) {
-    if a.messages.untrack(id) is .Some(m) {
-        let can_edit = !m.pending && !m.deleted && (is_demo_msg(id) || (a.me_logged_in.untrack() && m.author_id != 0u64 && m.author_id == a.me_id.untrack()))
+@derive(bite.Action)
+fn start_edit_msg(mut app: SnackApp, mut ctx: bite.Cx, id: u64) {
+    if app.messages.untrack(id) is .Some(m) {
+        let can_edit = !m.pending && !m.deleted && (is_demo_msg(id) || (app.me_logged_in.untrack() && m.author_id != 0u64 && m.author_id == app.me_id.untrack()))
         if !can_edit { return }
-        a.editing_msg.set(mut cx, .Some(id))
-        a.edit_text.set(mut cx, m.text.clone())
-        a.edit_atts.set(mut cx, m.attachments.clone())
-        a.edit_preview.set(mut cx, false)
-        a.edit_undo.clear()
-        a.edit_redo.clear()
+        app.editing_msg.set(mut ctx, .Some(id))
+        app.edit_text.set(mut ctx, m.text.clone())
+        app.edit_atts.set(mut ctx, m.attachments.clone())
+        app.edit_preview.set(mut ctx, false)
+        app.edit_undo.clear()
+        app.edit_redo.clear()
         let end = bite.utf16_len(m.text)
-        a.edit_sel_start = end
-        a.edit_sel_end = end
-        cx.focus(a.edit_ref)
-        cx.set_selection(a.edit_ref, end, end)
+        app.edit_sel_start = end
+        app.edit_sel_end = end
+        ctx.focus(app.edit_ref)
+        ctx.set_selection(app.edit_ref, end, end)
     }
 }
 
-pub fn SnackApp.on_cancel_edit_msg(mut a: SnackApp, mut cx: bite.Cx) {
-    if a.editing_msg.untrack() is .None && a.active_tab.untrack() == TAB_COMPONENTS {
-        a.show_toast(mut cx, "Demo MessageEditor cancelled")
+@derive(bite.Action)
+fn cancel_edit_msg(mut app: SnackApp, mut ctx: bite.Cx) {
+    if app.editing_msg.untrack() is .None && app.active_tab.untrack() == TAB_COMPONENTS {
+        app.show_toast(mut ctx, "Demo MessageEditor cancelled")
     }
-    a.editing_msg.clear(mut cx)
+    app.editing_msg.clear(mut ctx)
 }
 
-pub fn SnackApp.on_edit_before_input(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) {
+@derive(bite.Action)
+fn edit_before_input(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     if ev is .Input { input_type, .. } {
-        if input_type == "historyUndo" { cx.prevent_default(); a.do_edit_undo(mut cx) }
-        else if input_type == "historyRedo" { cx.prevent_default(); a.do_edit_redo(mut cx) }
+        if input_type == "historyUndo" { ctx.prevent_default(); edit_undo(mut app, mut ctx) }
+        else if input_type == "historyRedo" { ctx.prevent_default(); edit_redo(mut app, mut ctx) }
     }
 }
 
-pub fn SnackApp.on_edit_select(mut a: SnackApp, ev: bite.Event) {
+@derive(bite.Action)
+fn edit_select(mut app: SnackApp, ev: bite.Event) {
     if ev is .Input { sel_start_u16, sel_end_u16, .. } {
-        a.edit_sel_start = sel_start_u16
-        a.edit_sel_end = sel_end_u16
+        app.edit_sel_start = sel_start_u16
+        app.edit_sel_end = sel_end_u16
     }
 }
 
-pub fn SnackApp.on_edit_text_input(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) {
+@derive(bite.Action)
+fn edit_text_input(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     let (next_txt, ss, ee) = match ev {
         .Input { text, sel_start_u16, sel_end_u16, composing, .. } => {
             if composing { return }
@@ -74,100 +81,106 @@ pub fn SnackApp.on_edit_text_input(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Ev
         .CompositionEnd { text, sel_start_u16, sel_end_u16 } => (text.clone(), sel_start_u16, sel_end_u16),
         _ => return,
     }
-    let prev = a.edit_text.untrack()
+    let prev = app.edit_text.untrack()
     if !bite.str_eq(prev, next_txt) {
-        let op = bite.diff_utf16_edit(prev, next_txt, a.edit_sel_start, ee)
-        a.edit_undo.push(move op)
-        a.edit_redo.clear()
+        let op = bite.diff_utf16_edit(prev, next_txt, app.edit_sel_start, ee)
+        app.edit_undo.push(move op)
+        app.edit_redo.clear()
     }
-    a.edit_text.set(mut cx, next_txt)
-    a.edit_sel_start = ss
-    a.edit_sel_end = ee
+    app.edit_text.set(mut ctx, next_txt)
+    app.edit_sel_start = ss
+    app.edit_sel_end = ee
 }
 
-pub fn SnackApp.on_edit_key_down(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) {
+@derive(bite.Action)
+fn edit_key_down(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     if ev is .Key { key, mods, composing } {
         if composing { return }
         let cmd = (mods & (bite.MOD_CTRL | bite.MOD_META)) != 0u8
         let shift = (mods & bite.MOD_SHIFT) != 0u8
-        if bite.str_eq(key, "Escape") { cx.prevent_default(); a.editing_msg.clear(mut cx); return }
+        if bite.str_eq(key, "Escape") { ctx.prevent_default(); app.editing_msg.clear(mut ctx); return }
         if cmd && (bite.str_eq(key, "z") || bite.str_eq(key, "Z")) {
-            cx.prevent_default()
-            if shift { a.do_edit_redo(mut cx) } else { a.do_edit_undo(mut cx) }
+            ctx.prevent_default()
+            if shift { edit_redo(mut app, mut ctx) } else { edit_undo(mut app, mut ctx) }
             return
         }
-        if cmd && (bite.str_eq(key, "b") || bite.str_eq(key, "B")) { cx.prevent_default(); a.on(Node.Workspace, bite.pack(Msg.EditFormat { kind: 0u8 }), bite.Event.None, mut cx); return }
-        if cmd && (bite.str_eq(key, "i") || bite.str_eq(key, "I")) { cx.prevent_default(); a.on(Node.Workspace, bite.pack(Msg.EditFormat { kind: 1u8 }), bite.Event.None, mut cx); return }
-        if cmd && shift && (bite.str_eq(key, "x") || bite.str_eq(key, "X")) { cx.prevent_default(); a.on(Node.Workspace, bite.pack(Msg.EditFormat { kind: 2u8 }), bite.Event.None, mut cx); return }
-        if cmd && (bite.str_eq(key, "e") || bite.str_eq(key, "E")) { cx.prevent_default(); a.on(Node.Workspace, bite.pack(Msg.EditFormat { kind: 3u8 }), bite.Event.None, mut cx); return }
+        if cmd && (bite.str_eq(key, "b") || bite.str_eq(key, "B")) { ctx.prevent_default(); edit_format(mut app, mut ctx, 0u8); return }
+        if cmd && (bite.str_eq(key, "i") || bite.str_eq(key, "I")) { ctx.prevent_default(); edit_format(mut app, mut ctx, 1u8); return }
+        if cmd && shift && (bite.str_eq(key, "x") || bite.str_eq(key, "X")) { ctx.prevent_default(); edit_format(mut app, mut ctx, 2u8); return }
+        if cmd && (bite.str_eq(key, "e") || bite.str_eq(key, "E")) { ctx.prevent_default(); edit_format(mut app, mut ctx, 3u8); return }
         if bite.str_eq(key, "Enter") && !shift {
-            cx.prevent_default()
-            a.on(Node.Workspace, bite.pack(Msg.SaveEditMsg), bite.Event.None, mut cx)
+            ctx.prevent_default()
+            save_edit_msg(mut app, mut ctx)
         }
     }
 }
 
-pub fn SnackApp.on_edit_format(mut a: SnackApp, mut cx: bite.Cx, kind: u8) {
-    let prev = a.edit_text.untrack()
-    let res = toggle_slack_inline_style(prev, a.edit_sel_start, a.edit_sel_end, style_bit_for(kind))
+@derive(bite.Action)
+fn edit_format(mut app: SnackApp, mut ctx: bite.Cx, kind: u8) {
+    let prev = app.edit_text.untrack()
+    let res = toggle_slack_inline_style(prev, app.edit_sel_start, app.edit_sel_end, style_bit_for(kind))
     if !bite.str_eq(prev, res.text) {
-        let op = bite.diff_utf16_edit(prev, res.text, a.edit_sel_start, res.sel_end_u16)
-        a.edit_undo.push(move op)
-        a.edit_redo.clear()
+        let op = bite.diff_utf16_edit(prev, res.text, app.edit_sel_start, res.sel_end_u16)
+        app.edit_undo.push(move op)
+        app.edit_redo.clear()
     }
-    a.edit_text.set(mut cx, res.text)
-    a.edit_sel_start = res.sel_start_u16
-    a.edit_sel_end = res.sel_end_u16
-    cx.set_selection(a.edit_ref, res.sel_start_u16, res.sel_end_u16)
-    cx.focus_no_scroll(a.edit_ref)
+    app.edit_text.set(mut ctx, res.text)
+    app.edit_sel_start = res.sel_start_u16
+    app.edit_sel_end = res.sel_end_u16
+    ctx.set_selection(app.edit_ref, res.sel_start_u16, res.sel_end_u16)
+    ctx.focus_no_scroll(app.edit_ref)
 }
 
-pub fn SnackApp.on_edit_att_alt(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event, idx: u16) {
+@derive(bite.Action)
+fn edit_att_alt(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event, idx: u16) {
     if ev is .Input { text, .. } {
-        let cur = a.edit_atts.untrack()
+        let cur = app.edit_atts.untrack()
         let i = idx.to_u64()
         if i < cur.len() {
             let old = cur[i].clone()
             cur[i] = Attachment { hash: old.hash, filename: old.filename, alt: text.clone(), width: old.width, height: old.height }
-            a.edit_atts.set(mut cx, move cur)
+            app.edit_atts.set(mut ctx, move cur)
         }
     }
 }
 
-pub fn SnackApp.on_edit_att_move(mut a: SnackApp, mut cx: bite.Cx, idx: u16, dir: i8) {
-    let cur = a.edit_atts.untrack()
+@derive(bite.Action)
+fn edit_att_move(mut app: SnackApp, mut ctx: bite.Cx, idx: u16, dir: i8) {
+    let cur = app.edit_atts.untrack()
     let i = idx.to_u64()
     let j = (i.to_i64() + dir.to_i64()).to_u64()
     if i < cur.len() && j < cur.len() {
         let tmp = cur[i].clone()
         cur[i] = cur[j].clone()
         cur[j] = tmp
-        a.edit_atts.set(mut cx, move cur)
+        app.edit_atts.set(mut ctx, move cur)
     }
 }
 
-pub fn SnackApp.on_edit_att_remove(mut a: SnackApp, mut cx: bite.Cx, idx: u16) {
-    let cur = a.edit_atts.untrack()
+@derive(bite.Action)
+fn edit_att_remove(mut app: SnackApp, mut ctx: bite.Cx, idx: u16) {
+    let cur = app.edit_atts.untrack()
     let next: Vec<Attachment> = []
     for i in 0u64..cur.len() { if i != idx.to_u64() { next.push(cur[i].clone()) } }
-    a.edit_atts.set(mut cx, move next)
+    app.edit_atts.set(mut ctx, move next)
 }
 
-pub fn SnackApp.on_save_edit_msg(mut a: SnackApp, mut cx: bite.Cx) {
-    let txt = a.edit_text.untrack().trim().clone()
-    let atts = a.edit_atts.untrack()
+@derive(bite.Action)
+fn save_edit_msg(mut app: SnackApp, mut ctx: bite.Cx) {
+    let txt = app.edit_text.untrack().trim().clone()
+    let atts = app.edit_atts.untrack()
     if txt.is_empty() && atts.is_empty() {
-        a.show_toast(mut cx, "Message needs text or at least one image")
+        app.show_toast(mut ctx, "Message needs text or at least one image")
         return
     }
-    let .Some(mid) = a.editing_msg.untrack() else {
-        if a.active_tab.untrack() == TAB_COMPONENTS {
-            a.show_toast(mut cx, "Demo MessageEditor saved")
+    let .Some(mid) = app.editing_msg.untrack() else {
+        if app.active_tab.untrack() == TAB_COMPONENTS {
+            app.show_toast(mut ctx, "Demo MessageEditor saved")
         }
         return
     }
     if is_demo_msg(mid) {
-        if a.messages.untrack(mid) is .Some(m) {
+        if app.messages.untrack(mid) is .Some(m) {
             let m2 = ChatMsg {
                 id: m.id, channel: m.channel, author_id: m.author_id, author: m.author.clone(), time: m.time.clone(),
                 reactions: m.reactions.clone(), replies: m.replies, saved: m.saved, nonce: m.nonce.clone(),
@@ -175,14 +188,14 @@ pub fn SnackApp.on_save_edit_msg(mut a: SnackApp, mut cx: bite.Cx) {
                 deleted: m.deleted, broadcast_root_id: m.broadcast_root_id,
                 broadcast_preview: m.broadcast_preview.clone(), attachments: move atts,
             }
-            a.messages.put(mut cx, mid, move m2)
+            app.messages.put(mut ctx, mid, move m2)
         }
-        a.editing_msg.clear(mut cx)
-        a.show_toast(mut cx, "Updated demo message")
+        app.editing_msg.clear(mut ctx)
+        app.show_toast(mut ctx, "Updated demo message")
         return
     }
-    let ch = match a.messages.untrack(mid) { .Some(m) => m.channel, .None => a.active_ch.untrack() }
+    let ch = match app.messages.untrack(mid) { .Some(m) => m.channel, .None => app.active_ch.untrack() }
     let att_wire = format_attachments_wire(atts)
-    a.editing_msg.clear(mut cx)
-    let _ = cx.fetch_post("/api/snack/edit", "${ch}\t${mid}\t${escape_wire_text(txt)}\t${att_wire}", cx.on(Msg.MutRes))
+    app.editing_msg.clear(mut ctx)
+    let _ = ctx.fetch_post("/api/snack/edit", "${ch}\t${mid}\t${escape_wire_text(txt)}\t${att_wire}", ctx.on(change_saved.with()))
 }

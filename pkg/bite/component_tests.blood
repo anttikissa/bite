@@ -26,6 +26,11 @@ fn test_measured(mut s: TestState, mut ctx: Cx, base: u64, ev: Event) {
     if ev is .Measure { rects } { s.n += base + rects.len() }
 }
 
+@derive(Action)
+fn test_many(mut s: TestState, a: u64, b: u32, c: str, d: bool, e: u64) {
+    if d { s.n = a * 1000u64 + b.to_u64() * 100u64 + c.len() * 10u64 + e }
+}
+
 @derive(Component)
 fn test_view_row(s: TestState, id: u64, mut ctx: Cx) -> View {
     bite.html"<button on:click=${ctx.on(test_measure.with())}>${s.n + id}</button>"
@@ -44,6 +49,7 @@ impl Numbered for test_measure_mark { fn number() -> u64 { 3u64 } }
 impl Numbered for test_measured_mark { fn number() -> u64 { 4u64 } }
 impl Numbered for test_view_row_mark { fn number() -> u64 { 5u64 } }
 impl Numbered for test_view_mark { fn number() -> u64 { 6u64 } }
+impl Numbered for test_many_mark { fn number() -> u64 { 7u64 } }
 impl Ui for TestState {
     fn root() -> Vec<u8> { pack(test_view.with()) }
     fn draw(a: Self, call: [u8], mut cx: Cx) -> View {
@@ -73,6 +79,13 @@ test "an action call runs its function with the packed arguments" {
     assert s.n == 0u64
     assert test_rename.run(mut s, mut ctx, Event.None, pack(test_rename.with(10u64, "title")))
     assert s.n == 15u64
+}
+
+test "a function takes more than three arguments" {
+    let s = test_state(1u64)
+    let ctx = Cx.new(0u32, 0u32, LocalStore.new())
+    assert test_many.run(mut s, mut ctx, Event.None, pack(test_many.with(1u64, 2u32, "abc", true, 4u64)))
+    assert s.n == 1234u64
 }
 
 test "damaged arguments are refused" {

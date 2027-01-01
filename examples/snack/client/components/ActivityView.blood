@@ -2,10 +2,10 @@
 /// with rendered Snack Markdown excerpts, right split detail pane for reading and replying inline.
 namespace snack.client
 
-pub fn view_activity_page(a: SnackApp, mut cx: bite.Cx) -> bite.View {
-    let filter = a.activity_filter.get(mut cx) // 0=All, 1=DMs, 2=Mentions, 3=Threads, 4=Reactions
-    let items = a.activity_items.get(mut cx)
-    let sel_id = a.activity_selected.get(mut cx)
+pub fn view_activity_page(app: SnackApp, mut ctx: bite.Cx) -> bite.View {
+    let filter = app.activity_filter.get(mut ctx) // 0=All, 1=DMs, 2=Mentions, 3=Threads, 4=Reactions
+    let items = app.activity_items.get(mut ctx)
+    let sel_id = app.activity_selected.get(mut ctx)
 
     let filtered: Vec<u64> = []
     for i in 0u64..items.len() {
@@ -26,7 +26,7 @@ pub fn view_activity_page(a: SnackApp, mut cx: bite.Cx) -> bite.View {
         active_item = .Some(items[filtered[0u64]].clone())
     }
 
-    let drafts = a.inline_reply_drafts.get(mut cx)
+    let drafts = app.inline_reply_drafts.get(mut ctx)
 
     bite.html"""
     <main class="stage ActivityView">
@@ -34,15 +34,15 @@ pub fn view_activity_page(a: SnackApp, mut cx: bite.Cx) -> bite.View {
       <div class="list-pane">
         <header class="pane-head">
           <div class="top-row">
-            <a class="back" href=${a.href("/")} data-transition="slide-out" aria-label="Back">‹</a>
+            <a class="back" href=${app.href("/")} data-transition="slide-out" aria-label="Back">‹</a>
             <h2>Activity</h2>
           </div>
           <div class="tabs" role="tablist" aria-label="Activity filters">
-            <button type="button" class="tab" class:active=${filter == 0u8} on:click=${cx.on(Msg.SetActivityFilter { kind: 0u8 })}>All</button>
-            <button type="button" class="tab" class:active=${filter == 1u8} on:click=${cx.on(Msg.SetActivityFilter { kind: 1u8 })}>DMs</button>
-            <button type="button" class="tab" class:active=${filter == 2u8} on:click=${cx.on(Msg.SetActivityFilter { kind: 2u8 })}>Mentions</button>
-            <button type="button" class="tab" class:active=${filter == 3u8} on:click=${cx.on(Msg.SetActivityFilter { kind: 3u8 })}>Threads</button>
-            <button type="button" class="tab" class:active=${filter == 4u8} on:click=${cx.on(Msg.SetActivityFilter { kind: 4u8 })}>Reactions</button>
+            <button type="button" class="tab" class:active=${filter == 0u8} on:click=${ctx.on(set_activity_filter.with(0u8))}>All</button>
+            <button type="button" class="tab" class:active=${filter == 1u8} on:click=${ctx.on(set_activity_filter.with(1u8))}>DMs</button>
+            <button type="button" class="tab" class:active=${filter == 2u8} on:click=${ctx.on(set_activity_filter.with(2u8))}>Mentions</button>
+            <button type="button" class="tab" class:active=${filter == 3u8} on:click=${ctx.on(set_activity_filter.with(3u8))}>Threads</button>
+            <button type="button" class="tab" class:active=${filter == 4u8} on:click=${ctx.on(set_activity_filter.with(4u8))}>Reactions</button>
           </div>
         </header>
 
@@ -55,16 +55,16 @@ pub fn view_activity_page(a: SnackApp, mut cx: bite.Cx) -> bite.View {
                 ${bite.for_each_view(filtered, |i| {
                     let it = items[i]
                     let is_sel = match active_item { .Some(ai) => ai.msg_id == it.msg_id, .None => false }
-                    let pres = user_presence_of(a, mut cx, it.author)
+                    let pres = user_presence_of(app, mut ctx, it.author)
                     let rendered = render_snack_markdown(it.text)
                     bite.html"""
                     <button
                       type="button"
                       class="row"
                       class:selected=${is_sel}
-                      on:click=${cx.on(Msg.SelectActivity { msg_id: it.msg_id, channel: it.channel })}
+                      on:click=${ctx.on(select_activity.with(it.msg_id, it.channel))}
                     >
-                      ${view_avatar(it.author, "sm", pres, false, mut cx)}
+                      ${view_avatar(it.author, "sm", pres, false, mut ctx)}
                       <div class="copy">
                         <div class="meta">
                           <strong>${it.author}</strong>
@@ -92,10 +92,10 @@ pub fn view_activity_page(a: SnackApp, mut cx: bite.Cx) -> bite.View {
         ${match active_item {
             .None => bite.html"<div class='empty'><h3>Select an activity item</h3><p>Click any mention, reaction, DM, or thread on the left to inspect and reply.</p></div>"
             .Some(it) => {
-                let jump_href = a.ch_href(it.slug.clone(), it.parent_id)
-                let pres = user_presence_of(a, mut cx, it.author)
-                let m_opt = a.messages.get(mut cx, it.msg_id)
-                let rep_ids = a.replies.group_ids(mut cx, it.msg_id)
+                let jump_href = app.ch_href(it.slug.clone(), it.parent_id)
+                let pres = user_presence_of(app, mut ctx, it.author)
+                let m_opt = app.messages.get(mut ctx, it.msg_id)
+                let rep_ids = app.replies.group_ids(mut ctx, it.msg_id)
                 let r_draft = inline_draft_get(drafts, it.msg_id)
                 bite.html"""
                 <div class="detail-wrap">
@@ -109,7 +109,7 @@ pub fn view_activity_page(a: SnackApp, mut cx: bite.Cx) -> bite.View {
 
                   <div class="detail-scroll">
                     <div class="msg-block">
-                      ${view_avatar(it.author, "md", pres, true, mut cx)}
+                      ${view_avatar(it.author, "md", pres, true, mut ctx)}
                       <div class="body">
                         <div class="meta">
                           <strong>${it.author}</strong>
@@ -119,8 +119,8 @@ pub fn view_activity_page(a: SnackApp, mut cx: bite.Cx) -> bite.View {
                         ${if m_opt is .Some(m) {
                             bite.html"""
                             <div>
-                              ${view_gallery(m.id, m.attachments, mut cx)}
-                              ${view_reactions(m, mut cx)}
+                              ${view_gallery(m.id, m.attachments, mut ctx)}
+                              ${view_reactions(m, mut ctx)}
                             </div>
                             """
                         } else { bite.none() }}
@@ -132,11 +132,11 @@ pub fn view_activity_page(a: SnackApp, mut cx: bite.Cx) -> bite.View {
                         <div class="detail-replies">
                           <div class="count">${if rep_ids.len() == 1u64 { "1 reply" } else { "${rep_ids.len()} replies" }}</div>
                           ${bite.for_each_view(rep_ids, |rid| {
-                              let .Some(rp) = a.replies.get(mut cx, rid) else { return bite.none() }
-                              let rpres = user_presence_of(a, mut cx, rp.author)
+                              let .Some(rp) = app.replies.get(mut ctx, rid) else { return bite.none() }
+                              let rpres = user_presence_of(app, mut ctx, rp.author)
                               bite.html"""
                               <div class="reply">
-                                ${view_avatar(rp.author, "sm", rpres, true, mut cx)}
+                                ${view_avatar(rp.author, "sm", rpres, true, mut ctx)}
                                 <div class="body">
                                   <div class="meta"><strong>${rp.author}</strong><span>${rp.time}</span></div>
                                   <div class="rich">${bite.raw_html(render_snack_markdown(rp.text))}</div>
@@ -149,14 +149,14 @@ pub fn view_activity_page(a: SnackApp, mut cx: bite.Cx) -> bite.View {
                     } else { bite.none() }}
                   </div>
 
-                  <form class="detail-reply" on:submit=${cx.on(Msg.SendInlineReply { id: it.msg_id })}>
+                  <form class="detail-reply" on:submit=${ctx.on(send_inline_reply.with(it.msg_id))}>
                     <textarea
                       class="reply-field"
                       rows="2"
                       placeholder="Reply to thread..."
-                      on:input=${cx.on(Msg.InlineReplyInput { id: it.msg_id })}
-                      on:compositionend=${cx.on(Msg.InlineReplyInput { id: it.msg_id })}
-                      on:keydown=${cx.on(Msg.InlineReplyKeyDown { id: it.msg_id })}
+                      on:input=${ctx.on(inline_reply_input.with(it.msg_id))}
+                      on:compositionend=${ctx.on(inline_reply_input.with(it.msg_id))}
+                      on:keydown=${ctx.on(inline_reply_key_down.with(it.msg_id))}
                     >${r_draft}</textarea>
                     <div class="foot">
                       <button type="submit" class="send" disabled=${r_draft.trim().is_empty()}>Reply</button>

@@ -18,7 +18,7 @@ priv fn move_att_in_vec(cur: Vec<Attachment>, from: u64, to: u64) -> Vec<Attachm
     out
 }
 
-pub fn SnackApp.upload_staged_files(mut a: SnackApp, mut cx: bite.Cx, raw_lines: str, target: u8, insert_at: u16) {
+pub fn SnackApp.upload_staged_files(mut app: SnackApp, mut ctx: bite.Cx, raw_lines: str, target: u8, insert_at: u16) {
     let started = false
     for line in raw_lines.split("\n") {
         let t = line.trim()
@@ -28,63 +28,68 @@ pub fn SnackApp.upload_staged_files(mut a: SnackApp, mut cx: bite.Cx, raw_lines:
         if parts.is_empty() || parts[0u64].is_empty() { continue }
         let tok = parts[0u64]
         started = true
-        let _ = cx.fetch_post("/api/snack/blobs", "@upload:${tok}", cx.on(Msg.UploadRes { target, insert_at }))
+        let _ = ctx.fetch_post("/api/snack/blobs", "@upload:${tok}", ctx.on(files_uploaded.with(target, insert_at)))
     }
     if started {
-        a.uploading.set(mut cx, true)
+        app.uploading.set(mut ctx, true)
     }
 }
 
-pub fn SnackApp.on_att_drag_start(mut a: SnackApp, mut cx: bite.Cx, target: u8, idx: u16) {
-    cx.stop_propagation()
-    a.drag_att_target = target
-    a.drag_att_idx = idx
-    a.drag_att_moved = false
-    a.drag_att_active.set(mut cx, idx.to_i32())
+@derive(bite.Action)
+fn att_drag_start(mut app: SnackApp, mut ctx: bite.Cx, target: u8, idx: u16) {
+    ctx.stop_propagation()
+    app.drag_att_target = target
+    app.drag_att_idx = idx
+    app.drag_att_moved = false
+    app.drag_att_active.set(mut ctx, idx.to_i32())
 }
 
-pub fn SnackApp.on_att_drag_over(mut a: SnackApp, mut cx: bite.Cx, target: u8, idx: u16) {
-    if a.drag_att_target == target && a.drag_att_idx != idx {
-        let from = a.drag_att_idx.to_u64()
+@derive(bite.Action)
+fn att_drag_over(mut app: SnackApp, mut ctx: bite.Cx, target: u8, idx: u16) {
+    if app.drag_att_target == target && app.drag_att_idx != idx {
+        let from = app.drag_att_idx.to_u64()
         let to = idx.to_u64()
         if target == 1u8 {
-            let next = move_att_in_vec(a.draft_atts.untrack(), from, to)
-            a.draft_atts.set(mut cx, move next)
+            let next = move_att_in_vec(app.draft_atts.untrack(), from, to)
+            app.draft_atts.set(mut ctx, move next)
         } else if target == 2u8 {
-            let next = move_att_in_vec(a.edit_atts.untrack(), from, to)
-            a.edit_atts.set(mut cx, move next)
+            let next = move_att_in_vec(app.edit_atts.untrack(), from, to)
+            app.edit_atts.set(mut ctx, move next)
         }
-        a.drag_att_idx = idx
-        a.drag_att_moved = true
-        a.drag_att_active.set(mut cx, idx.to_i32())
+        app.drag_att_idx = idx
+        app.drag_att_moved = true
+        app.drag_att_active.set(mut ctx, idx.to_i32())
     }
 }
 
-pub fn SnackApp.on_att_drag_end(mut a: SnackApp, mut cx: bite.Cx, target: u8, idx: u16) {
-    cx.stop_propagation()
-    let was_click = a.drag_att_target == target && !a.drag_att_moved
-    a.drag_att_target = 0u8
-    a.drag_att_moved = false
-    a.drag_att_active.set(mut cx, -1i32)
+@derive(bite.Action)
+fn att_drag_end(mut app: SnackApp, mut ctx: bite.Cx, target: u8, idx: u16) {
+    ctx.stop_propagation()
+    let was_click = app.drag_att_target == target && !app.drag_att_moved
+    app.drag_att_target = 0u8
+    app.drag_att_moved = false
+    app.drag_att_active.set(mut ctx, -1i32)
     if was_click {
-        a.lightbox_source.set(mut cx, target)
-        a.lightbox_msg.set(mut cx, 0u64)
-        a.lightbox_idx.set(mut cx, idx)
-        a.lightbox_zoom.set(mut cx, 100u16)
-        a.lightbox_edit_details.set(mut cx, false)
+        app.lightbox_source.set(mut ctx, target)
+        app.lightbox_msg.set(mut ctx, 0u64)
+        app.lightbox_idx.set(mut ctx, idx)
+        app.lightbox_zoom.set(mut ctx, 100u16)
+        app.lightbox_edit_details.set(mut ctx, false)
     }
 }
 
-pub fn SnackApp.on_att_drag_cancel(mut a: SnackApp, mut cx: bite.Cx) {
-    if a.drag_att_target != 0u8 {
-        a.drag_att_target = 0u8
-        a.drag_att_moved = false
-        a.drag_att_active.set(mut cx, -1i32)
+@derive(bite.Action)
+fn att_drag_cancel(mut app: SnackApp, mut ctx: bite.Cx) {
+    if app.drag_att_target != 0u8 {
+        app.drag_att_target = 0u8
+        app.drag_att_moved = false
+        app.drag_att_active.set(mut ctx, -1i32)
     }
 }
 
-pub fn SnackApp.on_upload_res(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event, target: u8, insert_at: u16) {
-    a.uploading.set(mut cx, false)
+@derive(bite.Action)
+fn files_uploaded(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event, target: u8, insert_at: u16) {
+    app.uploading.set(mut ctx, false)
     if ev is .Net { kind: .Done, data, .. } {
         let line = bite.bytes_to_str(data).trim()
         let p = line.split("\t")
@@ -97,7 +102,7 @@ pub fn SnackApp.on_upload_res(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event, 
                 height: snack.common.parse_u64_default(p[4u64], 0u64).to_u32(),
             }
             if target == 0u8 {
-                let cur = a.draft_atts.untrack()
+                let cur = app.draft_atts.untrack()
                 let next: Vec<Attachment> = []
                 let idx = insert_at.to_u64()
                 let placed = false
@@ -106,9 +111,9 @@ pub fn SnackApp.on_upload_res(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event, 
                     next.push(cur[i].clone())
                 }
                 if !placed { next.push(att) }
-                a.draft_atts.set(mut cx, move next)
+                app.draft_atts.set(mut ctx, move next)
             } else {
-                let cur = a.edit_atts.untrack()
+                let cur = app.edit_atts.untrack()
                 let next: Vec<Attachment> = []
                 let idx = insert_at.to_u64()
                 let placed = false
@@ -117,108 +122,116 @@ pub fn SnackApp.on_upload_res(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event, 
                     next.push(cur[i].clone())
                 }
                 if !placed { next.push(att) }
-                a.edit_atts.set(mut cx, move next)
+                app.edit_atts.set(mut ctx, move next)
             }
         }
     } else if ev is .Net { kind: .Error, data, .. } {
-        a.show_toast(mut cx, "Upload failed: ${bite.bytes_to_str(data)}")
+        app.show_toast(mut ctx, "Upload failed: ${bite.bytes_to_str(data)}")
     }
 }
 
-pub fn SnackApp.on_draft_att_move(mut a: SnackApp, mut cx: bite.Cx, idx: u16, dir: i8) {
-    let cur = a.draft_atts.untrack()
+@derive(bite.Action)
+fn draft_att_move(mut app: SnackApp, mut ctx: bite.Cx, idx: u16, dir: i8) {
+    let cur = app.draft_atts.untrack()
     let i = idx.to_u64()
     let j = (i.to_i64() + dir.to_i64()).to_u64()
     if i < cur.len() && j < cur.len() {
         let tmp = cur[i].clone()
         cur[i] = cur[j].clone()
         cur[j] = tmp
-        a.draft_atts.set(mut cx, move cur)
+        app.draft_atts.set(mut ctx, move cur)
     }
 }
 
-pub fn SnackApp.on_draft_att_remove(mut a: SnackApp, mut cx: bite.Cx, idx: u16) {
-    let cur = a.draft_atts.untrack()
+@derive(bite.Action)
+fn draft_att_remove(mut app: SnackApp, mut ctx: bite.Cx, idx: u16) {
+    let cur = app.draft_atts.untrack()
     let next: Vec<Attachment> = []
     for i in 0u64..cur.len() { if i != idx.to_u64() { next.push(cur[i].clone()) } }
-    a.draft_atts.set(mut cx, move next)
+    app.draft_atts.set(mut ctx, move next)
 }
 
-pub fn SnackApp.on_open_lightbox(mut a: SnackApp, mut cx: bite.Cx, msg_id: u64, idx: u16) {
-    a.lightbox_source.set(mut cx, 0u8)
-    a.lightbox_msg.set(mut cx, msg_id)
-    a.lightbox_idx.set(mut cx, idx)
-    a.lightbox_zoom.set(mut cx, 100u16)
-    a.lightbox_edit_details.set(mut cx, false)
+@derive(bite.Action)
+fn open_lightbox(mut app: SnackApp, mut ctx: bite.Cx, msg_id: u64, idx: u16) {
+    app.lightbox_source.set(mut ctx, 0u8)
+    app.lightbox_msg.set(mut ctx, msg_id)
+    app.lightbox_idx.set(mut ctx, idx)
+    app.lightbox_zoom.set(mut ctx, 100u16)
+    app.lightbox_edit_details.set(mut ctx, false)
 }
 
-pub fn SnackApp.on_close_lightbox(mut a: SnackApp, mut cx: bite.Cx) {
-    a.lightbox_source.set(mut cx, 0u8)
-    a.lightbox_msg.set(mut cx, 0u64)
-    a.lightbox_edit_details.set(mut cx, false)
+@derive(bite.Action)
+fn close_lightbox(mut app: SnackApp, mut ctx: bite.Cx) {
+    app.lightbox_source.set(mut ctx, 0u8)
+    app.lightbox_msg.set(mut ctx, 0u64)
+    app.lightbox_edit_details.set(mut ctx, false)
 }
 
-pub fn SnackApp.on_lightbox_step(mut a: SnackApp, mut cx: bite.Cx, delta: i8) {
-    let src_kind = a.lightbox_source.untrack()
+@derive(bite.Action)
+fn lightbox_step(mut app: SnackApp, mut ctx: bite.Cx, delta: i8) {
+    let src_kind = app.lightbox_source.untrack()
     let total: i64 = if src_kind == 1u8 {
-        a.draft_atts.untrack().len().to_i64()
+        app.draft_atts.untrack().len().to_i64()
     } else if src_kind == 2u8 {
-        a.edit_atts.untrack().len().to_i64()
+        app.edit_atts.untrack().len().to_i64()
     } else {
-        match a.messages.untrack(a.lightbox_msg.untrack()) {
+        match app.messages.untrack(app.lightbox_msg.untrack()) {
             .Some(m) => m.attachments.len().to_i64(),
             .None => 0i64,
         }
     }
     if total > 1i64 {
-        let cur = a.lightbox_idx.untrack().to_i64()
+        let cur = app.lightbox_idx.untrack().to_i64()
         let next = cur + delta.to_i64()
         if next >= 0i64 && next < total {
-            a.lightbox_idx.set(mut cx, next.to_u16())
-            a.lightbox_zoom.set(mut cx, 100u16)
+            app.lightbox_idx.set(mut ctx, next.to_u16())
+            app.lightbox_zoom.set(mut ctx, 100u16)
         }
     }
 }
 
-pub fn SnackApp.on_lightbox_zoom(mut a: SnackApp, mut cx: bite.Cx, delta: i16) {
+@derive(bite.Action)
+fn lightbox_zoom(mut app: SnackApp, mut ctx: bite.Cx, delta: i16) {
     if delta == 0i16 {
-        a.lightbox_zoom.set(mut cx, 100u16)
+        app.lightbox_zoom.set(mut ctx, 100u16)
     } else {
-        let cur = a.lightbox_zoom.untrack().to_i32()
+        let cur = app.lightbox_zoom.untrack().to_i32()
         let next = std.num.max(50i32, std.num.min(250i32, cur + delta.to_i32()))
-        a.lightbox_zoom.set(mut cx, next.to_u16())
+        app.lightbox_zoom.set(mut ctx, next.to_u16())
     }
 }
 
-pub fn SnackApp.on_lightbox_alt_input(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event, idx: u16) {
+@derive(bite.Action)
+fn lightbox_alt_input(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event, idx: u16) {
     if ev is .Input { text, .. } {
-        let src_kind = a.lightbox_source.untrack()
+        let src_kind = app.lightbox_source.untrack()
         let i = idx.to_u64()
         if src_kind == 1u8 {
-            let cur = a.draft_atts.untrack()
+            let cur = app.draft_atts.untrack()
             if i < cur.len() {
                 let old = cur[i].clone()
                 cur[i] = Attachment { hash: old.hash, filename: old.filename, alt: text.clone(), width: old.width, height: old.height }
-                a.draft_atts.set(mut cx, move cur)
+                app.draft_atts.set(mut ctx, move cur)
             }
         } else if src_kind == 2u8 {
-            let cur = a.edit_atts.untrack()
+            let cur = app.edit_atts.untrack()
             if i < cur.len() {
                 let old = cur[i].clone()
                 cur[i] = Attachment { hash: old.hash, filename: old.filename, alt: text.clone(), width: old.width, height: old.height }
-                a.edit_atts.set(mut cx, move cur)
+                app.edit_atts.set(mut ctx, move cur)
             }
         }
     }
 }
 
-pub fn SnackApp.on_lightbox_pointer_up(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) {
+@derive(bite.Action)
+fn lightbox_pointer_up(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     if ev is .Pointer { x, .. } {
-        let dx = x - a.swipe_start_x
+        let dx = x - app.swipe_start_x
         if dx < -40.0f32 {
-            a.on(Node.Workspace, bite.pack(Msg.LightboxStep { delta: 1i8 }), bite.Event.None, mut cx)
+            lightbox_step(mut app, mut ctx, 1i8)
         } else if dx > 40.0f32 {
-            a.on(Node.Workspace, bite.pack(Msg.LightboxStep { delta: -1i8 }), bite.Event.None, mut cx)
+            lightbox_step(mut app, mut ctx, -1i8)
         }
     }
 }

@@ -2,19 +2,29 @@
 /// right conversation pane with profile intro card, full message feed, and live composer.
 namespace snack.client
 
-pub fn view_dms_page(a: SnackApp, mut cx: bite.Cx) -> bite.View {
-    let filter_q = a.dm_filter.get(mut cx)
+// Actions
+
+@derive(bite.Action)
+fn dm_filter_input(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) { if ev is .Input { text, .. } { app.dm_filter.set(mut ctx, text.clone()) } }
+
+@derive(bite.Action)
+fn toggle_dm_unreads(mut app: SnackApp, mut ctx: bite.Cx) { app.dm_unreads_only.set(mut ctx, !app.dm_unreads_only.untrack()) }
+
+// View
+
+pub fn view_dms_page(app: SnackApp, mut ctx: bite.Cx) -> bite.View {
+    let filter_q = app.dm_filter.get(mut ctx)
     let fl = filter_q.trim().lower()
-    let only_unreads = a.dm_unreads_only.get(mut cx)
-    let previews = a.dm_previews.get(mut cx)
-    let active = a.active_ch.get(mut cx)
-    let all_ids = a.channels.ids(mut cx)
+    let only_unreads = app.dm_unreads_only.get(mut ctx)
+    let previews = app.dm_previews.get(mut ctx)
+    let active = app.active_ch.get(mut ctx)
+    let all_ids = app.channels.ids(mut ctx)
 
     let dm_ids: Vec<u64> = []
     let first_dm: u64 = 0u64
     let active_is_dm = false
     for cid in all_ids {
-        if a.channels.get(mut cx, cid) is .Some(c) {
+        if app.channels.get(mut ctx, cid) is .Some(c) {
             if !bite.str_eq(c.kind, "dm") { continue }
             if first_dm == 0u64 { first_dm = cid }
             if cid == active { active_is_dm = true }
@@ -25,22 +35,22 @@ pub fn view_dms_page(a: SnackApp, mut cx: bite.Cx) -> bite.View {
     }
 
     let sel_cid = if active_is_dm { active } else { first_dm }
-    let sel_ch = a.channels.get(mut cx, sel_cid)
+    let sel_ch = app.channels.get(mut ctx, sel_cid)
     let sel_name = match sel_ch { .Some(c) => c.name.clone(), .None => "Aino" }
     let sel_pres = match sel_ch { .Some(c) => c.presence.clone(), .None => "online" }
     let sel_topic = match sel_ch { .Some(c) => c.topic.clone(), .None => "Direct message" }
-    let sel_user = find_user_by_name(a, mut cx, sel_name)
+    let sel_user = find_user_by_name(app, mut ctx, sel_name)
     let sel_handle = if !sel_user.username.is_empty() { sel_user.username.clone() } else { sel_name.lower() }
     let sel_title = if !sel_user.title.is_empty() { sel_user.title.clone() } else { sel_topic.clone() }
 
-    let msg_ids = a.messages.group_ids(mut cx, sel_cid)
+    let msg_ids = app.messages.group_ids(mut ctx, sel_cid)
     let dm_rows: Vec<FeedRowMeta> = Vec.with_capacity(msg_ids.len())
     let prev_author = ""
     let prev_time = ""
     for i in 0u64..msg_ids.len() {
         let mid = msg_ids[i]
         let is_grp = false
-        if a.messages.get(mut cx, mid) is .Some(m) {
+        if app.messages.get(mut ctx, mid) is .Some(m) {
             if !m.deleted && !prev_author.is_empty() && bite.str_eq(m.author, prev_author) && bite.str_eq(m.time, prev_time) {
                 is_grp = true
             }
@@ -49,7 +59,7 @@ pub fn view_dms_page(a: SnackApp, mut cx: bite.Cx) -> bite.View {
         }
         dm_rows.push(FeedRowMeta { id: mid, grouped: is_grp, show_new_line: false, is_unread: false })
     }
-    let me_name = a.me_display_name.get(mut cx)
+    let me_name = app.me_display_name.get(mut ctx)
 
     bite.html"""
     <main class="stage DmsView">
@@ -57,20 +67,20 @@ pub fn view_dms_page(a: SnackApp, mut cx: bite.Cx) -> bite.View {
       <div class="list-pane">
         <header class="pane-head">
           <div class="top-row">
-            <a class="back" href=${a.href("/")} data-transition="slide-out" aria-label="Back">‹</a>
+            <a class="back" href=${app.href("/")} data-transition="slide-out" aria-label="Back">‹</a>
             <h2>Direct messages</h2>
             <div class="right">
               <label class="unreads-toggle">
                 <span>Unreads</span>
-                <input type="checkbox" checked=${only_unreads} on:change=${cx.on(Msg.ToggleDmUnreads)} />
+                <input type="checkbox" checked=${only_unreads} on:change=${ctx.on(toggle_dm_unreads.with())} />
               </label>
               <button
                 type="button"
                 class="new-btn"
                 aria-label="New direct message"
-                on:click=${cx.on(Msg.OpenChannelModal { mode: 2u8 })}
-                on:pointerover=${cx.on(Msg.TipEnter { text: "New direct message", kbd: "" })}
-                on:pointerout=${cx.on(Msg.TipLeave)}
+                on:click=${ctx.on(open_channel_modal.with(2u8))}
+                on:pointerover=${ctx.on(tip_enter.with("New direct message", ""))}
+                on:pointerout=${ctx.on(tip_leave.with())}
               >✎</button>
             </div>
           </div>
@@ -79,7 +89,7 @@ pub fn view_dms_page(a: SnackApp, mut cx: bite.Cx) -> bite.View {
             class="find"
             placeholder="Find a DM..."
             value=${filter_q}
-            on:input=${cx.on(Msg.DmFilterInput)}
+            on:input=${ctx.on(dm_filter_input.with())}
           />
         </header>
 
@@ -90,7 +100,7 @@ pub fn view_dms_page(a: SnackApp, mut cx: bite.Cx) -> bite.View {
               bite.html"""
               <div class="rows-wrap">
                 ${bite.for_each_view(dm_ids, |cid| {
-                    let .Some(c) = a.channels.get(mut cx, cid) else { return bite.none() }
+                    let .Some(c) = app.channels.get(mut ctx, cid) else { return bite.none() }
                     let is_sel = cid == sel_cid
                     let has_un = c.unread > 0u32 || c.marked_unread
                     let prev = dm_preview_for(previews, cid)
@@ -110,9 +120,9 @@ pub fn view_dms_page(a: SnackApp, mut cx: bite.Cx) -> bite.View {
                       class="dm-row"
                       class:active=${is_sel}
                       class:unread=${has_un && !is_sel}
-                      on:click=${cx.on(Msg.SelectDm { id: cid })}
+                      on:click=${ctx.on(select_dm.with(cid))}
                     >
-                      ${view_avatar(c.name, "md", c.presence, false, mut cx)}
+                      ${view_avatar(c.name, "md", c.presence, false, mut ctx)}
                       <div class="copy">
                         <div class="row-top">
                           <strong class="name">${c.name}</strong>
@@ -132,43 +142,38 @@ pub fn view_dms_page(a: SnackApp, mut cx: bite.Cx) -> bite.View {
       <section class="chat-pane">
         <header class="chat-head">
           <div class="who">
-            ${view_avatar(sel_name, "sm", sel_pres, true, mut cx)}
+            ${view_avatar(sel_name, "sm", sel_pres, true, mut ctx)}
             <div class="meta">
               <h3>${sel_name}</h3>
               <span>${sel_title}</span>
             </div>
           </div>
-          <button type="button" class="pill" on:click=${cx.on(Msg.OpenUserCard { name: sel_name.clone() })}>View Profile</button>
+          <button type="button" class="pill" on:click=${ctx.on(open_user_card.with(sel_name.clone()))}>View Profile</button>
         </header>
 
-        <div class="feed" ${a.feed_ref} on:scroll=${cx.on(Msg.FeedScroll)}>
-          <div class="body" ${a.feed_body_ref.observe_resize(cx.on(Msg.FeedResize))}>
+        <div class="feed" ${app.feed_ref} on:scroll=${ctx.on(feed_scroll.with())}>
+          <div class="body" ${app.feed_body_ref.observe_resize(ctx.on(feed_resize.with()))}>
             <div class="dm-intro">
               <div class="person">
-                ${view_avatar(sel_name, "lg", sel_pres, false, mut cx)}
+                ${view_avatar(sel_name, "lg", sel_pres, false, mut ctx)}
                 <div class="info">
                   <h3>${sel_name}</h3>
                   <p class="role">${sel_title}</p>
                 </div>
               </div>
               <p class="desc">This conversation is just between <strong>@${sel_handle}</strong> and you. Check out their profile to learn more about them.</p>
-              <button type="button" class="btn" on:click=${cx.on(Msg.OpenUserCard { name: sel_name.clone() })}>View Profile</button>
+              <button type="button" class="btn" on:click=${ctx.on(open_user_card.with(sel_name.clone()))}>View Profile</button>
             </div>
 
             <div class="divider"><span>Today</span></div>
 
             <div class="messages-list">
-              ${bite.for_each(dm_rows, { r => r.id }, { r => Node.MessageRow {
-                  id: r.id,
-                  grouped: r.grouped,
-                  show_new_line: false,
-                  is_unread: false,
-              } })}
+              ${bite.for_each(dm_rows, { r => r.id }, { r => view_message.with(r.id, r.grouped, false, false) })}
             </div>
           </div>
         </div>
 
-        ${bite.child(Node.Composer)}
+        ${bite.child(view_composer.with())}
       </section>
       </div>
     </main>

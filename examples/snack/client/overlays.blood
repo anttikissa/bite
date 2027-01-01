@@ -1,113 +1,126 @@
 namespace snack.client
 
-pub fn SnackApp.show_toast(mut a: SnackApp, mut cx: bite.Cx, msg: str) {
-    a.toast.set(mut cx, msg.clone())
-    let _ = cx.timer(2600u32, cx.on(Msg.ToastTimer))
+pub fn SnackApp.show_toast(mut app: SnackApp, mut ctx: bite.Cx, msg: str) {
+    app.toast.set(mut ctx, msg.clone())
+    let _ = ctx.timer(2600u32, ctx.on(toast_timer.with()))
 }
 
-pub fn SnackApp.clear_tooltip(mut a: SnackApp, mut cx: bite.Cx) {
-    if a.tip_open_timer != 0u32 { cx.abort(a.tip_open_timer); a.tip_open_timer = 0u32 }
-    if a.tip_warm_timer != 0u32 { cx.abort(a.tip_warm_timer); a.tip_warm_timer = 0u32 }
-    a.tip_pending_text = ""
-    a.tip_pending_kbd = ""
-    a.tip_warm = false
-    if !a.tip_text.untrack().is_empty() {
-        a.tip_text.set(mut cx, "")
-        a.tip_kbd.set(mut cx, "")
+pub fn SnackApp.clear_tooltip(mut app: SnackApp, mut ctx: bite.Cx) {
+    if app.tip_open_timer != 0u32 { ctx.abort(app.tip_open_timer); app.tip_open_timer = 0u32 }
+    if app.tip_warm_timer != 0u32 { ctx.abort(app.tip_warm_timer); app.tip_warm_timer = 0u32 }
+    app.tip_pending_text = ""
+    app.tip_pending_kbd = ""
+    app.tip_warm = false
+    if !app.tip_text.untrack().is_empty() {
+        app.tip_text.set(mut ctx, "")
+        app.tip_kbd.set(mut ctx, "")
     }
 }
 
-pub fn SnackApp.on_tip_enter(mut a: SnackApp, mut cx: bite.Cx, move text: str, move kbd: str) {
+// Actions
+
+@derive(bite.Action)
+fn toast_timer(mut app: SnackApp, mut ctx: bite.Cx) { app.toast.set(mut ctx, "") }
+
+@derive(bite.Action)
+fn tip_enter(mut app: SnackApp, mut ctx: bite.Cx, move text: str, move kbd: str) {
     if text.is_empty() { return }
-    a.tip_pending_text = text.clone()
-    a.tip_pending_kbd = kbd.clone()
-    if a.tip_open_timer != 0u32 { cx.abort(a.tip_open_timer); a.tip_open_timer = 0u32 }
-    if a.tip_warm_timer != 0u32 { cx.abort(a.tip_warm_timer); a.tip_warm_timer = 0u32 }
-    cx.query_target_rect(Q_TIP_ANCHOR)
-    cx.query_viewport(Q_TIP_VP)
-    if a.tip_warm {
-        a.tip_text.set(mut cx, move text)
-        a.tip_kbd.set(mut cx, move kbd)
+    app.tip_pending_text = text.clone()
+    app.tip_pending_kbd = kbd.clone()
+    if app.tip_open_timer != 0u32 { ctx.abort(app.tip_open_timer); app.tip_open_timer = 0u32 }
+    if app.tip_warm_timer != 0u32 { ctx.abort(app.tip_warm_timer); app.tip_warm_timer = 0u32 }
+    ctx.query_target_rect(Q_TIP_ANCHOR, ctx.on(measured.with()))
+    ctx.query_viewport(Q_TIP_VP, ctx.on(measured.with()))
+    if app.tip_warm {
+        app.tip_text.set(mut ctx, move text)
+        app.tip_kbd.set(mut ctx, move kbd)
     } else {
-        a.tip_open_timer = cx.timer(140u32, cx.on(Msg.TipOpenTimer))
+        app.tip_open_timer = ctx.timer(140u32, ctx.on(tip_open_timer.with()))
     }
 }
 
-pub fn SnackApp.on_tip_open_timer(mut a: SnackApp, mut cx: bite.Cx) {
-    a.tip_open_timer = 0u32
-    if !a.tip_pending_text.is_empty() {
-        a.tip_warm = true
-        a.tip_text.set(mut cx, a.tip_pending_text.clone())
-        a.tip_kbd.set(mut cx, a.tip_pending_kbd.clone())
+@derive(bite.Action)
+fn tip_open_timer(mut app: SnackApp, mut ctx: bite.Cx) {
+    app.tip_open_timer = 0u32
+    if !app.tip_pending_text.is_empty() {
+        app.tip_warm = true
+        app.tip_text.set(mut ctx, app.tip_pending_text.clone())
+        app.tip_kbd.set(mut ctx, app.tip_pending_kbd.clone())
     }
 }
 
-pub fn SnackApp.on_tip_leave(mut a: SnackApp, mut cx: bite.Cx) {
-    if a.tip_open_timer != 0u32 { cx.abort(a.tip_open_timer); a.tip_open_timer = 0u32 }
-    a.tip_pending_text = ""
-    a.tip_pending_kbd = ""
-    if !a.tip_text.untrack().is_empty() {
-        a.tip_text.set(mut cx, "")
-        a.tip_kbd.set(mut cx, "")
+@derive(bite.Action)
+fn tip_leave(mut app: SnackApp, mut ctx: bite.Cx) {
+    if app.tip_open_timer != 0u32 { ctx.abort(app.tip_open_timer); app.tip_open_timer = 0u32 }
+    app.tip_pending_text = ""
+    app.tip_pending_kbd = ""
+    if !app.tip_text.untrack().is_empty() {
+        app.tip_text.set(mut ctx, "")
+        app.tip_kbd.set(mut ctx, "")
     }
-    if a.tip_warm {
-        if a.tip_warm_timer != 0u32 { cx.abort(a.tip_warm_timer) }
-        a.tip_warm_timer = cx.timer(280u32, cx.on(Msg.TipWarmTimer))
+    if app.tip_warm {
+        if app.tip_warm_timer != 0u32 { ctx.abort(app.tip_warm_timer) }
+        app.tip_warm_timer = ctx.timer(280u32, ctx.on(tip_warm_timer.with()))
     }
 }
 
-pub fn SnackApp.on_tip_warm_timer(mut a: SnackApp) {
-    a.tip_warm_timer = 0u32
-    a.tip_warm = false
+@derive(bite.Action)
+fn tip_warm_timer(mut app: SnackApp) {
+    app.tip_warm_timer = 0u32
+    app.tip_warm = false
 }
 
-pub fn SnackApp.on_open_quick_switcher(mut a: SnackApp, mut cx: bite.Cx) {
-    a.clear_tooltip(mut cx)
-    a.switcher_open.set(mut cx, true)
-    a.switcher_query.set(mut cx, "")
-    a.switcher_idx.set(mut cx, 0u32)
-    cx.focus(a.switcher_ref)
+@derive(bite.Action)
+fn open_quick_switcher(mut app: SnackApp, mut ctx: bite.Cx) {
+    app.clear_tooltip(mut ctx)
+    app.switcher_open.set(mut ctx, true)
+    app.switcher_query.set(mut ctx, "")
+    app.switcher_idx.set(mut ctx, 0u32)
+    ctx.focus(app.switcher_ref)
 }
 
-pub fn SnackApp.on_switcher_input(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) {
+@derive(bite.Action)
+fn switcher_input(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     if ev is .Input { text, .. } {
-        a.switcher_query.set(mut cx, text.clone())
-        a.switcher_idx.set(mut cx, 0u32)
+        app.switcher_query.set(mut ctx, text.clone())
+        app.switcher_idx.set(mut ctx, 0u32)
     }
 }
 
-pub fn SnackApp.on_switcher_key_down(mut a: SnackApp, mut cx: bite.Cx, ev: bite.Event) {
+@derive(bite.Action)
+fn switcher_key_down(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     if ev is .Key { key, .. } {
-        if bite.str_eq(key, "Escape") { a.switcher_open.set(mut cx, false); return }
-        let matched = a.switcher_matches(mut cx)
+        if bite.str_eq(key, "Escape") { app.switcher_open.set(mut ctx, false); return }
+        let matched = app.switcher_matches(mut ctx)
         if matched.is_empty() { return }
-        let idx = a.switcher_idx.untrack()
+        let idx = app.switcher_idx.untrack()
         if bite.str_eq(key, "ArrowDown") {
-            cx.prevent_default()
-            a.switcher_idx.set(mut cx, ((idx.to_u64() + 1u64) % matched.len()).to_u32())
+            ctx.prevent_default()
+            app.switcher_idx.set(mut ctx, ((idx.to_u64() + 1u64) % matched.len()).to_u32())
         } else if bite.str_eq(key, "ArrowUp") {
-            cx.prevent_default()
-            a.switcher_idx.set(mut cx, ((idx.to_u64() + matched.len() - 1u64) % matched.len()).to_u32())
+            ctx.prevent_default()
+            app.switcher_idx.set(mut ctx, ((idx.to_u64() + matched.len() - 1u64) % matched.len()).to_u32())
         } else if bite.str_eq(key, "Enter") {
-            cx.prevent_default()
+            ctx.prevent_default()
             let target_cid = matched[idx.to_u64() % matched.len()]
-            a.switcher_open.set(mut cx, false)
-            if a.channels.untrack(target_cid) is .Some(c) {
-                let href = a.ch_href(c.slug, 0u64)
-                cx.navigate(href)
-                a.apply_route(mut cx, bite.Url.parse(href))
+            app.switcher_open.set(mut ctx, false)
+            if app.channels.untrack(target_cid) is .Some(c) {
+                let href = app.ch_href(c.slug, 0u64)
+                ctx.navigate(href)
+                app.apply_route(mut ctx, bite.Url.parse(href))
             }
         }
     }
 }
 
-pub fn SnackApp.on_close_modals(mut a: SnackApp, mut cx: bite.Cx) {
-    a.clear_tooltip(mut cx)
-    a.search_open.set(mut cx, false)
-    a.switcher_open.set(mut cx, false)
-    a.settings_open.set(mut cx, false)
-    a.ch_modal_open.set(mut cx, false)
-    a.shortcuts_open.set(mut cx, false)
-    a.picker_msg.set(mut cx, 0u64)
-    a.user_card_name.set(mut cx, "")
+@derive(bite.Action)
+fn close_modals(mut app: SnackApp, mut ctx: bite.Cx) {
+    app.clear_tooltip(mut ctx)
+    app.search_open.set(mut ctx, false)
+    app.switcher_open.set(mut ctx, false)
+    app.settings_open.set(mut ctx, false)
+    app.ch_modal_open.set(mut ctx, false)
+    app.shortcuts_open.set(mut ctx, false)
+    app.picker_msg.set(mut ctx, 0u64)
+    app.user_card_name.set(mut ctx, "")
 }

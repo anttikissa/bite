@@ -141,6 +141,16 @@ priv fn derive_call(s: std.meta.Schema, action: bool) -> std.meta.DerivePlan {
     let n = with_params.len()
     let tys: Vec<std.meta.Ty> = []
     for p in with_params { tys.push(p.ty) }
+    // Blood packs tuples of up to three values. Longer lists nest from the right: (a, b, (c, d)).
+    while tys.len() > 3u64 {
+        let end = tys.len()
+        let ty = std.meta.push_ty(mut b, .Tuple { items: [tys[end - 2u64], tys[end - 1u64]] })
+        let value = std.meta.push_expr(mut b, .Tuple { items: [values[end - 2u64], values[end - 1u64]] })
+        let bind = std.meta.push_pat(mut b, .Tuple { items: [binds[end - 2u64], binds[end - 1u64]] })
+        tys.truncate(end - 2u64); tys.push(ty)
+        values.truncate(end - 2u64); values.push(value)
+        binds.truncate(end - 2u64); binds.push(bind)
+    }
     let args_ty = if n == 1u64 { tys[0u64] } else if n == 0u64 { std.meta.push_ty(mut b, .Named { def: no_args, args: [] }) } else { std.meta.push_ty(mut b, .Tuple { items: move tys }) }
     let args = if n == 1u64 { values[0u64] } else if n == 0u64 { std.meta.push_expr(mut b, .StructInit { ty: no_args, type_args: [], fields: [] }) } else { std.meta.push_expr(mut b, .Tuple { items: move values }) }
     let args_pat = if n == 1u64 { binds[0u64] } else if n == 0u64 { std.meta.push_pat(mut b, .Wildcard) } else { std.meta.push_pat(mut b, .Tuple { items: move binds }) }
