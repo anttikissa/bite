@@ -20,10 +20,22 @@ case "$out" in
   *.wasm) if [ "$lto" = full ] && command -v wasm-opt >/dev/null 2>&1; then shrink=$(wasm-opt --version); fi ;;
 esac
 
-sources=$(find "$@" -name '*.blood' -type f -exec sha256sum {} + | sort -k 2)
+if [ -n "${BITE_HASH_FILE:-}" ] && [ -r "$BITE_HASH_FILE" ]; then
+  sources=$(awk -v dirs="$*" '
+    BEGIN { n = split(dirs, d, " ") }
+    {
+      p = $2
+      for (i = 1; i <= n; i++) {
+        if (index(p, d[i] "/") == 1) { print; break }
+      }
+    }
+  ' "$BITE_HASH_FILE")
+else
+  sources=$(find "$@" -name '*.blood' -type f -exec sha256sum {} + | sort -k 2)
+fi
+blood_ver="${BITE_BLOOD_VERSION:-$(blood --version)}"
 key=$({
-  blood --version
-  printf '%s\n' "$entry" "$out" "$opt" "$lto" "$shrink" "${BLOOD_CPU:-}" "$sources"
+  printf '%s\n' "$blood_ver" "$entry" "$out" "$opt" "$lto" "$shrink" "${BLOOD_CPU:-}" "$sources"
   sha256sum build-one.sh workspace.blood package.lock
 } | sha256sum)
 stamp="dist/.stamps/$entry"

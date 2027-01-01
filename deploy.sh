@@ -18,11 +18,12 @@ KEEP=10
 REPO=$(cd "$(dirname "$0")" && pwd -P)
 STAGE="$BITE_HOME/staging"
 BUILD="$BITE_HOME/build"
+BR_CACHE="$BITE_HOME/br-cache"
 
 step() { printf '==> %s\n' "$*" >&2; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
-mkdir -p "$BITE_HOME/releases" "$BITE_HOME/data" "$STAGE"
+mkdir -p "$BITE_HOME/releases" "$BITE_HOME/data" "$STAGE" "$BR_CACHE"
 exec 9>"$BITE_HOME/deploy.lock"
 flock -n 9 || die "another deploy is running"
 
@@ -36,31 +37,49 @@ trap cleanup EXIT
 
 wait_for() { # URL TEXT
   local i
-  for i in $(seq 1 60); do
+  for i in $(seq 1 300); do
     if curl -fsS --max-time 5 "$1" 2>/dev/null | grep -qF -- "$2"; then return 0; fi
-    sleep 0.5
+    sleep 0.1
   done
   return 1
 }
 
-# Loads the main pages, every asset they name, and each API.
+# Loads the main pages, every unique asset they name, and each API.
 smoke() { # BASE_URL RELEASE
-  local base="$1" id="$2" page html url
-  for page in / /docs /docs/reference/signal /examples /examples/snack /examples/todo /examples/sigma /todo /snack /conduit /conduit/article/split-by-page /conduit/editor /device /bite-106 /bite-106/ /auth /sigma/; do
-    html=$(curl -fsS --max-time 10 "$base$page") || { echo "failed page: $page" >&2; return 1; }
-    grep -qF "/r/$id/" <<<"$html" || { echo "page without release assets: $page" >&2; return 1; }
-    for url in $(grep -oE "/r/$id/[A-Za-z0-9._/-]+" <<<"$html" | sort -u); do
-      [ "$(curl -fsS --max-time 10 -o /dev/null -w '%{size_download}' "$base$url")" -gt 0 ] || { echo "failed asset: $url" >&2; return 1; }
-    done
-  done
-  for url in /api/snack/stats /api/auth/me /api/sigma/stats /sitemap.xml; do
-    curl -fsS --max-time 10 -o /dev/null "$base$url" || { echo "failed: $url" >&2; return 1; }
-  done
+  local base="$1" id="$2" tmp rc=0
+  tmp=$(mktemp -d)
+  local -a pages=(/ /docs /docs/reference/signal /examples /examples/snack /examples/todo /examples/sigma
+    /todo /snack /conduit /conduit/article/split-by-page /conduit/editor /device /bite-106 /bite-106/ /auth /sigma/)
+  local -a apis=(/api/snack/stats /api/auth/me /api/sigma/stats /sitemap.xml)
+
+  printf '%s\n' "${pages[@]}" | xargs -P 8 -n 1 bash -c '
+    base="$1"; id="$2"; tmp="$3"; page="$4"
+    html=$(curl -fsS --max-time 10 "$base$page") || { echo "failed page: $page" >&2; exit 1; }
+    grep -qF "/r/$id/" <<<"$html" || { echo "page without release assets: $page" >&2; exit 1; }
+    grep -oE "/r/$id/[A-Za-z0-9._/-]+" <<<"$html" > "$tmp/assets.$$.$(printf "%s" "$page" | tr / _)" || true
+  ' _ "$base" "$id" "$tmp" || rc=1
+
+  if [ "$rc" -eq 0 ]; then
+    sort -u "$tmp"/assets.* | xargs -P 8 -n 1 bash -c '
+      base="$1"; url="$2"
+      [ "$(curl -fsS --max-time 10 -o /dev/null -w "%{size_download}" "$base$url")" -gt 0 ] || { echo "failed asset: $url" >&2; exit 1; }
+    ' _ "$base" || rc=1
+  fi
+
+  if [ "$rc" -eq 0 ]; then
+    printf '%s\n' "${apis[@]}" | xargs -P 4 -n 1 bash -c '
+      base="$1"; url="$2"
+      curl -fsS --max-time 10 -o /dev/null "$base$url" || { echo "failed: $url" >&2; exit 1; }
+    ' _ "$base" || rc=1
+  fi
+
+  rm -rf "$tmp"
+  return "$rc"
 }
 
 # Saves the exact bytes the new server produces as this release's public files.
 fill_public() { # BASE_URL RELEASE_DIR
-  local base="$1" dir="$2" f path
+  local base="$1" dir="$2" f
   local -a paths=(showcase.js bite.js bite-web.js logo.png favicon.ico snack/bridge.js device/bridge.js
     bite-106/bridge.js bite-106/worklet.js bite-106/Synth.css bite-106/engine.wasm
     bite-106/app.webmanifest bite-106/icon-180.png bite-106/icon-192.png bite-106/icon-512.png bite-106/preview.png)
@@ -69,15 +88,24 @@ fill_public() { # BASE_URL RELEASE_DIR
   for f in $(sed -n 's/.*style: "\([A-Za-z]*\.css\)".*/\1/p' "$dir/server/site/registry.blood"); do paths+=("styles/$f"); done
   for f in "$dir"/dist/examples/*.wasm; do paths+=("wasm/examples/${f##*/}"); done
   for f in "$dir"/dist/examples/sigma/*.{js,css,svg,ttf,wasm}; do paths+=("sigma/${f##*/}"); done
-  for path in "${paths[@]}"; do
+  printf '%s\n' "${paths[@]}" | xargs -P 8 -n 1 bash -c '
+    base="$1"; dir="$2"; path="$3"
     mkdir -p "$dir/public/$(dirname "$path")"
-    curl -fsS --max-time 20 -o "$dir/public/$path" "$base/$path" || die "the new server does not serve /$path"
-    [ -s "$dir/public/$path" ] || die "empty asset: /$path"
-  done
+    curl -fsS --max-time 20 -o "$dir/public/$path" "$base/$path" || { echo "error: the new server does not serve /$path" >&2; exit 1; }
+    [ -s "$dir/public/$path" ] || { echo "error: empty asset: /$path" >&2; exit 1; }
+  ' _ "$base" "$dir" || die "failed to fetch public assets"
   cp "$dir/public/bite-web.js" "$dir/public/sigma/bite-web.js" # bite.js imports it from its own directory
   find "$dir/public" -type f \( -name '*.js' -o -name '*.css' -o -name '*.svg' -o -name '*.wasm' \) -print0 |
-    xargs -0 -P 4 -n 4 brotli -q 11 -f -k
-  find "$dir/public" -name '*.br' -exec touch {} +
+    xargs -0 -P 4 -n 1 bash -c '
+      cache="$1"; f="$2"
+      h=$(sha256sum "$f" | awk "{print \$1}")
+      cached="$cache/$h.br"
+      if [ ! -f "$cached" ]; then
+        tmp="$cached.tmp.$$"
+        brotli -q 11 -f -c "$f" > "$tmp" && mv -f "$tmp" "$cached"
+      fi
+      cp -f "$cached" "$f.br" && touch "$f.br"
+    ' _ "$BR_CACHE"
 }
 
 build_release() { # COMMIT; sets RELEASE
@@ -99,11 +127,11 @@ build_release() { # COMMIT; sets RELEASE
   git -C "$BUILD" checkout --quiet --force --detach "$commit"
   git -C "$BUILD" clean -fdq -e dist
   step "Building $RELEASE in $BUILD"
-  (cd "$BUILD" && ./build-showcase.sh)
+  (cd "$BUILD" && BITE_DEPLOY=1 BITE_BR_CACHE="$BR_CACHE" ./build-showcase.sh)
   step "Snapshotting $RELEASE to $dir"
   rm -rf "$dir"
   mkdir -p "$dir"
-  tar -C "$BUILD" --exclude=.git --exclude='dist/examples/*.raw.wasm' -cf - . | tar -C "$dir" -xf -
+  tar -C "$BUILD" --exclude=.git --exclude='dist/.stamps' --exclude='dist/.br-cache' --exclude='dist/examples/*.raw.wasm' -cf - . | tar -C "$dir" -xf -
 
   step "Starting $RELEASE on port $STAGE_PORT with scratch data"
   scratch=$(mktemp -d "$STAGE/data.XXXXXX")

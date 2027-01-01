@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 set -eu
 
-export PATH="$HOME/.blood/bin:$PATH"
+export PATH="$HOME/.blood/bin:$PATH" LC_ALL=C
 mkdir -p dist dist/examples
 
 step() { printf '==> %s\n' "$*" >&2; }
@@ -21,9 +21,17 @@ for arg in "$@"; do
   if [ "$arg" = "--full" ]; then FULL=1; fi
 done
 
+BITE_BLOOD_VERSION=$(blood --version)
+BITE_HASH_FILE=$(mktemp)
+trap 'rm -f "$BITE_HASH_FILE"' EXIT
+find cli pkg server examples size -name '*.blood' -type f -exec sha256sum {} + | sort -k 2 > "$BITE_HASH_FILE"
+export BITE_BLOOD_VERSION BITE_HASH_FILE
+
 ./build.sh "$@"
 
-./build-one.sh check cli pkg server examples size
+if [ "${BITE_DEPLOY:-0}" != "1" ]; then
+  ./build-one.sh check cli pkg server examples size
+fi
 
 if [ "$FULL" -eq 1 ]; then
   NATIVE_OPT=3
@@ -36,27 +44,27 @@ else
 fi
 
 TARGETS="
-todo.root:dist/examples/todo
-kanban.root:dist/examples/kanban
-editor.root:dist/examples/editor
 snack.client.main:dist/examples/snack
-auth.client.main:dist/examples/auth
-bench.root:dist/examples/bench
-kanban_stats.root:dist/examples/kanban_stats
-orderbook.root:dist/examples/orderbook
-outline.root:dist/examples/outline
-sheet.root:dist/examples/sheet
-datagrid.root:dist/examples/datagrid
-collab.root:dist/examples/collab
-apilab.root:dist/examples/apilab
-logs.root:dist/examples/logs
-monitor.root:dist/examples/monitor
 sigma.root:dist/examples/sigma
-conduit.home.root:dist/examples/conduit
-conduit.article.root:dist/examples/conduit-article
+bite106.root:dist/examples/bite-106
+auth.client.main:dist/examples/auth
+sheet.root:dist/examples/sheet
 conduit.editor.root:dist/examples/conduit-editor
 device.root:dist/examples/device
-bite106.root:dist/examples/bite-106
+conduit.article.root:dist/examples/conduit-article
+editor.root:dist/examples/editor
+conduit.home.root:dist/examples/conduit
+kanban.root:dist/examples/kanban
+datagrid.root:dist/examples/datagrid
+monitor.root:dist/examples/monitor
+outline.root:dist/examples/outline
+orderbook.root:dist/examples/orderbook
+logs.root:dist/examples/logs
+apilab.root:dist/examples/apilab
+todo.root:dist/examples/todo
+bench.root:dist/examples/bench
+collab.root:dist/examples/collab
+kanban_stats.root:dist/examples/kanban_stats
 bite106_engine.root:dist/examples/bite-106-engine
 "
 
@@ -66,8 +74,8 @@ WASM_FILES=""
 jobs() {
   native="$NATIVE_OPT $NATIVE_LTO"
   echo "snack.server.main dist/examples/snack-server $native examples/snack pkg"
-  echo "auth.server.main dist/examples/auth-server $native examples/auth pkg"
   echo "sigma.server.main dist/examples/sigma-server $native examples/sigma pkg"
+  echo "auth.server.main dist/examples/auth-server $native examples/auth pkg"
   echo "bite_server.main dist/bite-server $native server pkg"
   echo "snack.bots.main dist/examples/snack-bots $native examples/snack pkg"
   echo "sigma.bots.main dist/examples/sigma-bots $native examples/sigma pkg"
@@ -90,8 +98,9 @@ for pair in $TARGETS; do
   WASM_FILES="$WASM_FILES $out"
 done
 
-# Two at a time: the servers come first because they take longest.
-jobs | xargs -P 2 -L 1 ./build-one.sh
+JOBS="${BITE_BUILD_JOBS:-$(nproc 2>/dev/null || echo 4)}"
+if [ "$JOBS" -gt 4 ]; then JOBS=4; fi
+jobs | xargs -P "$JOBS" -L 1 ./build-one.sh
 
 # Enforce zero WASM imports (freestanding WASM invariant) using pure Blood tool.
 step "Checking imports in built WebAssembly modules"
@@ -114,18 +123,31 @@ cp dist/bite.js dist/examples/sigma.wasm examples/sigma/index.html examples/sigm
 
 if command -v brotli >/dev/null 2>&1; then
   step "Compressing built assets with Brotli"
-  printf '%s\n' $ALL_FILES | xargs -P 4 -n 1 brotli -q 11 -f -k
+  BR_CACHE="${BITE_BR_CACHE:-dist/.br-cache}"
+  mkdir -p "$BR_CACHE"
+  printf '%s\n' $ALL_FILES | xargs -P "$JOBS" -n 1 sh -c '
+    cache="$1"; f="$2"
+    h=$(sha256sum "$f" | awk "{print \$1}")
+    cached="$cache/$h.br"
+    if [ ! -f "$cached" ]; then
+      tmp="$cached.tmp.$$"
+      brotli -q 11 -f -c "$f" > "$tmp" && mv -f "$tmp" "$cached"
+    fi
+    cp -f "$cached" "$f.br" && touch "$f.br"
+  ' _ "$BR_CACHE"
 fi
 
-step "Measuring download sizes"
-for f in $ALL_FILES; do
-  raw=$(wc -c < "$f" | tr -d ' ')
-  gz=$(gzip -9 -c "$f" | wc -c | tr -d ' ')
-  name="${f#dist/}"
-  if command -v brotli >/dev/null 2>&1; then
-    br=$(wc -c < "$f.br" | tr -d ' ')
-    printf "%-28s raw=%7s B  gzip=%6s B  brotli=%6s B\n" "$name" "$raw" "$gz" "$br"
-  else
-    printf "%-28s raw=%7s B  gzip=%6s B\n" "$name" "$raw" "$gz"
-  fi
-done
+if [ "${BITE_DEPLOY:-0}" != "1" ]; then
+  step "Measuring download sizes"
+  for f in $ALL_FILES; do
+    raw=$(wc -c < "$f" | tr -d ' ')
+    gz=$(gzip -9 -c "$f" | wc -c | tr -d ' ')
+    name="${f#dist/}"
+    if command -v brotli >/dev/null 2>&1; then
+      br=$(wc -c < "$f.br" | tr -d ' ')
+      printf "%-28s raw=%7s B  gzip=%6s B  brotli=%6s B\n" "$name" "$raw" "$gz" "$br"
+    else
+      printf "%-28s raw=%7s B  gzip=%6s B\n" "$name" "$raw" "$gz"
+    fi
+  done
+fi
