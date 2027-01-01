@@ -203,6 +203,8 @@ publish_site() {
   step "Rendering website $commit for $id"
   git -C "$REPO" archive "$commit" server/site/Landing.html server/site/home.md 'server/site/*.css' docs BENCHMARKS.md | tar -xf - -C "$scratch"
   cp "$live/examples/cart/Cart.css" "$scratch/server/site/"
+  mkdir -p "$scratch/examples/cart"
+  cp "$live/examples/cart/Cart.blood" "$scratch/examples/cart/"
   cp "$live/VERSION" "$scratch/"
   local styles
   styles=$(cd "$scratch/server/site" && sha256sum *.css | sha256sum | cut -c1-16)
