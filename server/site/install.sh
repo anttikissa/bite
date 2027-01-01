@@ -18,6 +18,36 @@ mark() {
   if [ -n "$1" ]; then echo "  [ ] $2"; else echo "  [x] $2"; fi
 }
 
+pretty() {
+  case "$1" in
+    "$HOME"/*) printf '~/%s\n' "${1#"$HOME"/}" ;;
+    "$HOME") printf '~\n' ;;
+    *) printf '%s\n' "$1" ;;
+  esac
+}
+
+detect_shell_rc() {
+  case "$(basename "${SHELL:-/bin/sh}")" in
+    zsh) rc="$HOME/.zshenv"; path_line='export PATH="$HOME/.blood/bin:$PATH"' ;;
+    bash)
+      if [ "$(uname -s)" = Darwin ]; then rc="$HOME/.bash_profile"; else rc="$HOME/.bashrc"; fi
+      path_line='export PATH="$HOME/.blood/bin:$PATH"'
+      ;;
+    fish) rc="$HOME/.config/fish/config.fish"; path_line='fish_add_path $HOME/.blood/bin' ;;
+    *) rc=""; path_line='export PATH="$HOME/.blood/bin:$PATH"' ;;
+  esac
+}
+
+add_path() {
+  [ -n "$rc" ] || return 0
+  if [ -f "$rc" ] && grep -v '^#' "$rc" | grep -qF '.blood/bin'; then
+    return 0
+  fi
+  mkdir -p "$(dirname "$rc")"
+  printf '\n# Added by Bite installer\n%s\n' "$path_line" >> "$rc"
+  echo "==> Added ~/.blood/bin to PATH in $(pretty "$rc")"
+}
+
 # Runs a command quietly; prints its output only if it fails.
 run_quiet() {
   err_msg=$1
@@ -95,6 +125,9 @@ install_missing() {
   echo "Required tools:"
   mark "$need_blood" "Blood${blood_ver:+ $blood_ver}"
   mark "$need_clang" "Clang and wasm-ld${clang_install:+ ($clang_install)}"
+  if [ -n "$need_path" ] && [ -n "$rc" ]; then
+    mark "$need_path" "~/.blood/bin in PATH ($(pretty "$rc"))"
+  fi
   if [ -n "$need_clang" ] && [ -z "$clang_install" ]; then
     echo
     fail "Install Clang 18 or newer (16+ on x86_64) and wasm-ld (on a Mac: Homebrew's llvm and lld), then run this again."
@@ -158,6 +191,7 @@ main() {
     esac
   done
   case ":$PATH:" in *":$HOME/.blood/bin:"*) need_path="" ;; *) need_path=1 ;; esac
+  detect_shell_rc
   export PATH="$HOME/.blood/bin:$PATH"
   repo=https://github.com/anttikissa/bite
   command -v git >/dev/null || fail "Bite needs git. Install git, then run this again."
@@ -188,6 +222,9 @@ main() {
   fi
   echo "==> Building bite..."
   run_quiet "Could not build bite." sh -c 'cd "$1" && ./install.sh' sh "$tmp/bite"
+  if [ -n "$need_path" ]; then
+    add_path
+  fi
 
   if [ "${DO_NOT_TRACK:-0}" = 0 ]; then
     curl -fsS -m 5 -o /dev/null -X POST \
@@ -196,12 +233,21 @@ main() {
 
   echo
   if [ -n "$need_path" ]; then
-    echo "Add Blood and Bite to your PATH:"
-    echo '  export PATH="$HOME/.blood/bin:$PATH"'
+    echo "Bite $tag is installed."
+    if [ -n "$rc" ]; then
+      echo "Open a new terminal, or run:"
+      echo "  source $(pretty "$rc")"
+    else
+      echo "Add this to your shell config:"
+      echo "  $path_line"
+    fi
     echo
+    echo "Add Bite to a Blood project with:"
+    echo "  blood pkg add github:anttikissa/bite@$tag --path pkg/bite"
+  else
+    echo "Bite $tag is installed. Add it to a Blood project with:"
+    echo "  blood pkg add github:anttikissa/bite@$tag --path pkg/bite"
   fi
-  echo "Bite $tag is installed. Add it to a Blood project with:"
-  echo "  blood pkg add github:anttikissa/bite@$tag --path pkg/bite"
 }
 
 main "$@"
