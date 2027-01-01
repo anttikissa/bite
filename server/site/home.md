@@ -41,12 +41,17 @@ css = "client/styles.css"
 
 ## Shopping cart
 
-Each bag of coffee costs $12. Shipping is $5 for one or two bags and free for three or more. Change the quantity in the [live example](https://bite.kissa.dev/) to see the total update.
+In the [live shopping cart](https://bite.kissa.dev/), quantity and price are separate signals. Shipping is free for three or more bags. Choose a bundle to change both signals in one click. The total updates once.
 
 ```blood
-let qty = a.qty.get(mut cx)
-let shipping = if qty >= 3 { 0i64 } else { 5i64 }
-let total = qty * 12 + shipping
+priv fn shipping(qty: i64) -> i64 {
+    if qty >= 3 { 0 } else { 5 }
+}
+
+priv fn total(a: Cart, mut cx: bite.Cx) -> i64 {
+    let qty = a.qty.get(mut cx)
+    qty * a.price.get(mut cx) + shipping(qty)
+}
 ```
 
 ## Read next
