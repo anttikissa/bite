@@ -3,7 +3,7 @@
 Mounts a child component owner (`Node`) into another DOM container identified by a CSS selector (such as `"body"` or `"#modal-root"`), while keeping its logical parent for disposal and `Loading` and `Errored` coordination.
 
 > **Compared to Solid 2, React, and Vue:**
-> - [Solid `<Portal>`](https://docs.solidjs.com/reference/solid-js/components-jsx/portal), [React `createPortal`](https://react.dev/reference/react-dom/createPortal), and [Vue `<Teleport>`](https://vuejs.org/guide/built-ins/teleport.html): exact equivalent for modals, popovers, dropdown menus, and toasts that must escape `overflow: hidden` or stacking contexts.
+> - [Solid `<Portal>`](https://docs.solidjs.com/reference/solid-web/components/portal), [React `createPortal`](https://react.dev/reference/react-dom/createPortal), and [Vue `<Teleport>`](https://vuejs.org/guide/built-ins/teleport.html): exact equivalent for modals, popovers, dropdown menus, and toasts that must escape `overflow: hidden` or stacking contexts.
 
 ## Type signature
 

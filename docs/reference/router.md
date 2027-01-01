@@ -3,7 +3,7 @@
 Code-first History API routing built directly into `pkg/bite`. Reading `cx.url()` makes any component reactive to URL changes, and `host/bite.js` intercepts normal `<a href="/...">` clicks automatically.
 
 > **Compared to Solid Router and React Router:**
-> - Like [Solid Router's `useLocation` / `useParams`](https://docs.solidjs.com/solid-router) and [React Router](https://reactrouter.com), routes live directly in your view logic with typed parameter extraction and zero macro/file-system routing magic.
+> - Like [Solid Router's `useLocation` / `useParams`](https://docs.solidjs.com/routing/solid-router) and [React Router](https://reactrouter.com), routes live directly in your view logic with typed parameter extraction and zero macro/file-system routing magic.
 > - Built-in CSS View Transitions via `cx.navigate_transition` and `data-transition="..."` attributes on `<a>` links.
 
 ## Type signature

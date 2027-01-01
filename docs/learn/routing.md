@@ -3,7 +3,7 @@
 Bite includes code-first History API routing (`Url`, `Params`, `cx.url()`, `cx.navigate()`) and native browser View Transitions in `pkg/bite` with zero external packages.
 
 > **Compared to Solid 2 and React:**
-> - Routing is code-first (`cx.url()` is a normal reactive read), similar in spirit to reading `useLocation()` in [Solid Router](https://docs.solidjs.com/solid-router) or [React Router](https://reactrouter.com), with native View Transitions built in.
+> - Routing is code-first (`cx.url()` is a normal reactive read), similar in spirit to reading `useLocation()` in [Solid Router](https://docs.solidjs.com/routing/solid-router) or [React Router](https://reactrouter.com), with native View Transitions built in.
 > - Looking for `createContext` / `useContext`? Bite does not ship a `Context` API because every view already receives your instance-scoped `App` struct -- see [Context considered harmful](/docs/context-considered-harmful).
 
 ## Code-first routing with `Url` and `Params`

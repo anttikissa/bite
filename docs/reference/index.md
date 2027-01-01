@@ -26,7 +26,7 @@ Looking for `createContext` / `useContext`? Read [Context considered harmful](/d
 | `bite.for_each` | Keyed reactive child component list | [Solid `<For>`](https://docs.solidjs.com/reference/solid-js/components-jsx/for), React keyed `.map` |
 | `bite.for_each_view` | Inline sibling `ViewList` without owners | Inline fragment list |
 | `bite.child` | Mount one child component owner | Child component element |
-| `bite.portal` | Render child into another DOM element | [Solid `<Portal>`](https://docs.solidjs.com/reference/solid-js/components-jsx/portal), React `createPortal` |
+| `bite.portal` | Render child into another DOM element | [Solid `<Portal>`](https://docs.solidjs.com/reference/solid-web/components/portal), React `createPortal` |
 
 ## Async, Streams & Boundaries
 
