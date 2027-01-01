@@ -1,6 +1,13 @@
 namespace apilab
 
-pub fn response_pane(chunks: Vec<str>, count: u32, bytes: u64, loading: bool, err: str, waiting: bite.Loading, errored: bite.Errored, mut cx: bite.Cx) -> bite.View {
+// Actions
+
+@derive(bite.Action)
+fn retry(mut app: ApiLabApp, mut ctx: bite.Cx) { start_request(mut app, mut ctx) }
+
+// View
+
+pub fn response_pane(chunks: Vec<str>, count: u32, bytes: u64, loading: bool, err: str, waiting: bite.Loading, errored: bite.Errored, mut ctx: bite.Cx) -> bite.View {
     let body = if !err.is_empty() {
         bite.errored(err.clone())
     } else if loading && chunks.is_empty() {
@@ -16,7 +23,7 @@ pub fn response_pane(chunks: Vec<str>, count: u32, bytes: u64, loading: bool, er
     }
 
     let guarded = waiting.show(
-        mut cx,
+        mut ctx,
         body,
         bite.html"<div class='loading'>Waiting for first chunk from server...</div>"
     )
@@ -27,10 +34,10 @@ pub fn response_pane(chunks: Vec<str>, count: u32, bytes: u64, loading: bool, er
         <span class="counts">${count} chunks · ${bytes} bytes</span>
       </div>
       ${errored.show(
-          mut cx,
+          mut ctx,
           guarded,
           { msg, mut rcx =>
-              bite.html"<div class='error'><span>${msg}</span><button type='button' on:click=${rcx.on(Msg.Retry)}>Retry</button></div>"
+              bite.html"<div class='error'><span>${msg}</span><button type='button' on:click=${rcx.on(retry.with())}>Retry</button></div>"
           }
       )}
     </section>

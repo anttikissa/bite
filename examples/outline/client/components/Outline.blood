@@ -1,0 +1,156 @@
+namespace outline
+
+// State
+
+@derive(Eq, bind.Pack, bite.Schema)
+pub struct Block {
+    pub kind: str
+    pub indent: u32
+    pub done: bool
+    pub folded: bool
+    pub hidden: bool
+    pub text: str
+}
+
+@derive(bind.Pack, bite.Schema)
+pub struct OutlineApp {
+    pub blocks: bite.Collection<Block>
+    pub order: bite.Signal<Vec<u64>>
+    pub words: bite.Signal<u64>
+    pub folds: bite.Signal<u32>
+    pub importing: bite.Signal<bool>
+    pub import_step: u32
+    pub status: bite.Signal<str>
+    pub next_id: u64
+}
+
+fn count_words(s: str) -> u64 {
+    let n = 0u64
+    let space = true
+    for i in 0u64..s.len() {
+        let next = s.byte(i) <= 32u8
+        if !next && space { n += 1u64 }
+        space = next
+    }
+    n
+}
+
+fn is_heading(kind: str) -> bool { kind == "h1" || kind == "h2" }
+
+fn recompute_visibility(mut app: OutlineApp, mut ctx: bite.Cx) {
+    let order = app.order.untrack()
+    let sec = false
+    let sub = false
+    let fold_cnt = 0u32
+    for id in order {
+        let opt: Option<Block> = match app.blocks.untrack(id) { .Some(x) => .Some(Block { kind: x.kind.clone(), indent: x.indent, done: x.done, folded: x.folded, hidden: x.hidden, text: x.text.clone() }), .None => .None }
+        if opt is .Some(b) {
+            if b.kind == "h1" { sec = false }
+            if is_heading(b.kind) { sub = false }
+            let hide = sec || sub
+            if hide != b.hidden {
+                app.blocks.put(mut ctx, id, Block {
+                    kind: b.kind.clone(),
+                    indent: b.indent,
+                    done: b.done,
+                    folded: b.folded,
+                    hidden: hide,
+                    text: b.text.clone(),
+                })
+            }
+            if b.folded && is_heading(b.kind) {
+                fold_cnt += 1u32
+                if b.kind == "h1" { sec = true } else { sub = true }
+            }
+        }
+    }
+    app.folds.set(mut ctx, fold_cnt)
+}
+
+fn push_block(mut app: OutlineApp, mut ctx: bite.Cx, kind: str, indent: u32, done: bool, text: str) {
+    let id = app.next_id
+    app.next_id += 1u64
+    let w = count_words(text)
+    app.blocks.put(mut ctx, id, Block { kind: kind.clone(), indent, done, folded: false, hidden: false, text: text.clone() })
+    let order = app.order.untrack()
+    order.push(id)
+    app.order.set(mut ctx, move order)
+    app.words.set(mut ctx, app.words.untrack() + w)
+}
+
+fn OutlineApp.new() -> OutlineApp {
+    let ids = bite.Ids.new()
+    let blocks: bite.Collection<Block> = ids.collection()
+    let order: bite.Signal<Vec<u64>> = ids.signal([])
+    let words = ids.signal(0u64)
+    let folds = ids.signal(0u32)
+    let importing = ids.signal(false)
+    let status = ids.signal("Edit any block in place")
+    let app = OutlineApp {
+        blocks, order, words, folds, importing,
+        import_step: 0u32,
+        status,
+        next_id: 1u64,
+    }
+    let ctx = bite.Cx.new(0u32, 0u32, bite.LocalStore.new())
+    push_block(mut app, mut ctx, "h1", 0u32, false, "Field guide to a faster release")
+    push_block(mut app, mut ctx, "p", 0u32, false, "Ship a smaller first screen. Stream the rest on demand.")
+    push_block(mut app, mut ctx, "h2", 0u32, false, "Before launch")
+    push_block(mut app, mut ctx, "todo", 1u32, true, "Measure the first frame")
+    push_block(mut app, mut ctx, "todo", 1u32, false, "Try one edit with 500 blocks")
+    push_block(mut app, mut ctx, "h2", 0u32, false, "Build command")
+    push_block(mut app, mut ctx, "code", 1u32, false, "blood build outline.root --target wasm32-unknown-unknown")
+    app
+}
+
+// Actions
+
+@derive(bite.Action)
+fn import_tick(mut app: OutlineApp, mut ctx: bite.Cx) {
+    if !app.importing.untrack() { return }
+    let s = app.import_step
+    if s == 0u32 {
+        push_block(mut app, mut ctx, "h1", 0u32, false, "Streamed architecture notes")
+        push_block(mut app, mut ctx, "p", 0u32, false, "Each chunk arrives asynchronously and patches only appended rows.")
+    } else if s == 1u32 {
+        push_block(mut app, mut ctx, "h2", 0u32, false, "Rollout checklist")
+        push_block(mut app, mut ctx, "todo", 1u32, true, "Verify WASM binary")
+    } else if s == 2u32 {
+        push_block(mut app, mut ctx, "todo", 1u32, false, "Confirm colocated CSS tree shaking")
+        push_block(mut app, mut ctx, "code", 1u32, false, "./bite-server --check-wasm dist/outline.wasm")
+    }
+    app.import_step += 1u32
+    recompute_visibility(mut app, mut ctx)
+    if app.import_step < 3u32 {
+        let _ = ctx.timer(160u32, ctx.on(import_tick.with()))
+    } else {
+        app.importing.set(mut ctx, false)
+        app.status.set(mut ctx, "Imported 6 streamed blocks")
+    }
+}
+
+// View
+
+@derive(bite.Component)
+fn view(app: OutlineApp, mut ctx: bite.Cx) -> bite.View {
+    let order = app.order.get(mut ctx)
+    let words = app.words.get(mut ctx)
+    let folds = app.folds.get(mut ctx)
+    let importing = app.importing.get(mut ctx)
+    let status = app.status.get(mut ctx)
+    let count = order.len()
+    bite.html"""
+    <section class="Outline">
+      ${outline_toolbar(count, words, folds, importing, status, mut ctx)}
+      <div class="paper">
+        ${bite.for_each(order, { id => id }, { id => view_row.with(id) })}
+      </div>
+    </section>
+    """
+}
+
+@derive(bite.Component)
+fn view_row(app: OutlineApp, mut ctx: bite.Cx, id: u64) -> bite.View {
+    let .Some(b) = app.blocks.get(mut ctx, id) else { return bite.none() }
+    outline_block(id, b.clone(), b.hidden, mut ctx)
+}

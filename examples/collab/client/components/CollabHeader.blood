@@ -1,6 +1,34 @@
 namespace collab
 
-pub fn collab_header(bots: u32, sync_status: str, mut cx: bite.Cx) -> bite.View {
+// Actions
+
+@derive(bite.Action)
+fn set_bots(mut app: CollabApp, mut ctx: bite.Cx, count: u32) {
+    if app.timer_req != 0u32 {
+        ctx.abort(app.timer_req)
+        app.timer_req = 0u32
+    }
+    app.bots.set(mut ctx, count)
+    if count > 0u32 {
+        app.sync_status.set(mut ctx, "${count} bots streaming")
+        app.timer_req = ctx.timer(bot_interval_ms(count), ctx.on(bot_tick.with()))
+    } else {
+        app.sync_status.set(mut ctx, "Synced")
+    }
+}
+
+@derive(bite.Action)
+fn reset_doc(mut app: CollabApp, mut ctx: bite.Cx) {
+    let base = initial_doc()
+    let rev = app.rev.untrack() + 1u32
+    app.doc.set(mut ctx, base)
+    app.rev.set(mut ctx, rev)
+    push_feed(mut app, mut ctx, rev, "System", "Reset document to template")
+}
+
+// View
+
+pub fn collab_header(bots: u32, sync_status: str, mut ctx: bite.Cx) -> bite.View {
     bite.html"""
     <header class="CollabHeader">
       <div class="top">
@@ -14,13 +42,13 @@ pub fn collab_header(bots: u32, sync_status: str, mut cx: bite.Cx) -> bite.View 
         <div class="bots">
           <span class="label">Concurrent bots</span>
           <div class="group" role="group" aria-label="Concurrent bot count">
-            <button type="button" class:active=${bots == 0u32} on:click=${cx.on(Msg.SetBots { count: 0u32 })}>0</button>
-            <button type="button" class:active=${bots == 10u32} on:click=${cx.on(Msg.SetBots { count: 10u32 })}>10</button>
-            <button type="button" class:active=${bots == 50u32} on:click=${cx.on(Msg.SetBots { count: 50u32 })}>50</button>
-            <button type="button" class:active=${bots == 100u32} on:click=${cx.on(Msg.SetBots { count: 100u32 })}>100</button>
+            <button type="button" class:active=${bots == 0u32} on:click=${ctx.on(set_bots.with(0u32))}>0</button>
+            <button type="button" class:active=${bots == 10u32} on:click=${ctx.on(set_bots.with(10u32))}>10</button>
+            <button type="button" class:active=${bots == 50u32} on:click=${ctx.on(set_bots.with(50u32))}>50</button>
+            <button type="button" class:active=${bots == 100u32} on:click=${ctx.on(set_bots.with(100u32))}>100</button>
           </div>
         </div>
-        <button type="button" class="reset" on:click=${cx.on(Msg.ResetDoc)}>Reset document</button>
+        <button type="button" class="reset" on:click=${ctx.on(reset_doc.with())}>Reset document</button>
       </div>
     </header>
     """

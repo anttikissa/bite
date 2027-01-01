@@ -1,6 +1,25 @@
 namespace collab
 
-pub fn collab_editor(text: str, area_ref: bite.DomRef, mut cx: bite.Cx) -> bite.View {
+// Actions
+
+@derive(bite.Action)
+fn local_input(mut app: CollabApp, mut ctx: bite.Cx, ev: bite.Event) {
+    if ev is .Input { text, .. } {
+        let old = app.doc.untrack()
+        if old != text {
+            let op = bite.ot_diff(old, text)
+            let rev = app.rev.untrack() + 1u32
+            app.doc.set(mut ctx, text.clone())
+            app.rev.set(mut ctx, rev)
+            app.transforms.set(mut ctx, app.transforms.untrack() + 1u64)
+            push_feed(mut app, mut ctx, rev, "You", "Applied local edit (${op.segs.len()} OT segs)")
+        }
+    }
+}
+
+// View
+
+pub fn collab_editor(text: str, area_ref: bite.DomRef, mut ctx: bite.Cx) -> bite.View {
     bite.html"""
     <div class="CollabEditor">
       <div class="head">
@@ -8,7 +27,7 @@ pub fn collab_editor(text: str, area_ref: bite.DomRef, mut cx: bite.Cx) -> bite.
         <span>UTF-16 caret preserved via cx.splice_value</span>
       </div>
       <textarea ${area_ref} aria-label="Shared document" spellcheck="false"
-                prop:value=${text} on:input=${cx.on(Msg.LocalInput)}></textarea>
+                prop:value=${text} on:input=${ctx.on(local_input.with())}></textarea>
     </div>
     """
 }

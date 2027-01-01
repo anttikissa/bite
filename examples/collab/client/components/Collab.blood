@@ -1,0 +1,127 @@
+namespace collab
+
+// State
+
+@derive(Eq, bind.Pack, bite.Schema)
+pub struct FeedEntry {
+    pub rev: u32
+    pub who: str
+    pub desc: str
+}
+
+@derive(bind.Pack, bite.Schema)
+pub struct CollabApp {
+    pub doc: bite.Signal<str>
+    pub rev: bite.Signal<u32>
+    pub bots: bite.Signal<u32>
+    pub transforms: bite.Signal<u64>
+    pub sync_status: bite.Signal<str>
+    pub feed: bite.Signal<Vec<FeedEntry>>
+    pub area_ref: bite.DomRef
+    pub seed: u64
+    pub timer_req: u32
+}
+
+fn initial_doc() -> str {
+    "Release Plan — Bite Collaborative Editor
+
+- Blood WASM client with built-in Operational Transformation.
+- Type anywhere in this document while simulated bots edit concurrently.
+- Remote inserts splice into the textarea without moving your caret.
+
+Notes:
+1. Transform concurrent ops via bite.ot_transform.
+2. Apply minimal UTF-16 splices with cx.splice_value.
+"
+}
+
+fn push_feed(mut app: CollabApp, mut ctx: bite.Cx, rev: u32, who: str, desc: str) {
+    let cur = app.feed.untrack()
+    let next: Vec<FeedEntry> = [FeedEntry { rev, who: who.clone(), desc: desc.clone() }]
+    let lim = if cur.len() > 24u64 { 24u64 } else { cur.len() }
+    for i in 0u64..lim { next.push(cur[i].clone()) }
+    app.feed.set(mut ctx, move next)
+}
+
+fn bot_interval_ms(bots: u32) -> u32 {
+    if bots >= 100u32 { 160u32 }
+    else if bots >= 50u32 { 280u32 }
+    else { 650u32 }
+}
+
+fn CollabApp.new() -> CollabApp {
+    let ids = bite.Ids.new()
+    CollabApp {
+        doc: ids.signal(initial_doc()),
+        rev: ids.signal(1u32),
+        bots: ids.signal(0u32),
+        transforms: ids.signal(0u64),
+        sync_status: ids.signal("Synced"),
+        feed: ids.signal([]),
+        area_ref: ids.dom_ref(),
+        seed: 0x517c_c1b7_2722_0a95u64,
+        timer_req: 0u32,
+    }
+}
+
+// Actions
+
+@derive(bite.Action)
+fn bot_tick(mut app: CollabApp, mut ctx: bite.Cx) {
+                    let bots = app.bots.untrack()
+                    if bots == 0u32 { return }
+                    let sx = app.seed ^ (app.seed << 13u64)
+                    sx = sx ^ (sx >> 7u64)
+                    app.seed = sx ^ (sx << 17u64)
+                    let bot_num = ((app.seed >> 16u64) % bots.to_u64()) + 1u64
+                    let phrases = [
+                        " [verified]",
+                        " [ot-ok]",
+                        "
+    - Bot #${bot_num} checked latency.",
+                        "
+    - Bot #${bot_num} synced revision.",
+                    ]
+                    let pick = phrases[((app.seed >> 32u64) % 4u64)]
+                    let cur = app.doc.untrack()
+                    // Keep document bounded under 4 KB for smooth live demo
+                    let next_doc = if cur.len() > 3600u64 {
+                        initial_doc()
+                    } else {
+                        let u16_len = bite.utf16_len(cur)
+                        let remote_op = bite.OtOp { segs: [bite.OtSeg.Retain { n: u16_len }, bite.OtSeg.Insert { text: pick.clone() }] }
+                        let applied = bite.ot_apply(cur, remote_op)
+                        ctx.splice_value(app.area_ref, u16_len, 0u32, pick.clone())
+                        move applied
+                    }
+                    let rev = app.rev.untrack() + 1u32
+                    app.doc.set(mut ctx, move next_doc)
+                    app.rev.set(mut ctx, rev)
+                    app.transforms.set(mut ctx, app.transforms.untrack() + 1u64)
+                    push_feed(mut app, mut ctx, rev, "bot-${bot_num}", "Spliced '${pick}'")
+                    app.timer_req = ctx.timer(bot_interval_ms(bots), ctx.on(bot_tick.with()))
+}
+
+// View
+
+@derive(bite.Component)
+fn view(app: CollabApp, mut ctx: bite.Cx) -> bite.View {
+    let doc = app.doc.get(mut ctx)
+    let rev = app.rev.get(mut ctx)
+    let bots = app.bots.get(mut ctx)
+    let transforms = app.transforms.get(mut ctx)
+    let sync = app.sync_status.get(mut ctx)
+    let feed = app.feed.get(mut ctx)
+    let dlen = doc.len()
+
+    bite.html"""
+    <section class="Collab">
+      ${collab_header(bots, sync, mut ctx)}
+      ${collab_kpis(rev, bots, transforms, dlen)}
+      <div class="workspace">
+        ${collab_editor(doc, app.area_ref, mut ctx)}
+        ${edit_feed(feed)}
+      </div>
+    </section>
+    """
+}

@@ -1,6 +1,21 @@
 namespace kanban_stats
 
-pub fn view_stats_matrix(counts: [i64], mut cx: bite.Cx) -> bite.View {
+// Actions
+
+@derive(bite.Action)
+fn delta(mut app: StatsApp, mut ctx: bite.Cx, idx: u32, d: i64) {
+    let c = app.counts.untrack()
+    let i = idx.to_u64()
+    if i < c.len() {
+        let nv = c[i] + d
+        c[i] = if nv < 0i64 { 0i64 } else { nv }
+        app.counts.set(mut ctx, move c)
+    }
+}
+
+// View
+
+pub fn view_stats_matrix(counts: [i64], mut ctx: bite.Cx) -> bite.View {
     let p_names: [str; 3] = ["P0 Critical", "P1 High", "P2 Normal"]
     let rows: Vec<bite.View> = []
     for p in 0u64..3u64 {
@@ -12,9 +27,9 @@ pub fn view_stats_matrix(counts: [i64], mut cx: bite.Cx) -> bite.View {
             cells.push(bite.html"""
             <td class="cell">
               <div class="stepper">
-                <button type="button" class="step" aria-label="Decrease" on:click=${cx.on(Msg.Delta { idx, d: -1i64 })}>&minus;</button>
+                <button type="button" class="step" aria-label="Decrease" on:click=${ctx.on(delta.with(idx, -1i64))}>&minus;</button>
                 <span class="num">${v}</span>
-                <button type="button" class="step" aria-label="Increase" on:click=${cx.on(Msg.Delta { idx, d: 1i64 })}>+</button>
+                <button type="button" class="step" aria-label="Increase" on:click=${ctx.on(delta.with(idx, 1i64))}>+</button>
               </div>
             </td>
             """)

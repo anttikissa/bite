@@ -1,0 +1,84 @@
+namespace bench
+
+// State
+
+@derive(Eq, bind.Pack, bite.Schema)
+pub struct Row {
+    pub label: str
+}
+
+@derive(bind.Pack, bite.Schema)
+pub struct BenchApp {
+    pub rows: bite.Collection<Row>
+    pub selected: bite.Projection
+    pub action: bite.Signal<str>
+    pub next_id: u64
+    pub rng: u32
+}
+
+priv fn next_rand(mut app: BenchApp) -> u32 {
+    let next = (app.rng.to_u64() * 1664525u64 + 1013904223u64) & 0xffff_ffffu64
+    app.rng = next.to_u32()
+    app.rng >> 16u32
+}
+
+priv fn make_label(mut app: BenchApp) -> str {
+    let adj: [str; 12] = ["pretty", "large", "small", "tall", "clean", "elegant", "easy", "sharp", "plain", "helpful", "fast", "compact"]
+    let col: [str; 10] = ["red", "yellow", "blue", "green", "pink", "brown", "purple", "white", "black", "orange"]
+    let noun: [str; 10] = ["table", "chair", "house", "desk", "car", "pony", "cookie", "burger", "pizza", "keyboard"]
+    let r1 = (next_rand(mut app) % 12u32).to_u64()
+    let r2 = (next_rand(mut app) % 10u32).to_u64()
+    let r3 = (next_rand(mut app) % 10u32).to_u64()
+    "${adj[r1]} ${col[r2]} ${noun[r3]}"
+}
+
+fn append_rows(mut app: BenchApp, mut ctx: bite.Cx, n: u64) {
+    for _ in 0..n {
+        let id = app.next_id
+        app.next_id += 1u64
+        let label = make_label(mut app)
+        app.rows.put(mut ctx, id, Row { label: move label })
+    }
+}
+
+fn BenchApp.new() -> BenchApp {
+    let ids = bite.Ids.new()
+    BenchApp {
+        rows: ids.collection()
+        selected: ids.projection()
+        action: ids.signal("Ready")
+        next_id: 1u64
+        rng: 0x1337_beefu32
+    }
+}
+
+// View
+
+@derive(bite.Component)
+fn view(app: BenchApp, mut ctx: bite.Cx) -> bite.View {
+    let ids = app.rows.ids(mut ctx)
+    let sel = app.selected.get(mut ctx)
+    let act = app.action.get(mut ctx)
+    let toolbar = view_bench_toolbar(act, mut ctx)
+    let stats = view_bench_stats(ids.len(), sel)
+    bite.html"""
+    <section class="Bench">
+      ${toolbar}
+      ${stats}
+      <div class="surface">
+        ${if ids.is_empty() {
+            bite.html"<div class='empty'>Click Create 1,000 or Create 10,000 to populate the keyed table.</div>"
+        } else {
+            bite.html"<table class='table'><tbody id='tbody'>${bite.for_each(ids, { id => id }, { id => view_item.with(id) })}</tbody></table>"
+        }}
+      </div>
+    </section>
+    """
+}
+
+@derive(bite.Component)
+fn view_item(app: BenchApp, mut ctx: bite.Cx, id: u64) -> bite.View {
+    let .Some(row) = app.rows.get(mut ctx, id) else { return bite.none() }
+    let is_sel = app.selected.is_selected(mut ctx, id)
+    view_bench_row(id, row.label.clone(), is_sel, mut ctx)
+}

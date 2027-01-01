@@ -1,0 +1,233 @@
+namespace monitor
+
+// State
+
+priv const NODE_COUNT: u32 = 120u32
+
+@derive(Eq, bind.Pack, bite.Schema)
+pub struct ServiceNode {
+    pub id: u32
+    pub name: str
+    pub zone: str
+    pub status: u32 // 0=healthy, 1=degraded, 2=restarting
+    pub cpu: u32
+    pub p99: u32
+    pub rps: u32
+}
+
+@derive(Eq, bind.Pack, bite.Schema)
+pub struct FleetKpis {
+    pub total_rps: u64
+    pub max_p99: u32
+    pub healthy: u32
+    pub degraded: u32
+}
+
+@derive(bind.Pack, bite.Schema)
+pub struct MonitorApp {
+    pub nodes: bite.Collection<ServiceNode>
+    pub kpis: bite.Memo<FleetKpis>
+    pub running: bite.Signal<bool>
+    pub filter: bite.Signal<u32>
+    pub zone: bite.Signal<str>
+    pub query: bite.Signal<str>
+    pub logs_open: bite.Signal<bool>
+    pub logs_title: bite.Signal<str>
+    pub logs_loading: bite.Signal<bool>
+    pub logs_text: bite.Signal<str>
+    pub logs_waiting: bite.Loading
+    pub seed: u64
+    pub tick_req: u32
+    pub logs_req: u32
+}
+
+priv fn contains_ci(hay: str, needle: str) -> bool {
+    if needle.is_empty() { return true }
+    let hn = hay.len()
+    let nn = needle.len()
+    if nn > hn { return false }
+    let lim = hn - nn + 1u64
+    for i in 0u64..lim {
+        let ok = true
+        for j in 0u64..nn {
+            let a = hay.byte(i + j)
+            let b = needle.byte(j)
+            let al = if a >= 65u8 && a <= 90u8 { a + 32u8 } else { a }
+            let bl = if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+            if al != bl { ok = false; break }
+        }
+        if ok { return true }
+    }
+    false
+}
+
+priv fn xorshift64(s: u64) -> u64 {
+    let x = s ^ (s << 13u64)
+    x = x ^ (x >> 7u64)
+    x ^ (x << 17u64)
+}
+
+fn MonitorApp.new() -> MonitorApp {
+    let ids = bite.Ids.new()
+    let nodes: bite.Collection<ServiceNode> = ids.collection()
+    let zones = ["us-east", "eu-west", "ap-south", "sa-east"]
+    let svcs = ["api-gw", "auth-edge", "sqlite-sync", "search-idx", "billing-core", "sse-hub"]
+    let seed = 0x1337_cafe_babe_0001u64
+    for i in 0u32..NODE_COUNT {
+        seed = xorshift64(seed)
+        let id = i + 1u32
+        let svc = svcs[(i % 6u32).to_u64()]
+        let z = zones[(i % 4u32).to_u64()]
+        let cpu = 18u32 + (((seed >> 16u64) % 76u64).to_u32())
+        let p99 = 14u32 + (((seed >> 24u64) % 130u64).to_u32())
+        let rps = 120u32 + (((seed >> 32u64) % 980u64).to_u32())
+        let st = if cpu >= 85u32 || p99 >= 120u32 { 1u32 } else { 0u32 }
+        nodes.seed(id.to_u64(), ServiceNode {
+            id,
+            name: "${svc}-${id}",
+            zone: z.clone(),
+            status: st,
+            cpu,
+            p99,
+            rps,
+        })
+    }
+    MonitorApp {
+        nodes,
+        kpis: ids.memo<FleetKpis>(),
+        running: ids.signal(false),
+        filter: ids.signal(0u32),
+        zone: ids.signal("all"),
+        query: ids.signal(""),
+        logs_open: ids.signal(false),
+        logs_title: ids.signal(""),
+        logs_loading: ids.signal(false),
+        logs_text: ids.signal(""),
+        logs_waiting: ids.loading(),
+        seed,
+        tick_req: 0u32,
+        logs_req: 0u32,
+    }
+}
+
+// Actions
+
+@derive(bite.Action)
+fn telemetry_tick(mut app: MonitorApp, mut ctx: bite.Cx) {
+    if !app.running.untrack() { return }
+    // Surgically patch 12 nodes per tick
+    for _ in 0u32..12u32 {
+        app.seed = xorshift64(app.seed)
+        let id = (((app.seed >> 16u64) % NODE_COUNT.to_u64()) + 1u64).to_u32()
+        if app.nodes.untrack(id.to_u64()) is .Some(n) {
+                                    if n.status == 2u32 { continue }
+            let cpu = 16u32 + (((app.seed >> 24u64) % 79u64).to_u32())
+            let p99 = 12u32 + (((app.seed >> 32u64) % 135u64).to_u32())
+            let rps = 110u32 + (((app.seed >> 40u64) % 990u64).to_u32())
+            let st = if cpu >= 85u32 || p99 >= 120u32 { 1u32 } else { 0u32 }
+            app.nodes.put(mut ctx, id.to_u64(), ServiceNode {
+                id: n.id,
+                name: n.name.clone(),
+                zone: n.zone.clone(),
+                status: st,
+                cpu,
+                p99,
+                rps,
+            })
+        }
+    }
+    app.tick_req = ctx.timer(220u32, ctx.on(telemetry_tick.with()))
+}
+
+@derive(bite.Action)
+fn restart_done(mut app: MonitorApp, mut ctx: bite.Cx, id: u32) {
+    if app.nodes.untrack(id.to_u64()) is .Some(n) {
+        app.nodes.put(mut ctx, id.to_u64(), ServiceNode {
+            id: n.id, name: n.name.clone(), zone: n.zone.clone(), status: 0u32, cpu: 24u32, p99: 19u32, rps: 420u32,
+        })
+    }
+}
+
+@derive(bite.Action)
+fn logs_ready(mut app: MonitorApp, mut ctx: bite.Cx, id: u32) {
+                    app.logs_req = 0u32
+                    let body = match app.nodes.untrack(id.to_u64()) {
+                        .Some(n) => "2026-12-30 01:02:11 INFO  [${n.name}] region=${n.zone} ready
+    2026-12-30 01:02:14 INFO  [${n.name}] rps=${n.rps} cpu=${n.cpu}% p99=${n.p99}ms
+    2026-12-30 01:02:17 INFO  [${n.name}] health probe 200 OK
+    2026-12-30 01:02:20 INFO  [${n.name}] zero dropped frames"
+                        .None => "No logs found."
+                    }
+                    app.logs_loading.set(mut ctx, false)
+                    app.logs_text.set(mut ctx, move body)
+}
+
+// View
+
+@derive(bite.Component)
+fn view(app: MonitorApp, mut ctx: bite.Cx) -> bite.View {
+    let running = app.running.get(mut ctx)
+    let filter = app.filter.get(mut ctx)
+    let zone = app.zone.get(mut ctx)
+    let query = app.query.get(mut ctx)
+    let kpis = app.kpis.get(mut ctx, { mut ctx =>
+        let rps = 0u64
+        let mp = 0u32
+        let ok = 0u32
+        let deg = 0u32
+        for i in 1u32..NODE_COUNT + 1u32 {
+            if app.nodes.get(mut ctx, i.to_u64()) is .Some(n) {
+                rps += n.rps.to_u64()
+                if n.p99 > mp { mp = n.p99 }
+                if n.status == 0u32 { ok += 1u32 }
+                else if n.status == 1u32 { deg += 1u32 }
+            }
+        }
+        FleetKpis { total_rps: rps, max_p99: mp, healthy: ok, degraded: deg }
+    })
+    let logs_open = app.logs_open.get(mut ctx)
+    let logs_title = app.logs_title.get(mut ctx)
+    let logs_loading = app.logs_loading.get(mut ctx)
+    let logs_text = app.logs_text.get(mut ctx)
+
+    let visible: Vec<u32> = []
+    for i in 1u32..NODE_COUNT + 1u32 {
+        if app.nodes.untrack(i.to_u64()) is .Some(n) {
+            let st_ok = filter == 0u32 || (filter == 1u32 && n.status == 1u32) || (filter == 2u32 && n.status == 0u32)
+            let z_ok = zone == "all" || n.zone == zone
+            let q_ok = contains_ci(n.name, query) || contains_ci(n.zone, query)
+            if st_ok && z_ok && q_ok { visible.push(i) }
+        }
+    }
+    let shown = visible.len()
+
+    bite.html"""
+    <section class="Monitor">
+      ${monitor_toolbar(running, filter, zone, query, shown, mut ctx)}
+      ${monitor_kpis(kpis.total_rps, kpis.max_p99, kpis.healthy, kpis.degraded)}
+      <div class="layout" class:closed=${!logs_open}>
+        <div class="tablewrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Service</th><th>Region</th><th>Status</th><th>CPU</th><th>P99</th><th>RPS</th><th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${bite.for_each(visible, { id => id.to_u64() }, { id => view_row.with(id) })}
+            </tbody>
+          </table>
+        </div>
+        ${if logs_open {
+            log_drawer(logs_title, logs_loading, logs_text, app.logs_waiting, mut ctx)
+        } else { bite.none() }}
+      </div>
+    </section>
+    """
+}
+
+@derive(bite.Component)
+fn view_row(app: MonitorApp, mut ctx: bite.Cx, id: u32) -> bite.View {
+    let .Some(n) = app.nodes.get(mut ctx, id.to_u64()) else { return bite.none() }
+    node_row(n.clone(), mut ctx)
+}

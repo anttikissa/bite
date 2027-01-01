@@ -1,0 +1,266 @@
+namespace logs
+
+// State
+
+priv const ARCHIVE_SIZE: u32 = 10000u32
+priv const WINDOW_MAX: u32 = 200u32
+
+@derive(Eq, bind.Pack, bite.Schema)
+pub struct LogEntry {
+    pub id: u32
+    pub time: str
+    pub level: u32
+    pub service: str
+    pub ms: u32
+    pub msg: str
+}
+
+@derive(bind.Pack, bite.Schema)
+pub struct LogsApp {
+    pub store: bite.Collection<LogEntry>
+    pub visible: bite.Signal<Vec<u32>>
+    pub level: bite.Signal<u32>
+    pub rate: bite.Signal<u32>
+    pub query: bite.Signal<str>
+    pub total_match: bite.Signal<u32>
+    pub window_end: bite.Signal<u32>
+    pub open_id: bite.Signal<u32>
+    pub open_entry: bite.Signal<Option<LogEntry>>
+    pub archive: Vec<LogEntry>
+    pub matched: Vec<u32>
+    pub next_id: u32
+    pub seed: u64
+    pub timer_req: u32
+}
+
+pub fn level_label(l: u32) -> str {
+    match l {
+        1u32 => "INFO"
+        2u32 => "WARN"
+        3u32 => "ERROR"
+        _ => "ALL"
+    }
+}
+
+priv fn two(n: u32) -> str { if n < 10u32 { "0${n}" } else { "${n}" } }
+
+priv fn fmt_ts(sec_off: u32) -> str {
+    let total = 36000u32 + sec_off
+    let hh = (total / 3600u32) % 24u32
+    let mm = (total / 60u32) % 60u32
+    let ss = total % 60u32
+    "2026-12-30 ${two(hh)}:${two(mm)}:${two(ss)}"
+}
+
+priv fn make_entry(id: u32, seed: u64) -> (LogEntry, u64) {
+    let sx = seed ^ (seed << 13u64)
+    sx = sx ^ (sx >> 7u64)
+    let s = sx ^ (sx << 17u64)
+    let svcs = ["gateway", "auth", "billing", "search", "sync", "sqlite", "worker", "edge"]
+    let msgs = [
+        "Request completed cleanly",
+        "Cache hit on session lookup",
+        "Stream chunk flushed to client",
+        "Retry scheduled after upstream timeout",
+        "Connection pool saturation warning",
+        "SQLite WAL checkpoint finished",
+        "Upstream returned 503 during failover",
+        "Signature verified on incoming webhook",
+    ]
+    let roll = ((s >> 16u64) % 100u64).to_u32()
+    let lvl = if roll < 76u32 { 1u32 } else if roll < 92u32 { 2u32 } else { 3u32 }
+    let svc = svcs[((s >> 24u64) % 8u64)]
+    let msg = msgs[((s >> 32u64) % 8u64)]
+    let ms = 2u32 + (((s >> 40u64) % 240u64).to_u32())
+    (LogEntry {
+        id,
+        time: fmt_ts(id),
+        level: lvl,
+        service: svc.clone(),
+        ms,
+        msg: "${msg} (req=${id})",
+    }, s)
+}
+
+priv fn contains_ci(hay: str, needle: str) -> bool {
+    if needle.is_empty() { return true }
+    let hn = hay.len()
+    let nn = needle.len()
+    if nn > hn { return false }
+    let lim = hn - nn + 1u64
+    for i in 0u64..lim {
+        let ok = true
+        for j in 0u64..nn {
+            let a = hay.byte(i + j)
+            let b = needle.byte(j)
+            let al = if a >= 65u8 && a <= 90u8 { a + 32u8 } else { a }
+            let bl = if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+            if al != bl { ok = false; break }
+        }
+        if ok { return true }
+    }
+    false
+}
+
+priv fn matches_filter(e: LogEntry, lvl: u32, q: str) -> bool {
+    if lvl != 0u32 && e.level != lvl { return false }
+    if q.is_empty() { return true }
+    contains_ci(e.msg, q) || contains_ci(e.service, q)
+}
+
+priv fn sync_window(mut app: LogsApp, mut ctx: bite.Cx) {
+    let total = app.matched.len().to_u32()
+    let end = app.window_end.untrack()
+    if end > total { end = total }
+    if end == 0u32 && total > 0u32 { end = total }
+    let start = if end > WINDOW_MAX { end - WINDOW_MAX } else { 0u32 }
+    app.window_end.set(mut ctx, end)
+    let vis: Vec<u32> = []
+    for i in start.to_u64()..end.to_u64() {
+        let arch_i = app.matched[i].to_u64()
+        let entry = app.archive[arch_i].clone()
+        let id = entry.id
+        app.store.put(mut ctx, id.to_u64(), move entry)
+        vis.push(id)
+    }
+    app.visible.set(mut ctx, move vis)
+}
+
+fn rebuild_matches(mut app: LogsApp, mut ctx: bite.Cx) {
+    let lvl = app.level.untrack()
+    let q = app.query.untrack()
+    let m: Vec<u32> = []
+    for i in 0u64..app.archive.len() {
+        if matches_filter(app.archive[i], lvl, q) { m.push(i.to_u32()) }
+    }
+    let tot = m.len().to_u32()
+    app.matched = move m
+    app.total_match.set(mut ctx, tot)
+    app.window_end.set(mut ctx, tot)
+    sync_window(mut app, mut ctx)
+}
+
+fn LogsApp.new() -> LogsApp {
+    let ids = bite.Ids.new()
+    let archive: Vec<LogEntry> = []
+    let seed = 0x243f_6a88_85a3_08d3u64
+    for i in 0u32..ARCHIVE_SIZE {
+        let (e, next_s) = make_entry(i + 1u32, seed)
+        seed = next_s
+        archive.push(move e)
+    }
+    let app = LogsApp {
+        store: ids.collection(),
+        visible: ids.signal([]),
+        level: ids.signal(0u32),
+        rate: ids.signal(0u32),
+        query: ids.signal(""),
+        total_match: ids.signal(0u32),
+        window_end: ids.signal(0u32),
+        open_id: ids.signal(0u32),
+        open_entry: ids.signal(.None),
+        archive: move archive,
+        matched: [],
+        next_id: ARCHIVE_SIZE + 1u32,
+        seed,
+        timer_req: 0u32,
+    }
+    let ctx = bite.Cx.new(0u32, 0u32, bite.LocalStore.new())
+    rebuild_matches(mut app, mut ctx)
+    app
+}
+
+// Actions
+
+@derive(bite.Action)
+fn older(mut app: LogsApp, mut ctx: bite.Cx) {
+    let end = app.window_end.untrack()
+    let next = if end > WINDOW_MAX + 100u32 { end - 100u32 } else { WINDOW_MAX }
+    app.window_end.set(mut ctx, next)
+    sync_window(mut app, mut ctx)
+}
+
+@derive(bite.Action)
+fn newer(mut app: LogsApp, mut ctx: bite.Cx) {
+    let tot = app.matched.len().to_u32()
+    let end = app.window_end.untrack() + 100u32
+    app.window_end.set(mut ctx, if end > tot { tot } else { end })
+    sync_window(mut app, mut ctx)
+}
+
+@derive(bite.Action)
+fn live_tick(mut app: LogsApp, mut ctx: bite.Cx) {
+    let rate = app.rate.untrack()
+    if rate == 0u32 { return }
+    let batch = if rate == 2u32 { 4u32 } else { 1u32 }
+    let lvl = app.level.untrack()
+    let q = app.query.untrack()
+    let was_at_tail = app.window_end.untrack() == app.matched.len().to_u32()
+    for _ in 0u32..batch {
+        let id = app.next_id
+        app.next_id += 1u32
+        let (e, next_s) = make_entry(id, app.seed)
+        app.seed = next_s
+        let arch_i = app.archive.len().to_u32()
+        let ok = matches_filter(e, lvl, q)
+        app.archive.push(move e)
+        if ok { app.matched.push(arch_i) }
+    }
+    let tot = app.matched.len().to_u32()
+    app.total_match.set(mut ctx, tot)
+    if was_at_tail {
+        app.window_end.set(mut ctx, tot)
+        sync_window(mut app, mut ctx)
+    }
+    let ms = if rate == 2u32 { 150u32 } else { 700u32 }
+    app.timer_req = ctx.timer(ms, ctx.on(live_tick.with()))
+}
+
+// View
+
+@derive(bite.Component)
+fn view(app: LogsApp, mut ctx: bite.Cx) -> bite.View {
+    let vis = app.visible.get(mut ctx)
+    let lvl = app.level.get(mut ctx)
+    let rate = app.rate.get(mut ctx)
+    let q = app.query.get(mut ctx)
+    let tot = app.total_match.get(mut ctx)
+    let end = app.window_end.get(mut ctx)
+    let start = if end > WINDOW_MAX { end - WINDOW_MAX } else { 0u32 }
+    let open = app.open_entry.get(mut ctx)
+    let has_open = open is .Some(_)
+    let shown = vis.len()
+
+    bite.html"""
+    <section class="Logs">
+      ${logs_toolbar(tot, shown, lvl, rate, q, mut ctx)}
+      <div class="frame" class:closed=${!has_open}>
+        <div class="viewport">
+          <div class="pager">
+            <button type="button" disabled=${start == 0u32} on:click=${ctx.on(older.with())}>Load older 100</button>
+            <span class="info">Window ${start + 1u32}–${end} / ${tot}</span>
+            <button type="button" disabled=${end >= tot} on:click=${ctx.on(newer.with())}>Load newer 100</button>
+          </div>
+          <div class="rows">
+            ${if vis.is_empty() {
+                bite.html"<div class='empty'>No logs match the current filters.</div>"
+            } else {
+                bite.html"${bite.for_each(vis, { id => id.to_u64() }, { id => view_row.with(id) })}"
+            }}
+          </div>
+        </div>
+        ${match open {
+            .Some(r) => log_detail(r, mut ctx)
+            .None => bite.none()
+        }}
+      </div>
+    </section>
+    """
+}
+
+@derive(bite.Component)
+fn view_row(app: LogsApp, mut ctx: bite.Cx, id: u32) -> bite.View {
+    let .Some(r) = app.store.get(mut ctx, id.to_u64()) else { return bite.none() }
+    let oid = app.open_id.get(mut ctx)
+    log_row(r.clone(), oid == id, mut ctx)
+}

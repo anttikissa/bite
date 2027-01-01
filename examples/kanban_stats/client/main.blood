@@ -1,95 +1,9 @@
 /// Kanban analytics matrix & stage distribution panel.
 namespace kanban_stats
 
-@derive(Copy, Eq, bind.Pack, bite.Schema)
-pub enum Node { Root }
-
-@derive(Copy, Eq, bind.Pack, bite.Schema)
-pub enum Msg {
-    Delta { idx: u32, d: i64 }
-    Simulate
-    Reset
-}
-
-@derive(bind.Pack, bite.Schema)
-pub struct StatsApp {
-    pub counts: bite.Signal<Vec<i64>>
-}
-
-priv fn initial_counts() -> Vec<i64> {
-    [2i64, 5i64, 4i64, 1i64, 4i64, 3i64, 1i64, 2i64, 2i64, 3i64, 6i64, 5i64]
-}
-
-priv fn StatsApp.new() -> StatsApp {
-    let ids = bite.Ids.new()
-    StatsApp { counts: ids.signal(initial_counts()) }
-}
-
-impl bite.Ui<Node> for StatsApp {
-    fn view(a: Self, _node: Node, mut cx: bite.Cx) -> bite.View {
-        let counts = a.counts.get(mut cx)
-        let total: i64 = 0i64
-        for v in counts { total += v }
-        let done = counts[9u64] + counts[10u64] + counts[11u64]
-        let head = view_stats_header(total, done, mut cx)
-        let matrix = view_stats_matrix(counts, mut cx)
-        let bars = view_stats_bars(counts)
-        bite.html"""
-        <section class="KanbanStats">
-          ${head}
-          ${matrix}
-          ${bars}
-        </section>
-        """
+pub fn StatsApp.parts() -> bite.Parts<StatsApp> {
+    bite.Parts {
+        state: StatsApp.new
+        view: view.with()
     }
-
-    fn on(mut a: Self, _node: Node, msg: [u8], _ev: bite.Event, mut cx: bite.Cx) {
-        let .Some(m) = bite.unpack<Msg>(msg) else { return }
-        match m {
-            .Delta { idx, d } => {
-                let c = a.counts.untrack()
-                let i = idx.to_u64()
-                if i < c.len() {
-                    let nv = c[i] + d
-                    c[i] = if nv < 0i64 { 0i64 } else { nv }
-                    a.counts.set(mut cx, move c)
-                }
-            }
-            .Simulate => {
-                let c = a.counts.untrack()
-                for p in 0u64..3u64 {
-                    if c[6u64 + p] > 0i64 { c[6u64 + p] -= 1i64; c[9u64 + p] += 1i64 }
-                    else if c[3u64 + p] > 0i64 { c[3u64 + p] -= 1i64; c[6u64 + p] += 1i64 }
-                    else if c[p] > 0i64 { c[p] -= 1i64; c[3u64 + p] += 1i64 }
-                }
-                a.counts.set(mut cx, move c)
-            }
-            .Reset => a.counts.set(mut cx, initial_counts())
-        }
-    }
-}
-
-priv fn schema() -> u64 { bite.combine_schema(StatsApp.schema_hash(), bite.combine_schema(Node.schema_hash(), Msg.schema_hash())) }
-@export("bite_open") pub fn bite_open() -> u64 { bite.host_open<StatsApp, Node>(StatsApp.new(), Node.Root, schema()) }
-@export("bite_init") pub fn bite_init(h: u64, mut out: [u8]) -> u32 { bite.host_init<StatsApp, Node>(h, mut out) }
-@export("bite_flush") pub fn bite_flush(h: u64, mut out: [u8]) -> u32 { bite.host_flush<StatsApp, Node>(h, mut out) }
-@export("bite_event") pub fn bite_event(h: u64, ow: u32, g: u32, i: u32, s: u32, k: u32, p: [u8], mut out: [u8]) -> u32 {
-    bite.host_event<StatsApp, Node>(h, ow, g, i, s, k, p, mut out)
-}
-@export("bite_export_state") pub fn bite_export_state(h: u64, mut out: [u8]) -> u32 { bite.host_export_state<StatsApp, Node>(h, mut out) }
-@export("bite_import_state") pub fn bite_import_state(h: u64, d: [u8], mut out: [u8]) -> u32 { bite.host_import_state<StatsApp, Node>(h, d, mut out) }
-@export("bite_close") pub fn bite_close(h: u64) -> u32 { bite.host_close<StatsApp, Node>(h) }
-@export("bite_root") pub fn root(flag: u32) -> u32 {
-    if flag == 0x4b53_5442u32 {
-        let h = bite_open()
-        let inp: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
-        let out: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
-        let _ = bite_init(h, mut out)
-        let _ = bite_flush(h, mut out)
-        let _ = bite_event(h, 0u32, 0u32, 0u32, 0u32, 0u32, inp, mut out)
-        let _ = bite_export_state(h, mut out)
-        let _ = bite_import_state(h, inp, mut out)
-        let _ = bite_close(h)
-    }
-    0x4b53_5442u32
 }

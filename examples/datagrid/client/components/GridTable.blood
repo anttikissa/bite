@@ -1,28 +1,45 @@
 namespace datagrid
 
+// Actions
+
+@derive(bite.Action)
+fn sort(mut app: DataGridApp, mut ctx: bite.Cx, col: u32) {
+    if app.sort1.untrack() == col {
+        app.desc1.set(mut ctx, !app.desc1.untrack())
+    } else {
+        app.sort2.set(mut ctx, app.sort1.untrack())
+        app.desc2.set(mut ctx, app.desc1.untrack())
+        app.sort1.set(mut ctx, col)
+        app.desc1.set(mut ctx, false)
+    }
+    app.page.set(mut ctx, 1u32)
+}
+
+// View
+
 priv fn sort_label(title: str, col: u32, s1: u32, d1: bool, s2: u32, d2: bool) -> str {
     if s1 == col { if d1 { "${title} ↓1" } else { "${title} ↑1" } }
     else if s2 == col { if d2 { "${title} ↓2" } else { "${title} ↑2" } }
     else { title.clone() }
 }
 
-pub fn grid_table(vis: Vec<u32>, s1: u32, d1: bool, s2: u32, d2: bool, mut cx: bite.Cx) -> bite.View {
+pub fn grid_table(vis: Vec<u32>, s1: u32, d1: bool, s2: u32, d2: bool, mut ctx: bite.Cx) -> bite.View {
     bite.html"""
     <div class="GridTable">
       <table>
         <thead>
           <tr>
-            <th><button type="button" class="sort" class:active=${s1 == 0u32} on:click=${cx.on(Msg.Sort { col: 0u32 })}>${sort_label("ID", 0u32, s1, d1, s2, d2)}</button></th>
-            <th><button type="button" class="sort" class:active=${s1 == 1u32} on:click=${cx.on(Msg.Sort { col: 1u32 })}>${sort_label("Name", 1u32, s1, d1, s2, d2)}</button></th>
-            <th><button type="button" class="sort" class:active=${s1 == 2u32} on:click=${cx.on(Msg.Sort { col: 2u32 })}>${sort_label("Department", 2u32, s1, d1, s2, d2)}</button></th>
+            <th><button type="button" class="sort" class:active=${s1 == 0u32} on:click=${ctx.on(sort.with(0u32))}>${sort_label("ID", 0u32, s1, d1, s2, d2)}</button></th>
+            <th><button type="button" class="sort" class:active=${s1 == 1u32} on:click=${ctx.on(sort.with(1u32))}>${sort_label("Name", 1u32, s1, d1, s2, d2)}</button></th>
+            <th><button type="button" class="sort" class:active=${s1 == 2u32} on:click=${ctx.on(sort.with(2u32))}>${sort_label("Department", 2u32, s1, d1, s2, d2)}</button></th>
             <th>Role</th>
-            <th><button type="button" class="sort" class:active=${s1 == 3u32} on:click=${cx.on(Msg.Sort { col: 3u32 })}>${sort_label("Salary", 3u32, s1, d1, s2, d2)}</button></th>
-            <th><button type="button" class="sort" class:active=${s1 == 4u32} on:click=${cx.on(Msg.Sort { col: 4u32 })}>${sort_label("Score", 4u32, s1, d1, s2, d2)}</button></th>
+            <th><button type="button" class="sort" class:active=${s1 == 3u32} on:click=${ctx.on(sort.with(3u32))}>${sort_label("Salary", 3u32, s1, d1, s2, d2)}</button></th>
+            <th><button type="button" class="sort" class:active=${s1 == 4u32} on:click=${ctx.on(sort.with(4u32))}>${sort_label("Score", 4u32, s1, d1, s2, d2)}</button></th>
             <th>Status</th>
           </tr>
         </thead>
         <tbody>
-          ${bite.for_each(vis, { id => id.to_u64() }, { id => Node.Row { id } })}
+          ${bite.for_each(vis, { id => id.to_u64() }, { id => view_row.with(id) })}
         </tbody>
       </table>
     </div>

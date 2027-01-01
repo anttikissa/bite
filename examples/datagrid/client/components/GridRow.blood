@@ -1,6 +1,47 @@
 namespace datagrid
 
-pub fn grid_row(emp: Employee, mut cx: bite.Cx) -> bite.View {
+// Actions
+
+@derive(bite.Action)
+fn raise_salary(mut app: DataGridApp, mut ctx: bite.Cx, id: u32) {
+    let idx = (id - 1u32).to_u64()
+    if idx < app.emps.len() {
+        app.emps[idx].salary += 1000u32
+        app.rows.put(mut ctx, id.to_u64(), app.emps[idx].clone())
+        app.data_ver.set(mut ctx, app.data_ver.untrack() + 1u64)
+        app.status.set(mut ctx, "Raised employee #${id} salary by $1,000")
+    }
+}
+
+@derive(bite.Action)
+fn set_score(mut app: DataGridApp, mut ctx: bite.Cx, ev: bite.Event, id: u32) {
+    if ev is .Change { text, .. } {
+        let idx = (id - 1u32).to_u64()
+        if idx < app.emps.len() {
+            let next = parse_u32_simple(text)
+            if next > 100u32 { next = 100u32 }
+            app.emps[idx].score = next
+            app.rows.put(mut ctx, id.to_u64(), app.emps[idx].clone())
+            app.data_ver.set(mut ctx, app.data_ver.untrack() + 1u64)
+            app.status.set(mut ctx, "Updated employee #${id} score to ${next}")
+        }
+    }
+}
+
+@derive(bite.Action)
+fn cycle_status(mut app: DataGridApp, mut ctx: bite.Cx, id: u32) {
+    let idx = (id - 1u32).to_u64()
+    if idx < app.emps.len() {
+        app.emps[idx].status = (app.emps[idx].status + 1u32) % 4u32
+        app.rows.put(mut ctx, id.to_u64(), app.emps[idx].clone())
+        app.data_ver.set(mut ctx, app.data_ver.untrack() + 1u64)
+        app.status.set(mut ctx, "Set employee #${id} to ${status_name(app.emps[idx].status)}")
+    }
+}
+
+// View
+
+pub fn grid_row(emp: Employee, mut ctx: bite.Cx) -> bite.View {
     let score_str = "${emp.score}"
     let usd = "$"
     let sal_str = "${usd}${emp.salary}"
@@ -14,12 +55,12 @@ pub fn grid_row(emp: Employee, mut cx: bite.Cx) -> bite.View {
       <td>
         <div class="salary">
           <span>${sal_str}</span>
-          <button type="button" on:click=${cx.on(Msg.RaiseSalary { id: emp.id })}>+1k</button>
+          <button type="button" on:click=${ctx.on(raise_salary.with(emp.id))}>+1k</button>
         </div>
       </td>
       <td>
         <input class="score" type="number" min="0" max="100" aria-label="Score"
-               prop:value=${score_str} on:change=${cx.on(Msg.SetScore { id: emp.id })}>
+               prop:value=${score_str} on:change=${ctx.on(set_score.with(emp.id))}>
       </td>
       <td>
         <button type="button" class="status"
@@ -27,7 +68,7 @@ pub fn grid_row(emp: Employee, mut cx: bite.Cx) -> bite.View {
                 class:review=${emp.status == 1u32}
                 class:remote=${emp.status == 2u32}
                 class:leave=${emp.status == 3u32}
-                on:click=${cx.on(Msg.CycleStatus { id: emp.id })}>${st}</button>
+                on:click=${ctx.on(cycle_status.with(emp.id))}>${st}</button>
       </td>
     </tr>
     """

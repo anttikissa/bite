@@ -1,6 +1,37 @@
 namespace logs
 
-pub fn logs_toolbar(total: u32, shown: u64, level: u32, rate: u32, query: str, mut cx: bite.Cx) -> bite.View {
+// Actions
+
+@derive(bite.Action)
+fn set_level(mut app: LogsApp, mut ctx: bite.Cx, level: u32) {
+    app.level.set(mut ctx, level)
+    rebuild_matches(mut app, mut ctx)
+}
+
+@derive(bite.Action)
+fn set_rate(mut app: LogsApp, mut ctx: bite.Cx, rate: u32) {
+    if app.timer_req != 0u32 {
+        ctx.abort(app.timer_req)
+        app.timer_req = 0u32
+    }
+    app.rate.set(mut ctx, rate)
+    if rate > 0u32 {
+        let ms = if rate == 2u32 { 150u32 } else { 700u32 }
+        app.timer_req = ctx.timer(ms, ctx.on(live_tick.with()))
+    }
+}
+
+@derive(bite.Action)
+fn search(mut app: LogsApp, mut ctx: bite.Cx, ev: bite.Event) {
+    if ev is .Input { text, .. } {
+        app.query.set(mut ctx, text.clone())
+        rebuild_matches(mut app, mut ctx)
+    }
+}
+
+// View
+
+pub fn logs_toolbar(total: u32, shown: u64, level: u32, rate: u32, query: str, mut ctx: bite.Cx) -> bite.View {
     bite.html"""
     <header class="LogsToolbar">
       <div class="top">
@@ -12,19 +43,19 @@ pub fn logs_toolbar(total: u32, shown: u64, level: u32, rate: u32, query: str, m
       </div>
       <div class="controls">
         <input class="search" type="search" placeholder="Filter message or service..."
-               aria-label="Search logs" prop:value=${query} on:input=${cx.on(Msg.Search)}>
+               aria-label="Search logs" prop:value=${query} on:input=${ctx.on(search.with())}>
         <div class="groups">
           <div class="group" role="group" aria-label="Level">
-            <button type="button" class:active=${level == 0u32} on:click=${cx.on(Msg.SetLevel { level: 0u32 })}>All</button>
-            <button type="button" class:active=${level == 1u32} on:click=${cx.on(Msg.SetLevel { level: 1u32 })}>Info</button>
-            <button type="button" class:active=${level == 2u32} on:click=${cx.on(Msg.SetLevel { level: 2u32 })}>Warn</button>
-            <button type="button" class:active=${level == 3u32} on:click=${cx.on(Msg.SetLevel { level: 3u32 })}>Error</button>
+            <button type="button" class:active=${level == 0u32} on:click=${ctx.on(set_level.with(0u32))}>All</button>
+            <button type="button" class:active=${level == 1u32} on:click=${ctx.on(set_level.with(1u32))}>Info</button>
+            <button type="button" class:active=${level == 2u32} on:click=${ctx.on(set_level.with(2u32))}>Warn</button>
+            <button type="button" class:active=${level == 3u32} on:click=${ctx.on(set_level.with(3u32))}>Error</button>
           </div>
           <div class="group" role="group" aria-label="Live stream rate">
             <span class="label">Live</span>
-            <button type="button" class:active=${rate == 0u32} on:click=${cx.on(Msg.SetRate { rate: 0u32 })}>Off</button>
-            <button type="button" class:active=${rate == 1u32} on:click=${cx.on(Msg.SetRate { rate: 1u32 })}>Normal</button>
-            <button type="button" class:active=${rate == 2u32} on:click=${cx.on(Msg.SetRate { rate: 2u32 })}>Burst</button>
+            <button type="button" class:active=${rate == 0u32} on:click=${ctx.on(set_rate.with(0u32))}>Off</button>
+            <button type="button" class:active=${rate == 1u32} on:click=${ctx.on(set_rate.with(1u32))}>Normal</button>
+            <button type="button" class:active=${rate == 2u32} on:click=${ctx.on(set_rate.with(2u32))}>Burst</button>
           </div>
         </div>
       </div>

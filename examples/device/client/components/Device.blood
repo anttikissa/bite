@@ -1,0 +1,179 @@
+namespace device
+
+// State
+
+const NOTE_KEY: str = "device.note"
+
+@derive(Copy, Eq, bind.Pack, bite.Schema)
+pub enum Feature { Location, Compass, Voice, Video, Photo }
+
+@derive(Copy, Eq, bind.Pack, bite.Schema)
+pub enum Phase { Off, Starting, On }
+
+/// What a feature does now, its request in `bridge.js`, and why it stopped.
+@derive(Eq, bind.Pack, bite.Schema)
+pub struct Status {
+    pub phase: Phase = .Off
+    pub req: u32 = 0u32
+    pub error: str = ""
+}
+
+@derive(Eq, bind.Pack, bite.Schema, std.Json)
+pub struct Place {
+    pub latitude: str = ""
+    pub longitude: str = ""
+    pub accuracy: str = ""
+}
+
+/// A recording or photo as `bridge.js` sends it.
+@derive(Eq, bind.Pack, bite.Schema, std.Json)
+pub struct Capture {
+    pub url: str = ""
+    pub file: str = ""
+}
+
+@derive(Eq, bind.Pack, bite.Schema)
+pub struct Clip {
+    pub feature: Feature
+    pub capture: Capture
+}
+
+@derive(bind.Pack, bite.Schema)
+pub struct DeviceApp {
+    pub statuses: bite.Collection<Status>
+    pub place: bite.Signal<Place>
+    pub heading: bite.Signal<str>
+    pub seconds: bite.Signal<str>
+    pub note: bite.Signal<str>
+    pub clips: bite.Collection<Clip>
+    pub next_id: u64
+    pub video_ref: bite.DomRef
+    pub photo_ref: bite.DomRef
+}
+
+priv fn status_id(f: Feature) -> u64 {
+    match f {
+        .Location => 1u64,
+        .Compass => 2u64,
+        .Voice => 3u64,
+        .Video => 4u64,
+        .Photo => 5u64,
+    }
+}
+
+fn DeviceApp.new() -> DeviceApp {
+    let ids = bite.Ids.new()
+    let statuses: bite.Collection<Status> = ids.collection()
+    for f in [Feature.Location, Feature.Compass, Feature.Voice, Feature.Video, Feature.Photo] {
+        statuses.seed(status_id(f), Status {})
+    }
+    DeviceApp {
+        statuses
+        place: ids.signal(Place {})
+        heading: ids.signal("")
+        seconds: ids.signal("0")
+        note: ids.signal("")
+        clips: ids.collection()
+        next_id: 1u64
+        video_ref: ids.dom_ref()
+        photo_ref: ids.dom_ref()
+    }
+}
+
+pub fn DeviceApp.status(app: DeviceApp, f: Feature, mut ctx: bite.Cx) -> Status {
+    match app.statuses.get(mut ctx, status_id(f)) {
+        .Some(s) => s.to_owned(),
+        .None => Status {},
+    }
+}
+
+priv fn DeviceApp.set_status(mut app: DeviceApp, f: Feature, move status: Status, mut ctx: bite.Cx) {
+    app.statuses.put(mut ctx, status_id(f), move status)
+}
+
+/// The number of the feature's open request in `bridge.js`.
+priv fn DeviceApp.request(app: DeviceApp, f: Feature) -> u32 {
+    match app.statuses.untrack(status_id(f)) {
+        .Some(s) => s.req,
+        .None => 0u32,
+    }
+}
+
+/// Voice, video and photo share the microphone and the camera, so only one runs at a time.
+pub fn DeviceApp.media_busy(app: DeviceApp, mut ctx: bite.Cx) -> bool {
+    app.status(.Voice, mut ctx).phase != .Off || app.status(.Video, mut ctx).phase != .Off || app.status(.Photo, mut ctx).phase != .Off
+}
+
+@derive(bite.Action)
+fn start(mut app: DeviceApp, f: Feature, mut ctx: bite.Cx) {
+    let reply = ctx.on(reply.with(f))
+    let req = match f {
+        .Location => ctx.js("location", "", reply),
+        .Compass => ctx.js("compass", "", reply),
+        .Voice => ctx.js("record", "voice", reply),
+        .Video => ctx.js_at(app.video_ref, "record", "video", reply),
+        .Photo => ctx.js_at(app.photo_ref, "camera", "", reply),
+    }
+    app.set_status(f, Status { phase: .Starting, req }, mut ctx)
+}
+
+@derive(bite.Action)
+fn stop(mut app: DeviceApp, f: Feature, mut ctx: bite.Cx) {
+    match f {
+        // The recorder answers with the clip after it stops.
+        .Voice => ctx.post_js(.None, "stopRecording", "voice"),
+        .Video => ctx.post_js(.None, "stopRecording", "video"),
+        _ => {
+            ctx.abort(app.request(f))
+            app.set_status(f, Status {}, mut ctx)
+        }
+    }
+}
+
+priv fn DeviceApp.add_clip(mut app: DeviceApp, f: Feature, json: str, mut ctx: bite.Cx) {
+    let .Some(capture) = (try std.json.decode<Capture>(json)).ok() else { return }
+    app.clips.put(mut ctx, app.next_id, Clip { feature: f, capture })
+    app.next_id += 1u64
+}
+
+/// Handles every answer from `bridge.js`: an update, the final value, or an error.
+priv fn DeviceApp.reply(mut app: DeviceApp, f: Feature, kind: bite.JsKind, text: str, mut ctx: bite.Cx) {
+    let req = app.request(f)
+    match kind {
+        .Data => {
+            app.set_status(f, Status { phase: .On, req }, mut ctx)
+            match f {
+                .Location => app.place.set(mut ctx, (try std.json.decode<Place>(text)).ok() ?? Place {}),
+                .Compass => app.heading.set(mut ctx, text.clone()),
+                .Voice => app.seconds.set(mut ctx, text.clone()),
+                .Video => app.seconds.set(mut ctx, text.clone()),
+                .Photo => {}
+            }
+        }
+        .Done => {
+            app.set_status(f, Status {}, mut ctx)
+            app.add_clip(f, text, mut ctx)
+        }
+        .Error => app.set_status(f, Status { error: text.clone() }, mut ctx),
+    }
+}
+
+// Actions
+
+@derive(bite.Action)
+fn boot(mut app: DeviceApp, mut ctx: bite.Cx) { let _ = bite.storage_get(mut ctx, NOTE_KEY, ctx.on(note_loaded.with())) }
+
+@derive(bite.Action)
+fn note_loaded(mut app: DeviceApp, mut ctx: bite.Cx, ev: bite.Event) {
+    if ev is .Js { kind: .Done, data, .. } { app.note.set(mut ctx, bite.bytes_to_str(data)) }
+}
+
+@derive(bite.Action)
+fn reply(mut app: DeviceApp, mut ctx: bite.Cx, ev: bite.Event, feature: Feature) {
+    if ev is .Js { kind, data, .. } { app.reply(feature, kind, bite.bytes_to_str(data), mut ctx) }
+}
+
+@derive(bite.Action)
+fn photo_taken(mut app: DeviceApp, mut ctx: bite.Cx, ev: bite.Event) {
+    if ev is .Js { kind: .Done, data, .. } { app.add_clip(.Photo, bite.bytes_to_str(data), mut ctx) }
+}

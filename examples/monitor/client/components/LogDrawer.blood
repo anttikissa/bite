@@ -1,6 +1,16 @@
 namespace monitor
 
-pub fn log_drawer(title: str, loading: bool, text: str, waiting: bite.Loading, mut cx: bite.Cx) -> bite.View {
+// Actions
+
+@derive(bite.Action)
+fn close_logs(mut app: MonitorApp, mut ctx: bite.Cx) {
+    if app.logs_req != 0u32 { ctx.abort(app.logs_req); app.logs_req = 0u32 }
+    app.logs_open.set(mut ctx, false)
+}
+
+// View
+
+pub fn log_drawer(title: str, loading: bool, text: str, waiting: bite.Loading, mut ctx: bite.Cx) -> bite.View {
     let body = if loading {
         bite.suspend()
     } else {
@@ -11,10 +21,10 @@ pub fn log_drawer(title: str, loading: bool, text: str, waiting: bite.Loading, m
     <aside class="LogDrawer" aria-label="Service logs">
       <div class="head">
         <h2>${title}</h2>
-        <button type="button" on:click=${cx.on(Msg.CloseLogs)}>Close</button>
+        <button type="button" on:click=${ctx.on(close_logs.with())}>Close</button>
       </div>
       ${waiting.show(
-          mut cx,
+          mut ctx,
           body,
           bite.html"<div class='loading'>Streaming recent pod logs...</div>"
       )}

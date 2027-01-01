@@ -1,5 +1,32 @@
 namespace orderbook
 
+// Actions
+
+@derive(bite.Action)
+fn set_side(mut app: OrderBookApp, mut ctx: bite.Cx, buy: bool) { app.side_buy.set(mut ctx, buy) }
+
+@derive(bite.Action)
+fn set_qty(mut app: OrderBookApp, mut ctx: bite.Cx, ev: bite.Event) { if ev is .Input { text, .. } { app.qty.set(mut ctx, text.clone()) } }
+
+@derive(bite.Action)
+fn submit_order(mut app: OrderBookApp, mut ctx: bite.Cx) {
+    ctx.prevent_default()
+    let sym = app.symbol.untrack()
+    let buy = app.side_buy.untrack()
+    let amt = parse_milli(app.qty.untrack())
+    let pos = app.positions.untrack()
+    let idx = sym.to_u64()
+    pos[idx] = if buy { pos[idx] + amt } else { pos[idx] - amt }
+    app.positions.set(mut ctx, move pos)
+    let sname = if sym == 1u32 { "ETH-USD" } else if sym == 2u32 { "SOL-USD" } else { "BTC-USD" }
+    let side = if buy { "BUY" } else { "SELL" }
+    let usd = "$"
+    let px = "${usd}${fmt_cents(app.mid_cents.untrack())}"
+    app.fill.set(mut ctx, "Filled ${side} ${fmt_milli(amt)} ${sname} @ ${px}")
+}
+
+// View
+
 pub fn view_order_ticket(
     side_buy: bool,
     qty: str,
@@ -7,18 +34,18 @@ pub fn view_order_ticket(
     pos_btc: str,
     pos_eth: str,
     pos_sol: str,
-    mut cx: bite.Cx
+    mut ctx: bite.Cx
 ) -> bite.View {
     bite.html"""
     <section class="OrderTicket">
-      <form class="form" on:submit=${cx.on(Msg.SubmitOrder)}>
+      <form class="form" on:submit=${ctx.on(submit_order.with())}>
         <div class="sides">
-          <button type="button" class="side buy" class:active=${side_buy} on:click=${cx.on(Msg.SetSide { buy: true })}>Buy</button>
-          <button type="button" class="side sell" class:active=${!side_buy} on:click=${cx.on(Msg.SetSide { buy: false })}>Sell</button>
+          <button type="button" class="side buy" class:active=${side_buy} on:click=${ctx.on(set_side.with(true))}>Buy</button>
+          <button type="button" class="side sell" class:active=${!side_buy} on:click=${ctx.on(set_side.with(false))}>Sell</button>
         </div>
         <label class="field">
           <span>Quantity</span>
-          <input type="text" prop:value=${qty} on:input=${cx.on(Msg.SetQty)}>
+          <input type="text" prop:value=${qty} on:input=${ctx.on(set_qty.with())}>
         </label>
         <button type="submit" class="submit">Place market order</button>
         <span class="fill">${fill_msg}</span>

@@ -1,6 +1,22 @@
 namespace apilab
 
-pub fn history_list(history: Vec<ReqItem>, mut cx: bite.Cx) -> bite.View {
+// Actions
+
+@derive(bite.Action)
+fn replay(mut app: ApiLabApp, mut ctx: bite.Cx, idx: u32) {
+    let h = app.history.untrack()
+    if idx.to_u64() < h.len() {
+        let p = h[idx.to_u64()].clone()
+        app.mode.set(mut ctx, p.mode)
+        app.url.set(mut ctx, p.url)
+        app.body.set(mut ctx, p.body)
+        start_request(mut app, mut ctx)
+    }
+}
+
+// View
+
+pub fn history_list(history: Vec<ReqItem>, mut ctx: bite.Cx) -> bite.View {
     let idxs: Vec<u32> = []
     for i in 0u64..history.len() { idxs.push(i.to_u32()) }
     bite.html"""
@@ -13,7 +29,7 @@ pub fn history_list(history: Vec<ReqItem>, mut cx: bite.Cx) -> bite.View {
             bite.html"${bite.for_each_view(idxs, { i =>
                 let item = history[i.to_u64()]
                 bite.html"""
-                <button type="button" on:click=${cx.on(Msg.Replay { idx: i })}>
+                <button type="button" on:click=${ctx.on(replay.with(i))}>
                   <span class="verb">${item.mode}</span>
                   <span class="url">${item.url}</span>
                 </button>

@@ -1,13 +1,38 @@
 namespace orderbook
 
-pub fn view_market_bar(sym: u32, fast: bool, paused: bool, mid_s: str, spread_s: str, ticks: u64, mut cx: bite.Cx) -> bite.View {
+// Actions
+
+@derive(bite.Action)
+fn set_symbol(mut app: OrderBookApp, mut ctx: bite.Cx, sym: u32) {
+    app.symbol.set(mut ctx, sym)
+    app.mid_cents.set(mut ctx, base_mid_cents(sym))
+    app.trades.set(mut ctx, [])
+    rebuild_book(mut app, mut ctx)
+    schedule_tick(mut app, mut ctx)
+}
+
+@derive(bite.Action)
+fn set_speed(mut app: OrderBookApp, mut ctx: bite.Cx, fast: bool) {
+    app.fast.set(mut ctx, fast)
+    schedule_tick(mut app, mut ctx)
+}
+
+@derive(bite.Action)
+fn toggle_pause(mut app: OrderBookApp, mut ctx: bite.Cx) {
+    app.paused.set(mut ctx, !app.paused.untrack())
+    schedule_tick(mut app, mut ctx)
+}
+
+// View
+
+pub fn view_market_bar(sym: u32, fast: bool, paused: bool, mid_s: str, spread_s: str, ticks: u64, mut ctx: bite.Cx) -> bite.View {
     let pause_lbl = if paused { "Resume" } else { "Pause" }
     bite.html"""
     <header class="MarketBar">
       <div class="pairs" role="group" aria-label="Trading pair">
-        <button type="button" class="tab" class:active=${sym == 0u32} on:click=${cx.on(Msg.SetSymbol { sym: 0u32 })}>BTC-USD</button>
-        <button type="button" class="tab" class:active=${sym == 1u32} on:click=${cx.on(Msg.SetSymbol { sym: 1u32 })}>ETH-USD</button>
-        <button type="button" class="tab" class:active=${sym == 2u32} on:click=${cx.on(Msg.SetSymbol { sym: 2u32 })}>SOL-USD</button>
+        <button type="button" class="tab" class:active=${sym == 0u32} on:click=${ctx.on(set_symbol.with(0u32))}>BTC-USD</button>
+        <button type="button" class="tab" class:active=${sym == 1u32} on:click=${ctx.on(set_symbol.with(1u32))}>ETH-USD</button>
+        <button type="button" class="tab" class:active=${sym == 2u32} on:click=${ctx.on(set_symbol.with(2u32))}>SOL-USD</button>
       </div>
       <div class="quote">
         <div class="stat"><span class="label">Mid</span><strong>${mid_s}</strong></div>
@@ -15,9 +40,9 @@ pub fn view_market_bar(sym: u32, fast: bool, paused: bool, mid_s: str, spread_s:
         <div class="stat"><span class="label">Ticks</span><strong>${ticks}</strong></div>
       </div>
       <div class="controls">
-        <button type="button" class="btn" class:active=${!fast} on:click=${cx.on(Msg.SetSpeed { fast: false })}>10 Hz</button>
-        <button type="button" class="btn" class:active=${fast} on:click=${cx.on(Msg.SetSpeed { fast: true })}>30 Hz</button>
-        <button type="button" class="btn primary" on:click=${cx.on(Msg.TogglePause)}>${pause_lbl}</button>
+        <button type="button" class="btn" class:active=${!fast} on:click=${ctx.on(set_speed.with(false))}>10 Hz</button>
+        <button type="button" class="btn" class:active=${fast} on:click=${ctx.on(set_speed.with(true))}>30 Hz</button>
+        <button type="button" class="btn primary" on:click=${ctx.on(toggle_pause.with())}>${pause_lbl}</button>
       </div>
     </header>
     """

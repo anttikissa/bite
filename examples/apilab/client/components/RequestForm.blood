@@ -1,30 +1,58 @@
 namespace apilab
 
+// Actions
+
+@derive(bite.Action)
+fn set_mode(mut app: ApiLabApp, mut ctx: bite.Cx, ev: bite.Event) { if ev is .Change { text, .. } { app.mode.set(mut ctx, text.clone()) } }
+
+@derive(bite.Action)
+fn set_url(mut app: ApiLabApp, mut ctx: bite.Cx, ev: bite.Event) { if ev is .Input { text, .. } { app.url.set(mut ctx, text.clone()) } }
+
+@derive(bite.Action)
+fn set_body(mut app: ApiLabApp, mut ctx: bite.Cx, ev: bite.Event) { if ev is .Input { text, .. } { app.body.set(mut ctx, text.clone()) } }
+
+@derive(bite.Action)
+fn send(mut app: ApiLabApp, mut ctx: bite.Cx) {
+    ctx.prevent_default()
+    start_request(mut app, mut ctx)
+}
+
+@derive(bite.Action)
+fn stop(mut app: ApiLabApp, mut ctx: bite.Cx) {
+    let req = app.active_req.untrack()
+    if req != 0u32 { ctx.abort(req) }
+    app.active_req.set(mut ctx, 0u32)
+    app.loading.set(mut ctx, false)
+    app.status.set(mut ctx, "Stopped")
+}
+
+// View
+
 priv fn mode_opt(val: str, label: str) -> bite.View {
     bite.html"<option value=${val}>${label}</option>"
 }
 
-pub fn request_form(mode: str, url: str, body: str, active: bool, mut cx: bite.Cx) -> bite.View {
+pub fn request_form(mode: str, url: str, body: str, active: bool, mut ctx: bite.Cx) -> bite.View {
     let opts = [
         mode_opt("GET", "GET stream"),
         mode_opt("POST", "POST stream"),
         mode_opt("SSE", "SSE"),
     ]
     bite.html"""
-    <form class="RequestForm" on:submit=${cx.on(Msg.Send)}>
+    <form class="RequestForm" on:submit=${ctx.on(send.with())}>
       <div class="row">
-        <select aria-label="Method" prop:value=${mode} on:change=${cx.on(Msg.SetMode)}>
+        <select aria-label="Method" prop:value=${mode} on:change=${ctx.on(set_mode.with())}>
           ${bite.for_each_view(opts, { v => v.clone() })}
         </select>
         <input type="text" aria-label="Request URL" spellcheck="false"
-               prop:value=${url} on:input=${cx.on(Msg.SetUrl)}>
+               prop:value=${url} on:input=${ctx.on(set_url.with())}>
         <button type="submit" class="send">Send</button>
         ${if active {
-            bite.html"<button type='button' class='stop' on:click=${cx.on(Msg.Stop)}>Stop</button>"
+            bite.html"<button type='button' class='stop' on:click=${ctx.on(stop.with())}>Stop</button>"
         } else { bite.none() }}
       </div>
       ${if mode == "POST" {
-          bite.html"<textarea aria-label='POST body' placeholder='Request body...' prop:value=${body} on:input=${cx.on(Msg.SetBody)}></textarea>"
+          bite.html"<textarea aria-label='POST body' placeholder='Request body...' prop:value=${body} on:input=${ctx.on(set_body.with())}></textarea>"
       } else { bite.none() }}
     </form>
     """
