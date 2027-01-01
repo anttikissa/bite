@@ -137,7 +137,7 @@ Requires the Blood compiler (`0.0.30`), Clang 18 or newer (16+ on x86_64), and `
 curl https://bite.kissa.dev/install.sh | sh
 ```
 
-The script downloads the latest release and builds `~/.blood/bin/bite`.
+The script downloads the latest release and builds `~/.blood/bin/bite`. Later, run `bite update` to update to the latest release (or `bite update --check` to check first).
 
 To install from a clone of this repo instead, run `./install.sh`.
 
@@ -187,10 +187,11 @@ js = "client/bridge.js"
 Run the exact same commands:
 
 ```sh
-bite new    # creates a new project (basic, bare, or fullstack)
-bite dev    # builds WASM, server, and workers; hot-reloads UI; restarts changed processes
-bite build  # builds dist/apps/app.wasm, dist/server, and dist/workers/* (--full for full LTO)
-bite serve  # runs the server and workers in production
+bite new     # creates a new project (basic, bare, or fullstack)
+bite dev     # builds WASM, server, and workers; hot-reloads UI; restarts changed processes
+bite build   # builds dist/apps/app.wasm, dist/server, and dist/workers/* (--full for full LTO)
+bite serve   # runs the server and workers in production
+bite update  # updates the bite CLI to the latest release (--check, --force)
 ```
 
 See `examples/snack/` for a complete full-stack app with SQLite, `@derive(http.Api)`, `http.SseHub`, `[settings]`, and an independent bot worker.

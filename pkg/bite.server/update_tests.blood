@@ -1,0 +1,88 @@
+namespace bite.server
+
+test "compare_versions orders multi-segment numeric versions properly" {
+    assert compare_versions("0.0.30.2", "0.0.30.2") == 0i32
+    assert compare_versions("v0.0.30.2", "0.0.30.2") == 0i32
+    assert compare_versions("0.0.30.10", "0.0.30.2") > 0i32
+    assert compare_versions("0.0.30.2", "0.0.30.10") < 0i32
+    assert compare_versions("0.0.31.1", "0.0.30.99") > 0i32
+    assert compare_versions("0.0.30", "0.0.30.0") == 0i32
+    assert compare_versions("0.0.30.1", "0.0.30") > 0i32
+}
+
+test "parse_latest_release_tag picks highest numeric v-tag and ignores peeled/non-numeric tags" {
+    let raw = """
+        aaaa1111\trefs/tags/v0.0.29.2
+        bbbb2222\trefs/tags/v0.0.30.2
+        cccc3333\trefs/tags/v0.0.30.10
+        dddd4444\trefs/tags/v0.0.30.10^{}
+        eeee5555\trefs/tags/v0.0.31.0-rc1
+        ffff6666\trefs/tags/vnext
+        """
+    assert parse_latest_release_tag(raw) == .Some("0.0.30.10")
+    assert parse_latest_release_tag("") == .None
+}
+
+test "parse_blood_version_from_lock extracts compiler version from package.lock" {
+    let lock = """
+        Lock {
+          deps: [
+            LockedDep {
+              name: "brotli"
+              url: "https://github.com/anomalyco/blood.git"
+              version: "0.1.0"
+              ref: "refs/tags/v0.0.30"
+              commit: "c28f09053cb2fdabfd3bd6ee6aa8222ad3614309"
+            }
+          ]
+        }
+        """
+    assert parse_blood_version_from_lock(lock) == .Some("0.0.30")
+    assert parse_blood_version_from_lock("Lock { deps: [] }") == .None
+}
+
+test "parse_blood_cli_version reads version from blood --version output" {
+    assert parse_blood_cli_version("blood 0.0.30 (#a0f93d20, store vintage #0a10e4f8)\n") == .Some("0.0.30")
+    assert parse_blood_cli_version("blood 0.0.29\n---\ncompiler #c8e66b85\n") == .Some("0.0.29")
+    assert parse_blood_cli_version("blood v0.0.31\n") == .Some("0.0.31")
+    assert parse_blood_cli_version("") == .None
+}
+
+test "find_project_bite_tag locates bite tag in single-line and multi-line package.blood" {
+    let single = """
+        Package {
+            name: "demo"
+            deps: [Dep { name: "bite", source: .Git { url: "https://github.com/anttikissa/bite.git", tag: "v0.0.30.2", path: "pkg/bite" }, caps: [] }]
+        }
+        """
+    assert find_project_bite_tag(single) == .Some("0.0.30.2")
+
+    let multi = """
+        Package {
+            name: "demo"
+            deps: [
+                Dep {
+                    name: "bite"
+                    source: .Git {
+                        url: "https://github.com/anttikissa/bite.git"
+                        tag: "v0.0.29.1"
+                        path: "pkg/bite"
+                    }
+                }
+            ]
+        }
+        """
+    assert find_project_bite_tag(multi) == .Some("0.0.29.1")
+    assert find_project_bite_tag("Package { name: \"plain\" }") == .None
+}
+
+test "parse_update_args handles flags and rejects unknown args" {
+    let ok1 = parse_update_args(["--check"])
+    assert ok1 is .Ok { value: UpdateOptions { check: true, force: false, show_help: false } }
+    let ok2 = parse_update_args(["--force"])
+    assert ok2 is .Ok { value: UpdateOptions { check: false, force: true, show_help: false } }
+    let ok3 = parse_update_args(["-h"])
+    assert ok3 is .Ok { value: UpdateOptions { check: false, force: false, show_help: true } }
+    let bad = parse_update_args(["--bogus"])
+    assert bad is .Err { .. }
+}

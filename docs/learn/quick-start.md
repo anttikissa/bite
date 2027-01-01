@@ -14,6 +14,8 @@ The script downloads the latest release and builds `~/.blood/bin/bite`.
 
 The installer also copies the small browser files (`bite.js` and `bite.min.js`) to `~/.blood/share/bite/`.
 
+To update an existing installation later, run `bite update` (or `bite update --check` to check for a newer release first).
+
 ## 2. Create a new project
 
 Create a starter app with `bite new` and start the dev server:

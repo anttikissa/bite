@@ -36,6 +36,7 @@ optimize = "speed"                    # "size" (default) or "speed"
 - `bite dev` builds unoptimized dev targets into `dist/dev/`, serves the app, and watches traced `.blood` and `.css` files.
 - `bite build` compiles production targets with fast defaults: thin LTO (`--opt z` or `--opt 3`) for WebAssembly modules and `--opt 1 --lto off` for `server` and `workers`. Pass `bite build --full` for full LTO (`--lto full`, plus `--opt 3` on native binaries).
 - `bite serve` starts the production server and supervises any configured `workers`. The server and workers stop when `bite serve` ends. On macOS and Linux, they also stop after a crash or a forced kill of `bite serve`.
+- `bite update` checks GitHub for the latest Bite release, installs the required Blood toolchain if newer, and atomically replaces `~/.blood/bin/bite` and `~/.blood/share/bite/`. Pass `--check` to check without installing (exit 0 up to date, 1 update available, 2 error) or `--force` to reinstall the current release. Run `bite --version` to print the installed version.
 
 ## Loading config and `[settings]` in Blood
 

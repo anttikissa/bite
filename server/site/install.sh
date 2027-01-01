@@ -26,6 +26,22 @@ pretty() {
   esac
 }
 
+# Returns 0 if dotted numeric version $1 is strictly less than $2.
+ver_lt() {
+  [ "$1" != "$2" ] || return 1
+  awk -v a="$1" -v b="$2" 'BEGIN {
+    na = split(a, pa, "."); nb = split(b, pb, ".");
+    n = (na > nb ? na : nb);
+    for (i = 1; i <= n; i++) {
+      va = (i <= na ? pa[i] + 0 : 0);
+      vb = (i <= nb ? pb[i] + 0 : 0);
+      if (va < vb) exit 0;
+      if (va > vb) exit 1;
+    }
+    exit 1;
+  }'
+}
+
 detect_shell_rc() {
   case "$(basename "${SHELL:-/bin/sh}")" in
     zsh) rc="$HOME/.zshenv"; path_line='export PATH="$HOME/.blood/bin:$PATH"' ;;
@@ -215,10 +231,28 @@ main() {
   run_quiet "Could not initialize temp repo." git init --quiet "$tmp/bite"
   run_quiet "Could not download Bite $tag." git -C "$tmp/bite" fetch --quiet --depth 1 "$repo" "refs/tags/$tag"
   run_quiet "Could not check out Bite $tag." git -C "$tmp/bite" checkout --quiet FETCH_HEAD
-  have_blood=$(blood --version | awk '{print $2}')
+  if [ -z "$blood_ver" ] && [ -f "$tmp/bite/package.lock" ]; then
+    blood_ver=$(sed -n 's/.*ref: "refs\/tags\/v\([0-9.]*\)".*/\1/p' "$tmp/bite/package.lock" | head -n 1 || true)
+  fi
+  have_blood=$(blood --version | awk 'NR==1 {print $2}')
   if [ -n "$blood_ver" ] && [ "$have_blood" != "$blood_ver" ]; then
-    echo "==> Updating packages for Blood $have_blood..."
-    run_quiet "Bite $tag needs Blood $blood_ver (found $have_blood). Switch with: blood toolchain install $blood_ver && blood toolchain default $blood_ver" sh -c 'cd "$1" && blood pkg update' sh "$tmp/bite"
+    if ver_lt "$have_blood" "$blood_ver"; then
+      echo "==> Updating Blood from $have_blood to $blood_ver..."
+      if blood toolchain install "$blood_ver" </dev/null >"$tmp/step.log" 2>&1 \
+        && blood toolchain default "$blood_ver" </dev/null >>"$tmp/step.log" 2>&1; then
+        :
+      else
+        blood_installer=$(curl -fsSL https://blood-lang.org/install.sh) || fail "Could not download Blood's installer."
+        if ! printf '%s\n' "$blood_installer" | sh -s -- --version "$blood_ver" >"$tmp/step.log" 2>&1; then
+          echo >&2
+          cat "$tmp/step.log" >&2
+          fail "Could not update Blood to $blood_ver."
+        fi
+      fi
+    else
+      echo "==> Updating packages for Blood $have_blood..."
+      run_quiet "Bite $tag needs Blood $blood_ver (found $have_blood). Switch with: blood toolchain install $blood_ver && blood toolchain default $blood_ver" sh -c 'cd "$1" && blood pkg update' sh "$tmp/bite"
+    fi
   fi
   echo "==> Building bite..."
   run_quiet "Could not build bite." sh -c 'cd "$1" && ./install.sh' sh "$tmp/bite"

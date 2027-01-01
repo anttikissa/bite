@@ -1,0 +1,563 @@
+/// `bite update`: self-update the installed `bite` CLI and browser bridges.
+namespace bite.server
+
+const DEFAULT_UPDATE_REPO: str = "https://github.com/anttikissa/bite"
+
+@derive(Copy, Eq)
+pub struct UpdateOptions {
+    pub check: bool = false
+    pub force: bool = false
+    pub show_help: bool = false
+}
+
+pub fn parse_update_args(args: Vec<str>) -> Result<UpdateOptions, str> {
+    let opts = UpdateOptions {}
+    for i in 0u64..args.len() {
+        let a = args[i]
+        if a == "-h" || a == "--help" {
+            opts.show_help = true
+        } else if a == "--check" {
+            opts.check = true
+        } else if a == "--force" {
+            opts.force = true
+        } else {
+            return .Err { error: "bite update: unknown argument '${a}'" }
+        }
+    }
+    .Ok { value: opts }
+}
+
+pub fn is_numeric_version(raw: str) -> bool {
+    let s = raw.trim()
+    if s.is_empty() { return false }
+    let parts = s.split(".")
+    if parts.len() < 2u64 { return false }
+    for i in 0u64..parts.len() {
+        let p = parts[i]
+        if p.is_empty() { return false }
+        for j in 0u64..p.len() {
+            let b = p.byte(j)
+            if b < 48u8 || b > 57u8 { return false }
+        }
+    }
+    true
+}
+
+priv fn parse_version_parts(raw: str) -> Vec<u64> {
+    let s = raw.trim()
+    if s.starts_with("v") { s = s[1u64..s.len()].clone() }
+    let parts = s.split(".")
+    let out: Vec<u64> = []
+    for i in 0u64..parts.len() {
+        out.push(parse_u64_default(parts[i], 0u64))
+    }
+    out
+}
+
+/// Compares dotted numeric versions (`"0.0.30.10"` > `"0.0.30.2"`). Returns -1, 0, or 1.
+pub fn compare_versions(a: str, b: str) -> i32 {
+    let pa = parse_version_parts(a)
+    let pb = parse_version_parts(b)
+    let n = if pa.len() > pb.len() { pa.len() } else { pb.len() }
+    for i in 0u64..n {
+        let va = if i < pa.len() { pa[i] } else { 0u64 }
+        let vb = if i < pb.len() { pb[i] } else { 0u64 }
+        if va < vb { return -1i32 }
+        if va > vb { return 1i32 }
+    }
+    0i32
+}
+
+/// Extracts the highest numeric `v*` release version (without leading `v`) from `git ls-remote --tags --refs`.
+pub fn parse_latest_release_tag(ls_remote_output: str) -> Option<str> {
+    let best: Option<str> = .None
+    let lines = ls_remote_output.lines()
+    for i in 0u64..lines.len() {
+        let line = lines[i].trim()
+        if line.is_empty() || line.ends_with("^{}") { continue }
+        let tag_pos = try {
+            line.find("refs/tags/")?
+        } catch {
+            std.NotFound { .. } => continue,
+        }
+        let tag = line[tag_pos + 10u64..line.len()].trim()
+        if !tag.starts_with("v") { continue }
+        let ver = tag[1u64..tag.len()].clone()
+        if !is_numeric_version(ver) { continue }
+        match best {
+            .None => { best = .Some(ver) }
+            .Some(cur) => {
+                if compare_versions(ver, cur) > 0i32 {
+                    best = .Some(ver)
+                }
+            }
+        }
+    }
+    best
+}
+
+/// Extracts the Blood compiler version from a `package.lock` file's `ref: "refs/tags/v..."` pin.
+pub fn parse_blood_version_from_lock(lock_text: str) -> Option<str> {
+    let lines = lock_text.lines()
+    let needle = "ref: \"refs/tags/v"
+    for i in 0u64..lines.len() {
+        let line = lines[i].trim()
+        let pos = try {
+            line.find(needle)?
+        } catch {
+            std.NotFound { .. } => continue,
+        }
+        let rest = line[pos + needle.len()..line.len()].clone()
+        let end_pos = try {
+            rest.find("\"")?
+        } catch {
+            std.NotFound { .. } => continue,
+        }
+        let ver = rest[0u64..end_pos].trim()
+        if is_numeric_version(ver) {
+            return .Some(ver)
+        }
+    }
+    .None
+}
+
+/// Parses `blood --version` output (e.g. `blood 0.0.30 (#...)`) -> `"0.0.30"`.
+pub fn parse_blood_cli_version(output: str) -> Option<str> {
+    let lines = output.lines()
+    for i in 0u64..lines.len() {
+        let line = lines[i].trim()
+        if line.is_empty() { continue }
+        let parts = line.split(" ")
+        if parts.len() >= 2u64 {
+            let tok = parts[1u64].trim()
+            if tok.starts_with("v") { tok = tok[1u64..tok.len()].clone() }
+            if is_numeric_version(tok) {
+                return .Some(tok)
+            }
+        }
+        break
+    }
+    .None
+}
+
+/// Finds a pinned `anttikissa/bite` git tag version in `package.blood`, if present.
+pub fn find_project_bite_tag(package_blood_text: str) -> Option<str> {
+    let lines = package_blood_text.lines()
+    let in_bite_dep = false
+    for i in 0u64..lines.len() {
+        let line = lines[i]
+        if line.contains("anttikissa/bite") {
+            in_bite_dep = true
+        }
+        if !in_bite_dep { continue }
+        let pos_opt: Option<u64> = try {
+            .Some(line.find("tag: \"v")?)
+        } catch {
+            std.NotFound { .. } => .None,
+        }
+        if pos_opt is .Some(pos) {
+            let rest = line[pos + 7u64..line.len()].clone()
+            let end_opt: Option<u64> = try {
+                .Some(rest.find("\"")?)
+            } catch {
+                std.NotFound { .. } => .None,
+            }
+            if end_opt is .Some(end_pos) {
+                let ver = rest[0u64..end_pos].trim()
+                if is_numeric_version(ver) {
+                    return .Some(ver)
+                }
+            }
+        }
+        if line.contains("}") {
+            in_bite_dep = false
+        }
+    }
+    .None
+}
+
+priv fn installed_bin_dir() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("BITE_BIN_DIR") is .Some(dir) && !dir.is_empty() {
+        return dir
+    }
+    "${std.sys.Env.var("HOME") ?? ""}/.blood/bin"
+}
+
+priv fn installed_bite_version_only() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let ver_path = join_path(installed_host_dir(), "VERSION")
+    let raw = try {
+        std.sys.Fs.read_text(ver_path)?
+    } catch {
+        std.sys.IoError { .. } => return .None,
+        std.Malformed { .. } => return .None,
+    }
+    let v = raw.trim()
+    if v.starts_with("v") { v = v[1u64..v.len()].clone() }
+    if v.is_empty() { .None } else { .Some(v) }
+}
+
+priv fn run_cmd_capture(program: str, args: Vec<str>, cwd: str) -> Result<str, str> needs { std.sys.Process } {
+    let cmd = std.sys.Command {
+        program: program.clone(),
+        args: args.clone(),
+        cwd: cwd.clone(),
+        stdout: .Capture,
+        stderr: .Capture,
+        timeout_ns: 0u64,
+    }
+    try {
+        let out = std.sys.Process.run(cmd)?
+        .Ok { value: out.stdout }
+    } catch {
+        std.sys.Nonzero { output } => {
+            let err = output.stderr.trim()
+            let msg = if !err.is_empty() { err } else { output.stdout.trim() }
+            .Err { error: msg }
+        },
+        std.sys.IoError { kind, .. } => .Err { error: "failed to run ${program}: ${std.text.show(kind)}" },
+    }
+}
+
+priv fn run_blood_capture(args: Vec<str>, cwd: str) -> Result<str, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let cmd = std.sys.Command {
+        program: "blood",
+        args: args.clone(),
+        cwd: cwd.clone(),
+        stdout: .Capture,
+        stderr: .Capture,
+        timeout_ns: 0u64,
+    }
+    try {
+        let out = std.sys.Process.run(cmd)?
+        return .Ok { value: out.stdout }
+    } catch {
+        std.sys.Nonzero { output } => {
+            let err = output.stderr.trim()
+            let msg = if !err.is_empty() { err } else { output.stdout.trim() }
+            return .Err { error: msg }
+        },
+        std.sys.IoError { kind, .. } => {
+            if kind != .NotFound {
+                return .Err { error: "failed to run blood: ${std.text.show(kind)}" }
+            }
+        },
+    }
+    let fallback = "${std.sys.Env.var("HOME") ?? ""}/.blood/bin/blood"
+    let has_fallback = try { std.sys.Fs.exists(fallback)? } catch { std.sys.IoError { .. } => false }
+    if !has_fallback {
+        return .Err { error: "blood compiler not found on PATH or in ~/.blood/bin" }
+    }
+    run_cmd_capture(fallback, args, cwd)
+}
+
+priv fn copy_file_atomic(src: str, dst: str, stamp: str) -> Result<(), str> needs { std.sys.Fs } {
+    let data = try {
+        std.sys.Fs.read(src)?
+    } catch {
+        err => return .Err { error: "could not read ${src}: ${std.text.show(err)}" },
+    }
+    let tmp = "${dst}.tmp.${stamp}"
+    try {
+        std.sys.Fs.write(tmp, data)?
+        std.sys.Fs.rename(tmp, dst)?
+    } catch {
+        err => {
+            let cleanup = try {
+                std.sys.Fs.remove(tmp)?
+                ""
+            } catch {
+                rm_err => " (cleanup failed: ${std.text.show(rm_err)})"
+            }
+            return .Err { error: "could not write ${dst}: ${std.text.show(err)}${cleanup}" }
+        },
+    }
+    .Ok { value: () }
+}
+
+priv fn write_text_atomic(dst: str, content: str, stamp: str) -> Result<(), str> needs { std.sys.Fs } {
+    let tmp = "${dst}.tmp.${stamp}"
+    try {
+        std.sys.Fs.write(tmp, std.bytes.of_str(content))?
+        std.sys.Fs.rename(tmp, dst)?
+    } catch {
+        err => {
+            let cleanup = try {
+                std.sys.Fs.remove(tmp)?
+                ""
+            } catch {
+                rm_err => " (cleanup failed: ${std.text.show(rm_err)})"
+            }
+            return .Err { error: "could not write ${dst}: ${std.text.show(err)}${cleanup}" }
+        },
+    }
+    .Ok { value: () }
+}
+
+priv fn print_update_usage() needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("Usage: bite update [--check] [--force]")
+    std.sys.Stdio.eprintln("  bite update           Download and install the latest Bite release")
+    std.sys.Stdio.eprintln("  bite update --check   Check whether a newer release is available (exit 0 up to date, 1 available)")
+    std.sys.Stdio.eprintln("  bite update --force   Reinstall the latest release even if already up to date")
+}
+
+priv fn update_temp_dir(stamp: str) -> str needs { std.sys.Env } {
+    let base = match std.sys.Env.var("TMPDIR") {
+        .Some(d) => if d.is_empty() { "/tmp" } else { d },
+        .None => "/tmp",
+    }
+    join_path(base, "bite-update-${stamp}")
+}
+
+priv fn check_project_package_notice(latest: str) needs { std.sys.Fs, std.sys.Stdio } {
+    let raw = try {
+        std.sys.Fs.read_text("package.blood")?
+    } catch {
+        std.sys.IoError { .. } => return,
+        std.Malformed { .. } => return,
+    }
+    if find_project_bite_tag(raw) is .Some(old_ver) {
+        if compare_versions(latest, old_ver) > 0i32 {
+            out_println("")
+            out_println("Note: ./package.blood still pins Bite v${old_ver}.")
+            out_println("Update the tag to v${latest} and run: blood pkg update")
+        }
+    }
+}
+
+pub fn run_update(args: Vec<str>) -> u8 needs { std.sys.Host } {
+    let opts = match parse_update_args(args) {
+        .Ok { value } => value,
+        .Err { error } => {
+            std.sys.Stdio.eprintln(error)
+            print_update_usage()
+            return 2u8
+        },
+    }
+    if opts.show_help {
+        print_update_usage()
+        return 0u8
+    }
+
+    let repo = match std.sys.Env.var("BITE_UPDATE_REPO") {
+        .Some(r) => if r.is_empty() { DEFAULT_UPDATE_REPO } else { r },
+        .None => DEFAULT_UPDATE_REPO,
+    }
+    let current = installed_bite_version_only()
+
+    out_println("Checking for Bite updates...")
+    let ls_out = match run_cmd_capture("git", ["ls-remote", "--tags", "--refs", repo.clone(), "v*"], ".") {
+        .Ok { value } => value,
+        .Err { error } => {
+            std.sys.Stdio.eprintln("bite update: could not check releases from ${repo}: ${error}")
+            return 2u8
+        },
+    }
+    let latest = match parse_latest_release_tag(ls_out) {
+        .Some(v) => v,
+        .None => {
+            std.sys.Stdio.eprintln("bite update: no release tags found at ${repo}")
+            return 2u8
+        },
+    }
+
+    if opts.check {
+        match current {
+            .Some(cur) => {
+                if compare_versions(latest, cur) <= 0i32 {
+                    out_println("Bite v${cur} is up to date.")
+                    return 0u8
+                }
+                out_println("Update available: v${cur} -> v${latest}")
+                out_println("Run 'bite update' to install.")
+                return 1u8
+            },
+            .None => {
+                out_println("Latest Bite release: v${latest}")
+                out_println("Run 'bite update' to install.")
+                return 1u8
+            },
+        }
+    }
+
+    if !opts.force {
+        if current is .Some(cur) && compare_versions(latest, cur) <= 0i32 {
+            out_println("Bite v${cur} is already up to date.")
+            check_project_package_notice(latest)
+            return 0u8
+        }
+    }
+
+    let t0 = std.sys.Clock.now()
+    let stamp = std.text.show(t0)
+    let tmp_dir = update_temp_dir(stamp)
+    try {
+        std.sys.Fs.make_dir_all(tmp_dir)?
+    } catch {
+        err => {
+            std.sys.Stdio.eprintln("bite update: could not create temp directory ${tmp_dir}: ${std.text.show(err)}")
+            return 1u8
+        },
+    }
+    defer {
+        try {
+            std.sys.Fs.remove_tree(tmp_dir)?
+        } catch {
+            err => {
+                if err.kind != .NotFound {
+                    std.sys.Stdio.eprintln("bite update: could not remove temp directory ${tmp_dir}: ${std.text.show(err)}")
+                }
+            }
+        }
+    }
+
+    let tag = "v${latest}"
+    out_println("Downloading Bite ${tag}...")
+    if run_cmd_capture("git", ["init", "--quiet", tmp_dir.clone()], ".") is .Err { error } {
+        std.sys.Stdio.eprintln("bite update: git init failed: ${error}")
+        return 1u8
+    }
+    if run_cmd_capture("git", ["-C", tmp_dir.clone(), "fetch", "--quiet", "--depth", "1", repo.clone(), "refs/tags/${tag}"], ".") is .Err { error } {
+        std.sys.Stdio.eprintln("bite update: could not download Bite ${tag}: ${error}")
+        return 1u8
+    }
+    if run_cmd_capture("git", ["-C", tmp_dir.clone(), "checkout", "--quiet", "FETCH_HEAD"], ".") is .Err { error } {
+        std.sys.Stdio.eprintln("bite update: could not check out Bite ${tag}: ${error}")
+        return 1u8
+    }
+
+    // Ensure the installed Blood toolchain matches the target release.
+    let lock_text: Option<str> = try {
+        .Some(std.sys.Fs.read_text(join_path(tmp_dir, "package.lock"))?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+        std.Malformed { .. } => .None,
+    }
+    let need_blood: Option<str> = match lock_text {
+        .Some(txt) => parse_blood_version_from_lock(txt),
+        .None => .None,
+    }
+    let blood_out = match run_blood_capture(["--version"], tmp_dir.clone()) {
+        .Ok { value } => value,
+        .Err { error } => {
+            std.sys.Stdio.eprintln("bite update: ${error}")
+            return 1u8
+        },
+    }
+    let have_blood = parse_blood_cli_version(blood_out)
+    if need_blood is .Some(nb) && have_blood is .Some(hb) && nb != hb {
+        if compare_versions(nb, hb) > 0i32 {
+            out_println("Updating Blood from ${hb} to ${nb}...")
+            if run_blood_capture(["toolchain", "install", nb.clone()], tmp_dir.clone()) is .Err { error } {
+                std.sys.Stdio.eprintln("bite update: could not install Blood ${nb}: ${error}")
+                std.sys.Stdio.eprintln("Install it manually with: blood toolchain install ${nb} && blood toolchain default ${nb}")
+                return 1u8
+            }
+            if run_blood_capture(["toolchain", "default", nb.clone()], tmp_dir.clone()) is .Err { error } {
+                std.sys.Stdio.eprintln("bite update: could not set default Blood toolchain to ${nb}: ${error}")
+                return 1u8
+            }
+        } else {
+            out_println("Updating packages for Blood ${hb}...")
+            if run_blood_capture(["pkg", "update"], tmp_dir.clone()) is .Err { error } {
+                std.sys.Stdio.eprintln("bite update: Bite ${tag} needs Blood ${nb} (found ${hb}): ${error}")
+                std.sys.Stdio.eprintln("Switch toolchains with: blood toolchain install ${nb} && blood toolchain default ${nb}")
+                return 1u8
+            }
+        }
+    }
+
+    let bin_dir = installed_bin_dir()
+    let share_dir = installed_host_dir()
+    try {
+        std.sys.Fs.make_dir_all(bin_dir)?
+        std.sys.Fs.make_dir_all(share_dir)?
+    } catch {
+        err => {
+            std.sys.Stdio.eprintln("bite update: could not create install directories: ${std.text.show(err)}")
+            return 1u8
+        },
+    }
+
+    let stage_bin = join_path(bin_dir, ".bite.tmp.${stamp}")
+    out_println("Building bite ${tag}...")
+    if run_blood_capture(["build", "bite_cli.main", "--opt", "1", "--lto", "off", "-o", stage_bin.clone()], tmp_dir.clone()) is .Err { error } {
+        try {
+            std.sys.Fs.remove(stage_bin)?
+        } catch {
+            rm_err => {
+                if rm_err.kind != .NotFound {
+                    std.sys.Stdio.eprintln("bite update: could not remove ${stage_bin}: ${std.text.show(rm_err)}")
+                }
+            }
+        }
+        std.sys.Stdio.eprintln("bite update: build failed:\n${error}")
+        return 1u8
+    }
+
+    let final_bin = join_path(bin_dir, "bite")
+    try {
+        std.sys.Fs.rename(stage_bin, final_bin)?
+    } catch {
+        err => {
+            try {
+                std.sys.Fs.remove(stage_bin)?
+            } catch {
+                rm_err => {
+                    if rm_err.kind != .NotFound {
+                        std.sys.Stdio.eprintln("bite update: could not remove ${stage_bin}: ${std.text.show(rm_err)}")
+                    }
+                }
+            }
+            std.sys.Stdio.eprintln("bite update: could not replace ${final_bin}: ${std.text.show(err)}")
+            return 1u8
+        },
+    }
+
+    let required_bridge = join_path(tmp_dir, "host/bite.js")
+    if copy_file_atomic(required_bridge, join_path(share_dir, "bite.js"), stamp) is .Err { error } {
+        std.sys.Stdio.eprintln("bite update: ${error}")
+        return 1u8
+    }
+    let opt_files: Vec<str> = ["bite.min.js", "bite-web.js"]
+    for i in 0u64..opt_files.len() {
+        let name = opt_files[i]
+        let src = join_path(tmp_dir, "host/${name}")
+        let exists = try { std.sys.Fs.exists(src)? } catch { std.sys.IoError { .. } => false }
+        if exists {
+            if copy_file_atomic(src, join_path(share_dir, name), stamp) is .Err { error } {
+                std.sys.Stdio.eprintln("bite update: ${error}")
+                return 1u8
+            }
+        }
+    }
+    let ver_src = join_path(tmp_dir, "VERSION")
+    let has_ver = try { std.sys.Fs.exists(ver_src)? } catch { std.sys.IoError { .. } => false }
+    if has_ver {
+        if copy_file_atomic(ver_src, join_path(share_dir, "VERSION"), stamp) is .Err { error } {
+            std.sys.Stdio.eprintln("bite update: ${error}")
+            return 1u8
+        }
+    } else {
+        if write_text_atomic(join_path(share_dir, "VERSION"), "${latest}\n", stamp) is .Err { error } {
+            std.sys.Stdio.eprintln("bite update: ${error}")
+            return 1u8
+        }
+    }
+
+    let elapsed_ms = (std.sys.Clock.now() - t0) / 1_000_000u64
+    let elapsed = format_duration_ms(elapsed_ms)
+    match current {
+        .Some(cur) => {
+            if cur == latest {
+                out_println("Reinstalled Bite v${latest} (${elapsed}).")
+            } else {
+                out_println("Updated Bite from v${cur} to v${latest} (${elapsed}).")
+            }
+        },
+        .None => {
+            out_println("Installed Bite v${latest} (${elapsed}).")
+        },
+    }
+    check_project_package_notice(latest)
+    0u8
+}
