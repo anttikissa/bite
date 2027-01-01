@@ -17,13 +17,16 @@ pub fn Cart.new() -> Cart {
     Cart { qty: ids.signal(2i64), price: ids.signal(12i64) }
 }
 
-priv fn shipping(qty: i64) -> i64 {
-    if qty >= 3 { 0 } else { 5 }
+priv fn subtotal(a: Cart, mut cx: bite.Cx) -> i64 {
+    a.qty.get(mut cx) * a.price.get(mut cx)
+}
+
+priv fn shipping(a: Cart, mut cx: bite.Cx) -> i64 {
+    if subtotal(a, mut cx) >= 30 { 0 } else { 5 }
 }
 
 priv fn total(a: Cart, mut cx: bite.Cx) -> i64 {
-    let qty = a.qty.get(mut cx)
-    qty * a.price.get(mut cx) + shipping(qty)
+    subtotal(a, mut cx) + shipping(a, mut cx)
 }
 
 impl bite.Ui<Node> for Cart {
@@ -35,10 +38,12 @@ impl bite.Ui<Node> for Cart {
         let cheaper = cx.on(Msg.Set { qty, price: price - 1 })
         let dearer = cx.on(Msg.Set { qty, price: price + 1 })
         let deal = cx.on(Msg.Set { qty: 3, price: 10 })
+        let fee = shipping(a, mut cx)
         let amount = total(a, mut cx)
         bite.html"""
         <section class="Cart">
           <strong>Coffee beans</strong>
+          <p>Free shipping on orders of &#36;30 or more</p>
           <div class="stepper">
             <span>Bags</span>
             <button aria-label="One less bag" disabled=${qty == 1} on:click=${less}>−</button>
@@ -52,7 +57,7 @@ impl bite.Ui<Node> for Cart {
             <button aria-label="Raise price" on:click=${dearer}>+</button>
           </div>
           <button disabled=${qty == 3 && price == 10} on:click=${deal}>Switch to 3 bags at &#36;10 each</button>
-          <div>Shipping <span>&#36;${shipping(qty)}</span></div>
+          <div>Shipping <span>&#36;${fee}</span></div>
           <div class="total" aria-live="polite">Total <strong>&#36;${amount}</strong></div>
         </section>
         """
