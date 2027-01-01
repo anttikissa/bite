@@ -68,38 +68,38 @@ fn CollabApp.new() -> CollabApp {
 
 @derive(bite.Action)
 fn bot_tick(mut app: CollabApp, mut ctx: bite.Cx) {
-                    let bots = app.bots.untrack()
-                    if bots == 0u32 { return }
-                    let sx = app.seed ^ (app.seed << 13u64)
-                    sx = sx ^ (sx >> 7u64)
-                    app.seed = sx ^ (sx << 17u64)
-                    let bot_num = ((app.seed >> 16u64) % bots.to_u64()) + 1u64
-                    let phrases = [
-                        " [verified]",
-                        " [ot-ok]",
-                        "
-    - Bot #${bot_num} checked latency.",
-                        "
-    - Bot #${bot_num} synced revision.",
-                    ]
-                    let pick = phrases[((app.seed >> 32u64) % 4u64)]
-                    let cur = app.doc.untrack()
-                    // Keep document bounded under 4 KB for smooth live demo
-                    let next_doc = if cur.len() > 3600u64 {
-                        initial_doc()
-                    } else {
-                        let u16_len = bite.utf16_len(cur)
-                        let remote_op = bite.OtOp { segs: [bite.OtSeg.Retain { n: u16_len }, bite.OtSeg.Insert { text: pick.clone() }] }
-                        let applied = bite.ot_apply(cur, remote_op)
-                        ctx.splice_value(app.area_ref, u16_len, 0u32, pick.clone())
-                        move applied
-                    }
-                    let rev = app.rev.untrack() + 1u32
-                    app.doc.set(mut ctx, move next_doc)
-                    app.rev.set(mut ctx, rev)
-                    app.transforms.set(mut ctx, app.transforms.untrack() + 1u64)
-                    push_feed(mut app, mut ctx, rev, "bot-${bot_num}", "Spliced '${pick}'")
-                    app.timer_req = ctx.timer(bot_interval_ms(bots), ctx.on(bot_tick.with()))
+    let bots = app.bots.untrack()
+    if bots == 0u32 { return }
+    let sx = app.seed ^ (app.seed << 13u64)
+    sx = sx ^ (sx >> 7u64)
+    app.seed = sx ^ (sx << 17u64)
+    let bot_num = ((app.seed >> 16u64) % bots.to_u64()) + 1u64
+    let phrases = [
+        " [verified]",
+        " [ot-ok]",
+        "
+- Bot #${bot_num} checked latency.",
+        "
+- Bot #${bot_num} synced revision.",
+    ]
+    let pick = phrases[((app.seed >> 32u64) % 4u64)]
+    let cur = app.doc.untrack()
+    // Keep document bounded under 4 KB for smooth live demo
+    let next_doc = if cur.len() > 3600u64 {
+        initial_doc()
+    } else {
+        let u16_len = bite.utf16_len(cur)
+        let remote_op = bite.OtOp { segs: [bite.OtSeg.Retain { n: u16_len }, bite.OtSeg.Insert { text: pick.clone() }] }
+        let applied = bite.ot_apply(cur, remote_op)
+        ctx.splice_value(app.area_ref, u16_len, 0u32, pick.clone())
+        move applied
+    }
+    let rev = app.rev.untrack() + 1u32
+    app.doc.set(mut ctx, move next_doc)
+    app.rev.set(mut ctx, rev)
+    app.transforms.set(mut ctx, app.transforms.untrack() + 1u64)
+    push_feed(mut app, mut ctx, rev, "bot-${bot_num}", "Spliced '${pick}'")
+    app.timer_req = ctx.timer(bot_interval_ms(bots), ctx.on(bot_tick.with()))
 }
 
 // View
