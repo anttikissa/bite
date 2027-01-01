@@ -216,3 +216,47 @@ document.addEventListener("visibilitychange", () => {
   clearIosUndo();
 });
 window.addEventListener("pageshow", clearIosUndo);
+
+function reportActivity() {
+  const report = (event, detail = "") => {
+    fetch(`/api/activity?event=${event}&page=${encodeURIComponent(location.pathname)}${detail}`, {
+      method: "POST",
+      keepalive: true,
+    }).catch(() => {});
+  };
+
+  const firstUse = (e) => {
+    if (!e.isTrusted) return;
+    removeEventListener("pointerdown", firstUse, true);
+    removeEventListener("keydown", firstUse, true);
+    report("use", `&by=${e.type === "keydown" ? "key" : "pointer"}`);
+  };
+  addEventListener("pointerdown", firstUse, true);
+  addEventListener("keydown", firstUse, true);
+
+  let page = location.pathname;
+  const pageChanged = () => {
+    if (location.pathname === page) return;
+    page = location.pathname;
+    report("page");
+  };
+  const pushState = history.pushState;
+  history.pushState = function (...args) {
+    pushState.apply(this, args);
+    pageChanged();
+  };
+  addEventListener("popstate", pageChanged);
+
+  let shownAt = document.hidden ? 0 : performance.now();
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) {
+      shownAt = performance.now();
+      return;
+    }
+    const seconds = shownAt ? Math.round((performance.now() - shownAt) / 1000) : 0;
+    shownAt = 0;
+    if (seconds > 0) report("time", `&seconds=${seconds}`);
+  });
+}
+
+if (root && root.dataset.wasm) reportActivity();

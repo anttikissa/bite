@@ -5,12 +5,13 @@ Bite is a reactive UI framework for [Blood](https://github.com/anomalyco/blood).
 You need the Blood compiler. Apps do not need Node.js, npm, or a bundler.
 
 ```sh
-git clone https://github.com/anttikissa/bite
-(cd bite && ./install.sh)
+curl https://bite.kissa.dev/install.sh | sh
 blood new myapp
 cd myapp
-blood pkg add "github:anttikissa/bite@v$(cat ../bite/VERSION)" --path pkg/bite
+blood pkg add github:anttikissa/bite@v0.0.29.2 --path pkg/bite
 ```
+
+The script downloads the latest release and builds `~/.blood/bin/bite`.
 
 1. In Blood's `package.blood`, add `ffi: Ffi { symbols: ["bite_*"] }` so Blood exports Bite's WASM entry points.
 2. Write your UI entry in any folder you choose (for example `client/main.blood`, matching the [Todo app](https://github.com/anttikissa/bite/blob/main/examples/todo/client/main.blood)).

@@ -1,17 +1,18 @@
 # Quick start
 
-This guide installs the Bite CLI, creates a working Blood WebAssembly app, and starts live hot reload. You need only the [Blood compiler](https://blood-lang.org) (`0.0.29`). You do not need Node.js, Bun, npm, or Vite.
+This guide installs the Bite CLI, creates a working Blood WebAssembly app, and starts live hot reload. You need the [Blood compiler](https://blood-lang.org) (`0.0.29`), Clang 16 or newer, and `wasm-ld`. You do not need Node.js, Bun, npm, or Vite.
 
 ## 1. Install the Bite CLI
 
-Clone the Bite repository and run the installer once:
+Run the installer. It needs `git`. If Blood or Clang is missing, it offers to install them first:
 
 ```sh
-git clone https://github.com/anttikissa/bite
-(cd bite && ./install.sh)
+curl https://bite.kissa.dev/install.sh | sh
 ```
 
-The installer builds `~/.blood/bin/bite` from pure Blood and copies the tiny browser host (`bite.js` and `bite.min.js`) to `~/.blood/share/bite/`.
+The script downloads the latest release and builds `~/.blood/bin/bite`.
+
+The installer also copies the small browser files (`bite.js` and `bite.min.js`) to `~/.blood/share/bite/`.
 
 ## 2. Create a new project
 
@@ -20,24 +21,27 @@ Every Bite app is a normal [Blood package](https://blood-lang.org):
 ```sh
 blood new counter
 cd counter
+rm main.blood
 blood pkg add github:anttikissa/bite@v0.0.29.2 --path pkg/bite
 ```
 
-Open `package.blood` and expose Bite's WASM exports with `ffi`:
+`rm main.blood` removes the sample program, because the app gets its own file in step 3.
+
+Replace the contents of `package.blood`. The `ffi` line exposes Bite's WASM exports:
 
 ```blood
 Package {
     name: "counter"
     src: "."
-    entry: "counter.main"
-    deps: [Dep { name: "bite", caps: [] }]
+    entry: "counter.root"
+    deps: [Dep { name: "bite", source: .Git { url: "https://github.com/anttikissa/bite.git", tag: "v0.0.29.2", path: "pkg/bite" }, caps: [] }]
     caps: []
     test_caps: []
     ffi: Ffi { symbols: ["bite_*"] }
 }
 ```
 
-> **Why `caps: []`?** Browser code runs in WebAssembly with zero host imports. Instead of calling OS APIs directly, Bite queues browser commands through `Cx`.
+> **Why `caps: []`?** Browser code cannot use files, the network, or other system features directly, so the app needs no permissions. Your app asks for browser actions through `Cx`.
 
 ## 3. Write your first component
 
@@ -89,13 +93,68 @@ impl bite.Ui<Node> for App {
 }
 ```
 
-Add the thin WASM entry wrapper (`Host`) at the bottom of `client/main.blood`, or copy the layout from the [Todo example](https://github.com/anttikissa/bite/blob/main/examples/todo/client/main.blood).
+Add this code at the bottom of `client/main.blood`. It connects your app to the browser, and it is the same in every app except for the `App` and `Node` names:
+
+```blood
+priv fn schema() -> u64 {
+    bite.combine_schema(App.schema_hash(), bite.combine_schema(Node.schema_hash(), Msg.schema_hash()))
+}
+
+@export("bite_open")
+pub fn bite_open() -> u64 { bite.host_open<App, Node>(App.new(), Node.Root, schema()) }
+
+@export("bite_init")
+pub fn bite_init(handle: u64, mut out: [u8]) -> u32 { bite.host_init<App, Node>(handle, mut out) }
+
+@export("bite_flush")
+pub fn bite_flush(handle: u64, mut out: [u8]) -> u32 { bite.host_flush<App, Node>(handle, mut out) }
+
+@export("bite_event")
+pub fn bite_event(handle: u64, owner: u32, gen: u32, inst: u32, slot: u32, kind: u32, payload: [u8], mut out: [u8]) -> u32 {
+    bite.host_event<App, Node>(handle, owner, gen, inst, slot, kind, payload, mut out)
+}
+
+@export("bite_resume")
+pub fn bite_resume(handle: u64, payload: [u8], mut out: [u8]) -> u32 {
+    bite.host_resume<App, Node>(handle, payload, mut out)
+}
+
+@export("bite_export_state")
+pub fn bite_export_state(handle: u64, mut out: [u8]) -> u32 {
+    bite.host_export_state<App, Node>(handle, mut out)
+}
+
+@export("bite_import_state")
+pub fn bite_import_state(handle: u64, data: [u8], mut out: [u8]) -> u32 {
+    bite.host_import_state<App, Node>(handle, data, mut out)
+}
+
+@export("bite_close")
+pub fn bite_close(handle: u64) -> u32 { bite.host_close<App, Node>(handle) }
+
+@export("bite_root")
+pub fn root(flag: u32) -> u32 {
+    if flag == 0x4245_4e43u32 {
+        let h = bite_open()
+        let inp: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+        let out: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+        let _ = bite_init(h, mut out)
+        let _ = bite_flush(h, mut out)
+        let _ = bite_event(h, 0u32, 0u32, 0u32, 0u32, 0u32, inp, mut out)
+        let _ = bite_resume(h, inp, mut out)
+        let _ = bite_export_state(h, mut out)
+        let _ = bite_import_state(h, inp, mut out)
+        let _ = bite_close(h)
+    }
+    0x4245_4e43u32
+}
+```
 
 Create `bite.toml` in the project root:
 
 ```toml
 [app]
-entry = "counter.main"
+entry = "counter.root"
 ```
 
 ## 4. Run the dev server

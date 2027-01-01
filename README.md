@@ -131,13 +131,15 @@ public_origin: "https://example.com",
 
 ## Install
 
-Requires the Blood compiler (`0.0.29`). Install the `bite` CLI and browser bridge once from this repo:
+Requires the Blood compiler (`0.0.29`), Clang 16 or newer, and `wasm-ld`. Install the `bite` CLI and browser bridge. If Blood or Clang is missing, the script offers to install them first:
 
 ```sh
-./install.sh
+curl https://bite.kissa.dev/install.sh | sh
 ```
 
-This builds `~/.blood/bin/bite` and copies `host/bite.js` and `host/bite.min.js` to `~/.blood/share/bite/`.
+The script downloads the latest release and builds `~/.blood/bin/bite`.
+
+To install from a clone of this repo instead, run `./install.sh`.
 
 ## Create a new app
 

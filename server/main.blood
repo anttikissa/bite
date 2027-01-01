@@ -256,6 +256,9 @@ priv const SHOWCASE_FAVICON: u32 = 1007u32
 priv const SHOWCASE_STYLE: u32 = 1008u32
 priv const SHOWCASE_WASM: u32 = 1009u32
 priv const RELEASE_ASSET: u32 = 1010u32
+priv const INSTALL_SH: u32 = 1019u32
+priv const INSTALL_REPORT: u32 = 1020u32
+priv const ACTIVITY_REPORT: u32 = 1021u32
 priv const DOC_REDIRECT_BASE: u32 = 1100u32
 
 /// Release names and file names: letters, digits, `-`, `_` and `.`, never starting with a dot.
@@ -344,6 +347,9 @@ priv layer ShowcaseRoutes(root: str, prod: bool, releases_dir: str): bite.server
         b.add(.Get, "/snack/bridge.js", SNACK_BRIDGE_JS)?
         b.add(.Get, "/device/bridge.js", DEVICE_BRIDGE_JS)?
         b.add(.Get, "/showcase.js", SHOWCASE_JS)?
+        b.add(.Get, "/install.sh", INSTALL_SH)?
+        b.add(.Post, "/api/installed", INSTALL_REPORT)?
+        b.add(.Post, "/api/activity", ACTIVITY_REPORT)?
         b.add(.Get, "/logo.png", SHOWCASE_LOGO)?
         b.add(.Get, "/favicon.ico", SHOWCASE_FAVICON)?
         b.add(.Get, "/styles/{file}", SHOWCASE_STYLE)?
@@ -420,6 +426,12 @@ priv layer ShowcaseRoutes(root: str, prod: bool, releases_dir: str): bite.server
             let path = bite.server.join_path(root, "server/site/showcase.js")
             return .Reply(bite.server.serve_cached_file(assets, prod, req, path, "text/javascript; charset=utf-8", cc, false))
         }
+        if rid == INSTALL_SH {
+            let path = bite.server.join_path(root, "server/site/install.sh")
+            return .Reply(bite.server.serve_cached_file(assets, prod, req, path, "text/plain; charset=utf-8", "no-cache", false))
+        }
+        // Reports from install.sh and showcase.js. The web server's access log records them.
+        if rid == INSTALL_REPORT || rid == ACTIVITY_REPORT { return .Reply(http.Response.empty(204u16)) }
         if rid == SHOWCASE_LOGO {
             let path = bite.server.join_path(root, "server/site/logo.png")
             let img_cc = if prod { "public, max-age=3600" } else { "no-store" }
@@ -872,6 +884,11 @@ test "Showcase BiteExchange serves full Bite SSR site, docs, tap-to-launch apps,
             assert srv.get("/device/bridge.js").body_text()?.contains("export function location")
             assert srv.get("/styles/Device.css").body_text()?.contains(".DevicePage")
             assert srv.get("/logo.png").status == 200u16
+            let install = srv.get("/install.sh")
+            assert install.status == 200u16
+            assert install.body_text()?.starts_with("#!/bin/sh")
+            assert srv.call(http.TestReq.post("/api/installed?version=0.0.0.0")).status == 204u16
+            assert srv.call(http.TestReq.post("/api/activity?event=use&page=/todo")).status == 204u16
             assert srv.get("/favicon.ico").status == 200u16
             assert srv.get("/styles/Landing.css").status == 200u16
             assert srv.get("/styles/Editor.css").body_text()?.contains(".Editor")
