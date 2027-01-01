@@ -39,18 +39,27 @@ css = "client/styles.css"
 
 4. Run `bite dev` and open http://127.0.0.1:4177. Bite traces imports from each entry to watch Blood files and bundle colocated component CSS, reloads the UI without losing state, and restarts `server` or `workers` independently when their code or `[settings]` change.
 
-## What a component looks like
+## Select a row in a table of 10,000 rows
+
+Each row checks its own ID. When you select a different row, only the previous row and the new one update. [Try the table](https://bite.kissa.dev/bench).
 
 ```blood
-.Row { id } => {
-    let .Some(it) = a.items.get(mut cx, id) else { return bite.none() }
-    let text = it.text.clone()
-    bite.html"""
-    <li class="item" class:done=${it.done}>
-      <span on:click=${cx.on(Msg.Toggle { id })}>${text}</span>
-      <button on:click=${cx.on(Msg.Delete { id })}>x</button>
-    </li>
-    """
+// In view
+.Item { id } => {
+  let active = a.selected.is_selected(mut cx, id)
+  let select = cx.on(Msg.Select { id })
+  bite.html"""
+  <tr class="BenchRow" class:selected=${active}>
+    <td>
+      <button on:click=${select}>${id}</button>
+    </td>
+  </tr>
+  """
+}
+
+// In the event handler
+.Select { id } => {
+  a.selected.set(mut cx, .Some(id))
 }
 ```
 
