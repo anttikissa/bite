@@ -908,15 +908,13 @@ priv fn Runtime.patch_chunk(
             let extracted = std.mem.replace(mut next_holes[k], Hole.Empty)
             match move extracted {
                 .Kids { keys, nodes_data, node_ends, keyed, app } => {
-                    assert app == rt.app || keys.is_empty()
                     next_holes[k] = Hole.Kids { keys: [], nodes_data: [], node_ends: [], keyed, app }
-                    rt.prepare_kids_slot(owner_id, inst_id, slot, "", move keys, move nodes_data, move node_ends, keyed, mut wants)
+                    rt.prepare_kids_slot(owner_id, inst_id, slot, "", move keys, move nodes_data, move node_ends, keyed, app, mut wants)
                 }
                 .Portal { target, node, app } => {
-                    assert app == rt.app
                     let end = node.len().to_u32()
                     next_holes[k] = Hole.Portal { target: target.clone(), node: [], app }
-                    rt.prepare_kids_slot(owner_id, inst_id, slot, target, [0u64], move node, [end], false, mut wants)
+                    rt.prepare_kids_slot(owner_id, inst_id, slot, target, [0u64], move node, [end], false, app, mut wants)
                 }
                 _ => {}
             }
@@ -1028,8 +1026,10 @@ priv fn Runtime.prepare_kids_slot(
     move nodes_data: Vec<u8>,
     move node_ends: Vec<u32>,
     keyed: bool,
+    app: u64,
     mut wants: Vec<ListPatch>
 ) {
+    assert app == rt.app || keys.is_empty()
     let w = Want {
         parent_owner: owner_id
         parent_inst: inst_id
@@ -1718,7 +1718,7 @@ pub fn Runtime.resume_measure<S: Ui + std.Storable>(mut rt: Runtime, mut a: S, r
             let answer = rect
             answer.query_id = e.2
             asked.push((answer, e.3.clone()))
-            if e.1 + 1u32 > round { round = e.1 + 1u32 }
+            round = e.1 + 1u32
         }
         rt.pending_measures.retain({ e => e.0 != rect.query_id })
     }
