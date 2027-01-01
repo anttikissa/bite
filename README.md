@@ -131,7 +131,7 @@ public_origin: "https://example.com",
 
 ## Install
 
-Requires the Blood compiler (`0.0.29`), Clang 16 or newer, and `wasm-ld`. Install the `bite` CLI and browser bridge. If Blood or Clang is missing, the script offers to install them first:
+Requires the Blood compiler (`0.0.30`), Clang 18 or newer (16+ on x86_64), and `wasm-ld`. Install the `bite` CLI and browser bridge. If Blood or Clang is missing, the script offers to install them first:
 
 ```sh
 curl https://bite.kissa.dev/install.sh | sh

@@ -1,6 +1,6 @@
 # Overview
 
-> **These docs cover Bite for Blood 0.0.29.** Bite is written in [Blood](https://blood-lang.org) and requires no Node.js, npm, or JavaScript bundler.
+> **These docs cover Bite for Blood 0.0.30.** Bite is written in [Blood](https://blood-lang.org) and requires no Node.js, npm, or JavaScript bundler.
 
 Bite is a web framework for [Blood](https://blood-lang.org). You write your user interface, browser compute, HTTP server, and background workers in one language.
 

@@ -45,7 +45,7 @@ install_missing() {
   mark "$need_blood" "Blood"
   mark "$need_clang" "Clang and wasm-ld${clang_install:+ ($clang_install)}"
   if [ -n "$need_clang" ] && [ -z "$clang_install" ]; then
-    fail "Install Clang 16 or newer and wasm-ld (on a Mac: Homebrew's llvm and lld), then run this again."
+    fail "Install Clang 18 or newer (16+ on x86_64) and wasm-ld (on a Mac: Homebrew's llvm and lld), then run this again."
   fi
   if [ -z "$yes" ]; then
     # stdin is this script, so the question reads the terminal.

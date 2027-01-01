@@ -1,6 +1,6 @@
 # Quick start
 
-This guide installs the Bite CLI, creates a working Blood WebAssembly app, and starts live hot reload. You need the [Blood compiler](https://blood-lang.org) (`0.0.29`), Clang 16 or newer, and `wasm-ld`. You do not need Node.js, Bun, npm, or Vite.
+This guide installs the Bite CLI, creates a working Blood WebAssembly app, and starts live hot reload. You need the [Blood compiler](https://blood-lang.org) (`0.0.30`), Clang 18 or newer (16+ on x86_64), and `wasm-ld`. You do not need Node.js, Bun, npm, or Vite.
 
 ## 1. Install the Bite CLI
 
