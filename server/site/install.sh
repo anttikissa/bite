@@ -18,9 +18,61 @@ mark() {
   if [ -n "$1" ]; then echo "  [ ] $2"; else echo "  [x] $2"; fi
 }
 
+# Runs a command quietly; prints its output only if it fails.
+run_quiet() {
+  err_msg=$1
+  shift
+  if ! "$@" </dev/null >"$tmp/step.log" 2>&1; then
+    echo >&2
+    cat "$tmp/step.log" >&2
+    fail "$err_msg"
+  fi
+}
+
+report_clang_pkgs() {
+  n=""
+  case "$clang_install" in
+    *brew*)
+      n=$(grep -c 'Pouring ' "$tmp/step.log" || true)
+      pkg_names="llvm and lld"
+      pkg_list="llvm, lld"
+      ;;
+    *apt-get*)
+      n=$(sed -n 's/.* \([0-9][0-9]*\) newly installed.*/\1/p' "$tmp/step.log" | tail -n 1)
+      pkg_names="clang and lld"
+      pkg_list="clang, lld"
+      ;;
+    *pacman*)
+      n=$(sed -n 's/^Packages (\([0-9][0-9]*\)).*/\1/p' "$tmp/step.log" | tail -n 1)
+      pkg_names="clang and lld"
+      pkg_list="clang, lld"
+      ;;
+    *dnf*)
+      n=$(sed -n 's/^Install  *\([0-9][0-9]*\) Package.*/\1/p' "$tmp/step.log" | tail -n 1)
+      pkg_names="clang and lld"
+      pkg_list="clang, lld"
+      ;;
+  esac
+  case "$n" in
+    ""|*[!0-9]*|0) return 0 ;;
+  esac
+  if [ "$n" -gt 2 ]; then
+    deps=$((n - 2))
+    if [ "$deps" -eq 1 ]; then
+      echo "    Installed $pkg_list, and 1 dependency."
+    else
+      echo "    Installed $pkg_list, and $deps dependencies."
+    fi
+  elif [ "$n" -eq 2 ]; then
+    echo "    Installed $pkg_names."
+  else
+    echo "    Installed $n package."
+  fi
+}
+
 # Blood compiles with Clang, and links browser apps with wasm-ld.
 find_missing() {
-  need_blood="" need_clang="" clang_install=""
+  need_blood="" need_clang="" clang_install="" sudo=""
   command -v blood >/dev/null || need_blood=1
   [ -z "${BLOOD_CC:-}" ] || return 0
   if [ "$(uname -s)" = Darwin ]; then
@@ -32,7 +84,6 @@ find_missing() {
   fi
   command -v clang >/dev/null && command -v wasm-ld >/dev/null && return 0
   need_clang=1
-  sudo=""
   [ "$(id -u)" = 0 ] || sudo="sudo "
   if command -v apt-get >/dev/null; then clang_install="${sudo}env DEBIAN_FRONTEND=noninteractive apt-get install -y clang lld"
   elif command -v dnf >/dev/null; then clang_install="${sudo}dnf install -y clang lld"
@@ -41,31 +92,59 @@ find_missing() {
 }
 
 install_missing() {
-  echo "Bite needs:"
+  echo "Required tools:"
   mark "$need_blood" "Blood${blood_ver:+ $blood_ver}"
   mark "$need_clang" "Clang and wasm-ld${clang_install:+ ($clang_install)}"
   if [ -n "$need_clang" ] && [ -z "$clang_install" ]; then
+    echo
     fail "Install Clang 18 or newer (16+ on x86_64) and wasm-ld (on a Mac: Homebrew's llvm and lld), then run this again."
   fi
   if [ -z "$yes" ]; then
     # stdin is this script, so the question reads the terminal.
     (: </dev/tty) 2>/dev/null || fail "Run this again with -y to install what is missing."
-    printf "Install what is missing? [Y/n] "
+    echo
+    printf "Install missing tools? [Y/n] "
     read -r answer </dev/tty || exit 1
     case "$answer" in ""|[Yy]*) ;; *) fail "Nothing was installed." ;; esac
   fi
+  echo
   if [ -n "$need_clang" ]; then
-    echo "Installing Clang and wasm-ld"
-    case "$clang_install" in *apt-get*) ${sudo}apt-get update </dev/null || fail "Could not update the package list." ;; esac
-    $clang_install </dev/null || fail "Could not install Clang and wasm-ld."
+    if [ -n "$sudo" ] && (: </dev/tty) 2>/dev/null; then
+      sudo -v </dev/tty || fail "Could not obtain sudo permission."
+    fi
+    case "$clang_install" in
+      *apt-get*)
+        echo "==> Updating apt package lists..."
+        run_quiet "Could not update the package list." ${sudo}apt-get update
+        echo "==> Installing Clang and wasm-ld (this can take a minute)..."
+        run_quiet "Could not install Clang and wasm-ld." $clang_install
+        ;;
+      *brew*)
+        echo "==> Installing Clang and wasm-ld (this can take a minute)..."
+        run_quiet "Could not install Clang and wasm-ld." env HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ENV_HINTS=1 $clang_install
+        ;;
+      *)
+        echo "==> Installing Clang and wasm-ld (this can take a minute)..."
+        run_quiet "Could not install Clang and wasm-ld." $clang_install
+        ;;
+    esac
+    report_clang_pkgs
   fi
   if [ -n "$need_blood" ]; then
-    echo "Installing Blood${blood_ver:+ $blood_ver}"
+    echo "==> Installing Blood${blood_ver:+ $blood_ver}..."
     blood_installer=$(curl -fsSL https://blood-lang.org/install.sh) || fail "Could not download Blood's installer."
     if [ -n "$blood_ver" ]; then
-      printf '%s\n' "$blood_installer" | sh -s -- --version "$blood_ver" || fail "Blood was not installed, so Bite was not installed."
+      if ! printf '%s\n' "$blood_installer" | sh -s -- --version "$blood_ver" >"$tmp/step.log" 2>&1; then
+        echo >&2
+        cat "$tmp/step.log" >&2
+        fail "Blood was not installed, so Bite was not installed."
+      fi
     else
-      printf '%s\n' "$blood_installer" | sh || fail "Blood was not installed, so Bite was not installed."
+      if ! printf '%s\n' "$blood_installer" | sh >"$tmp/step.log" 2>&1; then
+        echo >&2
+        cat "$tmp/step.log" >&2
+        fail "Blood was not installed, so Bite was not installed."
+      fi
     fi
   fi
 }
@@ -83,27 +162,32 @@ main() {
   repo=https://github.com/anttikissa/bite
   command -v git >/dev/null || fail "Bite needs git. Install git, then run this again."
 
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
+  trap 'exit 1' HUP INT TERM
+
   tag=$(git ls-remote --tags --refs --sort=-v:refname "$repo" 'v*' | sed -n '1s|.*refs/tags/||p')
   [ -n "$tag" ] || fail "Could not find the latest Bite release."
   blood_ver=$(curl -fsSL "https://raw.githubusercontent.com/anttikissa/bite/$tag/package.lock" 2>/dev/null | sed -n 's/.*ref: "refs\/tags\/v\([0-9.]*\)".*/\1/p' | head -n 1 || true)
 
+  echo
+  echo "Bite $tag"
+  echo
+
   find_missing
   if [ -n "$need_blood$need_clang" ]; then install_missing; fi
 
-  tmp=$(mktemp -d)
-  trap 'rm -rf "$tmp"' EXIT
-  trap 'exit 1' HUP INT TERM
-  echo "Downloading Bite $tag"
-  git init --quiet "$tmp/bite"
-  git -C "$tmp/bite" fetch --quiet --depth 1 "$repo" "refs/tags/$tag"
-  git -C "$tmp/bite" checkout --quiet FETCH_HEAD
+  echo "==> Downloading Bite $tag..."
+  run_quiet "Could not initialize temp repo." git init --quiet "$tmp/bite"
+  run_quiet "Could not download Bite $tag." git -C "$tmp/bite" fetch --quiet --depth 1 "$repo" "refs/tags/$tag"
+  run_quiet "Could not check out Bite $tag." git -C "$tmp/bite" checkout --quiet FETCH_HEAD
   have_blood=$(blood --version | awk '{print $2}')
   if [ -n "$blood_ver" ] && [ "$have_blood" != "$blood_ver" ]; then
-    echo "Updating packages for Blood $have_blood"
-    (cd "$tmp/bite" && blood pkg update) || fail "Bite $tag needs Blood $blood_ver (found $have_blood). Switch with: blood toolchain install $blood_ver && blood toolchain default $blood_ver"
+    echo "==> Updating packages for Blood $have_blood..."
+    run_quiet "Bite $tag needs Blood $blood_ver (found $have_blood). Switch with: blood toolchain install $blood_ver && blood toolchain default $blood_ver" sh -c 'cd "$1" && blood pkg update' sh "$tmp/bite"
   fi
-  echo "Building the bite command"
-  (cd "$tmp/bite" && ./install.sh)
+  echo "==> Building bite..."
+  run_quiet "Could not build bite." sh -c 'cd "$1" && ./install.sh' sh "$tmp/bite"
 
   if [ "${DO_NOT_TRACK:-0}" = 0 ]; then
     curl -fsS -m 5 -o /dev/null -X POST \
