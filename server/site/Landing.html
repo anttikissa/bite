@@ -19,6 +19,104 @@
       {{code_box}}
     </div>
 
+    <section class="QuickStart" aria-labelledby="start">
+      <div class="head">
+        <h2 id="start">Get started now</h2>
+        <div class="Switch" role="group" aria-label="Install method">
+          <label><input type="radio" name="method" checked>Install it yourself</label>
+          <label><input type="radio" name="method" id="agent">Ask your agent</label>
+        </div>
+      </div>
+      <div class="command">
+        <div class="slot">
+          <code class="install">curl https://bite.kissa.dev/install.sh | sh</code>
+          <code class="prompt current">Make a new Bite app (https://bite.kissa.dev): <span>a simple counter.</span></code>
+        </div>
+        <button type="button" class="Button ghost" aria-live="polite">Copy</button>
+      </div>
+      <div class="hints">
+        <p class="install">On macOS or Linux, open a new terminal after installation and run <code>bite new myapp &amp;&amp; cd myapp &amp;&amp; bite dev</code>.</p>
+        <p class="prompt">Copy this prompt and paste it into your coding agent. <a href="/llms.txt">Instructions for agents</a></p>
+      </div>
+    </section>
+    <script>
+      const start = document.querySelector('.QuickStart');
+      const agent = start.querySelector('#agent');
+      const bar = start.querySelector('.command');
+      const copy = bar.querySelector('button');
+      const first = bar.querySelector('.prompt');
+      const ideas = ['a Hello World page.', 'the classic to-do app.',
+        'a bare index.html with no logic.', 'a full-stack app that showcases the best parts of Bite.',
+        'a countdown timer.', 'a Markdown editor with a live preview.', 'a shared shopping list.',
+        'a habit tracker.', 'a chat room with live updates.', 'a recipe book with search.',
+        'a pixel art editor.', 'a flashcard quiz.', 'a unit converter.', 'a poll with live results.'];
+      const prompts = [first, ...ideas.map(idea => {
+        const line = first.cloneNode(true);
+        line.classList.remove('current');
+        line.querySelector('span').textContent = idea;
+        first.parentNode.append(line);
+        return line;
+      })];
+      let index = 0;
+      let rotation, feedback;
+      function resetCopy() {
+        clearTimeout(feedback);
+        copy.textContent = 'Copy';
+      }
+      start.onchange = () => {
+        resetCopy();
+        clearInterval(rotation);
+        if (agent.checked && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+          rotation = setInterval(() => {
+            if (document.hidden || bar.matches(':hover, :focus-within') || !getSelection().isCollapsed) return;
+            prompts[index].classList.remove('current');
+            index = (index + 1) % prompts.length;
+            prompts[index].classList.add('current');
+          }, 5000);
+        }
+      };
+      start.onchange();
+      copy.onclick = async () => {
+        const line = agent.checked ? prompts[index] : bar.querySelector('.install');
+        try {
+          await navigator.clipboard.writeText(line.textContent);
+          copy.textContent = 'Copied';
+        } catch {
+          getSelection().selectAllChildren(line);
+          copy.textContent = 'Selected';
+        }
+        clearTimeout(feedback);
+        feedback = setTimeout(resetCopy, 1500);
+      };
+
+      const live = document.querySelector('#live');
+      const table = document.querySelector('.code > .live');
+      live.addEventListener('change', async () => {
+        try {
+          const { mountModule } = await import(table.dataset.host);
+          await mountModule(table.dataset.wasm, table, { router: false });
+          table.querySelector('#runlots').click();
+          table.querySelector('.link').click();
+          table.onclick = event => {
+            if (event.target.matches('td')) event.target.parentNode.querySelector('.link').click();
+          };
+          table.onkeydown = event => {
+            if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+            event.preventDefault();
+            const row = table.querySelector('.selected');
+            const next = event.key === 'ArrowDown' ? row.nextElementSibling : row.previousElementSibling;
+            if (!next) return;
+            next.querySelector('.link').click();
+            const bounds = table.getBoundingClientRect();
+            const rect = next.getBoundingClientRect();
+            table.scrollTop += Math.min(0, rect.top - bounds.top) + Math.max(0, rect.bottom - bounds.bottom);
+          };
+        } catch {
+          table.textContent = 'Could not load the table. Reload the page to try again.';
+        }
+      }, { once: true });
+    </script>
+
     <div class="metrics" aria-label="Measured benchmarks">
       <div class="metric">
         <span class="metric-val">33% less RAM</span>

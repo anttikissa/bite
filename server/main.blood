@@ -861,11 +861,15 @@ test "Showcase BiteExchange serves full Bite SSR site, docs, tap-to-launch apps,
         } {
             let srv = http.TestServer.new()?
 
-            // Pure SSR home page: complete HTML, zero JS, zero WASM.
             let r_idx = srv.get("/")
             assert r_idx.status == 200u16
             let home_html = r_idx.body_text()?
             assert home_html.contains("A web framework for Blood.")
+            assert home_html.contains("Install it yourself")
+            assert home_html.contains("curl https://bite.kissa.dev/install.sh | sh")
+            assert home_html.contains("Ask your agent")
+            assert home_html.contains("a bare index.html with no logic.")
+            assert home_html.contains("id=\"live\"")
             assert home_html.contains("<title>Bite - Web framework for Blood</title>")
             assert home_html.contains("<link rel=\"service-doc\" href=\"/llms.txt\">")
             assert home_html.contains("application/ld+json")
@@ -1106,6 +1110,10 @@ test "Production pages load every asset from their own release" {
         assert missing.contains("href=\"/r/r1/styles/base.css\"")
         for p in pages {
             if p.html.is_empty() { continue }
+            if p.path == "/" {
+                assert p.html.contains("data-host=\"/r/r1/bite.js\"")
+                assert p.html.contains("data-wasm=\"/r/r1/wasm/examples/bench.wasm\"")
+            }
             assert p.html.contains("href=\"/r/r1/styles/tokens.css\"")
             assert !p.html.contains("=\"/styles/")
             assert !p.html.contains("=\"/wasm/")
