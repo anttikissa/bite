@@ -173,7 +173,7 @@ entry = "counter.root"
 bite dev
 ```
 
-Open `http://127.0.0.1:4177`. Bite compiles your Blood code to `dist/dev/apps/app.wasm`, bundles colocated CSS, and watches for changes.
+Open `http://127.0.0.1:8173`. Bite compiles your Blood code to `dist/dev/apps/app.wasm`, bundles colocated CSS, and watches for changes.
 
 Edit the heading or add a button and save. Bite recompiles the module and preserves your live `count` value automatically via `bite.Schema` and `bind.Pack`.
 

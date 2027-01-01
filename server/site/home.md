@@ -37,7 +37,7 @@ entry = "myapp.root"
 css = "client/styles.css"
 ```
 
-4. Run `bite dev` and open http://127.0.0.1:4177. Bite traces imports from each entry to watch Blood files and bundle colocated component CSS, reloads the UI without losing state, and restarts `server` or `workers` independently when their code or `[settings]` change.
+4. Run `bite dev` and open http://127.0.0.1:8173. Bite traces imports from each entry to watch Blood files and bundle colocated component CSS, reloads the UI without losing state, and restarts `server` or `workers` independently when their code or `[settings]` change.
 
 ## Select a row in a table of 10,000 rows
 

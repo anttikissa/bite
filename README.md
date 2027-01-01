@@ -158,7 +158,7 @@ Or create an app inside an empty or fresh folder you already made (`mkdir myapp 
 - `bare`: minimal empty shell
 - `fullstack`: client app + Blood HTTP server + SQLite + live SSE
 
-Open `http://127.0.0.1:4177`. `bite dev` compiles WASM, traces your imports to watch Blood files and bundle colocated component CSS, serves a clean HTML shell (or your own `html`), and hot-reloads on save.
+Open `http://127.0.0.1:8173`. `bite dev` compiles WASM, traces your imports to watch Blood files and bundle colocated component CSS, serves a clean HTML shell (or your own `html`), and hot-reloads on save.
 
 Every Bite app is still a plain Blood package with explicit wiring in `bite.toml`, so you can also add Bite to any existing Blood package with `blood pkg add github:anttikissa/bite@v0.0.30.2 --path pkg/bite` and `ffi: Ffi { symbols: ["bite_*"] }`.
 
@@ -234,7 +234,7 @@ If you read the fields only on submit, the snapshot has no record of what you ty
 ./dev
 ```
 
-Open `http://127.0.0.1:4177`.
+Open `http://127.0.0.1:8173`.
 
 Run `./build.sh` to build only Bite. Run `./build-showcase.sh` to build Bite and all examples with fast defaults (thin LTO for WebAssembly without `wasm-opt`, `--opt 1` without LTO for native servers; `brotli` is optional). Both skip programs whose source, compiler, and build flags have not changed; delete `dist/.stamps` to rebuild everything. Run `./build-slow.sh` for a full-LTO build of Bite (pass `--showcase` to also run full LTO and `wasm-opt` on all examples).
 

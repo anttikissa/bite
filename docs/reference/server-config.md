@@ -60,7 +60,7 @@ namespace bite.server
 
 pub struct Config {
     pub prod: bool = false
-    pub port: u16 = 4177u16
+    pub port: u16 = 8173u16
     pub max_conns: u64 = DEFAULT_MAX_CONNS
     pub root: str = "."
     pub project: bite.Config = bite.Config {}
