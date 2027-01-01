@@ -1,5 +1,5 @@
 // Drag cards with a mouse or a finger. Blood attaches this function to the board:
-//   ${a.board_ref.attach("sortCards", [], cx.on(Msg.Place))}
+//   ${app.board_ref.attach("sortCards", [], ctx.on(place_dragged.with()))}
 // Each time the dragged card reaches a new place, emit() sends three u32 numbers:
 // the card, its column, and the card that comes after it (0 at the end).
 // Blood moves the real card. This file only draws the copy under the pointer.

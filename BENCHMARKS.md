@@ -6,7 +6,7 @@ Full browser and server benchmark data for Bite `v0.0.28.11` on Blood `0.0.28` (
 
 1. **Solid 2-class DOM speed with lower browser memory.** Bite matches Solid 2 on the keyed table benchmark (2.3% faster on Linux Chromium, 4.1% faster on macOS Chrome; both leads are small enough to vary between runs). It is 35.8% (Linux) and 22.0% (macOS) faster than React 19, and uses less browser RAM than both (33.0% less than Solid 2 and 57.4% less than React 19 at 1,000 rows).
 2. **One server core goes much further.** On a single ARM core, Bite uses 84.1% less idle RAM than Bun, handles 1,000 live SQLite+SSE users at 3.4 ms p99 in 21.1 MB RAM (-81.2% latency, -58.8% RAM vs Bun), and holds 35,000 live HTTP connections in 8.4 MB RAM with zero drops.
-3. **Initial download size is the tradeoff.** On the same keyed table app, Bite transfers 51.8 KB Brotli (10.3% smaller than React 19 at 57.8 KB, 2.6x Solid 2 at 20.0 KB). Bite's minimal Hello World floor is 45.1 KB Brotli, because every app ships Blood's freestanding WASM runtime plus the 11.6 KB JS host.
+3. **Initial download size is the tradeoff.** On the same keyed table app, Bite transfers 53.8 KB Brotli (6.8% smaller than React 19 at 57.8 KB, 2.7x Solid 2 at 20.0 KB). Bite's minimal Hello World floor is 46.0 KB Brotli, because every app ships Blood's freestanding WASM runtime plus the 11.6 KB JS host.
 
 ## Test environment
 
@@ -84,8 +84,8 @@ All Brotli sizes use `brotli -q 11`. Bite totals combine the `.wasm` module and 
 |---|---:|---:|---|
 | `vanillajs-lite` | 2,308 B (2.3 KB) | **993 B (1.0 KB)** | `Main.js` |
 | Solid 2 (`2.0.6`) | 56,935 B (56.9 KB) | **20,015 B (20.0 KB)** | `main.js` |
-| Bite Hello World (`v0.0.28.11`) | 118,967 B (119.0 KB) | **45,129 B (45.1 KB)** | `hello.wasm` (33,568 B) + `bite.min.js` (11,561 B) |
-| Bite Benchmark (`v0.0.28.11`) | 138,220 B (138.2 KB) | **51,840 B (51.8 KB)** | `bench.wasm` (40,279 B) + `bite.min.js` (11,561 B) |
+| Bite Hello World (`v0.0.30.5`) | 121,898 B (121.9 KB) | **45,965 B (46.0 KB)** | `hello.wasm` (33,781 B) + `bite.min.js` (12,184 B) |
+| Bite Benchmark (`v0.0.30.5`) | 145,748 B (145.7 KB) | **53,842 B (53.8 KB)** | `bench.wasm` (41,658 B) + `bite.min.js` (12,184 B) |
 | React `19.3.1` (`react-hooks`) | 214,764 B (214.8 KB) | **57,790 B (57.8 KB)** | `main.js` |
 
 ### Bite host and example WASM sizes (Blood `0.0.28`, default `bite build`)

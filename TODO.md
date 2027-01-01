@@ -1,5 +1,12 @@
 # TODO
 
+## Catch up with the speed and size of 0.0.30.4
+
+Version 0.0.30.5 made components and actions plain functions. Compared with the old style, CPU time grew by 1-3% in total in Kanban, Sheet, Sigma and Bite-106, and their WASM downloads grew by 1.5-3.0%.
+
+- [ ] Kanban's "Move to top" takes 7.1% more CPU time (44.6 us instead of 41.8 us). It is the only measured action above our 5% limit.
+- [ ] Cart's total download grew by 4.8%, close to our 5% limit. Every app contains the code for layout measurements, network replies and URL changes, even when it does not use them.
+
 ## Code splitting
 
 Today a site can be split into separate apps with `[apps.<name>]` in `bite.toml`. `examples/conduit` shows how. The next step is to split one app into parts that share memory.
