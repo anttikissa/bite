@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.30.8 — 2027-01-02
+
+- Blood HTML (`.blh`) templates with standard HTML5 tags, `<if>`, `<else>`, `<match>`, `<case>`, `<for>`, conditional opening-tag attributes and directives, `{@html expr}`, and PascalCase component tags with live `children` support.
+- Direct-to-bytes server-side rendering from `.blh` functions taking `mut out: bite.HtmlOut`, and `@blh_stream(name)` to share one stateless `.blh` template across client WebAssembly and fast server streaming.
+- Smaller WebAssembly downloads, faster bulk table updates, and lower browser memory use on large lists.
+- All showcase examples, `bite new` starter apps, and website pages now use `.blh`, with a new apple counter demo on the homepage and a guide explaining how Bite works under the hood.
+
 ## 0.0.30.7 — 2027-01-01
 
 **BREAKING:** Renamed four API names from `0.0.30.5` and changed when `url_changed` runs.
