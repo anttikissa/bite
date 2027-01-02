@@ -1,5 +1,9 @@
 # Bite
 
+Begin with the requested work. Avoid unnecessary delays and CPU use. Share results as they become usable. [94-idk/u94]
+
+Send a direct link to each playable example as soon as it goes online. Run relevant tests afterward. Other examples and releases can wait. [94-idk/u35]
+
 - No magic. App authors must be able to wire their app as they choose and specify all directories explicitly, in code or a config file. Bite must not depend on implicit folder or file conventions (such as `client/`, `server/`, or `bridge.js`).
 - Always use the latest published release of `anomalyco/blood`. Check `gh release list -R anomalyco/blood --limit 1` before starting work and upgrade immediately when a newer release exists.
 - Keep `VERSION` in `<blood-version>.<bite-release>` format, starting at `.1` for each new Blood release (e.g. `0.0.26.1`).
