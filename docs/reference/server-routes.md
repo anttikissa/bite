@@ -58,7 +58,7 @@ Implement `layer MyRoutes: bite.server.AppRoutes` to register your own API, SSE,
 
 - `routes(mut b)` — adds routes to Blood's `http.RouterBuilder`.
 - `handle(meta, mut req, body)` — answers matched requests with `http.Outcome.Reply(...)` or `http.Outcome.Sse { ... }`.
-- `access(app_url, req)` — checks access for every app page, WASM, CSS, JS, static file, and proxied path under `app_url`. Runs before caches, `304`, and Markdown negotiation. `.Private` and `.Deny` always send `Cache-Control: private, no-store`. Non-root apps fail closed with `403` unless `access` allows the request. Explicit API routes in `routes()` must check access themselves.
+- `access(app_url, req)` — checks access for every app page, WASM, CSS, JS, static file, and proxied path under `app_url`. Runs before caches, 304, and Markdown negotiation. `.Private` and `.Deny` always send `Cache-Control: private, no-store`. Non-root apps fail closed with 403 unless `access` allows the request. Explicit API routes in `routes()` must check access themselves.
 - `on_tick(now_ms)` — periodic timer hook when `Config.enable_tick` is `true` (runs every 50 ms).
 - `on_close(meta, reason)` — runs when a client disconnects.
 

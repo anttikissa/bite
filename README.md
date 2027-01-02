@@ -75,27 +75,27 @@ Bite lets you write heavy browser compute, reactive UI, and a real-time server i
 
 Browser runs measured on Apple M5 macOS Chrome 159 (with Linux ARM64 Chromium 158 as a cross-check); server runs measured on one Linux ARM64 core (Hetzner Cloud CAX21), all with full optimizations (`bite build --full`):
 
-- **Server memory & headroom (synthetic vs Bun `1.4.4`):** 2.8 MB idle RAM (`18.4 MB` in Bun), 19.3 MB RAM for 1,000 live SQLite+SSE users at 1.5 ms p99 (`50.7 MB` / `15.7 ms` in Bun), ~50% more concurrent chat users before saturation, and 35,000 live HTTP connections in 9.6 MB RAM. Native servers in Rust, Zig, or Go are expected to be comparable.
-- **Browser DOM performance:** On Apple M5 macOS Chrome (11 targets interleaved), Bite (`1.046x` baseline) sits in the top tier alongside Solid 2 (`1.030x`, `+1.5%`), `blood-web-slots` (`1.032x`), Leptos (`1.039x`), Silkenweb (`1.048x`), Svelte 5 (`1.051x`), and Dioxus (`1.053x`), while running **2.7% faster** than Vue 3.5 (`1.074x`), **9.1% faster** than `blood-web` VDOM (`1.151x`), and **17.6% faster** than React 19 (`1.270x`). Bite is fastest overall on 10,000-row creation (`203.2 ms`).
-- **Browser memory:** Real OS tab RAM on macOS (`Physical footprint`: `40.2 MB` at 1,000 rows, `182.7 MB` at 10,000 rows) is the **lowest among all 10 real frameworks at 10,000 rows** (`-3.8%` vs Svelte 5, `-3.9%` vs Solid 2, `-12.9%` vs Vue 3.5, `-13.5%` vs React 19, `-13.9%` vs Leptos, `-16.9%` vs Dioxus, and `-17.0%` vs `blood-web` VDOM).
-- **Minimum download size:** ~44 KB Brotli floor (Hello World is 44.3 KB for the WebAssembly runtime and JS host), so tiny apps cannot beat VanillaJS (1.0 KB), Svelte 5 (9.7 KB), Solid 2 (20.0 KB), `blood-web-slots` (23.3 KB), or Vue 3.5 (23.4 KB). The keyed table app transfers 49.8 KB (`-13.8%` vs React 19, `-57.2%` vs Dioxus, right beside Leptos at 49.3 KB). Real-world app comparisons against React and Solid ports of Snack are planned.
+- **Server memory & headroom (synthetic vs Bun 1.4.4):** 2.8 MB idle RAM (18.4 MB in Bun), 19.3 MB RAM for 1,000 live SQLite+SSE users at 1.5 ms p99 (50.7 MB / 15.7 ms in Bun), ~50% more concurrent chat users before saturation, and 35,000 live HTTP connections in 9.6 MB RAM. Native servers in Rust, Zig, or Go are expected to be comparable.
+- **Browser DOM performance:** On Apple M5 macOS Chrome (11 targets interleaved), Bite (1.046x baseline) sits in the top tier alongside Solid 2 (1.030x, +1.5%), blood-web-slots (1.032x), Leptos (1.039x), Silkenweb (1.048x), Svelte 5 (1.051x), and Dioxus (1.053x), while running **2.7% faster** than Vue 3.5 (1.074x), **9.1% faster** than blood-web VDOM (1.151x), and **17.6% faster** than React 19 (1.270x). Bite is fastest overall on 10,000-row creation (203.2 ms).
+- **Browser memory:** Real OS tab RAM on macOS (Physical footprint: 40.2 MB at 1,000 rows, 182.7 MB at 10,000 rows) is the **lowest among all 10 real frameworks at 10,000 rows** (-3.8% vs Svelte 5, -3.9% vs Solid 2, -12.9% vs Vue 3.5, -13.5% vs React 19, -13.9% vs Leptos, -16.9% vs Dioxus, and -17.0% vs blood-web VDOM).
+- **Minimum download size:** ~44 KB Brotli floor (Hello World is 44.3 KB for the WebAssembly runtime and JS host), so tiny apps cannot beat VanillaJS (1.0 KB), Svelte 5 (9.7 KB), Solid 2 (20.0 KB), blood-web-slots (23.3 KB), or Vue 3.5 (23.4 KB). The keyed table app transfers 49.8 KB (-13.8% vs React 19, -57.2% vs Dioxus, right beside Leptos at 49.3 KB). Real-world app comparisons against React and Solid ports of Snack are planned.
 
 See [BENCHMARKS.md](BENCHMARKS.md) for descriptions of every tested framework, full tables, and methodology.
 
 ## Versioning
 
-Versions follow the Blood compiler version: `0.0.x.y` is tested on Blood `0.0.x` and may work on newer releases too. If Bite falls far behind the latest Blood release, it has either reached perfection -- or been abandoned.
+Versions follow the Blood compiler version: 0.0.x.y is tested on Blood 0.0.x and may work on newer releases too. If Bite falls far behind the latest Blood release, it has either reached perfection -- or been abandoned.
 
 See [CHANGELOG.md](CHANGELOG.md) for release history.
 
 ## Project status
 
-Bite was born on 2026-12-28. Because version numbers track Blood compiler releases rather than framework maturity (`1.0` / `2.0`), progress is tracked in three phases:
+Bite was born on 2026-12-28. Because version numbers track Blood compiler releases rather than framework maturity (1.0 / 2.0), progress is tracked in three phases:
 
 | Phase | Goal | Progress | Status |
 |---|---|---|---|
 | **Phase 1: Feature parity** | Match modern React / Solid 2 app capabilities | Done | Core reactive UI, `Memo<T>`, routing with View Transitions, portals, HMR, `Loading`/`Errored`, DOM ref lifecycle, and zero-bundler JS interop all ship |
-| **Phase 2: Performance & footprint** | Within 10% of Solid 2 on DOM speed; less RAM than JS frameworks on real apps; < 50 KB Brotli hello-world transfer | Targets hit | Benchmarks on Blood `0.0.30` sit within 1.5% of Solid 2 on DOM speed (`1.046x` vs `1.030x`), beat Vue 3.5, `blood-web`, and React 19, and rank #1 on 10k-row tab RAM (`182.7 MB` vs `190.1 MB`), with 44.3 KB Brotli hello world |
+| **Phase 2: Performance & footprint** | Within 10% of Solid 2 on DOM speed; less RAM than JS frameworks on real apps; < 50 KB Brotli hello-world transfer | Targets hit | Benchmarks on Blood 0.0.30 sit within 1.5% of Solid 2 on DOM speed (1.046x vs 1.030x), beat Vue 3.5, blood-web, and React 19, and rank #1 on 10k-row tab RAM (182.7 MB vs 190.1 MB), with 44.3 KB Brotli hello world |
 | **Phase 3: Ideal Blood DX** | Find the best way to express DOM UI in Blood | ~85% | Blood HTML (`.blh`) ships across all examples with HTML tags, `<if>` / `<match>` / `<for>`, PascalCase component tags, live `children: bite.View`, conditional opening-tag attributes, and compile-time static templates. Event handler shorthand and further DX polish remain |
 
 ### Phase 1 checklist
@@ -113,20 +113,20 @@ Bite was born on 2026-12-28. Because version numbers track Blood compiler releas
 
 ## How it works
 
-Bite combines **component-owner reactivity** (like [Vue 3](https://vuejs.org/guide/extras/reactivity-in-depth.html), [MobX](https://mobx.js.org/understanding-reactivity.html), and [Preact Signals](https://preactjs.com/guide/v10/signals/)) with **compile-time static HTML templates and flat hole patching** (like [Lit](https://lit.dev/docs/templates/overview/)). Bite uses Solid 2's clear state names (`Signal`, `Memo`, `Projection`, `Loading`, `Errored`), with no virtual DOM and no hydration. Read [How Bite Works Under the Hood](docs/learn/how-bite-works.md) for architecture diagrams and detailed comparisons with Solid 2, Vue 3, Preact, MobX, Lit, React, and [`blood-web`](https://github.com/anomalyco/blood-web).
+Bite combines **component-owner reactivity** (like [Vue 3](https://vuejs.org/guide/extras/reactivity-in-depth.html), [MobX](https://mobx.js.org/understanding-reactivity.html), and [Preact Signals](https://preactjs.com/guide/v10/signals/)) with **compile-time static HTML templates and flat hole patching** (like [Lit](https://lit.dev/docs/templates/overview/)). Bite uses Solid 2's clear state names (`Signal`, `Memo`, `Projection`, `Loading`, `Errored`), with no virtual DOM and no hydration. Read [How Bite Works Under the Hood](docs/learn/how-bite-works.md) for architecture diagrams and detailed comparisons with Solid 2, Vue 3, Preact, MobX, Lit, React, and [blood-web](https://github.com/anomalyco/blood-web).
 
 - **Blood HTML (`.blh`) templates:** Real HTML tags (`<input>`, `<br>`, `<svg>`), `<if>` / `<else>` / `<match>` / `<case>` / `<for>`, conditional opening-tag attributes/directives, and PascalCase component tags (`<TodoRow {id} />`, `<Dialog title="...">...</Dialog>`) compiled at build time into precomputed static HTML strings and template hashes (`bite.static_builder`). Plain `.blood` files can still use `bite.html"""..."""`.
 - **Component-owner reactive state:** `Signal<T>`, `Collection<T>`, `Projection`, `Local<T>`, `Memo<T>`, and `Query<K, T>` record which component owners read which handles, rerunning only affected owners and patching only changed holes in the real DOM.
 - **Code-first routing:** `ctx.url()` subscribes to the browser URL, `url.match_path("/channels/:id")` parses typed params/queries, normal `<a href="/channels/2">` links navigate via History API, and `data-transition` or `ctx.navigate_transition` runs View Transitions.
 - **Keyed lists and portals:** `<for id in ids key id><Row {id} /></for>` reorders with LIS minimal moves and adopts owners across containers while keeping their DOM nodes and local state intact; portals render overlays (menus, dialogs) into `document.body`.
-- **Standalone WASM and thin JS host:** Apps compile to freestanding WebAssembly modules driven by `host/bite.js` in dev and pre-minified `host/bite.min.js` (`12.5 KB` Brotli) in prod, with zero JS runtime needed for users.
+- **Standalone WASM and thin JS host:** Apps compile to freestanding WebAssembly modules driven by `host/bite.js` in dev and pre-minified `host/bite.min.js` (12.5 KB Brotli) in prod, with zero JS runtime needed for users.
 - **Blood `pkg/http` dev/prod server:** `bite` runs on Blood's first-party `http` package with HMR, Brotli, `--proxy`, and SSE via `http.SseHub`.
 
 ## Native SSR without hydration
 
 Bite separates server-side HTML rendering from interactive WebAssembly mounting. You choose one mode per page, with no hydration layer and no mismatch bugs.
 
-- **Pure SSR (`bite.HtmlOut`, `@blh_stream`, `bite.render_html`, `bite.render_app`, and `bite.Head`):** Compile `.blh` templates directly to coalesced byte-buffer writes on the server (73.9% faster than `blood-web` on 1,000-row tables, `+0 B` client WASM) or render Bite views and whole apps with `use_head` tag deduplication across layouts, nested routes, and live WebAssembly views (`ctx.use_head`). Content and documentation pages ship complete HTML with zero JavaScript and zero WebAssembly.
+- **Pure SSR (`bite.HtmlOut`, `@blh_stream`, `bite.render_html`, `bite.render_app`, and `bite.Head`):** Compile `.blh` templates directly to coalesced byte-buffer writes on the server (73.9% faster than blood-web on 1,000-row tables, +0 B client WASM) or render Bite views and whole apps with `use_head` tag deduplication across layouts, nested routes, and live WebAssembly views (`ctx.use_head`). Content and documentation pages ship complete HTML with zero JavaScript and zero WebAssembly.
 - **Interactive WebAssembly & Home Screen (PWA):** Interactive pages can show a complete Bite SSR page first and mount a fresh WebAssembly app on tap (or directly on deep routes), replacing `#root` wholesale with zero hydration markers. Serverless apps can set `head = "head.html"` in `bite.toml` to add titles, Open Graph previews, and web app manifests while keeping automatic CSS bundling, WASM boot, and dev HMR.
 
 Attach rendered documents to `bite.server.Config` using `PublicPage.html` and `Config.missing_html`:
@@ -160,7 +160,7 @@ public_origin: "https://example.com",
 
 ## Install
 
-Requires the Blood compiler (`0.0.30`), Clang 18 or newer (16+ on x86_64), and `wasm-ld`. Install the `bite` CLI and browser bridge. If Blood or Clang is missing, the script offers to install them first:
+Requires the Blood compiler (0.0.30), Clang 18 or newer (16+ on x86_64), and `wasm-ld`. Install the `bite` CLI and browser bridge. If Blood or Clang is missing, the script offers to install them first:
 
 ```sh
 curl https://bite.kissa.dev/install.sh | sh

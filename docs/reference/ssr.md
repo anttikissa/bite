@@ -36,7 +36,7 @@ pub fn render_app_with_head<S: Ui>(app: S, url: str, mut head: Head) -> str fail
 ## Functions and `.blh` SSR modes
 
 - **Direct `.blh` SSR (`mut out: bite.HtmlOut`):** Any `.blh` function with a `mut <name>: bite.HtmlOut` parameter compiles HTML markup directly to coalesced `HtmlOut` byte appends and native Blood loops/conditionals, with zero intermediate `View` or `Hole` allocations.
-- **Shared `.blh` templates (`@blh_stream(stream_name)`):** Place `@blh_stream(stream_name)` above a stateless `-> bite.View` function in a `.blh` file to keep the `View` function intact for browser builds (`+0 B` WASM) while generating a companion `stream_name(mut _blh_out: bite.HtmlOut, ...)` function in `dist/blh/<file>__ssr.blood` with 1-to-1 line alignment.
+- **Shared `.blh` templates (`@blh_stream(stream_name)`):** Place `@blh_stream(stream_name)` above a stateless `-> bite.View` function in a `.blh` file to keep the `View` function intact for browser builds (+0 B WASM) while generating a companion `stream_name(mut _blh_out: bite.HtmlOut, ...)` function in `dist/blh/<file>__ssr.blood` with 1-to-1 line alignment.
 - **`HtmlOut` methods:**
   - `HtmlOut.new()` / `HtmlOut.with_capacity(cap)` — create a byte output buffer.
   - `out.doctype()` — write `<!doctype html>`.

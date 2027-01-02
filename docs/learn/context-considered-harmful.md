@@ -31,7 +31,7 @@ Even for reusable UI helpers that do not know your `App` type, `Context<T>` did 
 
 ## What happened when we shipped Context
 
-We added `Context<T>` in `v0.0.28.3` and adopted it across our examples. When we audited every call site across 18 apps, only 3 used it -- and none of them improved:
+We added `Context<T>` in v0.0.28.3 and adopted it across our examples. When we audited every call site across 18 apps, only 3 used it -- and none of them improved:
 
 - **Auth (`me_ctx`):** Replaced `app.me.get(mut ctx)` with `app.me_ctx.get_or(...)` inside functions that already received `app`. It added a second field and a provider wrapper for no gain.
 - **Kanban (`col_ctx`):** Every card already stored `c.col` in `app.cards`. Context only avoided one lookup.

@@ -138,7 +138,7 @@ The core difference is **how often a component body runs**:
 - In **Solid 2**, a component runs once as a setup function; every `{expr}` inside JSX becomes an independent reactive computation closure.
 - In **Bite**, a component function runs again whenever one of its own tracked reads changes, then diffs its flat holes against the previous render.
 
-In practice, when each list item or independent panel is its own component (`<Row {id} />`), both frameworks isolate updates to the exact changed rows. On Apple M5 Chrome across 11 interleaved targets ([Benchmarks](/benchmarks)), Bite stays within 1.5% of Solid 2 overall (`1.046x` vs `1.030x`), finishes ahead of Svelte 5 (`1.051x`), Vue 3.5 (`1.074x`), `blood-web` VDOM (`1.151x`), and React 19 (`1.270x`), and uses the least 10,000-row tab memory (`182.7 MB` vs Solid 2's `190.1 MB`).
+In practice, when each list item or independent panel is its own component (`<Row {id} />`), both frameworks isolate updates to the exact changed rows. On Apple M5 Chrome across 11 interleaved targets ([Benchmarks](/benchmarks)), Bite stays within 1.5% of Solid 2 overall (1.046x vs 1.030x), finishes ahead of Svelte 5 (1.051x), Vue 3.5 (1.074x), blood-web VDOM (1.151x), and React 19 (1.270x), and uses the least 10,000-row tab memory (182.7 MB vs Solid 2's 190.1 MB).
 
 ### Bite vs Vue 3, Preact Signals, and MobX
 
@@ -146,15 +146,15 @@ Bite's dependency tracking follows the exact same rule as [Vue 3](https://vuejs.
 
 Where Vue 3 and Preact hand the component's output to a VDOM diff, Bite pairs that tracking graph with [Lit](https://lit.dev/docs/templates/overview/)-style compile-time static templates and flat hole patching inside WebAssembly.
 
-### Bite vs `blood-web`
+### Bite vs blood-web
 
-[`blood-web`](https://github.com/anomalyco/blood-web) is another Blood 0.0.30 web framework that compiles to freestanding zero-import WebAssembly with no JavaScript toolchain. Both projects share Blood's strengths — small native servers, fast WebAssembly, and zero Node/npm build steps — while making deliberately different architectural bets:
+[blood-web](https://github.com/anomalyco/blood-web) is another Blood 0.0.30 web framework that compiles to freestanding zero-import WebAssembly with no JavaScript toolchain. Both projects share Blood's strengths — small native servers, fast WebAssembly, and zero Node/npm build steps — while making deliberately different architectural bets:
 
-- **State & reactivity:** `blood-web` follows an Elm-style `init`/`update`/`draw` architecture with a flat-arena VDOM reconciler (`Tree` + opt-in `View.memo`) and a separate VDOM-free `web.slots` escape hatch. Bite makes signal-driven component-owner reactivity (`Signal`, `Collection`, `Projection`, `Memo`) and flat static templates the single default path — no manual `View.memo` boundaries and no two separate view systems.
-- **Templates:** `blood-web` constructs views with Blood builder calls (`View.tag`, `View.cls`, `View.table`). Bite compiles Blood HTML (`.blh`) templates directly into precomputed static templates and hashes, with `<if>`, `<match>`, `<for>`, and `<Component />` tags.
-- **SSR & hydration:** `blood-web` focuses on progressive enhancement tiers (0 B static -> tiny tap runtime -> WASM islands) with zero-marker in-place DOM hydration (`View.mount`). Bite takes a strict **no-hydration** stance: content pages stream directly to bytes from `.blh` templates (`bite.HtmlOut` and `@blh_stream`) while interactive apps mount fresh WebAssembly roots without reconciling against server DOM. In paired interleaved benchmarks rendering identical HTML, Bite's direct `.blh` SSR runs **73.9% faster** than `blood-web` on 1,000 rows (`76.2 us` vs `292.2 us`) and **76.7% faster** on 100 rows (`7.1 us` vs `30.5 us`), with `+0 B` client WASM overhead.
+- **State & reactivity:** blood-web follows an Elm-style `init`/`update`/`draw` architecture with a flat-arena VDOM reconciler (`Tree` + opt-in `View.memo`) and a separate VDOM-free `web.slots` escape hatch. Bite makes signal-driven component-owner reactivity (`Signal`, `Collection`, `Projection`, `Memo`) and flat static templates the single default path — no manual `View.memo` boundaries and no two separate view systems.
+- **Templates:** blood-web constructs views with Blood builder calls (`View.tag`, `View.cls`, `View.table`). Bite compiles Blood HTML (`.blh`) templates directly into precomputed static templates and hashes, with `<if>`, `<match>`, `<for>`, and `<Component />` tags.
+- **SSR & hydration:** blood-web focuses on progressive enhancement tiers (0 B static -> tiny tap runtime -> WASM islands) with zero-marker in-place DOM hydration (`View.mount`). Bite takes a strict **no-hydration** stance: content pages stream directly to bytes from `.blh` templates (`bite.HtmlOut` and `@blh_stream`) while interactive apps mount fresh WebAssembly roots without reconciling against server DOM. In paired interleaved benchmarks rendering identical HTML, Bite's direct `.blh` SSR runs **73.9% faster** than blood-web on 1,000 rows (76.2 us vs 292.2 us) and **76.7% faster** on 100 rows (7.1 us vs 30.5 us), with +0 B client WASM overhead.
 
-**Which should you choose?** Choose `blood-web` if you prefer Elm-style unidirectional `update` loops, built-in spring/FLIP animations, and progressive islands that hydrate server HTML in place. Choose **Bite** if you want real HTML templates (`.blh`), automatic signal-driven component updates with O(1) collections and selection, and a clean no-hydration boundary between pure server pages and rich interactive WebAssembly apps.
+**Which should you choose?** Choose blood-web if you prefer Elm-style unidirectional `update` loops, built-in spring/FLIP animations, and progressive islands that hydrate server HTML in place. Choose **Bite** if you want real HTML templates (`.blh`), automatic signal-driven component updates with O(1) collections and selection, and a clean no-hydration boundary between pure server pages and rich interactive WebAssembly apps.
 
 ## Performance tips for Bite authors
 

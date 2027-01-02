@@ -35,9 +35,9 @@ pub fn SseSyncState.resume_url(s: SseSyncState, base: str) -> str
 
 ## `SseSyncState` methods
 
-- `s.on_open()` — marks `connected = true` and resets `retry_attempt` to `0`.
+- `s.on_open()` — marks `connected = true` and resets `retry_attempt` to 0.
 - `s.on_event(seq)` — accepts unnumbered (`seq == 0`) or strictly newer (`seq > last_event_id`) events and advances `last_event_id`. Returns `false` for duplicate or out-of-order replayed events.
-- `s.on_disconnect()` — marks `connected = false` and returns an exponential backoff delay in milliseconds (`1000`, `2000`, `4000`, `8000`, capped at `15000`).
+- `s.on_disconnect()` — marks `connected = false` and returns an exponential backoff delay in milliseconds (1000, 2000, 4000, 8000, capped at 15000).
 - `s.resume_url(base)` — appends `?since=<last_event_id>` (or `&since=...` if `base` already has a query string) when `last_event_id > 0`.
 
 ## Example

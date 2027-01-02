@@ -66,7 +66,7 @@ Inside a `mut out: bite.HtmlOut` function, call helper writers directly inside b
 </div>
 ```
 
-Because the difference is explicit in Blood function types — app components return `bite.View`, while HTML writers take `mut out: bite.HtmlOut` — there are no hidden file directives and no viral client/server import boundaries. Pure WebAssembly apps never pay for `HtmlOut` (`+0 B` WASM).
+Because the difference is explicit in Blood function types — app components return `bite.View`, while HTML writers take `mut out: bite.HtmlOut` — there are no hidden file directives and no viral client/server import boundaries. Pure WebAssembly apps never pay for `HtmlOut` (+0 B WASM).
 
 ## Sharing one `.blh` template across client and server (`@blh_stream`)
 
@@ -84,7 +84,7 @@ pub fn order_row(id: u64, customer: str, paid: bool) -> bite.View {
 
 Bite keeps `order_row(...) -> bite.View` untouched for client builds (zero extra WASM bytes) and generates a line-aligned companion `write_order_row(mut _blh_out: bite.HtmlOut, id: u64, customer: str, paid: bool)` for fast server streaming. Same-file calls to other `@blh_stream` helpers rewrite automatically to direct `HtmlOut` calls.
 
-In paired benchmarks against [`blood-web`](https://github.com/anomalyco/blood-web) rendering identical HTML, direct `.blh` SSR (`bite.HtmlOut` and `@blh_stream`) runs **73.9% faster** on a 1,000-row table (`76.2 us` vs `292.2 us`) and **76.7% faster** on a 100-row table (`7.1 us` vs `30.5 us`), while producing byte-for-byte identical output to `bite.render_html`.
+In paired benchmarks against [blood-web](https://github.com/anomalyco/blood-web) rendering identical HTML, direct `.blh` SSR (`bite.HtmlOut` and `@blh_stream`) runs **73.9% faster** on a 1,000-row table (76.2 us vs 292.2 us) and **76.7% faster** on a 100-row table (7.1 us vs 30.5 us), while producing byte-for-byte identical output to `bite.render_html`.
 
 ## Rendering views with `bite.render_html`
 
@@ -140,7 +140,7 @@ To publish edits without restarting the server, set `html_file` or `markdown_fil
 
 `bite.server` automatically serves:
 - Identical complete HTML to browsers and crawlers with `Vary: Accept`.
-- Real HTTP `404` status with `missing_html` for unknown routes.
+- Real HTTP 404 status with `missing_html` for unknown routes.
 - `/robots.txt` and `/sitemap.xml` generated from indexable `PublicPage` entries.
 - `/llms.txt` and `Accept: text/markdown` responses for agents without duplicating H1 headings.
 

@@ -2,7 +2,7 @@
 
 Bite tracks dependencies at **component-owner granularity**. Every time a `@derive(bite.Component)` function reads a reactive handle through `mut ctx: bite.Cx`, Bite records that dependency for that owner. When an event handler writes to that handle, Bite reruns **only the component owners and memos that read it**, then diffs only their flat template holes against the previous render.
 
-For the full architectural deep dive — including diagrams and comparisons with Solid 2, Vue 3, Preact Signals, MobX, Lit, React, and `blood-web` — read [How Bite Works Under the Hood](/docs/concepts/how-bite-works).
+For the full architectural deep dive — including diagrams and comparisons with Solid 2, Vue 3, Preact Signals, MobX, Lit, React, and blood-web — read [How Bite Works Under the Hood](/docs/concepts/how-bite-works).
 
 > **How this compares at a glance:**
 > - **[Vue 3](https://vuejs.org/guide/extras/reactivity-in-depth.html) / [MobX](https://mobx.js.org/understanding-reactivity.html) / [Preact Signals](https://preactjs.com/guide/v10/signals/):** Same execution rule — any reactive value read while a component runs subscribes that component automatically, and writes rerun only affected components. Unlike Vue and Preact, Bite skips virtual DOM diffing and patches static template holes directly.

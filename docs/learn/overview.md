@@ -10,7 +10,7 @@ Every Bite project is wired explicitly in `bite.toml` with no implicit folder ru
 
 For content pages, documentation, and landing pages, Bite renders HTML natively on the server (including direct-to-bytes streaming HTML and `bite.render_html` / `bite.render_app`). Bite never runs hydration. Every page is either server-rendered HTML with zero JavaScript or a fresh WebAssembly app mounted in the browser.
 
-> **Mental model:** Bite uses Solid 2's clear state names (`Signal`, `Memo`, `Projection`, `Loading`, `Errored`), executes updates at **component-owner granularity** like [Vue 3](https://vuejs.org/guide/extras/reactivity-in-depth.html), [MobX](https://mobx.js.org/understanding-reactivity.html), and [Preact Signals](https://preactjs.com/guide/v10/signals/), and patches DOM slots via compile-time static templates like [Lit](https://lit.dev/docs/templates/overview/). Unlike React, there is no virtual DOM; unlike Next.js, SolidStart, or `blood-web`, there is no hydration. Read [How Bite Works Under the Hood](/docs/concepts/how-bite-works) for the full architecture and framework comparison.
+> **Mental model:** Bite uses Solid 2's clear state names (`Signal`, `Memo`, `Projection`, `Loading`, `Errored`), executes updates at **component-owner granularity** like [Vue 3](https://vuejs.org/guide/extras/reactivity-in-depth.html), [MobX](https://mobx.js.org/understanding-reactivity.html), and [Preact Signals](https://preactjs.com/guide/v10/signals/), and patches DOM slots via compile-time static templates like [Lit](https://lit.dev/docs/templates/overview/). Unlike React, there is no virtual DOM; unlike Next.js, SolidStart, or blood-web, there is no hydration. Read [How Bite Works Under the Hood](/docs/concepts/how-bite-works) for the full architecture and framework comparison.
 
 ## Where to start
 
@@ -18,14 +18,14 @@ If you are new to Bite, read these guides in order:
 
 1. [Quick start](/docs/quick-start) installs the `bite` CLI and walks through your first `.blh` app with `bite.toml` and live hot reload.
 2. [Project shapes](/docs/project-shapes) shows how to configure full-stack apps with `server`, `workers`, `[settings]`, and multiple `[apps.<name>]`, browser-only demos, or pure SSR sites.
-3. [How Bite Works Under the Hood](/docs/concepts/how-bite-works) explains component-owner reactivity, flat static templates, keyed reconciliation, and how Bite compares to Solid 2, Vue 3, Preact, MobX, Lit, React, and `blood-web`.
+3. [How Bite Works Under the Hood](/docs/concepts/how-bite-works) explains component-owner reactivity, flat static templates, keyed reconciliation, and how Bite compares to Solid 2, Vue 3, Preact, MobX, Lit, React, and blood-web.
 4. [Reactivity & State](/docs/concepts/reactivity) covers `Ids`, `Signal<T>`, `Memo<T>`, `Projection`, and `Local<T>`.
 5. [Components & Blood HTML (`.blh`)](/docs/concepts/components) covers `Program<S>`, `.blh` HTML templates, `<if>`/`<match>`/`<for>`, component tags with `children`, conditional attributes, and portals.
 6. [Collections](/docs/concepts/collections) covers keyed rows and grouped lists in `Collection<T>`.
 
 ## How these docs are organized
 
-- **Learn** teaches Bite concepts step by step, with grounded comparisons to Solid 2, Vue 3, Preact, MobX, Lit, React, and `blood-web`.
+- **Learn** teaches Bite concepts step by step, with grounded comparisons to Solid 2, Vue 3, Preact, MobX, Lit, React, and blood-web.
 - **Reference** documents every public type, `.blh` construct, directive, and server module in `pkg/bite` and `pkg/bite.server` with exact signatures, examples, and caveats.
 - **Recipes & Patterns** ([/recipes](/recipes)) shows complete end-to-end patterns for live SSE sync, collaborative editing, SQLite persistence, and agent APIs.
 - **Benchmarks** ([/benchmarks](/benchmarks)) lists measured browser speed, browser memory, Brotli transfer sizes, and single-core ARM server numbers.

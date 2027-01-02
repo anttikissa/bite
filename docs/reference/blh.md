@@ -239,7 +239,7 @@ pub fn write_page(mut out: bite.HtmlOut, title: str, items: [str], body_html: st
 ### Shared client/server templates (`@blh_stream`)
 
 Add `@blh_stream(stream_name)` above a stateless `-> bite.View` function to emit both:
-- the original `-> bite.View` function for browser WASM (`+0 B` WASM overhead), and
+- the original `-> bite.View` function for browser WASM (+0 B WASM overhead), and
 - a 1-to-1 line-aligned `stream_name(mut _blh_out: bite.HtmlOut, ...)` companion in `dist/blh/<file>__ssr.blood`.
 
 ```blood

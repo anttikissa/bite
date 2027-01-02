@@ -37,7 +37,7 @@ Every real-time Bite server maintains an append-only `changes(seq INTEGER PRIMAR
 - Every SSE event emits `id: <seq>`.
 - On reconnect, the client passes `Last-Event-ID` (or `?since=<seq>`). The server replays missed events in order before subscribing to live fanout.
 - Short-lived clients and external agents poll `GET /api/<app>/changes?since=<seq>` until `more == false`, storing the new cursor only after applying the page.
-- On disconnect, `bite.SseSyncState` backs off exponentially (`1s -> 2s -> 4s -> 8s -> 15s` cap) and resets to `0` on a healthy frame.
+- On disconnect, `bite.SseSyncState` backs off exponentially (1 s -> 2 s -> 4 s -> 8 s -> 15 s cap) and resets to 0 on a healthy frame.
 
 ## 4. Viewport-Aware Popovers & Tooltips (`bite.compute_popover_pos`)
 
@@ -146,7 +146,7 @@ onmessage = async ({ data: { bytes, port } }) => {
 };
 ```
 
-`client/sum.js` sends one byte back to Blood. The handler receives `30` in `Event.Js` with kind `.Done`, or an error message with kind `.Error`.
+`client/sum.js` sends one byte back to Blood. The handler receives 30 in `Event.Js` with kind `.Done`, or an error message with kind `.Error`.
 
 ```js
 onmessage = ({ data: port }) => {

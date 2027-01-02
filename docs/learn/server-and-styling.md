@@ -84,8 +84,8 @@ layer MyRoutes: bite.server.AppRoutes needs { sql.Db, http.SseHub } {
 
 `bite.server.serve` provides out of the box:
 
-- **Static & Brotli asset caching** with ETags and `304 Not Modified` in prod.
-- **Access control (`AppRoutes.access`)** running before caches, `304`, Markdown negotiation, and proxies, failing closed on non-root apps and sending `Cache-Control: private, no-store` on private responses.
+- **Static & Brotli asset caching** with ETags and 304 Not Modified in prod.
+- **Access control (`AppRoutes.access`)** running before caches, 304, Markdown negotiation, and proxies, failing closed on non-root apps and sending `Cache-Control: private, no-store` on private responses.
 - **Live HMR (`/__hmr`)** in dev driven by entry-based tracing over `.blood` and `.css` files.
 - **SSR `PublicPage` routing**, `robots.txt`, `sitemap.xml`, `/llms.txt`, `Accept: text/markdown`, and real 404 pages.
 - **Reverse proxies (`ProxyRule`)** and **sibling process supervision (`ProcessSpec`)** with crash backoff and reverse-order clean shutdown. On macOS and Linux, the processes also stop if the supervising server crashes or is killed by force.
