@@ -318,7 +318,7 @@ test "Snack starts with all its routes, realistic stats, bot worker endpoint, an
         snack.routes.api.messages.Messages.Live,
         snack.routes.api.threads.Thread.Live,
         snack.routes.api.SnackApi.Live,
-        SnackAppRoutes(0u64, 3600u64, 2u64, "/tmp/bite-snack-start-test", "https://example.test", "test-worker-secret", metrics),
+        SnackAppRoutes(0u64, 3600u64, 2u64, "/tmp/bite-snack-start-test", "https://example.test", "test-worker-secret", metrics, EmojiDirs { defaults: "examples/snack/emoji", uploads: "/tmp/bite-snack-start-emoji" }),
         bite.server.DevWatch.Live(cfg.clone()),
         bite.server.BiteExchange(cfg),
     } {
@@ -388,7 +388,7 @@ test "Snack enforces message ownership across HTTP routes and protects user mess
         snack.routes.api.messages.Messages.Live,
         snack.routes.api.threads.Thread.Live,
         snack.routes.api.SnackApi.Live,
-        SnackAppRoutes(0u64, 3600u64, 2u64, "/tmp/bite-snack-ownership-test", "https://example.test", "", metrics),
+        SnackAppRoutes(0u64, 3600u64, 2u64, "/tmp/bite-snack-ownership-test", "https://example.test", "", metrics, EmojiDirs { defaults: "examples/snack/emoji", uploads: "/tmp/bite-snack-ownership-emoji" }),
         bite.server.DevWatch.Live(cfg.clone()),
         bite.server.BiteExchange(cfg),
     } {
@@ -475,7 +475,7 @@ test "Snack production hardening: private DMs, per-user reactions & saves, CSRF,
         snack.routes.api.messages.Messages.Live,
         snack.routes.api.threads.Thread.Live,
         snack.routes.api.SnackApi.Live,
-        SnackAppRoutes(0u64, 0u64, 2u64, "/tmp/bite-snack-prod-test", "https://snack.example.test", "", metrics),
+        SnackAppRoutes(0u64, 0u64, 2u64, "/tmp/bite-snack-prod-test", "https://snack.example.test", "", metrics, EmojiDirs { defaults: "examples/snack/emoji", uploads: "/tmp/bite-snack-prod-emoji" }),
         bite.server.DevWatch.Live(cfg.clone()),
         bite.server.BiteExchange(cfg),
     } {
@@ -653,5 +653,32 @@ test "Snack production hardening: private DMs, per-user reactions & saves, CSRF,
         let me_a2 = srv.call(http.TestReq.get("/api/snack/me").header("Authorization", "Bearer ${tok_a2}")).body_text()?
         assert me_a1.contains("\"logged_in\":true")
         assert me_a2.contains("\"logged_in\":false")
+    }
+}
+
+test "Custom emojis: 50 defaults, save an uploaded image, refuse used and invalid names, delete" {
+    provide {
+        std.sys.Host,
+        sql.sqlite.Memory,
+        http.SseHub.Memory(http.SseHubConfig { max_pending_per_conn: 64u64, max_topics: 64u64, max_topics_per_conn: 8u64 }),
+        SnackStore.Sqlite(2u64),
+    } {
+        let blobs = "/tmp/bite-snack-emoji-test/blobs"
+        let dirs = EmojiDirs { defaults: "examples/snack/emoji", uploads: "/tmp/bite-snack-emoji-test/emoji" }
+        assert list_custom_emoji(dirs).split("\n").len() == 51u64
+        let (art, mime, fname, _, _) = generate_bot_art(0u64)
+        let (hash, _, _, _, _) = store_media_blob(blobs, art, mime, fname, false)?
+        save_custom_emoji(dirs, blobs, 1u64, "Team_Logo", hash)?
+        assert list_custom_emoji(dirs).starts_with("emoji\tteam_logo\t${hash}\t1\n")
+        assert custom_emoji_file(dirs, "team_logo") is .Some(_)
+        assert custom_emoji_file(dirs, "../LICENSES") is .None
+        assert (try save_custom_emoji(dirs, blobs, 1u64, "team_logo", hash)) is .Err { .. }
+        assert (try save_custom_emoji(dirs, blobs, 1u64, "blobparty", hash)) is .Err { .. }
+        assert (try save_custom_emoji(dirs, blobs, 1u64, "a/b", hash)) is .Err { .. }
+        reset_workspace_to_seed(blobs, 2u64)
+        assert custom_emoji_file(dirs, "team_logo") is .Some(_)
+        delete_custom_emoji(dirs, "team_logo")?
+        assert custom_emoji_file(dirs, "team_logo") is .None
+        assert (try delete_custom_emoji(dirs, "blobparty")) is .Err { .. }
     }
 }

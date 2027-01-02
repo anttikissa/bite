@@ -1,0 +1,120 @@
+/// Custom emojis: default images from the directory set by `emoji` in `bite.toml`, plus images
+/// that people upload. Uploads stay when the hourly reset clears the workspace.
+namespace snack.server
+
+pub const MAX_EMOJI_BYTES: u64 = 262_144u64
+pub const MAX_UPLOADED_EMOJI: i64 = 300i64
+
+pub struct EmojiDirs {
+    pub defaults: str
+    pub uploads: str
+}
+
+/// Names use `a-z`, `0-9`, `_` and `-`, and are 2 to 32 characters long.
+pub fn clean_emoji_name(raw: str) -> Option<str> {
+    let name = raw.trim().lower()
+    if name.len() < 2u64 || name.len() > 32u64 { return .None }
+    for i in 0u64..name.len() {
+        let b = name.byte(i)
+        let ok = (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) || b == 95u8 || b == 45u8
+        if !ok { return .None }
+    }
+    .Some(name)
+}
+
+priv fn default_emoji_path(dirs: EmojiDirs, name: str) -> str {
+    bite.server.join_path(dirs.defaults, "${name}.png")
+}
+
+priv fn uploaded_emoji(name: str) -> Option<(str, str)> needs { sql.Db } {
+    let rows = query_rows_or_empty(.Auto, "SELECT hash, mime FROM custom_emoji WHERE name = ?", [sql.text(name.clone())], 0u64)
+    if rows.items.is_empty() { return .None }
+    .Some((val_str(rows.items[0u64], 0u64), val_str(rows.items[0u64], 1u64)))
+}
+
+/// One `emoji\tname\thash\tuploaded` line per emoji: uploads first, newest first, then defaults by name.
+pub fn list_custom_emoji(dirs: EmojiDirs) -> str needs { sql.Db, std.sys.Fs } {
+    let out = ""
+    let rows = query_rows_or_empty(.Auto, "SELECT name, hash FROM custom_emoji ORDER BY created_at DESC, name", [], 0u64)
+    for row in rows.items { out.push("emoji\t${val_str(row, 0u64)}\t${val_str(row, 1u64)}\t1\n") }
+    let names: Vec<str> = []
+    if (try std.sys.Fs.list(dirs.defaults)).ok() is .Some(entries) {
+        for entry in entries {
+            if entry.name.ends_with(".png") { names.push(entry.name[0u64..(entry.name.len() - 4u64)].clone()) }
+        }
+    }
+    names.sort()
+    for name in names { out.push("emoji\t${name}\t\t0\n") }
+    out
+}
+
+/// Saves an image that is already uploaded as a blob under an unused emoji name.
+pub fn save_custom_emoji(dirs: EmojiDirs, blobs_dir: str, user_id: u64, raw_name: str, blob_hash: str) needs { sql.Db, std.sys.Fs, std.sys.Clock, http.SseHub } fails { SnackErr } {
+    let .Some(name) = clean_emoji_name(raw_name) else {
+        fail SnackErr.BadInput { reason: "Use 2 to 32 letters, digits, - or _ in the name" }
+    }
+    if uploaded_emoji(name) is .Some(_) || bite.server.file_exists(default_emoji_path(dirs, name)) {
+        fail SnackErr.BadInput { reason: "The name :${name}: is already in use" }
+    }
+    let cnt = query_rows_or_empty(.Auto, "SELECT COUNT(*) FROM custom_emoji", [], 0u64)
+    if cnt.items.len() > 0u64 && val_i64(cnt.items[0u64], 0u64) >= MAX_UPLOADED_EMOJI {
+        fail SnackErr.BadInput { reason: "The emoji list is full. Delete one first." }
+    }
+    let .Some((blob_path, mime)) = get_blob_disk_path(blobs_dir, blob_hash) else {
+        fail SnackErr.NotFound { reason: "Choose the image again" }
+    }
+    let bytes = try { std.sys.Fs.read(blob_path)? } catch {
+        _ => fail SnackErr.NotFound { reason: "Choose the image again" }
+    }
+    if bytes.len() > MAX_EMOJI_BYTES {
+        fail SnackErr.TooLarge { reason: "Emoji images must be 256 KB or smaller" }
+    }
+    let hash = sha256_hex(bytes)
+    let now_s: i64 = std.sys.Clock.wall().ns / 1_000_000_000i64
+    let _ = try std.sys.Fs.make_dir_all(dirs.uploads)
+    let _ = try { std.sys.Fs.write(bite.server.join_path(dirs.uploads, hash), bytes)? } catch {
+        _ => fail SnackErr.Storage { reason: "Could not save the image" }
+    }
+    let _ = try {
+        sql.Db.run(
+            .Auto,
+            .Exec,
+            "INSERT INTO custom_emoji(name, hash, mime, created_by, created_at) VALUES(?, ?, ?, ?, ?)",
+            [sql.text(name), sql.text(hash), sql.text(mime), sql.int(user_id.to_i64()), sql.int(now_s)],
+            0u64,
+        )?
+    } catch {
+        e => fail map_sql_err(e)
+    }
+    publish_emoji_change()
+}
+
+pub fn delete_custom_emoji(dirs: EmojiDirs, raw_name: str) needs { sql.Db, std.sys.Fs, http.SseHub } fails { SnackErr } {
+    let name = clean_emoji_name(raw_name) ?? ""
+    let .Some((hash, _)) = uploaded_emoji(name) else {
+        fail SnackErr.NotFound { reason: "No uploaded emoji has this name" }
+    }
+    let _ = try { sql.Db.run(.Auto, .Exec, "DELETE FROM custom_emoji WHERE name = ?", [sql.text(name)], 0u64)? } catch {
+        e => fail map_sql_err(e)
+    }
+    let same = query_rows_or_empty(.Auto, "SELECT 1 FROM custom_emoji WHERE hash = ? LIMIT 1", [sql.text(hash.clone())], 0u64)
+    if same.items.is_empty() { let _ = try std.sys.Fs.remove(bite.server.join_path(dirs.uploads, hash)) }
+    publish_emoji_change()
+}
+
+/// Returns the file path and MIME type for an emoji image.
+pub fn custom_emoji_file(dirs: EmojiDirs, raw_name: str) -> Option<(str, str)> needs { sql.Db, std.sys.Fs } {
+    let .Some(name) = clean_emoji_name(raw_name) else { return .None }
+    if uploaded_emoji(name) is .Some((hash, mime)) { return .Some((bite.server.join_path(dirs.uploads, hash), mime)) }
+    let path = default_emoji_path(dirs, name)
+    if bite.server.file_exists(path) { return .Some((path, "image/png")) }
+    .None
+}
+
+/// Tells every open client to load the emoji list again.
+priv fn publish_emoji_change() needs { sql.Db, http.SseHub } {
+    let users = query_rows_or_empty(.Auto, "SELECT id FROM users", [], 0u64)
+    for row in users.items {
+        let _ = http.SseHub.publish(user_sse_topic(val_i64(row, 0u64).to_u64()), http.SseFrame.data("emoji\t1"))
+    }
+}

@@ -1,0 +1,39 @@
+/// Emoji tab in Settings: upload an image, name it, save it, and see every custom emoji.
+namespace snack.client
+
+pub fn view_emoji_settings(app: SnackApp, mut ctx: bite.Cx) -> bite.View {
+    let list = app.custom_emoji.get(mut ctx)
+    let hash = app.emoji_hash.get(mut ctx)
+    let typed = app.emoji_name.get(mut ctx)
+    let err = app.emoji_error.get(mut ctx)
+    let name = emoji_name_from_input(typed)
+    let can_save = name.len() >= 2u64 && name.len() <= 32u64 && !hash.is_empty()
+    let src = "/api/snack/blobs/${hash}"
+
+    <div class="EmojiSettings">
+      <div class="image">
+        <div class="preview">
+          <if !hash.is_empty()><img src={src} alt="Chosen image"></if>
+        </div>
+        <button type="button" class="btn" on:click={ctx.on(choose_emoji_image.with())}>{if hash.is_empty() { "Choose image" } else { "Choose another image" }}</button>
+      </div>
+      <label class="name">
+        <span>Name</span>
+        <input class="input" placeholder="party_cat" autocapitalize="off" autocomplete="off" spellcheck="false" value={typed} on:input={ctx.on(emoji_name_input.with())}>
+      </label>
+      <p class="hint">{if name.is_empty() { "Use letters, digits, - and _." } else { "Write :${name}: in a message to use it." }}</p>
+      <if !err.is_empty()><p class="error" role="alert">{err}</p></if>
+      <button type="button" class="btn primary" disabled={!can_save} on:click={ctx.on(save_emoji.with())}>Save emoji</button>
+
+      <h4>Custom emojis</h4>
+      <div class="list">
+        <for e in list>
+          <div class="row">
+            {view_emoji(app, e.name, mut ctx)}
+            <span class="code">:{e.name}:</span>
+            <if e.uploaded><button type="button" class="btn danger" aria-label="Delete :${e.name}:" on:click={ctx.on(delete_emoji.with(e.name.clone()))}>Delete</button></if>
+          </div>
+        </for>
+      </div>
+    </div>
+}

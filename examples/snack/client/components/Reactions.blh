@@ -1,12 +1,13 @@
 /// Message reaction pills and anchored emoji picker trigger.
 namespace snack.client
 
-priv fn reaction_pill(id: u64, r: Reaction, idx: u8, mut ctx: bite.Cx) -> bite.View {
+priv fn reaction_pill(app: SnackApp, id: u64, r: Reaction, idx: u8, mut ctx: bite.Cx) -> bite.View {
     let cls = if r.mine { "pill active" } else { "pill" }
+    let label = emoji_label(r.emoji)
     let tip = if r.mine {
-        if r.count == 1u32 { "${r.emoji} You reacted · Click to remove" } else { "${r.emoji} You and ${r.count - 1u32} more" }
+        if r.count == 1u32 { "${label} You reacted · Click to remove" } else { "${label} You and ${r.count - 1u32} more" }
     } else {
-        if r.count == 1u32 { "${r.emoji} 1 reaction · Click to add" } else { "${r.emoji} ${r.count} reactions · Click to add" }
+        if r.count == 1u32 { "${label} 1 reaction · Click to add" } else { "${label} ${r.count} reactions · Click to add" }
     }
     <button
       type="button"
@@ -15,16 +16,16 @@ priv fn reaction_pill(id: u64, r: Reaction, idx: u8, mut ctx: bite.Cx) -> bite.V
       on:pointerover={ctx.on(tip_enter.with(move tip, ""))}
       on:pointerout={ctx.on(tip_leave.with())}
     >
-      <span class="emoji">{r.emoji}</span>
+      <span class="emoji">{view_emoji(app, r.emoji, mut ctx)}</span>
       <span class="count">{r.count}</span>
     </button>
 }
 
-pub fn view_reactions(m: ChatMsg, mut ctx: bite.Cx) -> bite.View {
+pub fn view_reactions(app: SnackApp, m: ChatMsg, mut ctx: bite.Cx) -> bite.View {
     if m.reactions.is_empty() { return bite.none() }
     let id = m.id
     <div class="Reactions">
-      <for i in (0u64..m.reactions.len())>{reaction_pill(id, m.reactions[i], i.to_u8(), mut ctx)}</for>
+      <for i in (0u64..m.reactions.len())>{reaction_pill(app, id, m.reactions[i], i.to_u8(), mut ctx)}</for>
       <button
         type="button"
         class="add"

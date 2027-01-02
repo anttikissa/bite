@@ -44,6 +44,10 @@ pub const R_CHANGES: u32 = 1037u32
 pub const R_STATS: u32 = 1038u32
 pub const R_REPLY_PUT: u32 = 1039u32
 pub const R_REPLY_DELETE: u32 = 1040u32
+pub const R_EMOJI_LIST: u32 = 1041u32
+pub const R_EMOJI_GET: u32 = 1042u32
+pub const R_EMOJI_SAVE: u32 = 1043u32
+pub const R_EMOJI_DELETE: u32 = 1044u32
 
 pub const ROUTE_SNACK_API_V2_BASE: u32 = 1100u32
 pub const MAX_TEXT_REQ_BYTES: u64 = 65536u64
@@ -89,6 +93,10 @@ pub fn register_v2_routes(mut b: http.RouterBuilder) fails { http.RouteConflict 
     b.add(.Get, "/api/snack/stats", R_STATS)?
     b.add(.Put, "/api/snack/replies/{id}", R_REPLY_PUT)?
     b.add(.Delete, "/api/snack/replies/{id}", R_REPLY_DELETE)?
+    b.add(.Get, "/api/snack/emoji", R_EMOJI_LIST)?
+    b.add(.Get, "/api/snack/emoji/{name}", R_EMOJI_GET)?
+    b.add(.Post, "/api/snack/emoji/{name}", R_EMOJI_SAVE)?
+    b.add(.Delete, "/api/snack/emoji/{name}", R_EMOJI_DELETE)?
 }
 
 priv fn req_origin(req: http.Request) -> str {
@@ -280,6 +288,7 @@ pub fn handle_v2_route(
     rid: u32,
     req: http.Request,
     blobs_dir: str,
+    emoji_dirs: EmojiDirs,
     public_origin: str,
     limiter: std.sync.Mutex<Vec<RateBucket>>,
 ) -> http.Outcome needs {
@@ -746,6 +755,38 @@ pub fn handle_v2_route(
                 )
             }
             .None => return http.Outcome.Reply(http.Response.text(404u16, "Blob not found")),
+        }
+    }
+    if rid == R_EMOJI_LIST {
+        return http.Outcome.Reply(http.Response.text(200u16, list_custom_emoji(emoji_dirs)).with_header("Cache-Control", "no-store"))
+    }
+    if rid == R_EMOJI_GET {
+        let .Some((path, mime)) = custom_emoji_file(emoji_dirs, req.param(0u64) ?? "") else {
+            return http.Outcome.Reply(http.Response.text(404u16, "Emoji not found"))
+        }
+        let raw = try { std.sys.Fs.read(path)? } catch {
+            std.sys.IoError { .. } => return http.Outcome.Reply(http.Response.text(404u16, "Emoji image missing"))
+        }
+        return http.Outcome.Reply(
+            http.Response.bytes(200u16, move raw)
+                .with_content_type(mime)
+                .with_header("Cache-Control", "public, max-age=86400")
+                .with_header("X-Content-Type-Options", "nosniff")
+                .with_header("Content-Security-Policy", "sandbox"),
+        )
+    }
+    if rid == R_EMOJI_SAVE || rid == R_EMOJI_DELETE {
+        if !auth.logged_in { return http.Outcome.Reply(http.Response.text(401u16, "Sign in or join as a guest to change emojis")) }
+        if auth.read_only { return http.Outcome.Reply(http.Response.text(403u16, "Read-only agent token")) }
+        if !rate_limit_allow(limiter, "emoji:${rl_key}", 20u32, 60i64, now_s) || !rate_limit_allow(limiter, "emoji:ip:${ip_key}", 40u32, 60i64, now_s) {
+            return http.Outcome.Reply(http.Response.text(429u16, "Too many emoji changes. Try again in a minute."))
+        }
+        let name = req.param(0u64) ?? ""
+        let hash = std.text.from_utf8_lossy(req.body_bytes()).trim().clone()
+        let done = if rid == R_EMOJI_SAVE { try save_custom_emoji(emoji_dirs, blobs_dir, auth.user_id, name, hash) } else { try delete_custom_emoji(emoji_dirs, name) }
+        match done {
+            .Ok { .. } => return http.Outcome.Reply(http.Response.text(200u16, list_custom_emoji(emoji_dirs)).with_header("Cache-Control", "no-store")),
+            .Err { error } => return http.Outcome.Reply(err_response(error)),
         }
     }
     if rid == R_AVATAR_GET {

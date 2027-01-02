@@ -45,7 +45,8 @@ This document specifies the complete feature set, data model, wire protocol, and
 
 - Single-writer `<textarea>` with formatting toolbar (`Bold`, `Italic`, `Strike`, `Code`, `Link`, `Bullet list`, `Preview` toggle) and keyboard shortcuts (`Cmd/Ctrl+B`, `Cmd/Ctrl+I`, `Cmd/Ctrl+Shift+X`, `Cmd/Ctrl+E`, `Cmd/Ctrl+K`, smart list continuation on Enter).
 - **Canonical span-run inline formatter:** Toggling bold/italic/strike/code parses the paragraph into per-character style bitmasks, toggles the selected range, merges adjacent identical style runs, and re-emits canonical, properly nested Markdown — never producing crossed or malformed markup like `<b>foo <i>bar</b> zot</i>` or redundant `**a****b**`.
-- **`@mention`, `#channel`, and `:emoji:` autocomplete:** Anchored popover while typing triggers.
+- **`@mention`, `#channel`, and `:emoji:` autocomplete:** Anchored popover while typing triggers. `:` needs at least 2 more characters and lists custom emojis.
+- **Custom emojis:** 50 default images in `emoji/` (set by `emoji` in `bite.toml`), plus images that people upload in **Settings > Emoji**. They work in messages as `:name:` and as reactions. Names use `a-z`, `0-9`, `_` and `-`, 2 to 32 characters. Uploaded emojis stay after the hourly reset, and any signed-in user or guest can delete them.
 - **Attachment tray:** File picker, drag-and-drop, and `Cmd/Ctrl+V` clipboard image paste with thumbnail preview, reorder, insert-between, alt text, and remove controls before send.
 
 ## 6. Real-Time Multiplayer Sync (OT Drafts + SSE Replay)

@@ -47,6 +47,7 @@ pub layer SnackAppRoutes(
     public_origin: str,
     worker_token: str,
     metrics: std.sync.Shared<std.sync.Mutex<MetricsState>>,
+    emoji_dirs: EmojiDirs,
 ): bite.server.AppRoutes needs {
     std.sys.Clock,
     std.sys.Fs,
@@ -105,8 +106,8 @@ pub layer SnackAppRoutes(
             metrics_record_io(metrics, req_bytes, resp.body.as_bytes().len() + 64u64)
             return http.Outcome.Reply(move resp)
         }
-        if rid == bite.server.ROUTE_APP_BASE || (rid >= R_LLMS_TXT && rid <= R_REPLY_DELETE) {
-            let out = handle_v2_route(rid, req, blobs_dir, public_origin, limiter)
+        if rid == bite.server.ROUTE_APP_BASE || (rid >= R_LLMS_TXT && rid <= R_EMOJI_DELETE) {
+            let out = handle_v2_route(rid, req, blobs_dir, emoji_dirs, public_origin, limiter)
             if out is .Reply(resp) {
                 metrics_record_io(metrics, req_bytes, resp.body.as_bytes().len() + 64u64)
                 if resp.status == 200u16 && (rid == R_MSG_PUT || rid == R_MSG_DELETE || rid == R_MSG_PIN || rid == R_MSG_UNPIN || rid == R_REPLY_PUT || rid == R_REPLY_DELETE) {
@@ -494,6 +495,7 @@ priv fn serve_snack_with_db(
     reset_secs: u64,
     blobs_dir: str,
     worker_token: str,
+    emoji_dirs: EmojiDirs,
 ) needs {
     std.sys.Host,
     sql.Db,
@@ -513,7 +515,7 @@ priv fn serve_snack_with_db(
         snack.routes.api.messages.Messages.Live,
         snack.routes.api.threads.Thread.Live,
         snack.routes.api.SnackApi.Live,
-        SnackAppRoutes(bot_interval_ms, reset_secs, seed_users, blobs_dir, cfg.public_origin.clone(), worker_token, metrics),
+        SnackAppRoutes(bot_interval_ms, reset_secs, seed_users, blobs_dir, cfg.public_origin.clone(), worker_token, metrics, emoji_dirs.clone()),
     } {
         bite.server.serve(move cfg)?
     }
@@ -527,6 +529,7 @@ pub fn main() -> u8 {
         let max_conns: u64 = bite.server.DEFAULT_MAX_CONNS
         let db_path: str = ""
         let blobs_dir: str = ""
+        let emoji_uploads_dir: str = ""
         let seed_users: u64 = 1u64
         let bot_ms_override: Option<u64> = .None
         let reset_secs_override: Option<u64> = .None
@@ -559,6 +562,9 @@ pub fn main() -> u8 {
             } else if a == "--blobs-dir" && i + 1u64 < args.len() {
                 i += 1u64
                 blobs_dir = args[i].clone()
+            } else if a == "--emoji-uploads-dir" && i + 1u64 < args.len() {
+                i += 1u64
+                emoji_uploads_dir = args[i].clone()
             } else if a == "--seed-users" && i + 1u64 < args.len() {
                 i += 1u64
                 seed_users = snack.common.parse_u64_default(args[i], 1u64)
@@ -586,6 +592,8 @@ pub fn main() -> u8 {
         let reset_secs = reset_secs_override ?? loaded.settings.u64_or("reset_secs", 3600u64)
         let resolved_db = if db_path.is_empty() { bite.server.join_path(root, ".bite/snack.db") } else { db_path.clone() }
         if blobs_dir.is_empty() { blobs_dir = bite.server.join_path(root, ".bite/blobs") }
+        if emoji_uploads_dir.is_empty() { emoji_uploads_dir = bite.server.join_path(root, ".bite/emoji") }
+        let emoji_dirs = EmojiDirs { defaults: bite.server.join_path(root, loaded.settings.str_or("emoji", "emoji")), uploads: emoji_uploads_dir }
         let worker_token = std.sys.Env.var("BITE_WORKER_TOKEN") ?? ""
         let cfg = bite.server.Config {
             prod,
@@ -602,12 +610,12 @@ pub fn main() -> u8 {
         try {
             if resolved_db == ":memory:" {
                 provide { sql.sqlite.Memory } {
-                    serve_snack_with_db(move cfg, seed_users, bot_ms, reset_secs, blobs_dir, worker_token)?
+                    serve_snack_with_db(move cfg, seed_users, bot_ms, reset_secs, blobs_dir, worker_token, emoji_dirs)?
                 }
             } else {
                 bite.server.ensure_parent_dir(resolved_db.clone())
                 provide { sql.sqlite.Open(resolved_db, sql.sqlite.OpenOptions { trusted: true }) } {
-                    serve_snack_with_db(move cfg, seed_users, bot_ms, reset_secs, blobs_dir, worker_token)?
+                    serve_snack_with_db(move cfg, seed_users, bot_ms, reset_secs, blobs_dir, worker_token, emoji_dirs)?
                 }
             }
             0u8

@@ -112,44 +112,48 @@ fn toggle_reaction_idx(mut app: SnackApp, mut ctx: bite.Cx, id: u64, idx: u8) {
 fn add_palette_emoji(mut app: SnackApp, mut ctx: bite.Cx, id: u64, emoji_idx: u8) {
     let pal = palette_emojis()
     let i = emoji_idx.to_u64()
-    if i < pal.len() {
-        let em = pal[i].clone()
-        app.picker_msg.set(mut ctx, 0u64)
-        if is_demo_msg(id) {
-            if app.messages.untrack(id) is .Some(m) {
-                let next_r: Vec<Reaction> = []
-                let found = false
-                for r in m.reactions {
-                    if bite.str_eq(r.emoji, em) {
-                        found = true
-                        if r.mine {
-                            if r.count > 1u32 {
-                                next_r.push(Reaction { emoji: r.emoji.clone(), count: r.count - 1u32, mine: false })
-                            }
-                        } else {
-                            next_r.push(Reaction { emoji: r.emoji.clone(), count: r.count + 1u32, mine: true })
+    if i < pal.len() { app.add_reaction(mut ctx, id, pal[i]) }
+}
+
+@derive(bite.EventHandler)
+fn add_custom_emoji(mut app: SnackApp, mut ctx: bite.Cx, id: u64, name: str) { app.add_reaction(mut ctx, id, name) }
+
+priv fn SnackApp.add_reaction(mut app: SnackApp, mut ctx: bite.Cx, id: u64, em: str) {
+    app.picker_msg.set(mut ctx, 0u64)
+    if is_demo_msg(id) {
+        if app.messages.untrack(id) is .Some(m) {
+            let next_r: Vec<Reaction> = []
+            let found = false
+            for r in m.reactions {
+                if bite.str_eq(r.emoji, em) {
+                    found = true
+                    if r.mine {
+                        if r.count > 1u32 {
+                            next_r.push(Reaction { emoji: r.emoji.clone(), count: r.count - 1u32, mine: false })
                         }
                     } else {
-                        next_r.push(r.clone())
+                        next_r.push(Reaction { emoji: r.emoji.clone(), count: r.count + 1u32, mine: true })
                     }
+                } else {
+                    next_r.push(r.clone())
                 }
-                if !found {
-                    next_r.push(Reaction { emoji: em.clone(), count: 1u32, mine: true })
-                }
-                let m2 = ChatMsg {
-                    id: m.id, channel: m.channel, author_id: m.author_id, author: m.author.clone(), time: m.time.clone(),
-                    reactions: move next_r, replies: m.replies, saved: m.saved, nonce: m.nonce.clone(),
-                    pending: m.pending, text: m.text.clone(), edited: m.edited, pinned: m.pinned,
-                    deleted: m.deleted, broadcast_root_id: m.broadcast_root_id,
-                    broadcast_preview: m.broadcast_preview.clone(), attachments: m.attachments.clone(),
-                }
-                app.messages.put(mut ctx, id, move m2)
             }
-            return
+            if !found {
+                next_r.push(Reaction { emoji: em.clone(), count: 1u32, mine: true })
+            }
+            let m2 = ChatMsg {
+                id: m.id, channel: m.channel, author_id: m.author_id, author: m.author.clone(), time: m.time.clone(),
+                reactions: move next_r, replies: m.replies, saved: m.saved, nonce: m.nonce.clone(),
+                pending: m.pending, text: m.text.clone(), edited: m.edited, pinned: m.pinned,
+                deleted: m.deleted, broadcast_root_id: m.broadcast_root_id,
+                broadcast_preview: m.broadcast_preview.clone(), attachments: m.attachments.clone(),
+            }
+            app.messages.put(mut ctx, id, move m2)
         }
-        let ch = match app.messages.untrack(id) { .Some(m) => m.channel, .None => app.active_ch.untrack() }
-        let _ = ctx.fetch_post("/api/snack/react", "${ch}\t${id}\t${em}", ctx.on(change_saved.with()))
+        return
     }
+    let ch = match app.messages.untrack(id) { .Some(m) => m.channel, .None => app.active_ch.untrack() }
+    let _ = ctx.fetch_post("/api/snack/react", "${ch}\t${id}\t${em}", ctx.on(change_saved.with()))
 }
 
 @derive(bite.EventHandler)

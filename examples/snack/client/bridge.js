@@ -333,7 +333,64 @@ function clipboardCopy({ data }) {
   navigator.clipboard?.writeText?.(TD.decode(data)).catch(() => {});
 }
 
+// Scales an image to emoji size in the browser. This keeps the rotation of phone
+// photos and accepts every format that the browser can open.
+async function emojiImage(file) {
+  if (file.type === "image/gif") {
+    if (file.size > 262144) throw new Error("GIF images must be 256 KB or smaller");
+    return file;
+  }
+  const url = URL.createObjectURL(file);
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode().catch(() => { throw new Error("This file is not an image that the browser can open"); });
+    const w = img.naturalWidth || 128, h = img.naturalHeight || 128;
+    const k = 128 / Math.max(w, h);
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(w * k));
+    canvas.height = Math.max(1, Math.round(h * k));
+    const g = canvas.getContext("2d");
+    g.imageSmoothingQuality = "high";
+    g.drawImage(img, 0, 0, canvas.width, canvas.height);
+    return await new Promise((done) => canvas.toBlob(done, "image/png"));
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+async function uploadEmojiImage(file) {
+  const body = await emojiImage(file);
+  const res = await fetch("/api/snack/blobs", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": body.type, "X-Filename": "emoji" },
+    body,
+  });
+  const text = await res.text();
+  if (!res.ok) throw new Error(text || "The upload failed. Try again.");
+  return text;
+}
+
+function emojiPick() {
+  return new Promise((resolve) => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = "image/*";
+    input.hidden = true;
+    input.onchange = () => {
+      const file = input.files[0];
+      input.remove();
+      resolve(file ? uploadEmojiImage(file) : "");
+    };
+    input.oncancel = () => { input.remove(); resolve(""); };
+    document.body.append(input);
+    input.click();
+  });
+}
+
 export const bridge = {
+  "snack.emoji.pick": emojiPick,
   "snack.feed.watch": feedWatch,
   "snack.feed.call": feedCall,
   "snack.clipboard.copy": clipboardCopy,

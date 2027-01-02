@@ -336,3 +336,18 @@ test "decode_feed_watch parses 18-byte Snack bridge payloads" {
     assert info.kind == FEED_EV_PROGRESS && info.at_bottom && info.deliberate && info.forward
     assert info.msg_id == 42u64 && info.dist_px == 12.5f32 && info.scroll_top == 320.0f32
 }
+
+test "Custom emojis render in text, stay literal in code and unknown names, and complete by name" {
+    let list: Vec<CustomEmoji> = [
+        CustomEmoji { name: "blobparty", hash: "", uploaded: false },
+        CustomEmoji { name: "party_cat", hash: "ab", uploaded: true },
+    ]
+    let html = render_custom_emoji_html(render_snack_markdown("hi :party_cat: :nope: 10:30:45 `:party_cat:`"), list)
+    assert html.contains("src=\"/api/snack/emoji/party_cat?v=ab\"")
+    assert html.split("<img").len() == 2u64
+    assert html.contains(":nope: 10:30:45")
+    let found = emoji_candidates(list, "par")
+    assert found.len() == 2u64 && found[0u64] == ":party_cat:" && found[1u64] == ":blobparty:"
+    assert emoji_candidates(list, "p").is_empty()
+    assert emoji_name_from_input("Party Cat!") == "party_cat"
+}
