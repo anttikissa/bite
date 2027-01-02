@@ -23,7 +23,7 @@ pub fn raw_html(html: str) -> Hole
 ## Supported interpolation types (`IntoHole`)
 
 You can place any of these directly inside `${...}`:
-- `str`, `i64`, `u64`, `u32`, `bool`
+- `str`, `bool`, and integers (`u8`, `u16`, `u32`, `u64`, `i8`, `i16`, `i32`, `i64`)
 - `View` (nested `bite.html` fragment) and `ViewList` (from `bite.for_each_view`)
 - `Handler` (from `ctx.on(...)` inside `on:*=`)
 - `DomRef` (inside an opening tag)
@@ -33,7 +33,7 @@ You can place any of these directly inside `${...}`:
 
 | Directive | Slot value | Behavior |
 |---|---|---|
-| `attr=${val}` | `str`, `i64`/`u64`/`u32`, `bool`, `empty()` | Sets attribute; `bool` toggles attribute presence (`true` adds, `false` removes); `empty()` removes attribute. |
+| `attr=${val}` | `str`, any integer type, `bool`, `empty()` | Sets attribute; `bool` toggles attribute presence (`true` adds, `false` removes); `empty()` removes attribute. |
 | `class:foo=${on}` | `bool` | Adds or removes token `foo` on `classList` (merged cleanly with static `class="..."`). |
 | `style:color=${val}` | `str`, `empty()` | Sets or removes one CSS property (merged with static `style="..."`). |
 | `prop:value=${val}` | `str` | Sets live DOM `.value` on `<input>`, `<textarea>`, or `<select>` (and reflects cleanly in SSR). |

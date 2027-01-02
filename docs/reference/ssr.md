@@ -43,7 +43,7 @@ pub fn render_app_with_head<S: Ui>(app: S, url: str, mut head: Head) -> str fail
   - `out.head(head)` — write all deduplicated tags from a `bite.Head`.
   - `out.raw(html)` / `out.raw_bytes(bytes)` — write trusted pre-rendered HTML verbatim (also emitted by `{@html expr}` in `.blh`).
   - `HtmlOut.into_str(move out)` / `HtmlOut.into_bytes(move out)` — finish and return the rendered HTML as `str` or `Vec<u8>`.
-  - `HtmlText` and `HtmlAttr` — traits implemented for `str`, `u64`, `u32`, `i64`, `i32`, `bool`, `Hole`, and `Option<T>` for zero-allocation text and attribute emission.
+  - `HtmlText` and `HtmlAttr` — traits implemented for `str`, integers (`u8`, `u16`, `u32`, `u64`, `i8`, `i16`, `i32`, `i64`), `bool`, `Hole`, and `Option<T>` for zero-allocation text and attribute emission.
 - **`bite.render_html(view)`** — renders a stateless `View` (including nested `View`s and `bite.for_each_view` lists) straight to escaped HTML. Fails with `RenderError` if `view` contains stateful child owners (`bite.for_each`, `bite.child`), `bite.portal`, `Loading`, or `Errored` (use `bite.render_app` for those).
 - **`bite.render_app(app, url)`** — mounts an initialized application synchronously inside a native `Runtime` with `ctx.url()` set to `url`, resolves all child owners, `Memo<T>`, `Loading`, and `Errored` states, and serializes the rendered tree to clean HTML. Never runs the `boot` event handler, timers, or network commands.
 - **`bite.render_app_with_head(app, url, mut head)`** — same as `bite.render_app`, and merges any `ctx.use_head(...)` tags registered by mounted components into `head`.

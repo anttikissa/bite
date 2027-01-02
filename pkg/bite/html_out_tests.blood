@@ -95,3 +95,49 @@ test "HtmlOut class and style accumulators match render_html semantics" {
     out.lit("></div>")
     assert HtmlOut.into_str(move out) == "<div class=\"Box active\" style=\"color:blue\"></div>"
 }
+
+/// Checks text, ordinary, conditional and ARIA attributes in the browser view and direct SSR.
+priv fn check_int_holes<T: IntoHole + IntoAttrHole + IntoEnumAttr + HtmlText + HtmlAttr + std.Clone>(lo: T, hi: T, lo_s: str, hi_s: str) fails { RenderError } {
+    let some: Option<T> = .Some(hi.clone())
+    let none: Option<T> = .None
+    let want = "<p data-a=\"${lo_s}\" data-b=\"${hi_s}\" aria-level=\"${lo_s}\" data-c=\"${hi_s}\">${lo_s}|${hi_s}|</p>"
+
+    let html = "<p data-a=\x01 data-b=\x01 aria-level=\x01 data-c=\x01 data-d=\x01 aria-valuenow=\x01>\x01|\x01|\x01</p>"
+    let b = static_builder(html, hash_str(html), 9u64)
+    b.val(lo)
+    b.val(attr_hole(hi))
+    b.val(enum_attr(lo))
+    b.val(attr_hole(some))
+    b.val(attr_hole(none))
+    b.val(enum_attr(none))
+    b.val(lo)
+    b.val(some)
+    b.val(none)
+    let view = b.finish()
+    assert render_html(view)? == want
+
+    let out = HtmlOut.new()
+    out.lit("<p")
+    out.attr("data-a", lo)
+    out.attr("data-b", hi)
+    out.enum_attr("aria-level", lo)
+    out.attr("data-c", some)
+    out.attr("data-d", none)
+    out.enum_attr("aria-valuenow", none)
+    out.lit(">")
+    out.text(lo)
+    out.lit("|")
+    out.text(some)
+    out.lit("|")
+    out.text(none)
+    out.lit("</p>")
+    assert HtmlOut.into_str(move out) == want
+}
+
+test "small integers render the same in views and direct SSR" {
+    check_int_holes(0u8, 255u8, "0", "255")?
+    check_int_holes(0u16, 65535u16, "0", "65535")?
+    check_int_holes(-128i8, 127i8, "-128", "127")?
+    check_int_holes(-32768i16, 32767i16, "-32768", "32767")?
+    check_int_holes(-2147483648i32, 2147483647i32, "-2147483648", "2147483647")?
+}
