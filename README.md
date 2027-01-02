@@ -54,14 +54,14 @@ Bite lets you write heavy browser compute, reactive UI, and a real-time server i
 
 ## Benchmarks
 
-Paired runs of fully optimized builds on Blood `0.0.30` / Bite `v0.0.30.7` on a single ARM core (Hetzner Cloud CAX21, ~$10/mo) and desktop Chrome / Chromium:
+Measured on Linux ARM64 (Hetzner Cloud CAX21, single core for servers) and macOS ARM64 (Apple Silicon) with full optimizations (`bite build --full`):
 
-- **Server capacity & memory:** Idles at **2.8 MB RAM** (`-85%` vs Bun `1.4.4`'s `18.4 MB`), serves **40,000 req/s** across 1,000 connections in **3.1 MB RAM** (`+86%` req/s and `-92%` RAM vs Bun), and holds **35,000 simultaneous HTTP connections** in **9.6 MB RAM** with zero drops (`4.3 ms` p99).
-- **Live SQLite + SSE fanout:** Handles **1,000 live chat users** at **1.5 ms p99** in **19.3 MB RAM** (`-91%` latency and `-62%` RAM vs Bun). Under 2,000-user saturation, Bite delivers **+75% more SSE events/s** than Bun (`106.2k` vs `60.9k/s`) at `1.7 s` p99 vs `6.3 s`.
-- **Browser speed & memory:** Beats Solid 2 (`-3.8%`), Dioxus (`-8.6%`), Silkenweb (`-11.2%`), Leptos (`-15.4%`), and React 19 (`-36.7%`) on the keyed table benchmark in Linux Chromium (`1.026x` vs `vanillajs-lite`; `1.042x` vs Solid 2's `1.053x` on macOS Chrome). Real browser tab process RAM (`Private_Dirty`, including WASM linear memory) is **28.7 MB** at 1,000 rows and **163.5 MB** at 10,000 rows -- within 2% to 3% of Solid 2, and **7% to 13% less** than React 19, Leptos, and Dioxus.
-- **Download size (the tradeoff):** The minimal Hello World floor is **46.1 KB Brotli** (under the 50 KB goal). For the same keyed table app, Bite transfers **52.6 KB Brotli** vs **20.0 KB** for Solid 2, **44.9 KB** for Silkenweb, **49.3 KB** for Leptos, **57.8 KB** for React 19, and **116.5 KB** for Dioxus.
+- **Server capacity & memory:** Idles under **3 MB RAM** (`2.8 MB` vs Bun `1.4.4`'s `18.4 MB`), holds **35,000 live HTTP connections** in **9.6 MB RAM** with zero drops, and reaches **40,000 req/s** (`+86%` over Bun).
+- **Live SQLite + SSE chat:** Runs **1,000 live users** in **19.3 MB RAM** at **1.5 ms p99** -- about 3x less RAM and 10x lower latency than Bun.
+- **Browser speed & memory:** Matches Solid 2 on keyed DOM speed (`1.026x` vs `1.066x` on Linux ARM Chromium; `1.042x` vs `1.053x` on macOS Apple Silicon Chrome) and stays ahead of React 19 and Rust WebAssembly frameworks (Dioxus, Leptos, Silkenweb). Real browser tab process RAM (`28.7 MB` at 1,000 rows, `163.5 MB` at 10,000 rows) matches Solid 2 within 2% to 3% and uses 7% to 13% less RAM than React 19, Leptos, and Dioxus.
+- **Download size:** Minimal Hello World is **46.1 KB Brotli** (under the 50 KB target). The keyed table app transfers **52.6 KB Brotli** -- smaller than React 19 (`57.8 KB`) and Dioxus (`116.5 KB`), close to Leptos (`49.3 KB`), and larger than Solid 2 (`20.0 KB`).
 
-See [BENCHMARKS.md](BENCHMARKS.md) for all 9 browser tests, memory and bundle breakdowns, full server scaling tables, and test setups.
+See [BENCHMARKS.md](BENCHMARKS.md) for descriptions of every tested framework, full tables, and methodology.
 
 ## Versioning
 
