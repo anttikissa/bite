@@ -181,3 +181,150 @@ test "blh catches React typos and invalid HTML5 nesting" {
     assert err_blh("fn v() -> bite.View { <button><button>x</button></button> }").contains("nested `<button>`")
     assert err_blh("fn v() -> bite.View { <p><div>x</div></p> }").contains("cannot be nested inside `<p>`")
 }
+
+test "blh lowers mut out: bite.HtmlOut functions directly to coalesced HtmlOut writes" {
+    let src = """
+namespace demo
+
+pub fn orders(mut out: bite.HtmlOut, rows: [(u64, str, bool)], raw: str) {
+    out.doctype()
+    <table class="orders">
+      <tbody>
+        <for r in rows>
+          <tr class:is-open={!r.2}>
+            <td>{r.0}</td>
+            <td>{r.1}</td>
+          </tr>
+        </for>
+      </tbody>
+    </table>
+    <div id="raw">{@html raw}</div>
+}
+"""
+    let out = ok_blh(src)
+    assert !out.contains("bite.static_builder")
+    assert !out.contains("bite.view_list")
+    assert out.contains("bite.HtmlOut.lit(mut out, \"<table class=\\\"orders\\\">")
+    assert out.contains("for r in rows")
+    assert out.contains("if !r.2 { bite.HtmlOut.lit(mut out, \" class=\\\"is-open\\\"\"); }")
+    assert out.contains("bite.HtmlOut.text(mut out, r.0)")
+    assert out.contains("bite.HtmlOut.text(mut out, r.1)")
+    assert out.contains("bite.HtmlOut.raw(mut out, raw)")
+    assert count_nls(out) == count_nls(src)
+}
+
+test "blh compiles @blh_stream into 1-to-1 aligned View and SSR companion files" {
+    let src = """
+namespace demo
+use std.text
+
+@blh_stream(write_row)
+pub fn row_view(id: u64, name: str, active: bool) -> bite.View {
+    <tr class:active={active}>
+      <td>{id}</td>
+      <td>{name}</td>
+    </tr>
+}
+
+@blh_stream(write_table)
+pub fn table_view(rows: [(u64, str, bool)]) -> bite.View {
+    <table>
+      <tbody>
+        <for r in rows>
+          {row_view(r.0, r.1, r.2)}
+        </for>
+      </tbody>
+    </table>
+}
+"""
+    let parts = match compile_blh_parts(src, "Orders.blh") {
+        .Ok { value } => value
+        .Err { error } => { let _ = error; assert false; BlhCompiled { main: "", ssr: .None } }
+    }
+    assert !parts.main.contains("\n@blh_stream")
+    assert parts.main.contains("pub fn row_view(id: u64, name: str, active: bool) -> bite.View")
+    assert parts.main.contains("bite.static_builder(")
+    assert count_nls(parts.main) == count_nls(src)
+
+    let ssr = match parts.ssr {
+        .Some(s) => s
+        .None => { assert false; "" }
+    }
+    assert ssr.contains("namespace demo")
+    assert ssr.contains("use std.text")
+    assert ssr.contains("pub fn write_row(mut _blh_out: bite.HtmlOut, id: u64, name: str, active: bool)")
+    assert ssr.contains("pub fn write_table(mut _blh_out: bite.HtmlOut, rows: [(u64, str, bool)])")
+    assert ssr.contains("write_row(mut _blh_out, r.0, r.1, r.2)")
+    assert !ssr.contains("bite.static_builder")
+    // Verify 1-to-1 line alignment: `pub fn write_table` starts on the exact same line as `pub fn table_view`
+    let src_lines = src.split("\n")
+    let ssr_lines = ssr.split("\n")
+    let view_line = 0u64
+    let stream_line = 0u64
+    for i in 0u64..src_lines.len() {
+        if src_lines[i].contains("pub fn table_view") { view_line = i + 1u64 }
+    }
+    for i in 0u64..ssr_lines.len() {
+        if ssr_lines[i].contains("pub fn write_table") { stream_line = i + 1u64 }
+    }
+    assert view_line > 0u64 && view_line == stream_line
+}
+
+test "blh SSR rejects interactive and unsupported constructs at compile time" {
+    assert err_blh("fn p(mut out: bite.HtmlOut, h: bite.Handler) { <button on:click={h}>x</button> }").contains("not supported in fast SSR")
+    assert err_blh("fn p(mut out: bite.HtmlOut, r: bite.DomRef) { <input ref={r}> }").contains("not supported in fast SSR")
+    assert err_blh("fn p(mut out: bite.HtmlOut, ids: [u64]) { <ul><for id in ids key id><Row {id} /></for></ul> }").contains("not supported in fast SSR")
+    assert err_blh("fn p(mut out: bite.HtmlOut) { <div><Card title=\"hi\" /></div> }").contains("not supported in fast SSR")
+    assert err_blh("fn p(mut out: bite.HtmlOut, b: bool) { <input indeterminate={b}> }").contains("prop:indeterminate")
+    assert err_blh("fn p(mut out: bite.HtmlOut, s: str) { <div prop:value={s}></div> }").contains("prop:value")
+    assert err_blh("fn p(mut out: bite.HtmlOut, s: str) { <iframe srcdoc={s}></iframe> }").contains("blocked dynamic attribute")
+    assert err_blh("fn p(mut out: bite.HtmlOut) -> bite.View { <p>x</p> }").contains("cannot combine")
+    assert err_blh("@blh_stream(w)\nfn v(mut ctx: bite.Cx) -> bite.View { <p>x</p> }").contains("stateless")
+    assert err_blh("@blh_stream(w)\nfn v() -> str { \"x\" }").contains("bite.View")
+}
+
+test "blh SSR emits special form helpers and View supports @html" {
+    let view_raw = ok_blh("fn v(s: str) -> bite.View { <div>{@html s}</div> }")
+    assert view_raw.contains("bite.raw_html(s)")
+
+    let ssr_src = """
+fn form_ssr(mut out: bite.HtmlOut, sel: str, body: str, code: str, chk: bool) {
+    <select value={sel}>
+      <option value="a">A</option>
+      <option>B</option>
+    </select>
+    <textarea value={body}></textarea>
+    <pre>{code}</pre>
+    <input type="checkbox" checked={chk}>
+}
+"""
+    let ssr_out = ok_blh(ssr_src)
+    assert ssr_out.contains("bite.HtmlOut.push_select_val")
+    assert ssr_out.contains("bite.HtmlOut.maybe_option_selected")
+    assert ssr_out.contains("bite.HtmlOut.option_start")
+    assert ssr_out.contains("bite.HtmlOut.enter_textarea_val")
+    assert ssr_out.contains("bite.HtmlOut.enter_pre")
+    assert ssr_out.contains("bite.HtmlOut.bool_attr(mut out, \"checked\", chk)")
+    assert count_nls(ssr_out) == count_nls(ssr_src)
+}
+
+test "write_package_blh writes and cleans up @blh_stream companion files and rewrites diagnostics" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bite-blh-ssr-")?
+        defer std.r#test.TempDir.close(move tmp) ?? ()
+        let dir = tmp.path()
+        let src1 = "namespace demo\n\n@blh_stream(write_row)\npub fn row(x: str) -> bite.View {\n    <p>{x}</p>\n}\n"
+        std.sys.Fs.write(join_path(dir, "Orders.blh"), std.bytes.of_str(src1))?
+        assert write_package_blh(dir) is .Ok { .. }
+        let main_path = join_path(dir, "dist/blh/Orders.blood")
+        let ssr_path = join_path(dir, "dist/blh/Orders__ssr.blood")
+        assert file_exists(main_path) && file_exists(ssr_path)
+        let diag = rewrite_blh_diagnostics(dir, "error at dist/blh/Orders__ssr.blood:5:9 and dist/blh/Orders.blood:5:9")
+        assert diag == "error at Orders.blh:5:9 and Orders.blh:5:9"
+        // Removing @blh_stream removes the stale __ssr.blood companion cleanly
+        let src2 = "namespace demo\n\npub fn row(x: str) -> bite.View {\n    <p>{x}</p>\n}\n"
+        std.sys.Fs.write(join_path(dir, "Orders.blh"), std.bytes.of_str(src2))?
+        assert write_package_blh(dir) is .Ok { .. }
+        assert file_exists(main_path) && !file_exists(ssr_path)
+    }
+}
