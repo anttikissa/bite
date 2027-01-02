@@ -86,6 +86,7 @@ function compileTemplate(rawHtml) {
   const slotKinds = new Uint8Array(holeCount);
   const slotNames = new Array(holeCount).fill("");
   const slotSole = new Uint8Array(holeCount);
+  const slotTop = new Uint8Array(holeCount);
   const slotDefFlag = new Uint8Array(holeCount);
   const elemSlots = [];
   const directives = { "on:": SK_EV, "prop:": SK_PROP, "class:": SK_CLS, "style:": SK_STYLE };
@@ -201,6 +202,7 @@ function compileTemplate(rawHtml) {
       } else if (node.nodeType === 8 && node.data.startsWith("bt:")) {
         const i = node.data.slice(3) | 0;
         const structural = STRUCT_TAGS.has(parent.tagName);
+        if (parent === tpl.content) slotTop[i] = 1;
         slotSole[i] = parent.nodeType === 1 && parent.firstChild === node && !next;
         if (structural && slotSole[i]) {
           node.remove();
@@ -264,6 +266,7 @@ function compileTemplate(rawHtml) {
     slotKinds,
     slotNames,
     slotSole,
+    slotTop,
     slotDefFlag,
     slotMap,
     slotCount: holeCount,
@@ -397,7 +400,9 @@ function runViewTransition(name, update) {
   if (name) doc.dataset.transition = name;
   else delete doc.dataset.transition;
   const vt = document.startViewTransition(update);
-  vt.finished.finally(() => {
+  vt.ready.catch(() => {});
+  vt.updateCallbackDone.catch(() => {});
+  vt.finished.catch(() => {}).finally(() => {
     if (seq === vtSeq) delete doc.dataset.transition;
   });
 }
@@ -546,8 +551,16 @@ export async function mountModule(url, rootEl, opts = {}) {
   // Apply all writes before measuring layout. The resume export can request
   // another measurement. The runtime limits how many follow each other, so a
   // layout feedback loop cannot trap an event inside this handler forever.
+  let pendingApply = null;
+  const flushPending = () => {
+    const fn = pendingApply;
+    pendingApply = null;
+    fn?.();
+  };
+
   function runBatch(call, domEv = null, skipTransition = false) {
     if (!ready()) return;
+    if (!skipTransition && pendingApply) flushPending();
     const ex = state.ex;
     try {
       const copy = readOutput(call, flush);
@@ -572,7 +585,8 @@ export async function mountModule(url, rootEl, opts = {}) {
         if (flags & FLAG_VIEW_TRANSITION) {
           if (flags & FLAG_PREVENT_DEFAULT) domEv?.preventDefault?.();
           if (flags & FLAG_STOP_PROPAGATION) domEv?.stopPropagation?.();
-          runViewTransition(peekTransition(copy), apply);
+          pendingApply = apply;
+          runViewTransition(peekTransition(copy), flushPending);
           return;
         }
       }
@@ -948,6 +962,25 @@ export async function mountModule(url, rootEl, opts = {}) {
     const ex = inst.extra;
     if (ex?.slotRaw) {
       for (let i = 0; i < ex.slotRaw.length; i++) clearRaw(inst, i);
+    }
+    if (!inst.tpl.singleRoot) {
+      const top = inst.tpl.slotTop;
+      const boxes = ex?.slotBoxes;
+      if (boxes) {
+        for (let i = 0; i < boxes.length; i++) {
+          const box = boxes[i];
+          if (!box || !top[i]) continue;
+          for (const kid of box.kids) if (kid.box === box) removeInstObj(kid);
+        }
+      }
+      if (inst.slots) {
+        const kinds = inst.tpl.slotKinds;
+        for (let i = 0; i < top.length; i++) {
+          if (!top[i] || kinds[i] !== SK_NODE) continue;
+          const tn = getSlotNode(inst, i)?.previousSibling;
+          if (tn?.nodeType === 3 && tn.__btSlot === i) tn.remove();
+        }
+      }
     }
     const nodes = liveNodes(inst);
     if (nodes) for (const node of nodes) node.remove();
@@ -1910,6 +1943,7 @@ export async function mountModule(url, rootEl, opts = {}) {
   }
 
   function closeModule() {
+    pendingApply = null;
     onPageHide();
     clearMap(state.timers, clearTimeout);
     if (state.scrollRaf) cancelAnimationFrame(state.scrollRaf);
