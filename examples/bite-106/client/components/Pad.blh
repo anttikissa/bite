@@ -15,14 +15,14 @@ fn press_pad(mut app: Synth, mut ctx: bite.Cx, id: u32) {
     if id >= P_BANK && id < P_PATCH + 8u32 {
         let bank = id < P_PATCH
         let i = if bank { id - P_BANK } else { id - P_PATCH }
-        if app.channel_mode.untrack() {
+        if app.channel_mode.get() {
             let picked = if bank { i + 1u32 } else { i + 9u32 }
-            app.channel.set(mut ctx, if app.channel.untrack() == picked { 0u32 } else { picked })
+            app.channel.set(if app.channel.get() == picked { 0u32 } else { picked })
             app.release_midi(mut ctx)
             return
         }
         // Choosing a bank first must not store the sound before the patch number.
-        if app.writing.untrack() && bank { app.bank.set(mut ctx, i); return }
+        if app.writing.get() && bank { app.bank.set(i); return }
         let slot = app.slot_now()
         app.choose(mut ctx, if bank { slot / 64u32 * 64u32 + i * 8u32 + slot % 8u32 } else { slot / 8u32 * 8u32 + i })
         return
@@ -31,33 +31,33 @@ fn press_pad(mut app: Synth, mut ctx: bite.Cx, id: u32) {
         P_PULSE => app.set(mut ctx, PULSE, 1u32 - app.value(PULSE))
         P_SAW => app.set(mut ctx, SAW, 1u32 - app.value(SAW))
         P_TRANSPOSE => {
-            app.transpose.set(mut ctx, !app.transpose.untrack() && app.shift.untrack() == 0i32)
-            app.shift.set(mut ctx, 0i32)
+            app.transpose.set(!app.transpose.get() && app.shift.get() == 0i32)
+            app.shift.set(0i32)
         }
-        P_CHANNEL => app.channel_mode.set(mut ctx, !app.channel_mode.untrack())
+        P_CHANNEL => app.channel_mode.set(!app.channel_mode.get())
         P_GROUP => {
-            let next = 1u32 - app.group.untrack()
-            app.shown.set(mut ctx, next)
-            app.group.set(mut ctx, next)
-            if !app.writing.untrack() { app.recall(mut ctx) }
+            let next = 1u32 - app.group.get()
+            app.shown.set(next)
+            app.group.set(next)
+            if !app.writing.get() { app.recall(mut ctx) }
         }
         P_MANUAL => {
-            if app.manual.untrack() { app.recall(mut ctx); return }
-            app.manual.set(mut ctx, true)
-            app.channel_mode.set(mut ctx, false)
+            if app.manual.get() { app.recall(mut ctx); return }
+            app.manual.set(true)
+            app.channel_mode.set(false)
             let values = app.manual_values.clone()
             app.apply(mut ctx, values)
         }
         P_WRITE => {
-            app.channel_mode.set(mut ctx, false)
-            app.writing.set(mut ctx, !app.writing.untrack())
+            app.channel_mode.set(false)
+            app.writing.set(!app.writing.get())
         }
         P_SAVE | P_VERIFY | P_LOAD => {
             if id == P_SAVE { app.saved = app.snapshot() }
             if id == P_LOAD { let values = app.saved.clone(); app.apply(mut ctx, values) }
             let differs = id == P_VERIFY && app.saved != app.snapshot()
             if app.tape_req != 0u32 { ctx.abort(app.tape_req) }
-            app.tape.set(mut ctx, id)
+            app.tape.set(id)
             app.tape_req = ctx.timer(if differs { 120u32 } else { 750u32 }, ctx.on(finish_tape.with()))
         }
         _ => {}
@@ -65,9 +65,9 @@ fn press_pad(mut app: Synth, mut ctx: bite.Cx, id: u32) {
 }
 
 @derive(bite.EventHandler)
-fn finish_tape(mut app: Synth, mut ctx: bite.Cx) {
+fn finish_tape(mut app: Synth) {
     app.tape_req = 0u32
-    app.tape.set(mut ctx, 0u32)
+    app.tape.set(0u32)
 }
 
 // Derived values
@@ -78,12 +78,12 @@ pub fn Synth.pad_on(app: Synth, id: u32, mut ctx: bite.Cx) -> bool {
         P_PULSE => (app.controls.get(mut ctx, PULSE.to_u64()) ?? 0u32) == 1u32
         P_SAW => (app.controls.get(mut ctx, SAW.to_u64()) ?? 0u32) == 1u32
         5u32 | 6u32 | 7u32 => (app.controls.get(mut ctx, CHORUS.to_u64()) ?? 0u32) == id - 5u32
-        P_TRANSPOSE => app.transpose.get(mut ctx) || app.shift.get(mut ctx) != 0i32
+        P_TRANSPOSE => app.transpose.get() || app.shift.get() != 0i32
         11u32 | 12u32 => (app.controls.get(mut ctx, ASSIGN.to_u64()) ?? 0u32) == id - 10u32
-        P_CHANNEL => app.channel_mode.get(mut ctx)
-        P_MANUAL => app.manual.get(mut ctx)
-        P_WRITE => app.writing.get(mut ctx)
-        P_SAVE | P_VERIFY | P_LOAD => app.tape.get(mut ctx) == id
+        P_CHANNEL => app.channel_mode.get()
+        P_MANUAL => app.manual.get()
+        P_WRITE => app.writing.get()
+        P_SAVE | P_VERIFY | P_LOAD => app.tape.get() == id
         _ => false
     }
 }

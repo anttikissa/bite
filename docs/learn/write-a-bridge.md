@@ -56,7 +56,7 @@ Bite passes one object to the function. Take the fields you need:
 - `signal`: an `AbortSignal` that fires when the call is cancelled or fails. Pass it to `fetch` or `addEventListener`.
 - `el`: the element, if you called with `ctx.js_at`.
 
-## 3. Call them from Blood
+## 3. Call them from `.blh`
 
 Write one event handler for each thing the user does, and one for each answer. Here `status` is a `Signal<str>` and `watch` is a `u32` field:
 
@@ -65,11 +65,11 @@ Write one event handler for each thing the user does, and one for each answer. H
 fn copy(mut app: App, mut ctx: bite.Cx) { let _ = ctx.js("copy", "https://bite.kissa.dev", ctx.on(copied.with())) }
 
 @derive(bite.EventHandler)
-fn copied(mut app: App, mut ctx: bite.Cx, ev: bite.Event) {
+fn copied(mut app: App, ev: bite.Event) {
     let .Js { kind, data, .. } = ev else { return }
     match kind {
-        .Done => app.status.set(mut ctx, bite.bytes_to_str(data))
-        .Error => app.status.set(mut ctx, "Not copied: ${bite.bytes_to_str(data)}")
+        .Done => app.status.set(bite.bytes_to_str(data))
+        .Error => app.status.set("Not copied: ${bite.bytes_to_str(data)}")
         .Data => {}
     }
 }
@@ -81,7 +81,7 @@ fn watch(mut app: App, mut ctx: bite.Cx) {
 }
 
 @derive(bite.EventHandler)
-fn online_changed(mut app: App, mut ctx: bite.Cx, ev: bite.Event) { if ev is .Js { data, .. } { app.status.set(mut ctx, bite.bytes_to_str(data)) } }
+fn online_changed(mut app: App, ev: bite.Event) { if ev is .Js { data, .. } { app.status.set(bite.bytes_to_str(data)) } }
 
 @derive(bite.EventHandler)
 fn stop_watching(mut app: App, mut ctx: bite.Cx) { ctx.abort(app.watch) }

@@ -1,6 +1,6 @@
 # Reactivity & State
 
-Bite tracks dependencies at **component-owner granularity**. Every time a `@derive(bite.Component)` function reads a reactive handle through `mut ctx: bite.Cx`, Bite records that dependency for that owner. When an event handler writes to that handle, Bite reruns **only the component owners and memos that read it**, then diffs only their flat template holes against the previous render.
+Bite tracks the values each component reads. When a value changes, Bite reruns only the components and memos that depend on it. It then updates the parts of the page that changed.
 
 For the full architectural deep dive — including diagrams and comparisons with Solid 2, Vue 3, Preact Signals, MobX, Lit, React, and blood-web — read [How Bite Works Under the Hood](/docs/concepts/how-bite-works).
 
@@ -27,17 +27,17 @@ priv fn App.new() -> App {
 
 ## Reading and writing `Signal<T>`
 
-Use `Signal.get(mut ctx)` inside a component or `Memo.get` to subscribe the current owner. Use `Signal.untrack()` inside event handlers when you want the current value without adding a subscription.
+In `.blh`, use `app.count.get()` in both components and event handlers. A component or memo that reads the count subscribes to changes. An event handler just gets the current value.
 
 ```blood
 // Inside a component: subscribes this owner to `app.count`
-let n = app.count.get(mut ctx)
+let n = app.count.get()
 
 // Inside an event handler: updates `app.count` and notifies subscribers
-app.count.set(mut ctx, app.count.untrack() + 1i64)
+app.count.set(app.count.get() + 1i64)
 ```
 
-Because a component function reruns when its tracked reads change, `let n = app.count.get(mut ctx)` is a plain Blood value — use it directly in `if`, `match`, `<if>`, `<match>`, and helper calls without wrapper closures.
+`n` is a plain Blood value. Use it directly in `if`, `match`, `<if>`, `<match>`, and helper calls.
 
 ## Derived values with `Memo<T>`
 
@@ -55,7 +55,7 @@ Memos also support per-key caching with `Memo.get_key` and manual eviction with 
 
 ## O(1) active selection with `Projection`
 
-If 1,000 rows check `selected.get(mut ctx) == .Some(row_id)`, changing the active row wakes all 1,000 rows. Use `Projection` instead:
+If 1,000 rows check a signal with `app.selected.get() == .Some(row_id)`, changing the active row wakes all 1,000 rows. Use `Projection` instead:
 
 ```html
 // Inside Row component: subscribes ONLY to changes affecting `id`
@@ -85,7 +85,7 @@ When a child component moves between columns via `Collection.move_grouped`, its 
 ## Common problems
 
 - **Reading a fast-changing signal in a plain helper:** A helper shares its caller's subscriptions; a component owns its own. Make the helper a component, such as `<TodoForm />` in the Todo example.
-- **Reading a signal with `untrack()` inside a component:** The view renders once and does not update when the signal changes. Always use `.get(mut ctx)` inside a component.
+- **A component misses an update:** Use `get()` when the component should update. Use `untrack()` only when you want to read a value without subscribing to its changes.
 - **Reading a fast-changing signal in a list container:** If a root component reads both `app.rows.ids(mut ctx)` and `app.selected.get(mut ctx)`, every selection change reruns the container and scans all row IDs. Move the status readout into a small child component.
 - **Passing a borrowed `view` string straight into a template:** `Collection.get` returns `Option<view T>`. Clone owned fields (`it.text.clone()`) when embedding them in markup.
 - **Creating duplicate IDs manually:** Always allocate handles from one `Ids` instance instead of calling `Signal.new(1u32, ...)` by hand.

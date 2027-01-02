@@ -18,6 +18,10 @@ priv struct BlhParser {
     ssr_out: Option<str>
     cx: Option<(str, str)>
     handlers: Vec<str>
+    marked: Vec<str>
+    signals: Vec<(str, str)>
+    bound: Vec<str>
+    snapshot: bool = false
     stream_fns: Vec<StreamBinding>
     headers: Vec<HeaderLine>
     ssr_chunks: Vec<SsrFnChunk>
@@ -36,6 +40,7 @@ priv fn new_blh_parser(src: str, path: str, stream_fns: [StreamBinding]) -> BlhP
         ssr_out: .None
         cx: .None
         handlers: []
+        marked: [], signals: [], bound: []
         stream_fns: stream_fns.to_vec()
         headers: []
         ssr_chunks: []
@@ -365,6 +370,7 @@ priv fn peek_next_html_sibling(p: BlhParser) -> bool {
         src: p.src.clone(), path: p.path.clone(), pos: i, line: p.line, col: p.col
         depth: p.depth, temp_seq: p.temp_seq, ssr_out: .None
         cx: .None, handlers: []
+        marked: [], signals: [], bound: []
         stream_fns: [], headers: [], ssr_chunks: [], emitted_ssr_markup: false
     }
     is_html_opener(probe)
@@ -552,6 +558,7 @@ priv fn parse_blood_until(
     let allow_block_siblings = in_brace_block
     let start_line = p.line
     let start_col = p.col
+    let args_start = p.pos
 
     while !p_eof(p) {
         let b = p_peek(p)
@@ -618,7 +625,11 @@ priv fn parse_blood_until(
         }
         if b == 123u8 { // '{'
             out.push_byte(p_adv(mut p))
+            let snapshot = p.snapshot
+            let prev_cx: Option<(str, str)> = if stop_delim == 41u8 && !p.bound.is_empty() { enter_memo(mut p, args_start) } else { .None }
             if parse_blood_until(mut p, mut out, 125u8, true) is .Err { error } { return .Err { error } }
+            p.snapshot = snapshot
+            if prev_cx is .Some(_) { p.cx = move prev_cx }
             if p_eof(p) { return .Err { error: p_err(p, start_line, start_col, "unclosed `{`") } }
             out.push_byte(p_adv(mut p))
             expr_start = false
@@ -660,6 +671,9 @@ priv fn parse_blood_until(
                 out.push_byte(p_adv(mut p))
             }
             let word = slice_str_b(p.src, ws, p.pos)
+            if !p.bound.is_empty() && p_peek(p) == 46u8 && (ws == 0u64 || p.src.byte(ws - 1u64) != 46u8) {
+                if signal_call(mut p, mut out, word) is .Err { error } { return .Err { error } }
+            }
             // Capture top-level `namespace` / `use` lines for `@blh_stream` companion files.
             if stop_delim == 0u8 && (word == "namespace" || word == "use") {
                 let hbuf = std.bytes.Bytes.with_capacity(48u64)
@@ -702,6 +716,18 @@ priv fn parse_blood_until(
                     }
                     out.push_str(raw_hdr)
                     if p_peek(p) == 123u8 {
+                        let old_bound = std.mem.take(mut p.bound)
+                        let old_snapshot = p.snapshot
+                        p.snapshot = p.handlers.contains(info.fn_name)
+                        p.bound = signal_paths(p.signals, info.params_raw)
+                        let implicit = info.cx_param is .None && p.marked.contains(info.fn_name)
+                        let name = "ctx"
+                        if implicit {
+                            if contains_word(p.src, name) { name = "_bite_ctx" }
+                            while contains_word(p.src, name) { name = "${name}_" }
+                            info.cx_param = .Some(name.clone())
+                        }
+                        let body_start = out.len()
                         if info.html_out_param is .Some(pname) {
                             if info.ret_type == "bite.View" || info.ret_type == "View" {
                                 return .Err { error: p_err(p, word_line, word_col, "cannot combine `mut ${pname}: bite.HtmlOut` with `-> bite.View`; use `@blh_stream(name)` on a `-> bite.View` function to emit both") }
@@ -721,6 +747,18 @@ priv fn parse_blood_until(
                         }
                         p.ssr_out = prev_ssr
                         p.cx = prev_cx
+                        p.bound = move old_bound
+                        p.snapshot = old_snapshot
+                        if implicit {
+                            let body = std.text.from_utf8_lossy(out.view_of()[body_start..out.len()])
+                            if contains_word(body, name) {
+                                let (before, rest) = halves(raw_hdr, "(")
+                                let first = split_top_level_commas(info.params_raw)[0u64]
+                                let tail = slice_str_b(rest, first.len(), rest.len())
+                                out.truncate(body_start - raw_hdr.len())
+                                out.push_str("${before}(${first}, mut ${name}: bite.Cx${tail}${body}")
+                            }
+                        }
                         if p_eof(p) { return .Err { error: p_err(p, word_line, word_col, "unclosed `{` in function `${info.fn_name}`") } }
                         out.push_byte(p_adv(mut p)) // '}'
                         expr_start = false
@@ -861,7 +899,12 @@ priv fn parse_ctrl_expr(mut p: BlhParser, tag_label: str, stop_on_key: bool) -> 
         if p_eof(p) || !(is_ident_start(p_peek(p)) || is_ascii_digit(p_peek(p))) {
             return .Err { error: p_err(p, sl, sc, wrap_hint(p.src, tag_label, start, stop_on_key)) }
         }
+        let atom = p.pos
         while !p_eof(p) && is_ident_char(p_peek(p)) { out.push_byte(p_adv(mut p)) }
+        if !p.bound.is_empty() && p_peek(p) == 46u8 {
+            let word = slice_str_b(p.src, atom, p.pos)
+            if signal_call(mut p, mut out, word) is .Err { error } { return .Err { error } }
+        }
         loop {
             let b = p_peek(p)
             if b == 46u8 && p_peek_at(p, 1u64) != 46u8 {
@@ -3206,6 +3249,7 @@ priv fn parse_blh_stream_item(mut p: BlhParser, mut out: std.bytes.Bytes) -> Res
         ssr_out: .Some("_blh_out")
         cx: .None
         handlers: []
+        marked: [], signals: [], bound: []
         stream_fns: p.stream_fns.clone()
         headers: []
         ssr_chunks: []
@@ -3254,7 +3298,6 @@ priv fn parse_blh_stream_item(mut p: BlhParser, mut out: std.bytes.Bytes) -> Res
 // ---------------------------------------------------------------------------
 
 priv fn local_marks(src: str, path: str) -> Vec<MarkedFn> {
-    if !src.contains("EventHandler") { return [] }
     let code = strip_blood_noncode(src)
     let file = BloodFile { path: path.clone(), rel: path.clone(), ns: parse_namespace_decl(code), stem: "", code, exports: [], css_path: "" }
     match marks_in(file) { .Ok { value } => value, .Err { .. } => [] }
@@ -3263,9 +3306,10 @@ priv fn local_marks(src: str, path: str) -> Vec<MarkedFn> {
 priv fn add_handlers(mut p: BlhParser, marks: [MarkedFn]) {
     let ns = parse_namespace_decl(p.src)
     for m in marks {
+        let (space, name) = split_entry(m.path)
+        if space == ns { p.marked.push(name.clone()) }
         if !m.handler { continue }
         p.handlers.push(m.path.clone())
-        let (space, name) = split_entry(m.path)
         if space == ns { p.handlers.push(name.clone()) }
     }
 }
@@ -3273,12 +3317,13 @@ priv fn add_handlers(mut p: BlhParser, marks: [MarkedFn]) {
 /// Compiles a `.blh` source string into its main `.blood` output and an optional
 /// 1-to-1 line-aligned companion SSR `.blood` file (when `@blh_stream` is used).
 pub fn compile_blh_parts(src: str, path: str) -> Result<BlhCompiled, str> {
-    compile_blh_with_marks(src, path, local_marks(src, path))
+    compile_blh_with_marks(src, path, local_marks(src, path), signal_fields(strip_blood_noncode(src), parse_namespace_decl(src)))
 }
 
-priv fn compile_blh_with_marks(src: str, path: str, marks: [MarkedFn]) -> Result<BlhCompiled, str> {
+priv fn compile_blh_with_marks(src: str, path: str, marks: [MarkedFn], signals: [(str, str)]) -> Result<BlhCompiled, str> {
     let stream_fns = prescan_stream_fns(src)
     let p = new_blh_parser(src, path, stream_fns)
+    p.signals = local_signals(signals, parse_namespace_decl(src))
     add_handlers(mut p, marks)
     let out = std.bytes.Bytes.with_capacity(src.len() + 256u64)
     if parse_blood_until(mut p, mut out, 0u8, false) is .Err { error } {
@@ -3297,6 +3342,8 @@ priv fn compile_blh_with_marks(src: str, path: str, marks: [MarkedFn]) -> Result
 pub fn compile_blh(src: str, path: str) -> Result<str, str> {
     let stream_fns = prescan_stream_fns(src)
     let p = new_blh_parser(src, path, stream_fns)
+    let ns = parse_namespace_decl(src)
+    p.signals = local_signals(signal_fields(strip_blood_noncode(src), ns), ns)
     add_handlers(mut p, local_marks(src, path))
     let out = std.bytes.Bytes.with_capacity(src.len() + 256u64)
     if parse_blood_until(mut p, mut out, 0u8, false) is .Err { error } {
@@ -3364,12 +3411,12 @@ pub fn write_package_blh(dir: str) -> Result<(), str> needs { std.sys.Fs } {
         .Err { error } => return .Err { error }
     }
     match find_marks(files) {
-        .Ok { value } => write_blh_with_marks(dir, value)
+        .Ok { value } => write_blh_with_marks(dir, value, files)
         .Err { error } => .Err { error }
     }
 }
 
-priv fn write_blh_with_marks(dir: str, marks: [MarkedFn]) -> Result<(), str> needs { std.sys.Fs } {
+priv fn write_blh_with_marks(dir: str, marks: [MarkedFn], files: [BloodFile]) -> Result<(), str> needs { std.sys.Fs } {
     let src_dir = package_src_dir(dir)
     let paths: Vec<(str, str)> = []
     let problems: Vec<str> = []
@@ -3379,6 +3426,10 @@ priv fn write_blh_with_marks(dir: str, marks: [MarkedFn]) -> Result<(), str> nee
     let folder = join_path(src_dir, "dist/blh")
     if paths.is_empty() && !dir_exists(folder) { return .Ok { value: () } }
 
+    let signals: Vec<(str, str)> = []
+    for f in files {
+        for pair in signal_fields(f.code, f.ns) { signals.push(pair.clone()) }
+    }
     let wanted: Vec<BlhGenFile> = []
     for pair in paths {
         let full = pair.0
@@ -3389,7 +3440,7 @@ priv fn write_blh_with_marks(dir: str, marks: [MarkedFn]) -> Result<(), str> nee
             std.sys.IoError { .. } => return .Err { error: "could not read ${full}" }
             std.Malformed { .. } => return .Err { error: "${rel}: not valid UTF-8 text" }
         }
-        let compiled = match compile_blh_with_marks(raw, rel, marks) {
+        let compiled = match compile_blh_with_marks(raw, rel, marks, signals) {
             .Ok { value } => value
             .Err { error } => return .Err { error }
         }

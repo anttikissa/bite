@@ -36,7 +36,7 @@ pub struct TodoSummary {
 
 // In a component:
 let sum = app.summary.get(mut ctx, { mut ctx =>
-    let flt = app.filter.get(mut ctx)
+    let flt = app.filter.get()
     let all_ids = app.items.ids(mut ctx)
     compute_summary(app, flt, all_ids, mut ctx)
 })

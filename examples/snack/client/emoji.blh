@@ -67,7 +67,7 @@ pub fn render_custom_emoji_html(html: str, list: Vec<CustomEmoji>) -> str {
 pub fn SnackApp.render_markdown(app: SnackApp, mut ctx: bite.Cx, src: str) -> str {
     let html = render_snack_markdown(src)
     if !src.contains(":") { return html }
-    render_custom_emoji_html(html, app.custom_emoji.get(mut ctx))
+    render_custom_emoji_html(html, app.custom_emoji.get())
 }
 
 /// Up to 6 emojis for the text after `:`. Names that start with the text come first.
@@ -154,9 +154,9 @@ pub fn search_emojis(standard: Vec<StdEmoji>, custom: Vec<CustomEmoji>, raw: str
 
 /// What the picker shows: search results, or the standard palette and then all custom emojis.
 pub fn SnackApp.picker_hits(app: SnackApp, mut ctx: bite.Cx) -> Vec<EmojiHit> {
-    let q = app.picker_query.get(mut ctx)
-    let standard = app.std_emoji.get(mut ctx)
-    let custom = app.custom_emoji.get(mut ctx)
+    let q = app.picker_query.get()
+    let standard = app.std_emoji.get()
+    let custom = app.custom_emoji.get()
     if !q.trim().is_empty() { return search_emojis(standard, custom, q) }
     let out: Vec<EmojiHit> = []
     for em in palette_emojis() {
@@ -177,7 +177,7 @@ priv fn picker_item_top(i: u64, searching: bool) -> f32 {
 @derive(bite.EventHandler)
 fn picker_input(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     let .Input { text, .. } = ev else { return }
-    app.picker_query.set(mut ctx, text.clone())
+    app.picker_query.set(text.clone())
     app.picker_idx.set(mut ctx, if text.trim().is_empty() { .None } else { .Some(0u64) })
     ctx.set_scroll(app.picker_scroll_ref, 0u32, 0u32)
 }
@@ -193,7 +193,7 @@ fn picker_key_down(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     if bite.str_eq(key, "Enter") {
         ctx.prevent_default()
         let i = app.picker_idx.untrack() ?? hits.len()
-        if i < hits.len() { app.add_reaction(mut ctx, app.picker_msg.untrack(), hits[i].value) }
+        if i < hits.len() { app.add_reaction(mut ctx, app.picker_msg.get(), hits[i].value) }
         return
     }
     let step = match key { "ArrowDown" => 6i64, "ArrowUp" => -6i64, "ArrowRight" => 1i64, "ArrowLeft" => -1i64, _ => 0i64 }
@@ -211,7 +211,7 @@ fn show_highlight(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     let .Measure { rects } = ev else { return }
     let .Some(i) = app.picker_idx.untrack() else { return }
     if rects.is_empty() { return }
-    let top = picker_item_top(i, !app.picker_query.untrack().trim().is_empty())
+    let top = picker_item_top(i, !app.picker_query.get().trim().is_empty())
     let r = rects[0u64]
     if top - 8.0f32 < r.extra0 { ctx.set_scroll(app.picker_scroll_ref, (top - 8.0f32).to_u32(), 0u32) }
     else if top + 44.0f32 > r.extra0 + r.h { ctx.set_scroll(app.picker_scroll_ref, (top + 44.0f32 - r.h).to_u32(), 0u32) }
@@ -219,12 +219,12 @@ fn show_highlight(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
 
 /// Loads the standard emoji names when the picker first opens.
 pub fn SnackApp.load_std_emoji(mut app: SnackApp, mut ctx: bite.Cx) {
-    if app.std_emoji.untrack().is_empty() { let _ = ctx.fetch_get("/api/snack/emoji-names", ctx.on(std_emoji_loaded.with())) }
+    if app.std_emoji.get().is_empty() { let _ = ctx.fetch_get("/api/snack/emoji-names", ctx.on(std_emoji_loaded.with())) }
 }
 
 @derive(bite.EventHandler)
-fn std_emoji_loaded(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
-    if ev is .Net { kind: .Done, status: 200u16, data, .. } { app.std_emoji.set(mut ctx, parse_std_emoji(bite.bytes_to_str(data))) }
+fn std_emoji_loaded(mut app: SnackApp, ev: bite.Event) {
+    if ev is .Net { kind: .Done, status: 200u16, data, .. } { app.std_emoji.set(parse_std_emoji(bite.bytes_to_str(data))) }
 }
 
 pub fn SnackApp.load_custom_emoji(mut app: SnackApp, mut ctx: bite.Cx) {
@@ -239,7 +239,7 @@ priv fn SnackApp.apply_custom_emoji(mut app: SnackApp, mut ctx: bite.Cx, body: s
             out.push(CustomEmoji { name: p[1u64].clone(), hash: p[2u64].clone(), uploaded: p[3u64] == "1" })
         }
     }
-    app.custom_emoji.set(mut ctx, move out)
+    app.custom_emoji.set(move out)
 }
 
 @derive(bite.EventHandler)
@@ -249,34 +249,34 @@ fn custom_emoji_loaded(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
 
 @derive(bite.EventHandler)
 fn choose_emoji_image(mut app: SnackApp, mut ctx: bite.Cx) {
-    app.emoji_error.set(mut ctx, "")
+    app.emoji_error.set("")
     let _ = ctx.js("snack.emoji.pick", [], ctx.on(emoji_image_chosen.with()))
 }
 
 @derive(bite.EventHandler)
-fn emoji_image_chosen(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
+fn emoji_image_chosen(mut app: SnackApp, ev: bite.Event) {
     let .Js { kind, data, .. } = ev else { return }
     let body = bite.bytes_to_str(data)
-    if kind is .Error { app.emoji_error.set(mut ctx, body); return }
+    if kind is .Error { app.emoji_error.set(body); return }
     let p = snack.common.trim_cr(body).split("\t")
     if p.len() < 2u64 { return }
-    if p[0u64] == "error" { app.emoji_error.set(mut ctx, p[1u64].clone()); return }
+    if p[0u64] == "error" { app.emoji_error.set(p[1u64].clone()); return }
     if p[0u64] != "blob" { return }
-    app.emoji_error.set(mut ctx, "")
-    app.emoji_hash.set(mut ctx, p[1u64].clone())
+    app.emoji_error.set("")
+    app.emoji_hash.set(p[1u64].clone())
 }
 
 @derive(bite.EventHandler)
-fn emoji_name_input(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
-    if ev is .Input { text, .. } { app.emoji_name.set(mut ctx, text.clone()) }
+fn emoji_name_input(mut app: SnackApp, ev: bite.Event) {
+    if ev is .Input { text, .. } { app.emoji_name.set(text.clone()) }
 }
 
 @derive(bite.EventHandler)
 fn save_emoji(mut app: SnackApp, mut ctx: bite.Cx) {
-    let name = emoji_name_from_input(app.emoji_name.untrack())
-    let hash = app.emoji_hash.untrack()
+    let name = emoji_name_from_input(app.emoji_name.get())
+    let hash = app.emoji_hash.get()
     if name.len() < 2u64 || hash.is_empty() { return }
-    app.emoji_error.set(mut ctx, "")
+    app.emoji_error.set("")
     let _ = ctx.fetch_post("/api/snack/emoji/${name}", hash, ctx.on(emoji_saved.with(name.clone())))
 }
 
@@ -285,19 +285,19 @@ fn emoji_saved(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event, name: str) {
     let .Net { kind, status, data, .. } = ev else { return }
     if !(kind is .Done) || status != 200u16 {
         let msg = bite.bytes_to_str(data)
-        app.emoji_error.set(mut ctx, if msg.is_empty() { "Could not save the emoji. Try again." } else { msg })
+        app.emoji_error.set(if msg.is_empty() { "Could not save the emoji. Try again." } else { msg })
         return
     }
     app.apply_custom_emoji(mut ctx, bite.bytes_to_str(data))
-    app.emoji_hash.set(mut ctx, "")
-    app.emoji_name.set(mut ctx, "")
+    app.emoji_hash.set("")
+    app.emoji_name.set("")
     let _ = ctx.fetch_get("/api/snack/me", ctx.on(me_loaded.with()))
     app.show_toast(mut ctx, "Saved :${name}:")
 }
 
 @derive(bite.EventHandler)
 fn delete_emoji(mut app: SnackApp, mut ctx: bite.Cx, name: str) {
-    app.emoji_error.set(mut ctx, "")
+    app.emoji_error.set("")
     let _ = ctx.fetch(bite.METHOD_DELETE, "/api/snack/emoji/${name}", "", ctx.on(emoji_deleted.with(name.clone())))
 }
 
@@ -305,7 +305,7 @@ fn delete_emoji(mut app: SnackApp, mut ctx: bite.Cx, name: str) {
 fn emoji_deleted(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event, name: str) {
     let .Net { kind, status, data, .. } = ev else { return }
     if !(kind is .Done) || status != 200u16 {
-        app.emoji_error.set(mut ctx, if status == 401u16 { "Join as a guest or sign in to delete emojis." } else { "Could not delete the emoji. Try again." })
+        app.emoji_error.set(if status == 401u16 { "Join as a guest or sign in to delete emojis." } else { "Could not delete the emoji. Try again." })
         return
     }
     app.apply_custom_emoji(mut ctx, bite.bytes_to_str(data))

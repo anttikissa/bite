@@ -26,7 +26,7 @@ priv fn price(coffee: Coffee) -> i64 {
     }
 }
 
-priv fn subtotal(app: Cart, mut ctx: bite.Cx) -> i64 { price(app.coffee.get(mut ctx)) * app.bags.get(mut ctx) }
+priv fn subtotal(app: Cart, mut ctx: bite.Cx) -> i64 { price(app.coffee.get()) * app.bags.get() }
 
 priv fn shipping(app: Cart, mut ctx: bite.Cx) -> i64 { if subtotal(app, mut ctx) >= 30 { 0 } else { 5 } }
 
@@ -35,21 +35,21 @@ priv fn total(app: Cart, mut ctx: bite.Cx) -> i64 { subtotal(app, mut ctx) + shi
 // Event handlers
 
 @derive(bite.EventHandler)
-fn pick_coffee(mut app: Cart, mut ctx: bite.Cx, coffee: Coffee) { app.coffee.set(mut ctx, coffee) }
+fn pick_coffee(mut app: Cart, coffee: Coffee) { app.coffee.set(coffee) }
 
 @derive(bite.EventHandler)
-fn set_bags(mut app: Cart, mut ctx: bite.Cx, bags: i64) { app.bags.set(mut ctx, bags) }
+fn set_bags(mut app: Cart, bags: i64) { app.bags.set(bags) }
 
 @derive(bite.EventHandler)
-fn start_over(mut app: Cart, mut ctx: bite.Cx) {
-    app.coffee.set(mut ctx, Coffee.Friday)
-    app.bags.set(mut ctx, 1)
+fn start_over(mut app: Cart) {
+    app.coffee.set(Coffee.Friday)
+    app.bags.set(1)
 }
 
 // View
 
 priv fn view_coffee(app: Cart, coffee: Coffee, name: str, pitch: str, mut ctx: bite.Cx) -> bite.View {
-    let picked = app.coffee.get(mut ctx) == coffee
+    let picked = app.coffee.get() == coffee
     <button class:picked={picked} aria-pressed={picked} on:click={pick_coffee.with(coffee)}>
       <strong>{name}</strong>
       <span>&#36;{price(coffee)}</span>
@@ -59,8 +59,8 @@ priv fn view_coffee(app: Cart, coffee: Coffee, name: str, pitch: str, mut ctx: b
 
 @derive(bite.Component)
 fn view(app: Cart, mut ctx: bite.Cx) -> bite.View {
-    let bags = app.bags.get(mut ctx)
-    let untouched = app.coffee.get(mut ctx) == Coffee.Friday && bags == 1
+    let bags = app.bags.get()
+    let untouched = app.coffee.get() == Coffee.Friday && bags == 1
     <section class="Cart">
       <div class="head">
         <h3>Pick your coffee</h3>

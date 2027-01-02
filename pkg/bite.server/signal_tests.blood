@@ -1,0 +1,74 @@
+namespace bite.server
+
+test "BLH binds only signal fields and uses the caller's context name" {
+    let src = """
+namespace fruit
+pub struct Basket { pub qty: bite.Signal<u64>, pub other: Box }
+@derive(bite.EventHandler)
+fn inc(mut b: Basket, mut cx: bite.Cx) {
+    b.qty.set(b.qty.get() + b.other.get())
+    b.other.set(42)
+    b.qty.set(mut cx, 1)
+    let text = "b.qty.get()"
+}
+@derive(bite.Component)
+fn read(b: Basket) -> bite.View { <p>{b.qty.get()}</p> }
+"""
+    let code = ok_blh(src)
+    assert code.contains("b.qty.set(mut cx, b.qty.untrack() + b.other.get())")
+    assert code.contains("b.other.set(42)")
+    assert code.contains("b.qty.set(mut cx, 1)")
+    assert code.contains("\"b.qty.get()\"")
+    assert code.contains(".val(b.qty.get(mut ctx))")
+    assert count_nls(code) == count_nls(src)
+}
+
+test "BLH adds a fresh context only where needed" {
+    let src = """
+namespace fruit
+struct Basket { qty: bite.Signal<u64> }
+@derive(bite.EventHandler)
+fn inc(mut b: Basket, ctx: u64, _bite_ctx: u64) {
+    b.qty.set(
+        b.qty.get( ) + _bite_ctx,
+    )
+}
+@derive(bite.EventHandler)
+fn idle(mut b: Basket) {}
+@derive(bite.Component)
+fn show(b: Basket) -> bite.View { <if b.qty.get()><p>Yes</p></if> }
+"""
+    let code = ok_blh(src)
+    assert code.contains("mut b: Basket, mut _bite_ctx_: bite.Cx, ctx: u64")
+    assert code.contains("b.qty.untrack( ) + _bite_ctx,")
+    assert code.contains("fn idle(mut b: Basket) {}")
+    assert code.contains("b.qty.get(mut _bite_ctx_)")
+    assert count_nls(code) == count_nls(src)
+}
+
+test "a memo inside an event handler subscribes to its own signal reads" {
+    let src = """
+namespace fruit
+struct Basket { qty: bite.Signal<u64>, total: bite.Memo<u64> }
+@derive(bite.EventHandler)
+fn inc(mut b: Basket, mut cx: bite.Cx) {
+    let before = b.qty.get()
+    b.rows.modify(mut cx, 1, { mut row => row.qty = b.qty.get() })
+    let n = b.total.get(mut cx, { mut inner => b.qty.get() * 2u64 })
+    b.qty.set(b.qty.get() + n)
+}
+"""
+    let explicit = src.replace("= b.qty.get()", "= b.qty.untrack()").replace("=> b.qty.get()", "=> b.qty.get(mut inner)").replace(".set(b.qty.get()", ".set(mut cx, b.qty.untrack()")
+    assert ok_blh(src) == ok_blh(explicit)
+}
+
+test "a standalone component compiles like an explicit subscription" {
+    let src = """
+namespace fruit
+struct Basket { qty: bite.Signal<u64> }
+@derive(bite.Component)
+fn count(b: Basket) -> bite.View { <p>{b.qty.get()}</p> }
+"""
+    let explicit = src.replace("b: Basket)", "b: Basket, mut ctx: bite.Cx)").replace(".get()", ".get(mut ctx)")
+    assert ok_blh(src) == ok_blh(explicit)
+}

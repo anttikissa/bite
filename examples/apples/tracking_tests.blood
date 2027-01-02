@@ -1,0 +1,22 @@
+namespace apples
+
+test "the counter subscribes the view but not its event handlers" {
+    let app = App.new()
+    let rt = bite.Runtime.new()
+    let id = rt.mount_root<App>(app)
+    let i = id.to_u64()
+    let inst = rt.owners[i].root_inst
+    let gen = rt.owners[i].gen
+    let before = rt.stat_renders
+    assert rt.owners[i].deps.len() == 1u64
+    let d = rt.owners[i].deps[0u64]
+    rt.fire_slot<App>(mut app, id, gen, inst, 1u32, bite.Event.None)
+    rt.fire_slot<App>(mut app, id, gen, inst, 2u32, bite.Event.None)
+    assert app.count.untrack() == 51u64
+    assert rt.stat_renders == before + 2u64
+    assert rt.subs.list_copy(d) == [id]
+    let ctx = bite.Cx.new_with_req(id, gen, 1u32, "/", true, bite.LocalStore.new(), bite.MemoStore.new())
+    assert add.run(mut app, mut ctx, bite.Event.None, bite.pack(add.with(1u64)))
+    assert ctx.reads.is_empty()
+    assert ctx.writes == [d]
+}

@@ -3,11 +3,11 @@
 Holds a single reactive value. Reading via `Signal.get` subscribes the active owner or `Memo<T>`; writing via `Signal.set` wakes only its subscribers.
 
 > **Compared to Solid 2, React, Svelte, and Vue:**
-> - [Solid `createSignal`](https://docs.solidjs.com/reference/solid-js/reactivity/create-signal): direct equivalent. `count.get(mut ctx)` calls the getter and `count.set(mut ctx, v)` calls the setter. `count.untrack()` reads like `untrack(count)`.
+> - [Solid `createSignal`](https://docs.solidjs.com/reference/solid-js/reactivity/create-signal): `app.count.get()` reads the value and `app.count.set(v)` changes it. `app.count.untrack()` reads like `untrack(count)`.
 > - [React `useState`](https://react.dev/reference/react/useState): similar mental model, except `Signal<T>` is fine-grained and lives on your app struct rather than relying on hook call order.
-> - [Svelte `$state`](https://svelte.dev/docs/svelte/$state) / [Vue `ref`](https://vuejs.org/api/reactivity-core.html#ref): same concept with explicit Blood tracking via `Cx`.
+> - [Svelte `$state`](https://svelte.dev/docs/svelte/$state) / [Vue `ref`](https://vuejs.org/api/reactivity-core.html#ref): same concept with automatic tracking in components.
 
-## Type signature
+## Blood signatures
 
 ```blood
 pub struct Signal<T>
@@ -20,9 +20,13 @@ pub fn Signal.set<T: Eq>(mut c: Signal<T>, mut ctx: Cx, move v: T)
 
 ## Methods
 
-- `c.get(mut ctx)` — returns a clone of the current value and records a dependency on `c` in `ctx`. Use inside a component and `Memo.get`.
-- `c.untrack()` — returns a clone of the current value **without** subscribing. Use inside event handlers.
-- `c.set(mut ctx, v)` — replaces the value and wakes its subscribers. If `v` equals the current value, does nothing.
+In `.blh`, use these calls on a field declared as `bite.Signal<T>` in your package. Access the field directly through a typed function parameter such as `app: App`.
+
+- `app.count.get()` returns a copy. Components and memos subscribe to changes. Event handlers do not.
+- `app.count.set(v)` replaces the value and wakes subscribers only if the value changed.
+- `app.count.untrack()` skips the subscription for this read only. It keeps existing subscriptions intact.
+
+Bite supplies the context in marked components and handlers. In a helper, declare `mut ctx: bite.Cx`. In a `.blood` file, pass it explicitly: `app.count.get(mut ctx)` and `app.count.set(mut ctx, v)`.
 
 ## Example
 
@@ -32,17 +36,21 @@ pub struct CounterApp {
     pub count: bite.Signal<i64>
 }
 
-// In a component:
-let n = app.count.get(mut ctx)
-bite.html"<button on:click=${ctx.on(add.with())}>Count: ${n}</button>"
+@derive(bite.EventHandler)
+fn add(mut app: CounterApp) {
+    app.count.set(app.count.get() + 1i64)
+}
 
-// In an event handler:
-app.count.set(mut ctx, app.count.untrack() + 1i64)
+@derive(bite.Component)
+fn view(app: CounterApp) -> bite.View {
+    <button on:click={add}>Count: {app.count.get()}</button>
+}
 ```
 
 ## Caveats
 
-- Allocate with `Ids.cell` rather than calling `Signal.new` manually.
+- Allocate signals with `ids.signal(initial)` in your app constructor.
+- In a component or helper, read the signal into a local variable before passing its value to another call that takes `mut ctx`.
 - `T` must implement `Eq`. Add `@derive(Eq)` to your own types.
 - For large collections of records, use `Collection<T>` instead of `Signal<Vec<T>>` so editing one record does not rerun every row.
 

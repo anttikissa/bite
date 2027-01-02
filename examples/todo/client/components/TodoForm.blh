@@ -3,19 +3,19 @@ namespace todo
 // Event handlers
 
 @derive(bite.EventHandler)
-fn edit_draft(mut app: TodoApp, mut ctx: bite.Cx, ev: bite.Event) {
-    if ev is .Input { text, .. } { app.draft.set(mut ctx, text.clone()) }
+fn edit_draft(mut app: TodoApp, ev: bite.Event) {
+    if ev is .Input { text, .. } { app.draft.set(text.clone()) }
 }
 
 @derive(bite.EventHandler)
 fn submit(mut app: TodoApp, mut ctx: bite.Cx) {
     ctx.prevent_default()
-    let cleaned = app.draft.untrack().trim()
+    let cleaned = app.draft.get().trim()
     if cleaned.is_empty() { return }
     let id = app.next_id
     app.next_id += 1u64
     app.items.put(mut ctx, id, TodoItem { text: move cleaned, done: false })
-    app.draft.set(mut ctx, "")
+    app.draft.set("")
     ctx.focus(app.input_ref)
 }
 
@@ -33,11 +33,11 @@ fn toggle_all(mut app: TodoApp, mut ctx: bite.Cx) {
 
 // A component, so that typing a draft redraws the form and leaves the list alone.
 @derive(bite.Component)
-fn TodoForm(app: TodoApp, mut ctx: bite.Cx) -> bite.View {
+fn TodoForm(app: TodoApp) -> bite.View {
     <form class="TodoForm" on:submit={submit}>
       <button type="button" class="toggle" aria-label="Toggle all" on:click={toggle_all}>&#10003;</button>
       <input class="field" type="text" placeholder="Add a task..." autocomplete="off"
-             ref={app.input_ref} value={app.draft.get(mut ctx)} on:input={edit_draft}>
+             ref={app.input_ref} value={app.draft.get()} on:input={edit_draft}>
       <button type="submit" class="submit">Add</button>
     </form>
 }

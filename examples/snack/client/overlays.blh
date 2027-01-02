@@ -1,7 +1,7 @@
 namespace snack.client
 
 pub fn SnackApp.show_toast(mut app: SnackApp, mut ctx: bite.Cx, msg: str) {
-    app.toast.set(mut ctx, msg.clone())
+    app.toast.set(msg.clone())
     let _ = ctx.timer(2600u32, ctx.on(toast_timer.with()))
 }
 
@@ -11,16 +11,16 @@ pub fn SnackApp.clear_tooltip(mut app: SnackApp, mut ctx: bite.Cx) {
     app.tip_pending_text = ""
     app.tip_pending_kbd = ""
     app.tip_warm = false
-    if !app.tip_text.untrack().is_empty() {
-        app.tip_text.set(mut ctx, "")
-        app.tip_kbd.set(mut ctx, "")
+    if !app.tip_text.get().is_empty() {
+        app.tip_text.set("")
+        app.tip_kbd.set("")
     }
 }
 
 // Event handlers
 
 @derive(bite.EventHandler)
-fn toast_timer(mut app: SnackApp, mut ctx: bite.Cx) { app.toast.set(mut ctx, "") }
+fn toast_timer(mut app: SnackApp) { app.toast.set("") }
 
 @derive(bite.EventHandler)
 fn tip_enter(mut app: SnackApp, mut ctx: bite.Cx, move text: str, move kbd: str) {
@@ -32,20 +32,20 @@ fn tip_enter(mut app: SnackApp, mut ctx: bite.Cx, move text: str, move kbd: str)
     ctx.query_target_rect(Q_TIP_ANCHOR, ctx.on(measured.with()))
     ctx.query_viewport(Q_TIP_VP, ctx.on(measured.with()))
     if app.tip_warm {
-        app.tip_text.set(mut ctx, move text)
-        app.tip_kbd.set(mut ctx, move kbd)
+        app.tip_text.set(move text)
+        app.tip_kbd.set(move kbd)
     } else {
         app.tip_open_timer = ctx.timer(140u32, ctx.on(tip_open_timer.with()))
     }
 }
 
 @derive(bite.EventHandler)
-fn tip_open_timer(mut app: SnackApp, mut ctx: bite.Cx) {
+fn tip_open_timer(mut app: SnackApp) {
     app.tip_open_timer = 0u32
     if !app.tip_pending_text.is_empty() {
         app.tip_warm = true
-        app.tip_text.set(mut ctx, app.tip_pending_text.clone())
-        app.tip_kbd.set(mut ctx, app.tip_pending_kbd.clone())
+        app.tip_text.set(app.tip_pending_text.clone())
+        app.tip_kbd.set(app.tip_pending_kbd.clone())
     }
 }
 
@@ -54,9 +54,9 @@ fn tip_leave(mut app: SnackApp, mut ctx: bite.Cx) {
     if app.tip_open_timer != 0u32 { ctx.abort(app.tip_open_timer); app.tip_open_timer = 0u32 }
     app.tip_pending_text = ""
     app.tip_pending_kbd = ""
-    if !app.tip_text.untrack().is_empty() {
-        app.tip_text.set(mut ctx, "")
-        app.tip_kbd.set(mut ctx, "")
+    if !app.tip_text.get().is_empty() {
+        app.tip_text.set("")
+        app.tip_kbd.set("")
     }
     if app.tip_warm {
         if app.tip_warm_timer != 0u32 { ctx.abort(app.tip_warm_timer) }
@@ -73,37 +73,37 @@ fn tip_warm_timer(mut app: SnackApp) {
 @derive(bite.EventHandler)
 fn open_quick_switcher(mut app: SnackApp, mut ctx: bite.Cx) {
     app.clear_tooltip(mut ctx)
-    app.switcher_open.set(mut ctx, true)
-    app.switcher_query.set(mut ctx, "")
-    app.switcher_idx.set(mut ctx, 0u32)
+    app.switcher_open.set(true)
+    app.switcher_query.set("")
+    app.switcher_idx.set(0u32)
     ctx.focus(app.switcher_ref)
 }
 
 @derive(bite.EventHandler)
-fn switcher_input(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
+fn switcher_input(mut app: SnackApp, ev: bite.Event) {
     if ev is .Input { text, .. } {
-        app.switcher_query.set(mut ctx, text.clone())
-        app.switcher_idx.set(mut ctx, 0u32)
+        app.switcher_query.set(text.clone())
+        app.switcher_idx.set(0u32)
     }
 }
 
 @derive(bite.EventHandler)
 fn switcher_key_down(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     if ev is .Key { key, .. } {
-        if bite.str_eq(key, "Escape") { app.switcher_open.set(mut ctx, false); return }
+        if bite.str_eq(key, "Escape") { app.switcher_open.set(false); return }
         let matched = app.switcher_matches(mut ctx)
         if matched.is_empty() { return }
-        let idx = app.switcher_idx.untrack()
+        let idx = app.switcher_idx.get()
         if bite.str_eq(key, "ArrowDown") {
             ctx.prevent_default()
-            app.switcher_idx.set(mut ctx, ((idx.to_u64() + 1u64) % matched.len()).to_u32())
+            app.switcher_idx.set(((idx.to_u64() + 1u64) % matched.len()).to_u32())
         } else if bite.str_eq(key, "ArrowUp") {
             ctx.prevent_default()
-            app.switcher_idx.set(mut ctx, ((idx.to_u64() + matched.len() - 1u64) % matched.len()).to_u32())
+            app.switcher_idx.set(((idx.to_u64() + matched.len() - 1u64) % matched.len()).to_u32())
         } else if bite.str_eq(key, "Enter") {
             ctx.prevent_default()
             let target_cid = matched[idx.to_u64() % matched.len()]
-            app.switcher_open.set(mut ctx, false)
+            app.switcher_open.set(false)
             if app.channels.untrack(target_cid) is .Some(c) {
                 let href = app.ch_href(c.slug, 0u64)
                 ctx.navigate(href)
@@ -115,11 +115,11 @@ fn switcher_key_down(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
 @derive(bite.EventHandler)
 fn close_modals(mut app: SnackApp, mut ctx: bite.Cx) {
     app.clear_tooltip(mut ctx)
-    app.search_open.set(mut ctx, false)
-    app.switcher_open.set(mut ctx, false)
-    app.settings_open.set(mut ctx, false)
-    app.ch_modal_open.set(mut ctx, false)
-    app.shortcuts_open.set(mut ctx, false)
-    app.picker_msg.set(mut ctx, 0u64)
-    app.user_card_name.set(mut ctx, "")
+    app.search_open.set(false)
+    app.switcher_open.set(false)
+    app.settings_open.set(false)
+    app.ch_modal_open.set(false)
+    app.shortcuts_open.set(false)
+    app.picker_msg.set(0u64)
+    app.user_card_name.set("")
 }

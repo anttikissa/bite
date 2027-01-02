@@ -84,12 +84,12 @@ priv fn step_rng(mut app: OrderBookApp) -> u32 {
 }
 
 fn rebuild_book(mut app: OrderBookApp, mut ctx: bite.Cx) {
-    let sym = app.symbol.untrack()
+    let sym = app.symbol.get()
     let step = if sym == 0u32 { 50i64 } else if sym == 1u32 { 10i64 } else { 2i64 }
-    let mid = app.mid_cents.untrack()
+    let mid = app.mid_cents.get()
     let delta = ((step_rng(mut app) % 5u32).to_i64() - 2i64) * step
     let next_mid = if mid + delta > step * 20i64 { mid + delta } else { mid }
-    app.mid_cents.set(mut ctx, next_mid)
+    app.mid_cents.set(next_mid)
 
     let bid_sz: Vec<i64> = []
     let ask_sz: Vec<i64> = []
@@ -116,21 +116,21 @@ fn rebuild_book(mut app: OrderBookApp, mut ctx: bite.Cx) {
         bids.push(Level { price: fmt_cents(next_mid - step * (i.to_i64() + 1i64)), size: fmt_milli(bid_sz[i]), total: fmt_milli(br), depth: bd })
         asks.push(Level { price: fmt_cents(next_mid + step * (i.to_i64() + 1i64)), size: fmt_milli(ask_sz[i]), total: fmt_milli(ar), depth: ad })
     }
-    app.bids.set(mut ctx, move bids)
-    app.asks.set(mut ctx, move asks)
+    app.bids.set(move bids)
+    app.asks.set(move asks)
 
-    let t = app.ticks.untrack() + 1u64
-    app.ticks.set(mut ctx, t)
+    let t = app.ticks.get() + 1u64
+    app.ticks.set(t)
     let buy = (step_rng(mut app) & 1u32) == 0u32
     let t_sz = 15i64 + (step_rng(mut app) % 250u32).to_i64()
     let t_px = if buy { next_mid + step } else { next_mid - step }
-    let list = app.trades.untrack()
+    let list = app.trades.get()
     let next_trades: Vec<Trade> = [Trade { time: "#${t}", price: fmt_cents(t_px), size: fmt_milli(t_sz), buy }]
     for i in 0..list.len() {
         if i >= 24u64 { break }
         next_trades.push(list[i].clone())
     }
-    app.trades.set(mut ctx, move next_trades)
+    app.trades.set(move next_trades)
 }
 
 fn schedule_tick(mut app: OrderBookApp, mut ctx: bite.Cx) {
@@ -138,8 +138,8 @@ fn schedule_tick(mut app: OrderBookApp, mut ctx: bite.Cx) {
         ctx.abort(app.timer_req)
         app.timer_req = 0u32
     }
-    if app.paused.untrack() { return }
-    let ms = if app.fast.untrack() { 33u32 } else { 110u32 }
+    if app.paused.get() { return }
+    let ms = if app.fast.get() { 33u32 } else { 110u32 }
     app.timer_req = ctx.timer(ms, ctx.on(tick.with()))
 }
 
@@ -174,7 +174,7 @@ fn boot(mut app: OrderBookApp, mut ctx: bite.Cx) {
 @derive(bite.EventHandler)
 fn tick(mut app: OrderBookApp, mut ctx: bite.Cx) {
     app.timer_req = 0u32
-    if !app.paused.untrack() {
+    if !app.paused.get() {
         rebuild_book(mut app, mut ctx)
         schedule_tick(mut app, mut ctx)
     }
@@ -184,18 +184,18 @@ fn tick(mut app: OrderBookApp, mut ctx: bite.Cx) {
 
 @derive(bite.Component)
 fn view(app: OrderBookApp, mut ctx: bite.Cx) -> bite.View {
-    let sym = app.symbol.get(mut ctx)
-    let fast = app.fast.get(mut ctx)
-    let paused = app.paused.get(mut ctx)
-    let mid = app.mid_cents.get(mut ctx)
-    let bids = app.bids.get(mut ctx)
-    let asks = app.asks.get(mut ctx)
-    let trades = app.trades.get(mut ctx)
-    let ticks = app.ticks.get(mut ctx)
-    let side_buy = app.side_buy.get(mut ctx)
-    let qty = app.qty.get(mut ctx)
-    let fill = app.fill.get(mut ctx)
-    let pos = app.positions.get(mut ctx)
+    let sym = app.symbol.get()
+    let fast = app.fast.get()
+    let paused = app.paused.get()
+    let mid = app.mid_cents.get()
+    let bids = app.bids.get()
+    let asks = app.asks.get()
+    let trades = app.trades.get()
+    let ticks = app.ticks.get()
+    let side_buy = app.side_buy.get()
+    let qty = app.qty.get()
+    let fill = app.fill.get()
+    let pos = app.positions.get()
     let spread = if sym == 0u32 { "$1.00" } else if sym == 1u32 { "$0.20" } else { "$0.04" }
     let usd = "$"
     let mid_str = "${usd}${fmt_cents(mid)}"

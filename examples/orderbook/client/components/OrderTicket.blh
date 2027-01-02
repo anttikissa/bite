@@ -3,26 +3,26 @@ namespace orderbook
 // Event handlers
 
 @derive(bite.EventHandler)
-fn set_side(mut app: OrderBookApp, mut ctx: bite.Cx, buy: bool) { app.side_buy.set(mut ctx, buy) }
+fn set_side(mut app: OrderBookApp, buy: bool) { app.side_buy.set(buy) }
 
 @derive(bite.EventHandler)
-fn set_qty(mut app: OrderBookApp, mut ctx: bite.Cx, ev: bite.Event) { if ev is .Input { text, .. } { app.qty.set(mut ctx, text.clone()) } }
+fn set_qty(mut app: OrderBookApp, ev: bite.Event) { if ev is .Input { text, .. } { app.qty.set(text.clone()) } }
 
 @derive(bite.EventHandler)
 fn submit_order(mut app: OrderBookApp, mut ctx: bite.Cx) {
     ctx.prevent_default()
-    let sym = app.symbol.untrack()
-    let buy = app.side_buy.untrack()
-    let amt = parse_milli(app.qty.untrack())
-    let pos = app.positions.untrack()
+    let sym = app.symbol.get()
+    let buy = app.side_buy.get()
+    let amt = parse_milli(app.qty.get())
+    let pos = app.positions.get()
     let idx = sym.to_u64()
     pos[idx] = if buy { pos[idx] + amt } else { pos[idx] - amt }
-    app.positions.set(mut ctx, move pos)
+    app.positions.set(move pos)
     let sname = if sym == 1u32 { "ETH-USD" } else if sym == 2u32 { "SOL-USD" } else { "BTC-USD" }
     let side = if buy { "BUY" } else { "SELL" }
     let usd = "$"
-    let px = "${usd}${fmt_cents(app.mid_cents.untrack())}"
-    app.fill.set(mut ctx, "Filled ${side} ${fmt_milli(amt)} ${sname} @ ${px}")
+    let px = "${usd}${fmt_cents(app.mid_cents.get())}"
+    app.fill.set("Filled ${side} ${fmt_milli(amt)} ${sname} @ ${px}")
 }
 
 // View

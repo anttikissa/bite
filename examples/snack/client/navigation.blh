@@ -38,67 +38,67 @@ pub fn SnackApp.find_channel_by_slug(app: SnackApp, slug: str) -> Option<u64> {
 }
 
 pub fn SnackApp.load_channel_in_tab(mut app: SnackApp, mut ctx: bite.Cx, ch_id: u64, slug: str, target_tab: u8) {
-    app.active_tab.set(mut ctx, target_tab)
-    app.missing_slug.set(mut ctx, "")
+    app.active_tab.set(target_tab)
+    app.missing_slug.set("")
     app.editing_msg.clear(mut ctx)
-    app.picker_msg.set(mut ctx, 0u64)
-    app.user_card_name.set(mut ctx, "")
-    app.typing_user.set(mut ctx, "")
+    app.picker_msg.set(0u64)
+    app.user_card_name.set("")
+    app.typing_user.set("")
     app.cancel_unread_timers(mut ctx)
     app.feed_opening = true
     app.clear_on_feed_res = true
     app.pending_open_scroll = 1u8
     app.oldest_id = 0u64
     app.newest_id = 0u64
-    app.has_more.set(mut ctx, false)
-    app.has_newer.set(mut ctx, false)
-    app.loading_older.set(mut ctx, false)
-    app.loading_older_vis.set(mut ctx, false)
-    app.loading_newer.set(mut ctx, false)
+    app.has_more.set(false)
+    app.has_newer.set(false)
+    app.loading_older.set(false)
+    app.loading_older_vis.set(false)
+    app.loading_newer.set(false)
     if app.older_spinner_timer != 0u32 { ctx.abort(app.older_spinner_timer); app.older_spinner_timer = 0u32 }
     app.at_bottom = true
-    app.show_jump.set(mut ctx, false)
+    app.show_jump.set(false)
     app.feed_top = 0.0f32
     app.last_scroll_height = 0.0f32
-    app.unread_below.set(mut ctx, 0u32)
-    app.divider_drawn.set(mut ctx, false)
-    app.divider_fading.set(mut ctx, false)
+    app.unread_below.set(0u32)
+    app.divider_drawn.set(false)
+    app.divider_fading.set(false)
     feed_call(mut ctx, app.feed_ref, "setFeedForward", "0")
 
     if ch_id > 0u64 {
-        app.active_ch.set(mut ctx, ch_id)
+        app.active_ch.set(ch_id)
         if app.channels.untrack(ch_id) is .Some(c) {
             let has_un = c.unread > 0u32 || c.marked_unread
-            app.channel_has_divider.set(mut ctx, has_un)
-            app.channel_divider_id.set(mut ctx, if has_un { c.last_read_id } else { 0u64 })
+            app.channel_has_divider.set(has_un)
+            app.channel_divider_id.set(if has_un { c.last_read_id } else { 0u64 })
         } else {
-            app.channel_has_divider.set(mut ctx, false)
-            app.channel_divider_id.set(mut ctx, 0u64)
+            app.channel_has_divider.set(false)
+            app.channel_divider_id.set(0u64)
         }
         // Load any existing OT-synced draft for this channel
         let scope = "ch:${ch_id}"
         let found_txt = ""
         let found_rev: u64 = 0u64
-        for d in app.drafts_list.untrack() {
+        for d in app.drafts_list.get() {
             if bite.str_eq(d.scope, scope) {
                 found_txt = d.text.clone()
                 found_rev = d.rev
                 break
             }
         }
-        app.draft.set(mut ctx, found_txt.clone())
+        app.draft.set(found_txt.clone())
         let end_u16 = bite.utf16_len(found_txt)
         app.draft_sel_start = end_u16
         app.draft_sel_end = end_u16
         app.draft_undo.clear()
         app.draft_redo.clear()
-        app.draft_rev.set(mut ctx, found_rev)
+        app.draft_rev.set(found_rev)
         app.ot_inflight = false
         app.ot_inflight_op = StringHolder { value: "" }
         app.ot_pending_op = StringHolder { value: "" }
     } else {
-        app.channel_has_divider.set(mut ctx, false)
-        app.channel_divider_id.set(mut ctx, 0u64)
+        app.channel_has_divider.set(false)
+        app.channel_divider_id.set(0u64)
     }
 
     let url = if ch_id > 0u64 {
@@ -149,37 +149,37 @@ pub fn SnackApp.apply_route(mut app: SnackApp, mut ctx: bite.Cx, u: bite.Url) {
     let rel_url = bite.Url.parse(norm_path.clone())
 
     if bite.str_eq(norm_path, "/components") {
-        app.active_tab.set(mut ctx, TAB_COMPONENTS)
-        if !is_demo_msg(app.thread_parent.untrack()) {
-            app.thread_parent.set(mut ctx, 0u64)
+        app.active_tab.set(TAB_COMPONENTS)
+        if !is_demo_msg(app.thread_parent.get()) {
+            app.thread_parent.set(0u64)
         }
         app.seed_component_demos(mut ctx, false)
         return
     }
     if bite.str_eq(norm_path, "/search") {
-        app.active_tab.set(mut ctx, TAB_SEARCH)
-        app.thread_parent.set(mut ctx, 0u64)
-        app.search_open.set(mut ctx, false)
+        app.active_tab.set(TAB_SEARCH)
+        app.thread_parent.set(0u64)
+        app.search_open.set(false)
         let q = u.query_str("q") ?? ""
-        app.search_query.set(mut ctx, q.clone())
+        app.search_query.set(q.clone())
         if !q.trim().is_empty() {
             app.run_search_fetch(mut ctx)
         } else {
-            app.search_hits.set(mut ctx, [])
-            app.search_total.set(mut ctx, 0u32)
-            app.search_settled.set(mut ctx, false)
+            app.search_hits.set([])
+            app.search_total.set(0u32)
+            app.search_settled.set(false)
         }
         return
     }
     if bite.str_eq(norm_path, "/drafts") {
-        app.active_tab.set(mut ctx, TAB_DRAFTS)
-        app.thread_parent.set(mut ctx, 0u64)
+        app.active_tab.set(TAB_DRAFTS)
+        app.thread_parent.set(0u64)
         let _ = ctx.fetch_get("/api/snack/drafts", ctx.on(drafts_loaded.with()))
         return
     }
     if rel_url.match_path("/dms/:slug") is .Some(params) {
         let slug = params.get("slug") ?? "d6m4p2k"
-        app.thread_parent.set(mut ctx, 0u64)
+        app.thread_parent.set(0u64)
         let _ = ctx.fetch_get("/api/snack/overview", ctx.on(overview_loaded.with()))
         match app.find_channel_by_slug(slug) {
             .Some(cid) => app.load_channel_in_tab(mut ctx, cid, slug, TAB_DMS),
@@ -188,12 +188,12 @@ pub fn SnackApp.apply_route(mut app: SnackApp, mut ctx: bite.Cx, u: bite.Url) {
         return
     }
     if bite.str_eq(norm_path, "/dms") {
-        app.thread_parent.set(mut ctx, 0u64)
+        app.thread_parent.set(0u64)
         let _ = ctx.fetch_get("/api/snack/overview", ctx.on(overview_loaded.with()))
         // Pick first DM if active channel isn't a DM
         let target_dm: u64 = 5u64
         let target_slug = "d6m4p2k"
-        let cur = app.active_ch.untrack()
+        let cur = app.active_ch.get()
         if app.channels.untrack(cur) is .Some(c) && bite.str_eq(c.kind, "dm") {
             target_dm = c.id
             target_slug = c.slug.clone()
@@ -210,27 +210,27 @@ pub fn SnackApp.apply_route(mut app: SnackApp, mut ctx: bite.Cx, u: bite.Url) {
         return
     }
     if bite.str_eq(norm_path, "/activity") {
-        app.active_tab.set(mut ctx, TAB_ACTIVITY)
-        app.thread_parent.set(mut ctx, 0u64)
+        app.active_tab.set(TAB_ACTIVITY)
+        app.thread_parent.set(0u64)
         let _ = ctx.fetch_get("/api/snack/overview", ctx.on(overview_loaded.with()))
         return
     }
     if bite.str_eq(norm_path, "/later") {
-        app.active_tab.set(mut ctx, TAB_LATER)
-        app.thread_parent.set(mut ctx, 0u64)
+        app.active_tab.set(TAB_LATER)
+        app.thread_parent.set(0u64)
         let _ = ctx.fetch_get("/api/snack/overview", ctx.on(overview_loaded.with()))
         return
     }
     if bite.str_eq(norm_path, "/threads") {
-        app.active_tab.set(mut ctx, TAB_THREADS)
-        app.thread_parent.set(mut ctx, 0u64)
+        app.active_tab.set(TAB_THREADS)
+        app.thread_parent.set(0u64)
         let _ = ctx.fetch_get("/api/snack/overview", ctx.on(overview_loaded.with()))
         return
     }
     if rel_url.match_path("/channel/:slug/thread/:tid") is .Some(params) {
         let slug = params.get("slug") ?? "c7k9m2x"
         let tid = snack.common.parse_u64_default(params.get("tid") ?? "", 0u64)
-        app.requested_slug.set(mut ctx, slug.clone())
+        app.requested_slug.set(slug.clone())
         app.pending_thread_id = tid
         match app.find_channel_by_slug(slug) {
             .Some(cid) => app.load_channel(mut ctx, cid, slug),
@@ -240,8 +240,8 @@ pub fn SnackApp.apply_route(mut app: SnackApp, mut ctx: bite.Cx, u: bite.Url) {
     }
     if rel_url.match_path("/channel/:slug") is .Some(params) {
         let slug = params.get("slug") ?? "c7k9m2x"
-        app.requested_slug.set(mut ctx, slug.clone())
-        app.thread_parent.set(mut ctx, 0u64)
+        app.requested_slug.set(slug.clone())
+        app.thread_parent.set(0u64)
         app.pending_thread_id = 0u64
         match app.find_channel_by_slug(slug) {
             .Some(cid) => app.load_channel(mut ctx, cid, slug),
@@ -250,7 +250,7 @@ pub fn SnackApp.apply_route(mut app: SnackApp, mut ctx: bite.Cx, u: bite.Url) {
         return
     }
     // Root `/` (or `/snack`): load `#general` with TAB_HOME so desktop shows #general and mobile shows channel list
-    app.thread_parent.set(mut ctx, 0u64)
+    app.thread_parent.set(0u64)
     app.load_channel_in_tab(mut ctx, 1u64, "c7k9m2x", TAB_HOME)
 }
 
@@ -259,7 +259,7 @@ pub fn SnackApp.step_channel(mut app: SnackApp, mut ctx: bite.Cx, dir: i8, unrea
     let all = lists.ch_ids
     for cid in lists.dm_ids { all.push(cid) }
     if all.is_empty() { return }
-    let cur = app.active_ch.untrack()
+    let cur = app.active_ch.get()
     let pos: i64 = 0i64
     for i in 0u64..all.len() {
         if all[i] == cur { pos = i.to_i64(); break }

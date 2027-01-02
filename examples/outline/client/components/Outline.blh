@@ -38,7 +38,7 @@ fn count_words(s: str) -> u64 {
 fn is_heading(kind: str) -> bool { kind == "h1" || kind == "h2" }
 
 fn recompute_visibility(mut app: OutlineApp, mut ctx: bite.Cx) {
-    let order = app.order.untrack()
+    let order = app.order.get()
     let sec = false
     let sub = false
     let fold_cnt = 0u32
@@ -64,7 +64,7 @@ fn recompute_visibility(mut app: OutlineApp, mut ctx: bite.Cx) {
             }
         }
     }
-    app.folds.set(mut ctx, fold_cnt)
+    app.folds.set(fold_cnt)
 }
 
 fn push_block(mut app: OutlineApp, mut ctx: bite.Cx, kind: str, indent: u32, done: bool, text: str) {
@@ -72,10 +72,10 @@ fn push_block(mut app: OutlineApp, mut ctx: bite.Cx, kind: str, indent: u32, don
     app.next_id += 1u64
     let w = count_words(text)
     app.blocks.put(mut ctx, id, Block { kind: kind.clone(), indent, done, folded: false, hidden: false, text: text.clone() })
-    let order = app.order.untrack()
+    let order = app.order.get()
     order.push(id)
-    app.order.set(mut ctx, move order)
-    app.words.set(mut ctx, app.words.untrack() + w)
+    app.order.set(move order)
+    app.words.set(app.words.get() + w)
 }
 
 fn OutlineApp.new() -> OutlineApp {
@@ -107,7 +107,7 @@ fn OutlineApp.new() -> OutlineApp {
 
 @derive(bite.EventHandler)
 fn import_tick(mut app: OutlineApp, mut ctx: bite.Cx) {
-    if !app.importing.untrack() { return }
+    if !app.importing.get() { return }
     let s = app.import_step
     if s == 0u32 {
         push_block(mut app, mut ctx, "h1", 0u32, false, "Streamed architecture notes")
@@ -124,8 +124,8 @@ fn import_tick(mut app: OutlineApp, mut ctx: bite.Cx) {
     if app.import_step < 3u32 {
         let _ = ctx.timer(160u32, ctx.on(import_tick.with()))
     } else {
-        app.importing.set(mut ctx, false)
-        app.status.set(mut ctx, "Imported 6 streamed blocks")
+        app.importing.set(false)
+        app.status.set("Imported 6 streamed blocks")
     }
 }
 
@@ -133,11 +133,11 @@ fn import_tick(mut app: OutlineApp, mut ctx: bite.Cx) {
 
 @derive(bite.Component)
 fn view(app: OutlineApp, mut ctx: bite.Cx) -> bite.View {
-    let order = app.order.get(mut ctx)
-    let words = app.words.get(mut ctx)
-    let folds = app.folds.get(mut ctx)
-    let importing = app.importing.get(mut ctx)
-    let status = app.status.get(mut ctx)
+    let order = app.order.get()
+    let words = app.words.get()
+    let folds = app.folds.get()
+    let importing = app.importing.get()
+    let status = app.status.get()
     let count = order.len()
     <section class="Outline">
       {outline_toolbar(count, words, folds, importing, status, mut ctx)}

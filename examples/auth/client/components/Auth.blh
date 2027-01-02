@@ -45,32 +45,32 @@ pub fn App.new() -> App {
 
 fn App.refresh(mut app: App, mut ctx: bite.Cx) {
     if app.loading != 0u32 { ctx.abort(app.loading); app.loading = 0u32 }
-    if app.me.untrack().id == 0i64 { return }
+    if app.me.get().id == 0i64 { return }
     let path = auth.routes.route(ctx.url().path)
     if path == "/devices" { app.loading = ctx.fetch_get("/api/auth/devices", ctx.on(devices_loaded.with())) }
     if path == "/items" { app.loading = ctx.fetch_get("/api/auth/items", ctx.on(items_loaded.with())) }
 }
 
 fn App.clear_form(mut app: App, mut ctx: bite.Cx) {
-    app.notice.set(mut ctx, "")
-    app.current.set(mut ctx, "")
-    app.password.set(mut ctx, "")
-    app.revoke.set(mut ctx, false)
-    app.editing.set(mut ctx, -1i64)
-    app.draft.set(mut ctx, auth.common.Draft {})
+    app.notice.set("")
+    app.current.set("")
+    app.password.set("")
+    app.revoke.set(false)
+    app.editing.set(-1i64)
+    app.draft.set(auth.common.Draft {})
 }
 
 fn App.account(mut app: App, mut ctx: bite.Cx, me: auth.common.Me) {
     if app.stream != 0u32 { ctx.abort(app.stream); app.stream = 0u32 }
     if app.pending != 0u32 { ctx.abort(app.pending); app.pending = 0u32 }
     app.clear_form(mut ctx)
-    app.items.set(mut ctx, [])
-    app.devices.set(mut ctx, [])
-    app.identity.set(mut ctx, "")
-    app.email.set(mut ctx, "")
-    app.signup.set(mut ctx, false)
-    app.me.set(mut ctx, me.clone())
-    app.ready.set(mut ctx, true)
+    app.items.set([])
+    app.devices.set([])
+    app.identity.set("")
+    app.email.set("")
+    app.signup.set(false)
+    app.me.set(me.clone())
+    app.ready.set(true)
     auth.routes.require_auth(mut ctx, me.id != 0i64)
     app.shown_url = ctx.untrack_url().raw.clone()
     if me.id != 0i64 { app.stream = ctx.sse("/api/auth/events", ctx.on(stream_event.with())) }
@@ -80,7 +80,7 @@ fn App.account(mut app: App, mut ctx: bite.Cx, me: auth.common.Me) {
 /// Clears the last message. False while a request still runs.
 fn App.begin(mut app: App, mut ctx: bite.Cx) -> bool {
     if app.pending != 0u32 { return false }
-    app.notice.set(mut ctx, "")
+    app.notice.set("")
     true
 }
 
@@ -90,11 +90,11 @@ fn App.reply(mut app: App, mut ctx: bite.Cx, ev: bite.Event) -> Option<str> {
     if req_id == app.loading { app.loading = 0u32 }
     else if req_id == app.pending { app.pending = 0u32 }
     else { return .None }
-    if status == 401u16 && app.me.untrack().id != 0i64 { app.account(mut ctx, auth.common.Me {}); return .None }
+    if status == 401u16 && app.me.get().id != 0i64 { app.account(mut ctx, auth.common.Me {}); return .None }
     let text = std.text.from_utf8_lossy(data)
     if status == 200u16 { return .Some(move text) }
-    if !app.ready.untrack() { app.account(mut ctx, auth.common.Me {}) }
-    app.notice.set(mut ctx, if status == 0u16 { "Connection lost. Try again." } else { move text })
+    if !app.ready.get() { app.account(mut ctx, auth.common.Me {}) }
+    app.notice.set(if status == 0u16 { "Connection lost. Try again." } else { move text })
     .None
 }
 
@@ -107,8 +107,8 @@ fn boot(mut app: App, mut ctx: bite.Cx) {
 
 @derive(bite.EventHandler)
 fn url_changed(mut app: App, mut ctx: bite.Cx) {
-    if !app.ready.untrack() { return }
-    auth.routes.require_auth(mut ctx, app.me.untrack().id != 0i64)
+    if !app.ready.get() { return }
+    auth.routes.require_auth(mut ctx, app.me.get().id != 0i64)
     let url = ctx.untrack_url().raw
     if url == app.shown_url { return }
     app.shown_url = url.clone()
@@ -119,19 +119,19 @@ fn url_changed(mut app: App, mut ctx: bite.Cx) {
 @derive(bite.EventHandler)
 fn account_loaded(mut app: App, mut ctx: bite.Cx, ev: bite.Event) {
     let .Some(text) = app.reply(mut ctx, ev) else { return }
-    try { app.account(mut ctx, std.json.decode<auth.common.Me>(text)?) } catch { std.json.Bad { .. } => app.notice.set(mut ctx, "Cannot read the server response.") }
+    try { app.account(mut ctx, std.json.decode<auth.common.Me>(text)?) } catch { std.json.Bad { .. } => app.notice.set("Cannot read the server response.") }
 }
 
 @derive(bite.EventHandler)
 fn devices_loaded(mut app: App, mut ctx: bite.Cx, ev: bite.Event) {
     let .Some(text) = app.reply(mut ctx, ev) else { return }
-    try { app.devices.set(mut ctx, std.json.decode<Vec<auth.common.Device>>(text)?) } catch { std.json.Bad { .. } => app.notice.set(mut ctx, "Cannot read the server response.") }
+    try { app.devices.set(std.json.decode<Vec<auth.common.Device>>(text)?) } catch { std.json.Bad { .. } => app.notice.set("Cannot read the server response.") }
 }
 
 @derive(bite.EventHandler)
 fn items_loaded(mut app: App, mut ctx: bite.Cx, ev: bite.Event) {
     let .Some(text) = app.reply(mut ctx, ev) else { return }
-    try { app.items.set(mut ctx, std.json.decode<Vec<auth.common.Item>>(text)?) } catch { std.json.Bad { .. } => app.notice.set(mut ctx, "Cannot read the server response.") }
+    try { app.items.set(std.json.decode<Vec<auth.common.Item>>(text)?) } catch { std.json.Bad { .. } => app.notice.set("Cannot read the server response.") }
 }
 
 /// The server reports changes that other devices made.
@@ -157,15 +157,15 @@ fn removed(mut app: App, mut ctx: bite.Cx, ev: bite.Event) {
 }
 
 @derive(bite.EventHandler)
-fn edit_password(mut app: App, mut ctx: bite.Cx, ev: bite.Event) {
-    if ev is .Input { text, .. } { app.password.set(mut ctx, text.clone()) }
+fn edit_password(mut app: App, ev: bite.Event) {
+    if ev is .Input { text, .. } { app.password.set(text.clone()) }
 }
 
 // View
 
 @derive(bite.Component)
 fn view(app: App, mut ctx: bite.Cx) -> bite.View {
-    if !app.ready.get(mut ctx) { return bite.none() }
-    if app.me.get(mut ctx).id == 0i64 { return view_login(app, mut ctx) }
+    if !app.ready.get() { return bite.none() }
+    if app.me.get().id == 0i64 { return view_login(app, mut ctx) }
     view_workspace(app, mut ctx)
 }

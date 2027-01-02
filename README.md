@@ -24,18 +24,18 @@ Components use signals and Blood HTML (`.blh`), our take on JSX with real HTML: 
 
 ```html
 @derive(bite.EventHandler)
-fn add(mut app: App, mut ctx: bite.Cx, n: u64) {
-    app.count.set(mut ctx, app.count.untrack() + n)
+fn add(mut app: App, n: u64) {
+    app.count.set(app.count.get() + n)
 }
 
 @derive(bite.EventHandler)
-fn reset(mut app: App, mut ctx: bite.Cx) {
-    app.count.set(mut ctx, 0)
+fn reset(mut app: App) {
+    app.count.set(0)
 }
 
 @derive(bite.Component)
-fn view(app: App, mut ctx: bite.Cx) -> bite.View {
-    let count = app.count.get(mut ctx)
+fn view(app: App) -> bite.View {
+    let count = app.count.get()
 
     <section class="Apples">
       <h2 aria-live="polite">
@@ -241,14 +241,14 @@ With `bite dev`, you can edit a form and see the result without reloading the pa
 Try typing a task in [Todo](examples/todo/client/main.blood) without submitting it. Change the button label in [TodoForm](examples/todo/client/components/TodoForm.blh) and save. The draft survives because `TodoApp` stores it in a `bite.Signal<str>`. The binding works in both directions:
 
 ```html
-<input type="text" value={draft} on:input={edit_draft}>
+<input type="text" value={app.draft.get()} on:input={edit_draft}>
 ```
 
-`value={draft}` on `<input>` compiles to `prop:value` and displays the value read from `app.draft.get(mut ctx)`. On each edit, `on:input` runs the `edit_draft` event handler, which copies the new text into the signal:
+`app.draft.get()` displays the current draft in the input. On each edit, `on:input` runs the `edit_draft` event handler, which copies the new text into the signal:
 
 ```blood
 @derive(bite.EventHandler)
-fn edit_draft(mut app: TodoApp, mut ctx: bite.Cx, ev: bite.Event) { if ev is .Input { text, .. } { app.draft.set(mut ctx, text.clone()) } }
+fn edit_draft(mut app: TodoApp, ev: bite.Event) { if ev is .Input { text, .. } { app.draft.set(text.clone()) } }
 ```
 
 If you read the fields only on submit, the snapshot has no record of what you typed. In a checkout form, for example, bind the name and payment method. The view can then show the card fields again when the restored payment method is credit card.

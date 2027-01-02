@@ -467,7 +467,7 @@ priv fn template_agents_md(pkg: str, title: str, tmpl: Template) -> str {
 
     ## Bite reactive model and Blood HTML (`.blh`)
     - Allocate reactive handles with `bite.Ids.new()`:
-      - `ids.signal(initial)` -> `bite.Signal<T>` (`get(mut ctx)`, `set(mut ctx, v)`, `untrack()`)
+      - `ids.signal(initial)` -> `bite.Signal<T>` (`app.count.get()`, `app.count.set(value)` in `.blh`)
       - `ids.collection()` -> `bite.Collection<T>` (keyed record store by `u64` ID)
       - `ids.projection()` -> `bite.Projection` (one active ID; only old and new rows update)
       - `ids.memo()` -> `bite.Memo<T>` (cached derived computation)
@@ -612,19 +612,17 @@ priv fn template_counter_blh(pkg: str) -> str {
     // Event handlers
 
     @derive(bite.EventHandler)
-    fn add(mut app: App, mut ctx: bite.Cx, n: i64) { app.count.set(mut ctx, app.count.untrack() + n) }
+    fn add(mut app: App, n: i64) { app.count.set(app.count.get() + n) }
 
     @derive(bite.EventHandler)
-    fn reset(mut app: App, mut ctx: bite.Cx) { app.count.set(mut ctx, 0i64) }
+    fn reset(mut app: App) { app.count.set(0i64) }
 
     // View
 
     @derive(bite.Component)
-    fn Counter(app: App, mut ctx: bite.Cx) -> bite.View {
-        let count = app.count.get(mut ctx)
-
+    fn Counter(app: App) -> bite.View {
         <div class="Counter">
-          <span class="value">{count}</span>
+          <span class="value">{app.count.get()}</span>
           <div class="actions">
             <button type="button" on:click={add.with(-1i64)}>-1</button>
             <button type="button" class="primary" on:click={add.with(1i64)}>+1</button>
@@ -661,7 +659,7 @@ priv fn template_basic_main(pkg: str, title: str) -> str {
     // View
 
     @derive(bite.Component)
-    fn view(app: App, mut ctx: bite.Cx) -> bite.View {
+    fn view(app: App) -> bite.View {
         <main class="App">
           <h1>${title}</h1>
           <p class="sub">Edit client/main.blh and save to see live hot reload.</p>
@@ -1018,7 +1016,7 @@ priv fn template_fullstack_client(pkg: str, title: str) -> str {
         let .Net { status, data, .. } = ev else { return .None }
         let text = std.text.from_utf8_lossy(data)
         let ok = status == 200u16
-        app.notice.set(mut ctx, if ok { "" } else if text.is_empty() { "Request failed." } else { text.clone() })
+        app.notice.set(if ok { "" } else if text.is_empty() { "Request failed." } else { text.clone() })
         if ok { .Some(text) } else { .None }
     }
 
@@ -1041,21 +1039,21 @@ priv fn template_fullstack_client(pkg: str, title: str) -> str {
     @derive(bite.EventHandler)
     fn notes_loaded(mut app: App, mut ctx: bite.Cx, ev: bite.Event) {
         let .Some(text) = app.reply(mut ctx, ev) else { return }
-        try { app.notes.set(mut ctx, std.json.decode<Vec<${pkg}.common.Note>>(text)?) } catch { std.json.Bad { .. } => app.notice.set(mut ctx, "Could not read server response.") }
+        try { app.notes.set(std.json.decode<Vec<${pkg}.common.Note>>(text)?) } catch { std.json.Bad { .. } => app.notice.set("Could not read server response.") }
     }
 
     @derive(bite.EventHandler)
     fn note_saved(mut app: App, mut ctx: bite.Cx, ev: bite.Event) { if app.reply(mut ctx, ev) is .Some(_) { app.refresh(mut ctx) } }
 
     @derive(bite.EventHandler)
-    fn edit_draft(mut app: App, mut ctx: bite.Cx, ev: bite.Event) { if ev is .Input { text, .. } { app.draft.set(mut ctx, text.clone()) } }
+    fn edit_draft(mut app: App, ev: bite.Event) { if ev is .Input { text, .. } { app.draft.set(text.clone()) } }
 
     @derive(bite.EventHandler)
     fn add_note(mut app: App, mut ctx: bite.Cx) {
         ctx.prevent_default()
-        let text = app.draft.untrack().trim()
+        let text = app.draft.get().trim()
         if text.is_empty() { return }
-        app.draft.set(mut ctx, "")
+        app.draft.set("")
         let _ = ctx.fetch_post("/api/notes", std.json.encode(${pkg}.common.NewNote { text }), ctx.on(note_saved.with()))
     }
 
@@ -1066,9 +1064,9 @@ priv fn template_fullstack_client(pkg: str, title: str) -> str {
 
     @derive(bite.Component)
     fn view(app: App, mut ctx: bite.Cx) -> bite.View {
-        let notes = app.notes.get(mut ctx)
-        let draft = app.draft.get(mut ctx)
-        let notice = app.notice.get(mut ctx)
+        let notes = app.notes.get()
+        let draft = app.draft.get()
+        let notice = app.notice.get()
 
         <main class="App">
           <h1>${title}</h1>

@@ -114,7 +114,7 @@ fn MonitorApp.new() -> MonitorApp {
 
 @derive(bite.EventHandler)
 fn telemetry_tick(mut app: MonitorApp, mut ctx: bite.Cx) {
-    if !app.running.untrack() { return }
+    if !app.running.get() { return }
     // Surgically patch 12 nodes per tick
     for _ in 0u32..12u32 {
         app.seed = xorshift64(app.seed)
@@ -149,7 +149,7 @@ fn restart_done(mut app: MonitorApp, mut ctx: bite.Cx, id: u32) {
 }
 
 @derive(bite.EventHandler)
-fn logs_ready(mut app: MonitorApp, mut ctx: bite.Cx, id: u32) {
+fn logs_ready(mut app: MonitorApp, id: u32) {
     app.logs_req = 0u32
     let body = match app.nodes.untrack(id.to_u64()) {
         .Some(n) => "2026-12-30 01:02:11 INFO  [${n.name}] region=${n.zone} ready
@@ -158,18 +158,18 @@ fn logs_ready(mut app: MonitorApp, mut ctx: bite.Cx, id: u32) {
 2026-12-30 01:02:20 INFO  [${n.name}] zero dropped frames"
         .None => "No logs found."
     }
-    app.logs_loading.set(mut ctx, false)
-    app.logs_text.set(mut ctx, move body)
+    app.logs_loading.set(false)
+    app.logs_text.set(move body)
 }
 
 // View
 
 @derive(bite.Component)
 fn view(app: MonitorApp, mut ctx: bite.Cx) -> bite.View {
-    let running = app.running.get(mut ctx)
-    let filter = app.filter.get(mut ctx)
-    let zone = app.zone.get(mut ctx)
-    let query = app.query.get(mut ctx)
+    let running = app.running.get()
+    let filter = app.filter.get()
+    let zone = app.zone.get()
+    let query = app.query.get()
     let kpis = app.kpis.get(mut ctx, { mut ctx =>
         let rps = 0u64
         let mp = 0u32
@@ -185,10 +185,10 @@ fn view(app: MonitorApp, mut ctx: bite.Cx) -> bite.View {
         }
         FleetKpis { total_rps: rps, max_p99: mp, healthy: ok, degraded: deg }
     })
-    let logs_open = app.logs_open.get(mut ctx)
-    let logs_title = app.logs_title.get(mut ctx)
-    let logs_loading = app.logs_loading.get(mut ctx)
-    let logs_text = app.logs_text.get(mut ctx)
+    let logs_open = app.logs_open.get()
+    let logs_title = app.logs_title.get()
+    let logs_loading = app.logs_loading.get()
+    let logs_text = app.logs_text.get()
 
     let visible: Vec<u32> = []
     for i in 1u32..NODE_COUNT + 1u32 {

@@ -1,0 +1,89 @@
+namespace bite.server
+
+priv fn signal_fields(code: str, ns: str) -> Vec<(str, str)> {
+    let found: Vec<(str, str)> = []
+    if !code.contains("Signal") { return found }
+    let defs = squeeze(code).split("struct ")
+    for i in 1u64..defs.len() {
+        let (ty, rest) = halves(defs[i], "{")
+        let (body, _) = halves(rest, "}")
+        let parts = body.split(":bite.Signal<")
+        for k in 1u64..parts.len() {
+            let before = parts[k - 1u64]
+            let pos = before.len()
+            while pos > 0u64 && is_ident_char(before.byte(pos - 1u64)) { pos -= 1u64 }
+            found.push(("${ns}.${ty}", slice_str_b(before, pos, before.len())))
+        }
+    }
+    found
+}
+
+priv fn local_signals(signals: [(str, str)], ns: str) -> Vec<(str, str)> {
+    let found: Vec<(str, str)> = []
+    for entry in signals {
+        let (space, name) = split_entry(entry.0)
+        if space == ns { found.push((name, entry.1.clone())) }
+        found.push(entry.clone())
+    }
+    found
+}
+
+priv fn signal_paths(signals: [(str, str)], params: str) -> Vec<str> {
+    let paths: Vec<str> = []
+    if signals.is_empty() { return paths }
+    for param in split_top_level_commas(params) {
+        let (lhs, rhs) = halves(squeeze(param), ":")
+        let name = if lhs.starts_with("mut ") { slice_str_b(lhs, 4u64, lhs.len()) } else { lhs }
+        for pair in signals {
+            if pair.0 == rhs { paths.push("${name}.${pair.1}") }
+        }
+    }
+    paths
+}
+
+priv fn enter_memo(mut p: BlhParser, args_start: u64) -> Option<(str, str)> {
+    let .Some(scope) = p.cx else { return .None }
+    let getter = for method in [".get(", ".get_key("] {
+        if args_start >= method.len() && slice_str_b(p.src, args_start - method.len(), args_start) == method { break true }
+    } else { false }
+    if !getter { return .None }
+    let (word, start) = peek_first_word_after_ws(p.src, skip_ws_and_comments_idx(p.src, p.pos))
+    if word != "mut" { return .None }
+    let (name, _) = peek_first_word_after_ws(p.src, start + word.len())
+    let params = scope.1.clone()
+    let prev = std.mem.replace(mut p.cx, .Some((name, params)))
+    p.snapshot = false
+    prev
+}
+
+priv fn signal_call(mut p: BlhParser, mut out: std.bytes.Bytes, word: str) -> Result<(), str> {
+    let .Some(scope) = p.cx.clone() else { return .Ok { value: () } }
+    let cx = scope.0
+    if cx.is_empty() { return .Ok { value: () } }
+    let end = p.pos + 1u64
+    while end < p.src.len() && is_ident_char(p.src.byte(end)) { end += 1u64 }
+    let field = slice_str_b(p.src, p.pos, end)
+    if !p.bound.contains("${word}${field}") { return .Ok { value: () } }
+    if p_starts_with(p, "${field}.get(") {
+        let close = skip_ws_and_comments_idx(p.src, end + 5u64)
+        if close >= p.src.len() || p.src.byte(close) != 41u8 { return .Ok { value: () } }
+        if p.snapshot {
+            for _ in 0u64..(field.len() + 5u64) { let _ = p_adv(mut p) }
+            out.push_str("${field}.untrack(")
+        }
+        while p.pos < close { out.push_byte(p_adv(mut p)) }
+        if !p.snapshot { out.push_str("mut ${cx}") }
+        out.push_byte(p_adv(mut p))
+    } else if p_starts_with(p, "${field}.set(") {
+        let start = skip_ws_and_comments_idx(p.src, end + 5u64)
+        if start + 3u64 < p.src.len() && slice_str_b(p.src, start, start + 3u64) == "mut" && is_ws(p.src.byte(start + 3u64)) { return .Ok { value: () } }
+        for _ in 0u64..(field.len() + 5u64) { out.push_byte(p_adv(mut p)) }
+        out.push_str("mut ${cx}, ")
+        let snapshot = p.snapshot
+        p.snapshot = true
+        if parse_blood_until(mut p, mut out, 41u8, false) is .Err { error } { return .Err { error } }
+        p.snapshot = snapshot
+        out.push_byte(p_adv(mut p))
+    }
+    .Ok { value: () }
+}

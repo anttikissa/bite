@@ -3,27 +3,27 @@ namespace auth.client
 // Event handlers
 
 @derive(bite.EventHandler)
-fn edit_title(mut app: App, mut ctx: bite.Cx, ev: bite.Event) {
+fn edit_title(mut app: App, ev: bite.Event) {
     let .Input { text, .. } = ev else { return }
-    let draft = app.draft.untrack()
+    let draft = app.draft.get()
     draft.title = text.clone()
-    app.draft.set(mut ctx, move draft)
+    app.draft.set(move draft)
 }
 
 @derive(bite.EventHandler)
-fn edit_category(mut app: App, mut ctx: bite.Cx, ev: bite.Event) {
+fn edit_category(mut app: App, ev: bite.Event) {
     let .Input { text, .. } = ev else { return }
-    let draft = app.draft.untrack()
+    let draft = app.draft.get()
     draft.category = text.clone()
-    app.draft.set(mut ctx, move draft)
+    app.draft.set(move draft)
 }
 
 @derive(bite.EventHandler)
-fn edit_body(mut app: App, mut ctx: bite.Cx, ev: bite.Event) {
+fn edit_body(mut app: App, ev: bite.Event) {
     let .Input { text, .. } = ev else { return }
-    let draft = app.draft.untrack()
+    let draft = app.draft.get()
     draft.body = text.clone()
-    app.draft.set(mut ctx, move draft)
+    app.draft.set(move draft)
 }
 
 @derive(bite.EventHandler)
@@ -35,8 +35,8 @@ fn cancel_edit(mut app: App, mut ctx: bite.Cx) {
 @derive(bite.EventHandler)
 fn save_item(mut app: App, mut ctx: bite.Cx) {
     if !app.begin(mut ctx) { return }
-    let id = app.editing.untrack()
-    let body = std.json.encode(app.draft.untrack())
+    let id = app.editing.get()
+    let body = std.json.encode(app.draft.get())
     if id == 0i64 { app.pending = ctx.fetch_post("/api/auth/items", body, ctx.on(item_saved.with())) }
     else { app.pending = ctx.fetch(bite.METHOD_PUT, "/api/auth/items/${id}", body, ctx.on(item_saved.with())) }
 }
@@ -51,7 +51,7 @@ fn item_saved(mut app: App, mut ctx: bite.Cx, ev: bite.Event) {
 // View
 
 fn view_editor(app: App, mut ctx: bite.Cx) -> bite.View {
-    let draft = app.draft.get(mut ctx)
+    let draft = app.draft.get()
     <form class="Editor" on:submit={save_item}>
       <label>Title<input required value={draft.title} on:input={edit_title}></label>
       <label>Category<input value={draft.category} on:input={edit_category}></label>

@@ -110,11 +110,11 @@ priv fn matches_filter(e: LogEntry, lvl: u32, q: str) -> bool {
 
 priv fn sync_window(mut app: LogsApp, mut ctx: bite.Cx) {
     let total = app.matched.len().to_u32()
-    let end = app.window_end.untrack()
+    let end = app.window_end.get()
     if end > total { end = total }
     if end == 0u32 && total > 0u32 { end = total }
     let start = if end > WINDOW_MAX { end - WINDOW_MAX } else { 0u32 }
-    app.window_end.set(mut ctx, end)
+    app.window_end.set(end)
     let vis: Vec<u32> = []
     for i in start.to_u64()..end.to_u64() {
         let arch_i = app.matched[i].to_u64()
@@ -123,20 +123,20 @@ priv fn sync_window(mut app: LogsApp, mut ctx: bite.Cx) {
         app.store.put(mut ctx, id.to_u64(), move entry)
         vis.push(id)
     }
-    app.visible.set(mut ctx, move vis)
+    app.visible.set(move vis)
 }
 
 fn rebuild_matches(mut app: LogsApp, mut ctx: bite.Cx) {
-    let lvl = app.level.untrack()
-    let q = app.query.untrack()
+    let lvl = app.level.get()
+    let q = app.query.get()
     let m: Vec<u32> = []
     for i in 0u64..app.archive.len() {
         if matches_filter(app.archive[i], lvl, q) { m.push(i.to_u32()) }
     }
     let tot = m.len().to_u32()
     app.matched = move m
-    app.total_match.set(mut ctx, tot)
-    app.window_end.set(mut ctx, tot)
+    app.total_match.set(tot)
+    app.window_end.set(tot)
     sync_window(mut app, mut ctx)
 }
 
@@ -174,28 +174,28 @@ fn LogsApp.new() -> LogsApp {
 
 @derive(bite.EventHandler)
 fn older(mut app: LogsApp, mut ctx: bite.Cx) {
-    let end = app.window_end.untrack()
+    let end = app.window_end.get()
     let next = if end > WINDOW_MAX + 100u32 { end - 100u32 } else { WINDOW_MAX }
-    app.window_end.set(mut ctx, next)
+    app.window_end.set(next)
     sync_window(mut app, mut ctx)
 }
 
 @derive(bite.EventHandler)
 fn newer(mut app: LogsApp, mut ctx: bite.Cx) {
     let tot = app.matched.len().to_u32()
-    let end = app.window_end.untrack() + 100u32
-    app.window_end.set(mut ctx, if end > tot { tot } else { end })
+    let end = app.window_end.get() + 100u32
+    app.window_end.set(if end > tot { tot } else { end })
     sync_window(mut app, mut ctx)
 }
 
 @derive(bite.EventHandler)
 fn live_tick(mut app: LogsApp, mut ctx: bite.Cx) {
-    let rate = app.rate.untrack()
+    let rate = app.rate.get()
     if rate == 0u32 { return }
     let batch = if rate == 2u32 { 4u32 } else { 1u32 }
-    let lvl = app.level.untrack()
-    let q = app.query.untrack()
-    let was_at_tail = app.window_end.untrack() == app.matched.len().to_u32()
+    let lvl = app.level.get()
+    let q = app.query.get()
+    let was_at_tail = app.window_end.get() == app.matched.len().to_u32()
     for _ in 0u32..batch {
         let id = app.next_id
         app.next_id += 1u32
@@ -207,9 +207,9 @@ fn live_tick(mut app: LogsApp, mut ctx: bite.Cx) {
         if ok { app.matched.push(arch_i) }
     }
     let tot = app.matched.len().to_u32()
-    app.total_match.set(mut ctx, tot)
+    app.total_match.set(tot)
     if was_at_tail {
-        app.window_end.set(mut ctx, tot)
+        app.window_end.set(tot)
         sync_window(mut app, mut ctx)
     }
     let ms = if rate == 2u32 { 150u32 } else { 700u32 }
@@ -220,14 +220,14 @@ fn live_tick(mut app: LogsApp, mut ctx: bite.Cx) {
 
 @derive(bite.Component)
 fn view(app: LogsApp, mut ctx: bite.Cx) -> bite.View {
-    let vis = app.visible.get(mut ctx)
-    let lvl = app.level.get(mut ctx)
-    let rate = app.rate.get(mut ctx)
-    let q = app.query.get(mut ctx)
-    let tot = app.total_match.get(mut ctx)
-    let end = app.window_end.get(mut ctx)
+    let vis = app.visible.get()
+    let lvl = app.level.get()
+    let rate = app.rate.get()
+    let q = app.query.get()
+    let tot = app.total_match.get()
+    let end = app.window_end.get()
     let start = if end > WINDOW_MAX { end - WINDOW_MAX } else { 0u32 }
-    let open = app.open_entry.get(mut ctx)
+    let open = app.open_entry.get()
     let has_open = open is .Some(_)
     let shown = vis.len()
 
@@ -262,6 +262,6 @@ fn view(app: LogsApp, mut ctx: bite.Cx) -> bite.View {
 @derive(bite.Component)
 fn LogWindowRow(app: LogsApp, mut ctx: bite.Cx, id: u32) -> bite.View {
     let .Some(r) = app.store.get(mut ctx, id.to_u64()) else { return bite.none() }
-    let oid = app.open_id.get(mut ctx)
+    let oid = app.open_id.get()
     log_row(r.clone(), oid == id, mut ctx)
 }

@@ -180,11 +180,11 @@ priv fn choose_bot_splice(cur: str, u16_len: u32, bot_num: u64, seed: u64) -> Bo
 }
 
 fn push_feed(mut app: CollabApp, mut ctx: bite.Cx, rev: u32, who: str, desc: str) {
-    let cur = app.feed.untrack()
+    let cur = app.feed.get()
     let next: Vec<FeedEntry> = [FeedEntry { rev, who: who.clone(), desc: desc.clone() }]
     let lim = if cur.len() > 24u64 { 24u64 } else { cur.len() }
     for i in 0u64..lim { next.push(cur[i].clone()) }
-    app.feed.set(mut ctx, move next)
+    app.feed.set(move next)
 }
 
 fn bot_interval_ms(bots: u32) -> u32 {
@@ -212,13 +212,13 @@ fn CollabApp.new() -> CollabApp {
 
 @derive(bite.EventHandler)
 fn bot_tick(mut app: CollabApp, mut ctx: bite.Cx) {
-    let bots = app.bots.untrack()
+    let bots = app.bots.get()
     if bots == 0u32 { return }
     let sx = app.seed ^ (app.seed << 13u64)
     sx = sx ^ (sx >> 7u64)
     app.seed = sx ^ (sx << 17u64)
     let bot_num = ((app.seed >> 16u64) % bots.to_u64()) + 1u64
-    let cur = app.doc.untrack()
+    let cur = app.doc.get()
     let u16_len = bite.utf16_len(cur)
     let sp = choose_bot_splice(cur, u16_len, bot_num, app.seed)
     let segs: Vec<bite.OtSeg> = []
@@ -230,10 +230,10 @@ fn bot_tick(mut app: CollabApp, mut ctx: bite.Cx) {
     let remote_op = bite.OtOp { segs: move segs }
     let next_doc = bite.ot_apply(cur, remote_op)
     ctx.splice_value(app.area_ref, sp.at_u16, sp.del_u16, sp.ins.clone())
-    let rev = app.rev.untrack() + 1u32
-    app.doc.set(mut ctx, move next_doc)
-    app.rev.set(mut ctx, rev)
-    app.transforms.set(mut ctx, app.transforms.untrack() + 1u64)
+    let rev = app.rev.get() + 1u32
+    app.doc.set(move next_doc)
+    app.rev.set(rev)
+    app.transforms.set(app.transforms.get() + 1u64)
     push_feed(mut app, mut ctx, rev, "bot-${bot_num}", sp.desc)
     app.timer_req = ctx.timer(bot_interval_ms(bots), ctx.on(bot_tick.with()))
 }
@@ -272,12 +272,12 @@ test "Bots splice into the middle and end safely with UTF-16 offsets" {
 
 @derive(bite.Component)
 fn view(app: CollabApp, mut ctx: bite.Cx) -> bite.View {
-    let doc = app.doc.get(mut ctx)
-    let rev = app.rev.get(mut ctx)
-    let bots = app.bots.get(mut ctx)
-    let transforms = app.transforms.get(mut ctx)
-    let sync = app.sync_status.get(mut ctx)
-    let feed = app.feed.get(mut ctx)
+    let doc = app.doc.get()
+    let rev = app.rev.get()
+    let bots = app.bots.get()
+    let transforms = app.transforms.get()
+    let sync = app.sync_status.get()
+    let feed = app.feed.get()
     let dlen = doc.len()
 
     <section class="Collab">

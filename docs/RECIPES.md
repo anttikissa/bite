@@ -164,7 +164,7 @@ Allocate `summary: ids.memo<Summary>()` on `App` (a small copyable ID, zero clos
 
 ```blood
 let sum = app.summary.get(mut ctx, { mut ctx =>
-    let flt = app.filter.get(mut ctx)
+    let flt = app.filter.get()
     let ids = app.items.ids(mut ctx)
     // Only reruns when `filter` or `items` change.
     compute_summary(app, flt, ids, mut ctx)

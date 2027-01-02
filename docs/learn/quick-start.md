@@ -76,18 +76,18 @@ pub fn App.new() -> App {
 }
 
 @derive(bite.EventHandler)
-fn add(mut app: App, mut ctx: bite.Cx, n: u64) {
-    app.count.set(mut ctx, app.count.untrack() + n)
+fn add(mut app: App, n: u64) {
+    app.count.set(app.count.get() + n)
 }
 
 @derive(bite.EventHandler)
-fn reset(mut app: App, mut ctx: bite.Cx) {
-    app.count.set(mut ctx, 0)
+fn reset(mut app: App) {
+    app.count.set(0)
 }
 
 @derive(bite.Component)
-fn view(app: App, mut ctx: bite.Cx) -> bite.View {
-    let count = app.count.get(mut ctx)
+fn view(app: App) -> bite.View {
+    let count = app.count.get()
 
     <main class="Apples">
       <h1>
@@ -110,6 +110,8 @@ fn view(app: App, mut ctx: bite.Cx) -> bite.View {
 ```
 
 - `App.parts()` names the initial state and the outermost component.
+- Create one `bite.Ids` in `App.new()` and use it for all signals so each gets a unique ID.
+- `app.count.get()` reads the count. Bite updates the view when the count changes. The handler runs only on a click.
 - `@derive(bite.Component)` marks a component owner function.
 - `@derive(bite.EventHandler)` marks an event handler function (`add.with(1)` passes typed arguments).
 - `.blh` compiles real HTML tags, `<match>`, and `<if>` into precomputed static templates with 1-to-1 line numbers.

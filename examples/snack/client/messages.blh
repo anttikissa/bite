@@ -116,10 +116,10 @@ fn add_palette_emoji(mut app: SnackApp, mut ctx: bite.Cx, id: u64, emoji_idx: u8
 }
 
 @derive(bite.EventHandler)
-fn pick_emoji(mut app: SnackApp, mut ctx: bite.Cx, emoji: str) { app.add_reaction(mut ctx, app.picker_msg.untrack(), emoji) }
+fn pick_emoji(mut app: SnackApp, mut ctx: bite.Cx, emoji: str) { app.add_reaction(mut ctx, app.picker_msg.get(), emoji) }
 
 pub fn SnackApp.add_reaction(mut app: SnackApp, mut ctx: bite.Cx, id: u64, em: str) {
-    app.picker_msg.set(mut ctx, 0u64)
+    app.picker_msg.set(0u64)
     if is_demo_msg(id) {
         if app.messages.untrack(id) is .Some(m) {
             let next_r: Vec<Reaction> = []
@@ -152,15 +152,15 @@ pub fn SnackApp.add_reaction(mut app: SnackApp, mut ctx: bite.Cx, id: u64, em: s
         }
         return
     }
-    let ch = match app.messages.untrack(id) { .Some(m) => m.channel, .None => app.active_ch.untrack() }
+    let ch = match app.messages.untrack(id) { .Some(m) => m.channel, .None => app.active_ch.get() }
     let _ = ctx.fetch_post("/api/snack/react", "${ch}\t${id}\t${em}", ctx.on(change_saved.with()))
 }
 
 @derive(bite.EventHandler)
 fn open_emoji_picker(mut app: SnackApp, mut ctx: bite.Cx, id: u64) {
-    app.user_card_name.set(mut ctx, "")
-    app.picker_msg.set(mut ctx, id)
-    app.picker_query.set(mut ctx, "")
+    app.user_card_name.set("")
+    app.picker_msg.set(id)
+    app.picker_query.set("")
     app.picker_idx.clear(mut ctx)
     app.load_std_emoji(mut ctx)
     ctx.query_target_rect(Q_EMOJI_ANCHOR, ctx.on(measured.with()))
@@ -169,17 +169,17 @@ fn open_emoji_picker(mut app: SnackApp, mut ctx: bite.Cx, id: u64) {
 
 @derive(bite.EventHandler)
 fn open_user_card(mut app: SnackApp, mut ctx: bite.Cx, move name: str) {
-    app.picker_msg.set(mut ctx, 0u64)
-    app.user_card_name.set(mut ctx, move name)
+    app.picker_msg.set(0u64)
+    app.user_card_name.set(move name)
     ctx.query_target_rect(Q_USER_ANCHOR, ctx.on(measured.with()))
     ctx.query_viewport(Q_USER_VP, ctx.on(measured.with()))
 }
 
 @derive(bite.EventHandler)
-fn close_popovers(mut app: SnackApp, mut ctx: bite.Cx) {
-    app.stats_open.set(mut ctx, false)
-    app.picker_msg.set(mut ctx, 0u64)
-    app.user_card_name.set(mut ctx, "")
+fn close_popovers(mut app: SnackApp) {
+    app.stats_open.set(false)
+    app.picker_msg.set(0u64)
+    app.user_card_name.set("")
 }
 
 @derive(bite.EventHandler)
@@ -199,7 +199,7 @@ fn toggle_save(mut app: SnackApp, mut ctx: bite.Cx, id: u64) {
         }
         return
     }
-    let ch = match app.messages.untrack(id) { .Some(m) => m.channel, .None => app.active_ch.untrack() }
+    let ch = match app.messages.untrack(id) { .Some(m) => m.channel, .None => app.active_ch.get() }
     let _ = ctx.fetch_post("/api/snack/save", "${ch}\t${id}", ctx.on(change_saved.with()))
 }
 
@@ -233,16 +233,16 @@ fn mark_unread_from(mut app: SnackApp, mut ctx: bite.Cx, id: u64) {
         app.show_toast(mut ctx, "Marked unread from demo message")
         return
     }
-    let ch = app.active_ch.untrack()
+    let ch = app.active_ch.get()
     let lr = if id > 0u64 { id - 1u64 } else { 0u64 }
     app.cancel_unread_timers(mut ctx)
     app.read_want_id = 0u64
     app.read_want_ch = 0u64
     feed_call(mut ctx, app.feed_ref, "setFeedForward", "0")
-    app.channel_divider_id.set(mut ctx, lr)
-    app.channel_has_divider.set(mut ctx, true)
-    app.divider_fading.set(mut ctx, false)
-    app.divider_drawn.set(mut ctx, true)
+    app.channel_divider_id.set(lr)
+    app.channel_has_divider.set(true)
+    app.divider_fading.set(false)
+    app.divider_drawn.set(true)
     app.read_pause_active = true
     app.read_pause_from = id
     app.read_pause_timer = ctx.timer(3000u32, ctx.on(read_pause_timer.with()))
@@ -269,8 +269,8 @@ fn mark_unread_from(mut app: SnackApp, mut ctx: bite.Cx, id: u64) {
 
 @derive(bite.EventHandler)
 fn mark_channel_read(mut app: SnackApp, mut ctx: bite.Cx) {
-    if app.active_tab.untrack() == TAB_COMPONENTS {
-        app.comp_unread_fading.set(mut ctx, !app.comp_unread_fading.untrack())
+    if app.active_tab.get() == TAB_COMPONENTS {
+        app.comp_unread_fading.set(!app.comp_unread_fading.get())
         app.show_toast(mut ctx, "UnreadLine: Mark read clicked")
         return
     }
@@ -279,7 +279,7 @@ fn mark_channel_read(mut app: SnackApp, mut ctx: bite.Cx) {
 
 @derive(bite.EventHandler)
 fn copy_msg_link(mut app: SnackApp, mut ctx: bite.Cx, id: u64) {
-    let ch = app.active_ch.untrack()
+    let ch = app.active_ch.get()
     let slug = match app.channels.untrack(ch) { .Some(c) => c.slug.clone(), .None => "c7k9m2x" }
     let link = "${app.ch_href(slug, 0u64)}#msg-${id}"
     copy_to_clipboard(mut ctx, link.clone())
@@ -302,14 +302,14 @@ fn delete_msg(mut app: SnackApp, mut ctx: bite.Cx, id: u64) {
         }
         return
     }
-    let ch = match app.messages.untrack(id) { .Some(m) => m.channel, .None => app.active_ch.untrack() }
+    let ch = match app.messages.untrack(id) { .Some(m) => m.channel, .None => app.active_ch.get() }
     let _ = ctx.fetch(bite.METHOD_DELETE, "/api/snack/messages/${id}?channel=${ch}", "", ctx.on(change_saved.with()))
 }
 
 @derive(bite.EventHandler)
 fn change_saved(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     if ev is .Net { kind: .Done, data, .. } {
-        if !app.me_logged_in.untrack() {
+        if !app.me_logged_in.get() {
             let _ = ctx.fetch_get("/api/snack/me", ctx.on(me_loaded.with()))
         }
         let txt = bite.bytes_to_str(data)

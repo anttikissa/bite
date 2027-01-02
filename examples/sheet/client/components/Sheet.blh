@@ -101,23 +101,23 @@ pub fn Sheet.new() -> Sheet {
 @derive(bite.EventHandler)
 fn select_cell(mut app: Sheet, mut ctx: bite.Cx, idx: u32) {
     if idx < ROWS * COLS {
-        app.selected.set(mut ctx, idx)
-        app.draft.set(mut ctx, app.raws[idx.to_u64()].clone())
+        app.selected.set(idx)
+        app.draft.set(app.raws[idx.to_u64()].clone())
         ctx.focus(app.input_ref)
     }
 }
 
 @derive(bite.EventHandler)
-fn edit_draft(mut app: Sheet, mut ctx: bite.Cx, ev: bite.Event) {
-    if ev is .Input { text, .. } { app.draft.set(mut ctx, text.clone()) }
+fn edit_draft(mut app: Sheet, ev: bite.Event) {
+    if ev is .Input { text, .. } { app.draft.set(text.clone()) }
 }
 
 @derive(bite.EventHandler)
 fn commit_bar(mut app: Sheet, mut ctx: bite.Cx) {
     ctx.prevent_default()
-    let sel = app.selected.untrack()
+    let sel = app.selected.get()
     let idx = sel.to_u64()
-    let next_raw = trim_ascii_local(app.draft.untrack())
+    let next_raw = trim_ascii_local(app.draft.get())
     // Clear previous highlights
     for prev in app.hits {
         if app.display.untrack(prev) is .Some(d) && d.hit {
@@ -144,9 +144,9 @@ fn commit_bar(mut app: Sheet, mut ctx: bite.Cx) {
         }
     }
     let total_cells = (ROWS * COLS).to_u64()
-    app.draft.set(mut ctx, app.raws[idx].clone())
-    app.patched.set(mut ctx, "${patched} / ${total_cells} cells patched")
-    app.note.set(mut ctx, "Edited ${cell_name(sel)}, recalculated ${done.len()} dependent cells.")
+    app.draft.set(app.raws[idx].clone())
+    app.patched.set("${patched} / ${total_cells} cells patched")
+    app.note.set("Edited ${cell_name(sel)}, recalculated ${done.len()} dependent cells.")
 }
 
 @derive(bite.EventHandler)
@@ -174,12 +174,12 @@ fn load_preset(mut app: Sheet, mut ctx: bite.Cx, preset: u32) {
             patched += 1u64
         }
     }
-    app.preset.set(mut ctx, preset)
-    let sel = app.selected.untrack().to_u64()
-    app.draft.set(mut ctx, app.raws[sel].clone())
-    app.patched.set(mut ctx, "${patched} / ${total_cells} cells patched")
+    app.preset.set(preset)
+    let sel = app.selected.get().to_u64()
+    app.draft.set(app.raws[sel].clone())
+    app.patched.set("${patched} / ${total_cells} cells patched")
     let label = if preset == 0u32 { "Budget" } else if preset == 1u32 { "Metrics" } else { "Chain stress" }
-    app.note.set(mut ctx, "Loaded ${label}. Click any cell or edit A2 to watch dependent formulas cascade.")
+    app.note.set("Loaded ${label}. Click any cell or edit A2 to watch dependent formulas cascade.")
 }
 
 @derive(bite.EventHandler)
@@ -194,21 +194,21 @@ fn clear_all(mut app: Sheet, mut ctx: bite.Cx) {
             patched += 1u64
         }
     }
-    app.preset.set(mut ctx, 3u32)
-    app.draft.set(mut ctx, "")
-    app.patched.set(mut ctx, "${patched} / ${total_cells} cells patched")
-    app.note.set(mut ctx, "Cleared all cells.")
+    app.preset.set(3u32)
+    app.draft.set("")
+    app.patched.set("${patched} / ${total_cells} cells patched")
+    app.note.set("Cleared all cells.")
 }
 
 // View
 
 @derive(bite.Component)
 fn view(app: Sheet, mut ctx: bite.Cx) -> bite.View {
-    let preset = app.preset.get(mut ctx)
-    let patched = app.patched.get(mut ctx)
-    let note = app.note.get(mut ctx)
-    let sel = app.selected.get(mut ctx)
-    let draft = app.draft.get(mut ctx)
+    let preset = app.preset.get()
+    let patched = app.patched.get()
+    let note = app.note.get()
+    let sel = app.selected.get()
+    let draft = app.draft.get()
     let row_ids: Vec<u32> = []
     for r in 0u32..ROWS { row_ids.push(r) }
     <section class="Sheet">
@@ -237,7 +237,7 @@ fn SheetRow(app: Sheet, r: u32, mut ctx: bite.Cx) -> bite.View {
 
 @derive(bite.Component)
 fn SheetCell(app: Sheet, idx: u32, mut ctx: bite.Cx) -> bite.View {
-    let sel = app.selected.get(mut ctx)
+    let sel = app.selected.get()
     let dc = app.display.get(mut ctx, idx.to_u64()) ?? DisplayCell { shown: "", kind: K_EMPTY, hit: false }
     sheet_cell(idx, dc.shown, dc.kind, sel == idx, dc.hit, mut ctx)
 }

@@ -145,7 +145,7 @@ pub fn slot_name(slot: u32) -> str {
 }
 
 pub fn Synth.slot(app: Synth, mut ctx: bite.Cx) -> u32 {
-    app.group.get(mut ctx) * 64u32 + app.bank.get(mut ctx) * 8u32 + app.patch.get(mut ctx)
+    app.group.get() * 64u32 + app.bank.get() * 8u32 + app.patch.get()
 }
 
 pub fn Synth.slot_now(app: Synth) -> u32 { app.group.untrack() * 64u32 + app.bank.untrack() * 8u32 + app.patch.untrack() }
@@ -204,9 +204,9 @@ pub fn Synth.apply(mut app: Synth, mut ctx: bite.Cx, values: [u32]) {
 }
 
 pub fn Synth.recall(mut app: Synth, mut ctx: bite.Cx) {
-    if app.manual.untrack() { app.manual_values = app.snapshot() }
-    app.manual.set(mut ctx, false)
-    app.channel_mode.set(mut ctx, false)
+    if app.manual.get() { app.manual_values = app.snapshot() }
+    app.manual.set(false)
+    app.channel_mode.set(false)
     let slot = app.slot_now()
     let values = match app.written.untrack(slot.to_u64()) {
         .Some(text) => unhex(text)
@@ -217,14 +217,14 @@ pub fn Synth.recall(mut app: Synth, mut ctx: bite.Cx) {
 
 /// Goes to a slot. While Write blinks, it first stores the current sound there.
 pub fn Synth.choose(mut app: Synth, mut ctx: bite.Cx, slot: u32) {
-    app.group.set(mut ctx, slot / 64u32)
-    app.shown.set(mut ctx, slot / 64u32)
-    app.bank.set(mut ctx, slot % 64u32 / 8u32)
-    app.patch.set(mut ctx, slot % 8u32)
-    if app.writing.untrack() {
+    app.group.set(slot / 64u32)
+    app.shown.set(slot / 64u32)
+    app.bank.set(slot % 64u32 / 8u32)
+    app.patch.set(slot % 8u32)
+    if app.writing.get() {
         let text = hex(app.snapshot())
         app.written.put(mut ctx, slot.to_u64(), move text)
-        app.writing.set(mut ctx, false)
+        app.writing.set(false)
         let all: str = ""
         for id in app.written.untrack_ids() {
             if app.written.untrack(id) is .Some(t) { all = "${all}${id}:${t};" }
@@ -238,12 +238,12 @@ pub fn Synth.choose(mut app: Synth, mut ctx: bite.Cx, slot: u32) {
 
 pub fn Synth.start_note(mut app: Synth, mut ctx: bite.Cx, src: u64, note: u32, port: u32) {
     app.end_note(mut ctx, src, true)
-    if app.transpose.untrack() {
-        app.shift.set(mut ctx, note.to_i32() - 60i32)
-        app.transpose.set(mut ctx, false)
+    if app.transpose.get() {
+        app.shift.set(note.to_i32() - 60i32)
+        app.transpose.set(false)
         return
     }
-    let shifted = note.to_i32() + app.shift.untrack()
+    let shifted = note.to_i32() + app.shift.get()
     if shifted < 0i32 || shifted > 127i32 { return }
     let sound = shifted.to_u32()
     for h in app.held { if h.sound == sound { app.send(mut ctx, NOTE_OFF, sound.to_f32()); break } }
@@ -283,8 +283,8 @@ pub fn Synth.show_note(mut app: Synth, mut ctx: bite.Cx, note: u32, on: bool) {
         if h.note < LOW_KEY { low = true }
         if h.note > HIGH_KEY { high = true }
     }
-    app.below.set(mut ctx, low)
-    app.above.set(mut ctx, high)
+    app.below.set(low)
+    app.above.set(high)
 }
 
 /// Ends every note from the port, or only those that the pedal holds.
@@ -316,7 +316,7 @@ pub fn Synth.midi_message(mut app: Synth, mut ctx: bite.Cx, device: u32, status:
     let command = status / 16u32
     let channel = status % 16u32
     if command < 8u32 || command > 14u32 { return }
-    if app.channel.untrack() != 0u32 && app.channel.untrack() != channel + 1u32 { return }
+    if app.channel.get() != 0u32 && app.channel.get() != channel + 1u32 { return }
     let port = device * 16u32 + channel + 1u32
     let src = MIDI_KEY + (port * 256u32 + key).to_u64()
     if command == 9u32 && value > 0u32 { app.start_note(mut ctx, src, key, port); return }
@@ -357,7 +357,7 @@ priv fn data_code(code: str) -> u64 {
 @derive(bite.EventHandler)
 fn handle_audio(mut app: Synth, mut ctx: bite.Cx, ev: bite.Event) {
     if ev is .Js { kind, data, .. } {
-        if kind == .Error { app.ready = false; app.sound_error.set(mut ctx, bite.bytes_to_str(data)); return }
+        if kind == .Error { app.ready = false; app.sound_error.set(bite.bytes_to_str(data)); return }
         if kind != .Data { return }
         app.ready = true
         for id in 0u32..33u32 { if app.controls.untrack(id.to_u64()) is .Some(_) { app.send_control(mut ctx, id) } }
@@ -384,14 +384,14 @@ fn receive_midi(mut app: Synth, mut ctx: bite.Cx, ev: bite.Event) {
     if ev is .Js { kind, data, .. } {
         if kind == .Error {
             let text = if bite.bytes_to_str(data) == "unsupported" { "This browser cannot use MIDI" } else { "Allow MIDI access and retry" }
-            app.midi_status.set(mut ctx, text)
+            app.midi_status.set(text)
             return
         }
         if kind != .Data { return }
         match decode_midi(data) {
             .Some(.Message { device, status, a: key, b }) => app.midi_message(mut ctx, device.to_u32(), status.to_u32(), key.to_u32(), b.to_u32())
             .Some(.Devices { names }) => {
-                app.midi_status.set(mut ctx, if names.is_empty() { "No MIDI keyboard connected" } else { names.replace("\n", ", ") })
+                app.midi_status.set(if names.is_empty() { "No MIDI keyboard connected" } else { names.replace("\n", ", ") })
             }
             .Some(.Gone { device }) => {
                 for ch in 1u32..17u32 { app.release_port(mut ctx, device.to_u32() * 16u32 + ch, false) }
@@ -412,7 +412,7 @@ fn play_typed_key(mut app: Synth, mut ctx: bite.Cx, ev: bite.Event) {
         }
         let .Some(i) = typed_index(text[1u64..]) else { return }
         let src = TYPED_KEY + data_code(text[1u64..])
-        if text.starts_with("+") { app.start_note(mut ctx, src, 36u32 + 12u32 * app.octave.untrack() + i, 0u32) }
+        if text.starts_with("+") { app.start_note(mut ctx, src, 36u32 + 12u32 * app.octave.get() + i, 0u32) }
         else { app.end_note(mut ctx, src, true) }
     }
 }
@@ -513,14 +513,14 @@ fn view(app: Synth, mut ctx: bite.Cx) -> bite.View {
 }
 
 @derive(bite.Component)
-fn GroupLamps(app: Synth, mut ctx: bite.Cx) -> bite.View {
-    let group = app.group.get(mut ctx)
+fn GroupLamps(app: Synth) -> bite.View {
+    let group = app.group.get()
     <span class="Lamp group-a" class:on={group == 0u32}></span><span class="Lamp green group-b" class:on={group == 1u32}></span>
 }
 
 @derive(bite.Component)
-fn Beyond(app: Synth, mut ctx: bite.Cx) -> bite.View {
-    let low = app.below.get(mut ctx)
-    let high = app.above.get(mut ctx)
+fn Beyond(app: Synth) -> bite.View {
+    let low = app.below.get()
+    let high = app.above.get()
     <span class="beyond low" hidden={!low}>◀</span><span class="beyond high" hidden={!high}>▶</span>
 }

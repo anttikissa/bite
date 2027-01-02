@@ -22,7 +22,7 @@ Bite:           Runtime passes `app` directly to App, Layout, Feed, and Message
 
 Bite passes your app struct `app` to every component and event handler automatically. That single design choice removes the problem `Context` exists to solve:
 
-1. **Zero prop drilling.** Any deep component (including portals and adopted list items) already holds `app` and reads any `Signal<T>` or `Collection<T>` directly: `app.pref_compact.get(mut ctx)`.
+1. **Zero prop drilling.** Any deep component (including portals and adopted list items) already holds `app` and reads any `Signal<T>` or `Collection<T>` directly: `app.pref_compact.get()`.
 2. **No global-state hazard.** `app` belongs to one running app instance, not a module global. Server renders (`bite.render_app`), unit tests, and multiple mounted apps stay isolated.
 3. **Fine-grained by default.** Reading individual signals on `app` subscribes a component only to the fields it actually uses.
 4. **Explicit per-subtree data.** When two parts of one page need different local values (such as four Kanban columns or two editor panes), pass the ID to the component (`view_column.with(col)`, `view_panel.with(id)`) or an inline helper takes a normal argument.
@@ -43,7 +43,7 @@ On top of encouraging coarse context structs that defeat fine-grained reactivity
 
 | React / Solid pattern | Bite equivalent |
 |---|---|
-| `ThemeContext` / `AuthContext` | Put `theme: Signal<str>` or `me: Signal<User>` on `App` and read `app.theme.get(mut ctx)` directly. |
+| `ThemeContext` / `AuthContext` | Put `theme: Signal<str>` or `me: Signal<User>` on `App` and read `app.theme.get()` directly. |
 | Derived shared value in a provider | Put a `Memo<T>` on `App` and read `app.summary.get(mut ctx, ...)` anywhere. |
 | Subtree-scoped ID (column, tab, pane) | Pass the ID to the component (`view_card.with(id)`). |
 | Visual theme override for a subtree | Set a `data-theme` attribute and let native CSS custom properties cascade. |

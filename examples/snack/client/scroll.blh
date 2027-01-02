@@ -12,13 +12,13 @@ const Q_TIP_VP: u32 = 9u32
 
 @derive(bite.EventHandler)
 fn load_older(mut app: SnackApp, mut ctx: bite.Cx) {
-    if app.loading_older.untrack() || !app.has_more.untrack() || app.oldest_id == 0u64 { return }
-    app.loading_older.set(mut ctx, true)
-    app.loading_older_vis.set(mut ctx, false)
+    if app.loading_older.get() || !app.has_more.get() || app.oldest_id == 0u64 { return }
+    app.loading_older.set(true)
+    app.loading_older_vis.set(false)
     if app.older_spinner_timer != 0u32 { ctx.abort(app.older_spinner_timer) }
     app.older_spinner_timer = ctx.timer(300u32, ctx.on(older_spinner_timer.with()))
     ctx.query_rect(Q_BEFORE_PREPEND, app.feed_ref, ctx.on(measured.with()))
-    let cid = app.active_ch.untrack()
+    let cid = app.active_ch.get()
     let _ = ctx.fetch_get("/api/snack/messages?channel=${cid}&before=${app.oldest_id}&limit=25", ctx.on(older_loaded.with()))
 }
 
@@ -31,18 +31,18 @@ pub fn SnackApp.cancel_unread_timers(mut app: SnackApp, mut ctx: bite.Cx) {
 }
 
 pub fn SnackApp.start_divider_fade(mut app: SnackApp, mut ctx: bite.Cx) {
-    if !app.channel_has_divider.untrack() { return }
+    if !app.channel_has_divider.get() { return }
     if app.settle_timer != 0u32 { ctx.abort(app.settle_timer); app.settle_timer = 0u32 }
     if app.fade_timer != 0u32 { ctx.abort(app.fade_timer); app.fade_timer = 0u32 }
-    app.divider_fading.set(mut ctx, true)
+    app.divider_fading.set(true)
     app.fade_timer = ctx.timer(210u32, ctx.on(divider_fade_timer.with()))
 }
 
 pub fn SnackApp.schedule_bottom_settle(mut app: SnackApp, mut ctx: bite.Cx) {
     if app.settle_timer != 0u32 { ctx.abort(app.settle_timer); app.settle_timer = 0u32 }
-    if app.touch_active || app.feed_opening || !app.at_bottom || app.has_newer.untrack() { return }
-    if !app.channel_has_divider.untrack() || app.divider_fading.untrack() { return }
-    let ch = app.active_ch.untrack()
+    if app.touch_active || app.feed_opening || !app.at_bottom || app.has_newer.get() { return }
+    if !app.channel_has_divider.get() || app.divider_fading.get() { return }
+    let ch = app.active_ch.get()
     if app.channels.untrack(ch) is .Some(c) {
         if c.unread == 0u32 && !c.marked_unread {
             app.settle_timer = ctx.timer(150u32, ctx.on(divider_settle_timer.with()))
@@ -51,18 +51,18 @@ pub fn SnackApp.schedule_bottom_settle(mut app: SnackApp, mut ctx: bite.Cx) {
 }
 
 priv fn SnackApp.trigger_load_newer(mut app: SnackApp, mut ctx: bite.Cx) {
-    if app.loading_newer.untrack() || !app.has_newer.untrack() || app.newest_id == 0u64 { return }
-    app.loading_newer.set(mut ctx, true)
-    let ch = app.active_ch.untrack()
+    if app.loading_newer.get() || !app.has_newer.get() || app.newest_id == 0u64 { return }
+    app.loading_newer.set(true)
+    let ch = app.active_ch.get()
     let _ = ctx.fetch_get("/api/snack/messages?channel=${ch}&after=${app.newest_id}&limit=35", ctx.on(newer_loaded.with()))
 }
 
 pub fn SnackApp.mark_current_channel_read(mut app: SnackApp, mut ctx: bite.Cx) {
-    let ch = app.active_ch.untrack()
+    let ch = app.active_ch.get()
     app.cancel_unread_timers(mut ctx)
     app.read_want_id = 0u64
     app.read_want_ch = 0u64
-    let had_divider = app.channel_has_divider.untrack()
+    let had_divider = app.channel_has_divider.get()
     if app.channels.untrack(ch) is .Some(c0) {
         if c0.unread == 0u32 && !c0.marked_unread {
             if had_divider { app.start_divider_fade(mut ctx) }
@@ -77,7 +77,7 @@ pub fn SnackApp.mark_current_channel_read(mut app: SnackApp, mut ctx: bite.Cx) {
         app.channels.put(mut ctx, ch, move c1)
     }
     if had_divider { app.start_divider_fade(mut ctx) }
-    if !app.me_logged_in.untrack() { return }
+    if !app.me_logged_in.get() { return }
     // Sending last_read_id = 0 with marked_unread = 0 tells the server to mark up to SQLite's MAX(id).
     app.read_inflight = true
     let _ = ctx.fetch(bite.METHOD_PUT, "/api/snack/channels/${ch}/read", "0\t0", ctx.on(read_saved.with()))
@@ -85,7 +85,7 @@ pub fn SnackApp.mark_current_channel_read(mut app: SnackApp, mut ctx: bite.Cx) {
 
 pub fn SnackApp.advance_read_to(mut app: SnackApp, mut ctx: bite.Cx, target_id: u64, deliberate: bool, is_forward: bool) {
     if target_id == 0u64 || target_id >= TEMP_ID_BASE || app.feed_opening { return }
-    let ch = app.active_ch.untrack()
+    let ch = app.active_ch.get()
     let .Some(c0) = app.channels.untrack(ch) else { return }
     if c0.unread == 0u32 && !c0.marked_unread { return }
     if target_id <= c0.last_read_id && !c0.marked_unread { return }
@@ -109,7 +109,7 @@ pub fn SnackApp.advance_read_to(mut app: SnackApp, mut ctx: bite.Cx, target_id: 
             }
         }
     }
-    let next_unread: u32 = if !app.has_newer.untrack() && app.newest_id > 0u64 && eff_lr >= app.newest_id {
+    let next_unread: u32 = if !app.has_newer.get() && app.newest_id > 0u64 && eff_lr >= app.newest_id {
         0u32
     } else if c0.unread > newly_read {
         c0.unread - newly_read
@@ -123,7 +123,7 @@ pub fn SnackApp.advance_read_to(mut app: SnackApp, mut ctx: bite.Cx, target_id: 
     }
     app.channels.put(mut ctx, ch, move c1)
 
-    if app.me_logged_in.untrack() {
+    if app.me_logged_in.get() {
         if app.read_inflight {
             if app.read_want_ch != ch || eff_lr > app.read_want_id {
                 app.read_want_ch = ch
@@ -135,7 +135,7 @@ pub fn SnackApp.advance_read_to(mut app: SnackApp, mut ctx: bite.Cx, target_id: 
         }
     }
 
-    if next_unread == 0u32 && !app.has_newer.untrack() && app.at_bottom {
+    if next_unread == 0u32 && !app.has_newer.get() && app.at_bottom {
         app.schedule_bottom_settle(mut ctx)
     }
 }
@@ -169,8 +169,8 @@ pub fn measured(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
             app.last_scroll_height = r.extra1
             app.last_client_height = r.h
             app.feed_top = if r.extra1 > r.h { r.extra1 - r.h } else { 0.0f32 }
-            app.unread_below.set(mut ctx, 0u32)
-            if r.extra1 <= r.h + 40.0f32 && app.has_more.untrack() && !app.loading_older.untrack() && app.oldest_id > 0u64 {
+            app.unread_below.set(0u32)
+            if r.extra1 <= r.h + 40.0f32 && app.has_more.get() && !app.loading_older.get() && app.oldest_id > 0u64 {
                 load_older(mut app, mut ctx)
             }
         } else if r.query_id == Q_EMOJI_ANCHOR { em_anchor = .Some(r) }
@@ -187,8 +187,8 @@ pub fn measured(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
         )
         // On a phone the picker opens at the top, so the keyboard does not cover it.
         let phone = vp.w <= 820.0f32
-        app.picker_x.set(mut ctx, pos.x.to_i32())
-        app.picker_y.set(mut ctx, if phone { 8i32 } else { pos.y.to_i32() })
+        app.picker_x.set(pos.x.to_i32())
+        app.picker_y.set(if phone { 8i32 } else { pos.y.to_i32() })
         if !phone { ctx.focus_no_scroll(app.picker_ref) }
     }
     if u_anchor is .Some(anc) && u_vp is .Some(vp) {
@@ -196,8 +196,8 @@ pub fn measured(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
             anc.x, anc.y, anc.w, anc.h,
             300.0f32, 240.0f32, vp.w, vp.h, false,
         )
-        app.user_card_x.set(mut ctx, pos.x.to_i32())
-        app.user_card_y.set(mut ctx, pos.y.to_i32())
+        app.user_card_x.set(pos.x.to_i32())
+        app.user_card_y.set(pos.y.to_i32())
     }
     if t_anchor is .Some(anc) && t_vp is .Some(vp) {
         let trig_cx = anc.x + anc.w * 0.5f32
@@ -212,25 +212,25 @@ pub fn measured(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
         let raw_off = trig_cx - clamped_cx
         let max_off = std.num.max(0.0f32, half_w - 14.0f32)
         let caret_off = std.num.max(-max_off, std.num.min(max_off, raw_off))
-        app.tip_x.set(mut ctx, clamped_cx.to_i32())
-        app.tip_y.set(mut ctx, ty.to_i32())
-        app.tip_below.set(mut ctx, below)
-        app.tip_caret_off.set(mut ctx, caret_off.to_i32())
+        app.tip_x.set(clamped_cx.to_i32())
+        app.tip_y.set(ty.to_i32())
+        app.tip_below.set(below)
+        app.tip_caret_off.set(caret_off.to_i32())
     }
 }
 
 @derive(bite.EventHandler)
-fn older_spinner_timer(mut app: SnackApp, mut ctx: bite.Cx) {
+fn older_spinner_timer(mut app: SnackApp) {
     app.older_spinner_timer = 0u32
-    if app.loading_older.untrack() {
-        app.loading_older_vis.set(mut ctx, true)
+    if app.loading_older.get() {
+        app.loading_older_vis.set(true)
     }
 }
 
 @derive(bite.EventHandler)
 fn older_loaded(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
-    app.loading_older.set(mut ctx, false)
-    app.loading_older_vis.set(mut ctx, false)
+    app.loading_older.set(false)
+    app.loading_older_vis.set(false)
     if app.older_spinner_timer != 0u32 { ctx.abort(app.older_spinner_timer); app.older_spinner_timer = 0u32 }
     if app.last_scroll_height > 0.0f32 {
         app.prev_scroll_top = app.feed_top
@@ -249,7 +249,7 @@ fn newer_loaded(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
         let txt = bite.bytes_to_str(data)
         for line in txt.split("\n") { let _ = app.apply_record(mut ctx, line, false) }
     }
-    app.loading_newer.set(mut ctx, false)
+    app.loading_newer.set(false)
 }
 
 @derive(bite.EventHandler)
@@ -258,15 +258,15 @@ pub fn feed_scroll(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
         app.clear_tooltip(mut ctx)
         let dist = height - (top + client_height)
         // Only stay anchored at bottom when no newer messages exist below.
-        app.at_bottom = !app.has_newer.untrack() && (dist < 40.0f32 || (app.at_bottom && top >= app.feed_top))
-        app.show_jump.set(mut ctx, app.has_newer.untrack() || dist > 140.0f32)
+        app.at_bottom = !app.has_newer.get() && (dist < 40.0f32 || (app.at_bottom && top >= app.feed_top))
+        app.show_jump.set(app.has_newer.get() || dist > 140.0f32)
         app.feed_top = top
         app.last_scroll_height = height
         app.last_client_height = client_height
-        if !app.feed_opening && height > client_height + 40.0f32 && top < 320.0f32 && app.has_more.untrack() && !app.loading_older.untrack() && app.oldest_id > 0u64 {
+        if !app.feed_opening && height > client_height + 40.0f32 && top < 320.0f32 && app.has_more.get() && !app.loading_older.get() && app.oldest_id > 0u64 {
             load_older(mut app, mut ctx)
         }
-        if !app.feed_opening && dist < 280.0f32 && app.has_newer.untrack() && !app.loading_newer.untrack() && app.newest_id > 0u64 {
+        if !app.feed_opening && dist < 280.0f32 && app.has_newer.get() && !app.loading_newer.get() && app.newest_id > 0u64 {
             app.trigger_load_newer(mut ctx)
         }
     }
@@ -277,12 +277,12 @@ pub fn feed_watch(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     if ev is .Js { kind: .Data, data, .. } {
         if decode_feed_watch(data) is .Some(info) {
             if info.kind == FEED_EV_PROGRESS {
-                app.at_bottom = !app.has_newer.untrack() && info.at_bottom
-                app.show_jump.set(mut ctx, app.has_newer.untrack() || info.dist_px > 140.0f32)
+                app.at_bottom = !app.has_newer.get() && info.at_bottom
+                app.show_jump.set(app.has_newer.get() || info.dist_px > 140.0f32)
                 if info.msg_id > 0u64 {
                     app.advance_read_to(mut ctx, info.msg_id, info.deliberate, info.forward)
                 }
-                if info.at_bottom && !app.has_newer.untrack() {
+                if info.at_bottom && !app.has_newer.get() {
                     app.schedule_bottom_settle(mut ctx)
                 }
             } else if info.kind == FEED_EV_STOP {
@@ -295,8 +295,8 @@ pub fn feed_watch(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
                 if app.settle_timer != 0u32 { ctx.abort(app.settle_timer); app.settle_timer = 0u32 }
             } else if info.kind == FEED_EV_TOUCH_END {
                 app.touch_active = false
-                app.at_bottom = !app.has_newer.untrack() && info.at_bottom
-                if info.at_bottom && !app.has_newer.untrack() {
+                app.at_bottom = !app.has_newer.get() && info.at_bottom
+                if info.at_bottom && !app.has_newer.get() {
                     app.schedule_bottom_settle(mut ctx)
                 }
             } else if info.kind == FEED_EV_INTERACT {
@@ -310,28 +310,28 @@ pub fn feed_watch(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
 
 @derive(bite.EventHandler)
 pub fn feed_resize(mut app: SnackApp, mut ctx: bite.Cx) {
-    if app.at_bottom && !app.has_newer.untrack() && !app.feed_opening {
+    if app.at_bottom && !app.has_newer.get() && !app.feed_opening {
         feed_call(mut ctx, app.feed_ref, "followBottom", "auto")
     }
 }
 
 @derive(bite.EventHandler)
 fn jump_bottom(mut app: SnackApp, mut ctx: bite.Cx) {
-    if app.active_tab.untrack() == TAB_COMPONENTS {
+    if app.active_tab.get() == TAB_COMPONENTS {
         app.show_toast(mut ctx, "JumpLatest clicked")
         return
     }
-    let ch = app.active_ch.untrack()
-    if app.has_newer.untrack() {
+    let ch = app.active_ch.get()
+    if app.has_newer.get() {
         app.clear_on_feed_res = true
         app.pending_open_scroll = 2u8
-        app.loading_newer.set(mut ctx, false)
+        app.loading_newer.set(false)
         let req_id = ctx.stream_get("/api/snack/messages?channel=${ch}&limit=35", ctx.on(feed_loaded.with()))
         app.feed_framer.reset(req_id)
         app.feed_query.start(mut ctx, ch, req_id)
     } else {
         app.at_bottom = true
-        app.show_jump.set(mut ctx, false)
+        app.show_jump.set(false)
         feed_call(mut ctx, app.feed_ref, "setFeedForward", "1")
         feed_call(mut ctx, app.feed_ref, "scrollToBottom", "smooth")
         if app.newest_id > 0u64 {
@@ -342,14 +342,14 @@ fn jump_bottom(mut app: SnackApp, mut ctx: bite.Cx) {
 
 @derive(bite.EventHandler)
 fn jump_unread_line(mut app: SnackApp, mut ctx: bite.Cx) {
-    if app.active_tab.untrack() == TAB_COMPONENTS {
+    if app.active_tab.get() == TAB_COMPONENTS {
         app.show_toast(mut ctx, "UnreadLine: Jump to new messages")
         return
     }
-    if !app.channel_has_divider.untrack() { return }
-    let ch = app.active_ch.untrack()
-    let div_id = app.channel_divider_id.untrack()
-    let in_window = !app.has_more.untrack() || (app.oldest_id > 0u64 && app.oldest_id <= div_id)
+    if !app.channel_has_divider.get() { return }
+    let ch = app.active_ch.get()
+    let div_id = app.channel_divider_id.get()
+    let in_window = !app.has_more.get() || (app.oldest_id > 0u64 && app.oldest_id <= div_id)
     if in_window {
         feed_call(mut ctx, app.feed_ref, "scrollToChild", ".UnreadLine > .line|64|smooth")
     } else {
@@ -393,8 +393,8 @@ fn read_pause_timer(mut app: SnackApp) {
 @derive(bite.EventHandler)
 fn divider_settle_timer(mut app: SnackApp, mut ctx: bite.Cx) {
     app.settle_timer = 0u32
-    if app.touch_active || !app.at_bottom || app.has_newer.untrack() || !app.channel_has_divider.untrack() { return }
-    let ch = app.active_ch.untrack()
+    if app.touch_active || !app.at_bottom || app.has_newer.get() || !app.channel_has_divider.get() { return }
+    let ch = app.active_ch.get()
     if app.channels.untrack(ch) is .Some(c) {
         if c.unread == 0u32 && !c.marked_unread {
             app.start_divider_fade(mut ctx)
@@ -403,12 +403,12 @@ fn divider_settle_timer(mut app: SnackApp, mut ctx: bite.Cx) {
 }
 
 @derive(bite.EventHandler)
-fn divider_fade_timer(mut app: SnackApp, mut ctx: bite.Cx) {
+fn divider_fade_timer(mut app: SnackApp) {
     app.fade_timer = 0u32
-    app.channel_has_divider.set(mut ctx, false)
-    app.channel_divider_id.set(mut ctx, 0u64)
-    app.divider_fading.set(mut ctx, false)
-    app.divider_drawn.set(mut ctx, false)
+    app.channel_has_divider.set(false)
+    app.channel_divider_id.set(0u64)
+    app.divider_fading.set(false)
+    app.divider_drawn.set(false)
 }
 
 @derive(bite.EventHandler)

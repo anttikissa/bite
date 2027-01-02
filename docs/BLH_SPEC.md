@@ -29,7 +29,8 @@ Ordinary Blood generics and comparisons stay untouched: `Vec<u64>`, `a < b`, `a 
 - **Auto-properties:** Dynamic `value` on `<input>`, `<textarea>`, and `<select>`, and dynamic `checked` / `indeterminate` on `<input>`, automatically bind the live DOM property (`prop:*`). Use `attr:value={...}` to force an HTML attribute, and `prop:name={...}` for any other property.
 - **Enumerated booleans:** Dynamic `aria-*`, `draggable`, `spellcheck`, and `contenteditable` use `bite.enum_attr(...)`, serializing `bool` as `"true"` / `"false"` instead of toggling attribute presence.
 - **Directives and refs:** Keep `class:name={cond}`, `style:prop={val}`, `on:event={handler}`, `ref={dom_ref}`, and `attach={dom_ref.attach(...)}`.
-- **Events:** In a function with one `bite.Cx` parameter, `on:click={save}` and `on:click={remove.with(id)}` bind marked event handlers to that context. Explicit bindings and expressions that return a handler keep their meaning. Every `on:*` value goes through `bite.event_hole`, so other types are compile errors.
+- **Signals:** On a typed parameter's direct `bite.Signal<T>` field, `app.count.get()` reads the value and `app.count.set(value)` updates it. Bite supplies the context in marked components and event handlers. In helpers, declare a `mut ctx: bite.Cx` parameter. Explicit calls with `mut ctx` remain valid.
+- **Events:** `on:click={save}` and `on:click={remove.with(id)}` bind marked event handlers to the component's context. A helper must have one `bite.Cx` parameter. Explicit bindings and expressions that return a handler keep their meaning. Every `on:*` value goes through `bite.event_hole`, so other types are compile errors.
 - **Fragments:** Use `<>...</>` when returning multiple root siblings from a value expression. Adjacent root elements in a block tail merge automatically.
 
 ## 4. Control-Flow Tags

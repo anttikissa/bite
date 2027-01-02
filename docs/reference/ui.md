@@ -33,7 +33,7 @@ pub struct Program<S> {
 
 Mount components with `<Row {id} />` in `.blh` (or `bite.child(Row.with(id))`, `bite.for_each`, or `bite.portal` in `.blood`). In `.blh`, write `on:click={reset}` or `on:click={remove.with(id)}`. In `bite.html`, pass `remove.with(id)` to `ctx.on`.
 
-## Example
+## Example in `.blh`
 
 ```blood
 namespace counter
@@ -57,14 +57,14 @@ pub fn App.new() -> App {
 }
 
 @derive(bite.EventHandler)
-fn boot(mut app: App, mut ctx: bite.Cx) { app.count.set(mut ctx, 10i64) }
+fn boot(mut app: App) { app.count.set(10i64) }
 
 @derive(bite.EventHandler)
-fn add(mut app: App, mut ctx: bite.Cx, n: i64) { app.count.set(mut ctx, app.count.untrack() + n) }
+fn add(mut app: App, n: i64) { app.count.set(app.count.get() + n) }
 
 @derive(bite.Component)
-fn view(app: App, mut ctx: bite.Cx) -> bite.View {
-    bite.html"<button type='button' on:click=${ctx.on(add.with(1i64))}>${app.count.get(mut ctx)}</button>"
+fn view(app: App) -> bite.View {
+    <button type="button" on:click={add.with(1i64)}>{app.count.get()}</button>
 }
 ```
 

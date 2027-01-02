@@ -46,11 +46,11 @@ fn stats_timer(mut app: SnackApp, mut ctx: bite.Cx) {
 }
 
 @derive(bite.EventHandler)
-fn stats_loaded(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
+fn stats_loaded(mut app: SnackApp, ev: bite.Event) {
     if ev is .Net { kind: .Done, status: 200u16, data, .. } {
         let body = bite.bytes_to_str(data)
         if (try std.json.decode<ServerStats>(body)).ok() is .Some(st) {
-            app.server_stats.set(mut ctx, st)
+            app.server_stats.set(st)
         }
     }
 }
@@ -58,7 +58,7 @@ fn stats_loaded(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
 @derive(bite.EventHandler)
 fn toggle_stats(mut app: SnackApp, mut ctx: bite.Cx) {
     ctx.stop_propagation()
-    app.stats_open.set(mut ctx, !app.stats_open.untrack())
+    app.stats_open.set(!app.stats_open.get())
 }
 
 @derive(bite.EventHandler)
@@ -75,7 +75,7 @@ fn url_changed(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
         let shown = bite.str_eq(url.raw, app.shown_url)
         app.shown_url = ""
         if shown { return }
-        app.stats_open.set(mut ctx, false)
+        app.stats_open.set(false)
         app.apply_route(mut ctx, url)
     }
 }
@@ -89,7 +89,7 @@ fn me_loaded(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
 }
 
 @derive(bite.EventHandler)
-fn users_loaded(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
+fn users_loaded(mut app: SnackApp, ev: bite.Event) {
     if ev is .Net { kind: .Done, data, .. } {
         let txt = bite.bytes_to_str(data)
         let out: Vec<UserInfo> = []
@@ -105,7 +105,7 @@ fn users_loaded(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
                 })
             }
         }
-        app.users_list.set(mut ctx, move out)
+        app.users_list.set(move out)
     }
 }
 
@@ -114,10 +114,10 @@ fn channels_loaded(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     if ev is .Net { kind: .Done, data, .. } {
         let txt = bite.bytes_to_str(data)
         for line in txt.split("\n") { let _ = app.apply_record(mut ctx, line, false) }
-        let req_slug = app.requested_slug.untrack()
+        let req_slug = app.requested_slug.get()
         if !req_slug.is_empty() {
             if app.find_channel_by_slug(req_slug) is .Some(cid) {
-                app.active_ch.set(mut ctx, cid)
+                app.active_ch.set(cid)
             }
         }
     }
@@ -162,8 +162,8 @@ fn overview_loaded(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
                 let _ = app.apply_record(mut ctx, line, false)
             }
         }
-        if !dm_prevs.is_empty() { app.dm_previews.set(mut ctx, move dm_prevs) }
-        if !act_items.is_empty() { app.activity_items.set(mut ctx, move act_items) }
+        if !dm_prevs.is_empty() { app.dm_previews.set(move dm_prevs) }
+        if !act_items.is_empty() { app.activity_items.set(move act_items) }
     }
 }
 
@@ -178,14 +178,14 @@ fn feed_loaded(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
             .Done => {
                 let lines = app.feed_framer.feed(req_id, data, true)
                 for line in lines { let _ = app.apply_record(mut ctx, line, false) }
-                let cid = app.active_ch.untrack()
+                let cid = app.active_ch.get()
                 let _ = app.feed_query.resolve(mut ctx, req_id, cid)
                 let mode = app.pending_open_scroll
                 app.pending_open_scroll = 0u8
                 if mode == 2u8 {
                     app.feed_opening = false
                     app.at_bottom = true
-                    app.show_jump.set(mut ctx, false)
+                    app.show_jump.set(false)
                     feed_call(mut ctx, app.feed_ref, "setFeedForward", "1")
                     feed_call(mut ctx, app.feed_ref, "scrollToBottom", "smooth")
                     if app.newest_id > 0u64 {
@@ -195,7 +195,7 @@ fn feed_loaded(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
                     app.feed_opening = false
                     app.at_bottom = false
                     feed_call(mut ctx, app.feed_ref, "scrollToChild", ".UnreadLine > .line|64|smooth")
-                } else if app.channel_has_divider.untrack() {
+                } else if app.channel_has_divider.get() {
                     app.feed_opening = false
                     app.at_bottom = false
                     feed_call(mut ctx, app.feed_ref, "setFeedForward", "0")
@@ -206,7 +206,7 @@ fn feed_loaded(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
                 if app.pending_thread_id != 0u64 {
                     let pid = app.pending_thread_id
                     app.pending_thread_id = 0u64
-                    app.thread_parent.set(mut ctx, pid)
+                    app.thread_parent.set(pid)
                     let trid = ctx.stream_get("/api/snack/thread?channel=${cid}&parent=${pid}", ctx.on(thread_loaded.with()))
                     app.thread_framer.reset(trid)
                     app.thread_query.start(mut ctx, pid, trid)
@@ -227,7 +227,7 @@ fn sse_event(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
                 if status == 204u16 {
                     // SSE opened / reconnected: run catch-up replay from monotonic cursor
                     app.sse_sync.on_open()
-                    app.sse_live.set(mut ctx, true)
+                    app.sse_live.set(true)
                     if app.sse_sync.last_event_id > 0u64 {
                         let _ = ctx.fetch_get("/api/snack/changes?since=${app.sse_sync.last_event_id}", ctx.on(changes_loaded.with()))
                     }
@@ -235,7 +235,7 @@ fn sse_event(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
                 }
                 if status == 503u16 {
                     let _ = app.sse_sync.on_disconnect()
-                    app.sse_live.set(mut ctx, false)
+                    app.sse_live.set(false)
                     return
                 }
                 let lines = app.sse_framer.feed(req_id, data, false)
@@ -243,7 +243,7 @@ fn sse_event(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
             }
             .Done | .Error => {
                 let _ = app.sse_sync.on_disconnect()
-                app.sse_live.set(mut ctx, false)
+                app.sse_live.set(false)
             }
         }
     }
@@ -258,25 +258,25 @@ fn changes_loaded(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
 }
 
 @derive(bite.EventHandler)
-fn drafts_loaded(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
+fn drafts_loaded(mut app: SnackApp, ev: bite.Event) {
     if ev is .Net { kind: .Done, data, .. } {
         let txt = bite.bytes_to_str(data)
         let out: Vec<DraftEntry> = []
-        let cur_scope = "ch:${app.active_ch.untrack()}"
+        let cur_scope = "ch:${app.active_ch.get()}"
         for line in txt.split("\n") {
             let p = snack.common.trim_cr(line).split("\t")
             if p.len() >= 5u64 && bite.str_eq(p[0u64], "draft") {
                 let sc = p[1u64].clone()
                 let rev = snack.common.parse_u64_default(p[2u64], 0u64)
                 let dtxt = unescape_wire_text(p[4u64])
-                if bite.str_eq(sc, cur_scope) && app.draft.untrack().is_empty() {
-                    app.draft.set(mut ctx, dtxt.clone())
-                    app.draft_rev.set(mut ctx, rev)
+                if bite.str_eq(sc, cur_scope) && app.draft.get().is_empty() {
+                    app.draft.set(dtxt.clone())
+                    app.draft_rev.set(rev)
                 }
                 out.push(DraftEntry { scope: sc, rev, text: dtxt })
             }
         }
-        app.drafts_list.set(mut ctx, move out)
+        app.drafts_list.set(move out)
     }
 }
 
@@ -284,13 +284,13 @@ fn drafts_loaded(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
 fn draft_saved(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     app.ot_inflight = false
     app.ot_inflight_op = StringHolder { value: "" }
-    let acked_txt = app.draft.untrack()
+    let acked_txt = app.draft.get()
     if ev is .Net { kind: .Done, data, .. } {
         let txt = bite.bytes_to_str(data).trim()
         let p = txt.split("\t")
         if p.len() >= 2u64 && bite.str_eq(p[0u64], "draft_ack") {
-            let next_rev = snack.common.parse_u64_default(p[1u64], app.draft_rev.untrack())
-            app.draft_rev.set(mut ctx, next_rev)
+            let next_rev = snack.common.parse_u64_default(p[1u64], app.draft_rev.get())
+            app.draft_rev.set(next_rev)
         }
         if p.len() >= 4u64 {
             acked_txt = unescape_wire_text(p[3u64])
@@ -298,7 +298,7 @@ fn draft_saved(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
     }
     if !app.ot_pending_op.value.is_empty() {
         app.ot_pending_op = StringHolder { value: "" }
-        let cur_txt = app.draft.untrack()
+        let cur_txt = app.draft.get()
         if !bite.str_eq(acked_txt, cur_txt) {
             app.send_ot_draft_diff(mut ctx, acked_txt, cur_txt)
         }

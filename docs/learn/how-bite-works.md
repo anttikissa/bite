@@ -27,9 +27,9 @@ Understanding the two halves of that architecture makes Bite's performance profi
 
 Every function annotated with `@derive(bite.Component)` is an independent **reactive owner**.
 
-When Bite renders an owner, it passes a mutable context (`mut ctx: bite.Cx`). Every reactive read through that context records a dependency edge from that state handle to the current owner:
+When Bite renders a component, it records which values the component reads. In `.blh`, Bite supplies the context for signal fields automatically:
 
-- `app.count.get(mut ctx)` subscribes this owner to `count`.
+- `app.count.get()` subscribes this owner to `count`.
 - `app.rows.get(mut ctx, id)` subscribes this owner only to row `id`.
 - `app.selected.is_selected(mut ctx, id)` subscribes this owner only to selection changes involving `id`.
 - `app.summary.get(mut ctx, ...)` subscribes this owner to a cached `Memo<T>`.
@@ -44,7 +44,7 @@ In [SolidJS](https://docs.solidjs.com/concepts/reactivity), each component funct
 
 Bite intentionally uses **component-owner reactivity** instead — the same execution granularity used by [Vue 3's component render effect](https://vuejs.org/guide/extras/reactivity-in-depth.html), [MobX `observer`](https://mobx.js.org/understanding-reactivity.html), and [Preact Signals](https://preactjs.com/guide/v10/signals/):
 
-1. **Ordinary Blood control flow and ownership:** Blood enforces value ownership and does not store heap-allocated capturing closures across renders. With component owners, `let count = app.count.get(mut ctx)` is a plain local variable — standard `if`, `match`, `for`, and borrowed `view` slices work with zero closure traps or stale-snapshot surprises.
+1. **Ordinary Blood control flow and ownership:** Blood enforces value ownership and does not store heap-allocated capturing closures across renders. With component owners, `let count = app.count.get()` is a plain local variable — standard `if`, `match`, `for`, and borrowed `view` slices work with zero closure traps or stale-snapshot surprises.
 2. **Tiny memory footprint:** Storing one subscription edge per owner instead of one closure + subscriber list per DOM expression keeps WebAssembly memory tight (matching Solid 2's RAM at 10,000 rows in [Benchmarks](/benchmarks)).
 3. **Predictable performance scaling:** When a list has 10,000 rows, each `<Row {id} />` is its own component owner. Updating one row or toggling selection wakes 1 or 2 tiny row owners, not the list or the rest of the page.
 
