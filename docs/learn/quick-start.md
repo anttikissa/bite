@@ -10,7 +10,7 @@ Run the installer. It needs `git`. If Blood or Clang is missing, it offers to in
 curl https://bite.kissa.dev/install.sh | sh
 ```
 
-The script downloads the latest release and builds `~/.blood/bin/bite`. It also copies the small browser host files (`bite.js` and `bite.min.js`) to `~/.blood/share/bite/`.
+The script downloads the latest release and builds `~/.blood/bin/bite`. Open a new terminal so your shell can find `bite`.
 
 To update an existing installation later, run `bite update` (or `bite update --check` to check for a newer release first).
 
@@ -24,128 +24,82 @@ cd counter
 bite dev
 ```
 
-You can also create an app inside a fresh directory you already made (`mkdir counter && cd counter && bite new`), or choose another starter with `--template bare` or `--template fullstack`.
+Open `http://127.0.0.1:8173`. Click **+1** a few times. Leave `bite dev` running.
 
-`bite new` writes a plain [Blood package](https://blood-lang.org) (`package.blood`, `bite.toml`, `AGENTS.md`, and `.blh` starter files under `client/`). If you prefer wiring an existing Blood package by hand:
+## 3. Change the counter
 
-```sh
-blood new counter
-cd counter
-rm main.blood
-blood pkg add github:anttikissa/bite@v0.0.30.8 --path pkg/bite
-```
-
-Set `package.blood` to expose Bite's WASM exports via `ffi`:
-
-```blood
-Package {
-    name: "counter"
-    src: "."
-    entry: "counter.root"
-    deps: [Dep { name: "bite", source: .Git { url: "https://github.com/anttikissa/bite.git", tag: "v0.0.30.8", path: "pkg/bite" }, caps: [] }]
-    caps: []
-    test_caps: []
-    ffi: Ffi { symbols: ["bite_*"] }
-}
-```
-
-> **Why `caps: []`?** Browser code cannot use files, the network, or other system features directly, so the app needs no permissions. Your app asks for browser actions through `Cx`.
-
-## 3. Write your first component in `.blh`
-
-Create `client/main.blh` (you can place files in any folder you choose; `bite.toml` points Bite at your Blood entry):
+Open `client/components/Counter.blh`. The counter shows the current value of `app.count`:
 
 ```html
-namespace counter
+<span class="value">{app.count.get()}</span>
+```
 
-pub fn App.parts() -> bite.Program<App> {
-    bite.Program {
-        init: App.new
-        view: view.with()
-    }
-}
+The **+1** button calls `add` with the number to add:
 
+```html
+<button type="button" class="primary" on:click={add.with(1i64)}>+1</button>
+```
+
+```blood
+@derive(bite.EventHandler)
+fn add(mut app: App, n: i64) { app.count.set(app.count.get() + n) }
+```
+
+`get()` reads the count. `set()` changes it. Bite runs `Counter` again when the count changes because `Counter` read it. The handler runs only when you click.
+
+Replace the **+1** button with this one and save:
+
+```html
+<button type="button" class="primary" on:click={add.with(5i64)}>+5</button>
+```
+
+The label changes and the count stays the same. Click **+5** to increase the count by five. Click **Reset** to return to zero.
+
+## 4. Find the state
+
+Open `client/main.blh`. The app stores the count in a `Signal<i64>`:
+
+```blood
 @derive(bind.Pack, bite.Schema)
 pub struct App {
-    pub count: bite.Signal<u64>
+    pub count: bite.Signal<i64>
 }
 
 pub fn App.new() -> App {
     let ids = bite.Ids.new()
-    App { count: ids.signal(0) }
-}
-
-@derive(bite.EventHandler)
-fn add(mut app: App, n: u64) {
-    app.count.set(app.count.get() + n)
-}
-
-@derive(bite.EventHandler)
-fn reset(mut app: App) {
-    app.count.set(0)
-}
-
-@derive(bite.Component)
-fn view(app: App) -> bite.View {
-    let count = app.count.get()
-
-    <main class="Apples">
-      <h1>
-        <match count>
-          <case 0>No apples</case>
-          <case 1>One apple</case>
-          <case n if (n > 99)>99+ apples</case>
-          <case n>{n} apples</case>
-        </match>
-      </h1>
-      <div class="actions">
-        <button type="button" on:click={add.with(1)}>Add one</button>
-        <button type="button" on:click={add.with(50)}>Add 50</button>
-        <if (count > 0)>
-          <button type="button" on:click={reset}>Eat them all</button>
-        </if>
-      </div>
-    </main>
+    App { count: ids.signal(0i64) }
 }
 ```
 
-- `App.parts()` names the initial state and the outermost component.
-- Create one `bite.Ids` in `App.new()` and use it for all signals so each gets a unique ID.
-- `app.count.get()` reads the count. Bite updates the view when the count changes. The handler runs only on a click.
-- `@derive(bite.Component)` marks a component owner function.
-- `@derive(bite.EventHandler)` marks an event handler function (`add.with(1)` passes typed arguments).
-- `.blh` compiles real HTML tags, `<match>`, and `<if>` into precomputed static templates with 1-to-1 line numbers.
+Create one `bite.Ids` in `App.new()`. Use it for every signal in this app so each has a unique ID. `ids.signal(0i64)` starts the count at zero.
 
-`bite dev`, `bite check`, and `bite build` compile `.blh` files and connect marked functions automatically. Run `bite check` to typecheck your app and `.blh` templates without building binaries. After you add, rename, or remove a `.blh` file or marked function, run `bite check` (or keep `bite dev` running) before a plain `blood test`.
+`App.parts()` tells Bite to create the state with `App.new` and draw the page with `view`. The page includes `<Counter />`. Bite passes the same `app` to the component and its event handlers.
 
-Create `bite.toml` in the project root:
-
-```toml
-[app]
-entry = "counter.root"
-```
-
-## 4. Run the dev server
-
-```sh
-bite dev
-```
-
-Open `http://127.0.0.1:8173`. Bite compiles your `.blh` and Blood code to `dist/dev/apps/app.wasm`, bundles colocated CSS, and watches for changes.
-
-Edit the heading or add a button and save. Bite recompiles the module and preserves your live `count` value automatically via `bite.Schema` and `bind.Pack`.
+`bind.Pack` lets Bite save the state on hot reload. `bite.Schema` lets it check whether the new code can use that state. Changing a button keeps the count. Changing the fields of `App` can reset it.
 
 ## 5. Build for production
 
+Stop `bite dev` with Ctrl+C. Check the code, run the starter's test, then build and serve the app:
+
 ```sh
+bite check
+blood test
 bite build
 bite serve
 ```
 
-`bite build` compiles your WASM module with size optimization and thin LTO, and writes `dist/apps/app.wasm`. Pass `--full` for full LTO on critical releases.
+`bite check` checks your Blood code and `.blh` templates without building binaries. Run it before `blood test` after adding, removing, or renaming a component, an event handler, or a `.blh` file.
+
+`bite build` writes `dist/apps/app.wasm`. Pass `--full` for full link-time optimization.
+
+## Other ways to start
+
+- In an empty directory, run `bite new` without a project name.
+- For an empty shell, use `bite new myapp --template bare`. For an app with a server and database, use `bite new myapp --template fullstack`.
+- For an existing Blood package, use the same Bite version as your CLI (`bite --version`). Copy the `bite` dependency and `ffi` settings from a fresh starter's `package.blood`. Set `[app]` in `bite.toml` to point to your entry, for example `entry = "counter.root"`. You can put components in any directory.
 
 ## Next steps
 
-- Learn how projects scale from client-only to full-stack in [Project shapes](/docs/project-shapes).
-- Read [How Bite Works Under the Hood](/docs/concepts/how-bite-works) to see how component-owner reactivity and static templates fit together.
-- Explore `Signal<T>`, `Memo<T>`, `Projection`, and `Collection<T>` in [Reactivity & State](/docs/concepts/reactivity).
+- [Reactivity & State](/docs/concepts/reactivity) explains why the counter updates when you click.
+- [Components & Blood HTML](/docs/concepts/components) shows how the same pattern works in a form.
+- [Project shapes](/docs/project-shapes) shows how to add a server or workers to a browser app.

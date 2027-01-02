@@ -25,8 +25,20 @@ Returns a `ViewList` that implements `IntoHole` and flattens directly into sibli
 
 ## Example
 
+In `.blh`, write an inline `<for>` loop. If the component reads the list from a signal, Bite updates the list when that signal changes:
+
+```html
+<nav class="tabs">
+  <for name in app.tabs.get()>
+    <button class="tab">{name}</button>
+  </for>
+</nav>
+```
+
+In plain `.blood`, pass the list to `bite.for_each_view`:
+
 ```blood
-let tabs: Vec<str> = ["All", "Active", "Done"]
+let tabs = app.tabs.get(mut ctx)
 bite.html"""
 <nav class="tabs">
   ${bite.for_each_view(tabs, { name =>

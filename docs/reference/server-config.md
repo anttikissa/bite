@@ -55,7 +55,7 @@ Each line in `[cron]` starts one program at the given times:
 ## CLI commands
 
 - `bite new [DIR]` creates a new Bite project (`--template basic|bare|fullstack`, `--name NAME`, `-y`). Without `DIR`, it inspects the current directory: if empty or fresh, it offers to scaffold there without overwriting existing files; otherwise it offers to create a new subfolder.
-- `bite dev` builds unoptimized dev targets into `dist/dev/`, serves the app, and watches traced `.blood` and `.css` files.
+- `bite dev` builds unoptimized dev targets into `dist/dev/`, serves the app, and watches the `.blh`, `.blood`, and `.css` files the app uses.
 - `bite check` compiles `.blh` templates, updates generated dispatch files, and typechecks all apps, extra WebAssembly modules, `server`, `workers`, and `[cron]` entries without building binaries.
 - `bite build` compiles production targets with fast defaults: thin LTO (`--opt z` or `--opt 3`) for WebAssembly modules and `--opt 1 --lto off` for `server`, `workers`, and `[cron]` jobs. Pass `bite build --full` for full LTO (`--lto full`, plus `--opt 3` on native binaries).
 - `bite serve` starts the production server, supervises any configured `workers`, and runs `[cron]` jobs at their times. The server, workers, and running jobs stop when `bite serve` ends. On macOS and Linux, they also stop after a crash or a forced kill of `bite serve`.

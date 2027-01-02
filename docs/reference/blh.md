@@ -37,7 +37,7 @@ If you know JSX, the mental model is the same: functions return UI, `{expr}` int
 
 | Syntax | Meaning | Example |
 |---|---|---|
-| `{expr}` | Escaped text or child `View` / `Hole` | `<span>{count}</span>` |
+| `{expr}` | Escaped text or child `View` / `Hole` | `<span>{app.count.get()}</span>` |
 | `{@html expr}` | Trusted raw HTML (`bite.raw_html(expr)`) | `<div class="md">{@html rendered}</div>` |
 | `attr={expr}` | Dynamic HTML attribute | `<a href={url}>Open</a>` |
 | `attr="...${expr}..."` | Partial string interpolation inside a quoted attribute | `<a href="/users/${id}">Profile</a>` |
@@ -57,11 +57,19 @@ If you know JSX, the mental model is the same: functions return UI, `{expr}` int
 | `on:event={handler}` | Attaches a delegated browser event handler. Other values, such as text or numbers, are compile errors. |
 | `ref={dom_ref}` / `attach={dom_ref.attach(...)}` | Binds a `DomRef` or JS attachment. |
 
+## Signals
+
+Read a signal in a Blood expression or in markup. Both `let count = app.count.get()` and `<span>{app.count.get()}</span>` make the component update when the count changes.
+
+In an event handler, `app.count.set(app.count.get() + 1)` reads the current value and adds one. Changes to the count do not run the handler again.
+
+Use these calls on a direct `bite.Signal<T>` field of a typed parameter such as `app: App`. See [Signal](/docs/reference/signal) for helpers, nested fields, and plain `.blood` files.
+
 ## Event handlers
 
 Use `on:click={reset}` for a function marked with `@derive(bite.EventHandler)`. Use `on:click={remove.with(item.id)}` to save the current ID when Bite renders the button. The click runs `remove` with that ID. If the handler declares `ev: bite.Event`, Bite also passes the event. Omit `ev` and `ctx` from the handler when you do not use them.
 
-The function that renders the button needs one `bite.Cx` parameter. Its name can vary. If you already have a `bite.Handler`, pass it directly. Ordinary function calls still run during rendering.
+Bite supplies the context in a marked component. A plain helper that binds a marked handler needs one `bite.Cx` parameter. If you already have a `bite.Handler`, pass it directly. Ordinary function calls still run during rendering.
 
 > **Watch out for nested callbacks.** If the enclosing function takes `ctx` and a callback receives `rctx`, `on:click={retry}` still uses `ctx`. To bind the button to the callback's context, name it explicitly:
 
@@ -168,8 +176,8 @@ Declare `children: bite.View` on any `@derive(bite.Component)` function to recei
 
 ```html
 @derive(bite.Component)
-fn Dialog(app: App, mut ctx: bite.Cx, title: str, children: bite.View) -> bite.View {
-    <section class="Dialog">
+fn Dialog(app: App, title: str, open: bool, children: bite.View) -> bite.View {
+    <section class="Dialog" hidden={!open}>
       <h2>{title}</h2>
       <div class="body">{children}</div>
     </section>

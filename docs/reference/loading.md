@@ -21,20 +21,16 @@ pub fn Loading.is_pending(l: Loading, mut ctx: Cx) -> bool
 - `l.show(mut ctx, body, fallback)` — renders `body`. While any descendant emits `bite.suspend()`, hides `body` and shows `fallback`.
 - `l.is_pending(mut ctx)` — returns whether a descendant is waiting, and subscribes this owner to changes.
 
-## Example
+## Example in `.blh`
 
-```blood
-// In App.new:
-waiting: ids.loading(),
+Create `waiting: ids.loading()` in `App.new()`. In the component, put both panes inside the same boundary:
 
-// In a component:
-let body = bite.html"""
-<div class="Panels">
-  ${bite.child(view_pane_a.with())}
-  ${bite.child(view_pane_b.with())}
+```html
+let body = <div class="Panels">
+  <PaneA />
+  <PaneB />
 </div>
-"""
-app.waiting.show(mut ctx, body, bite.html"<p class='loading'>Loading panels...</p>")
+app.waiting.show(mut ctx, body, <p class="loading">Loading panels...</p>)
 ```
 
 Both panes load at the same time. The fallback disappears when both are ready.

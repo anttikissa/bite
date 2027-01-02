@@ -20,7 +20,7 @@ A reactive web framework for [Blood](https://github.com/anomalyco/blood) WebAsse
 
 Write the browser UI, heavy browser compute, and the native server in one compiled language. There is no virtual DOM and no JavaScript toolchain.
 
-Components use signals and Blood HTML (`.blh`), our take on JSX with real HTML: PascalCase component tags (`<TodoRow {id} />`, `<Dialog title="Hi">...</Dialog>`) and native `<if>` / `<match>` / `<for>` control flow. There is nothing to register.
+Components use signals and Blood HTML (`.blh`), our take on JSX with real HTML: PascalCase component tags (`<TodoRow {id} />`, `<Dialog title="Hi">...</Dialog>`) and native `<if>` / `<match>` / `<for>` control flow. In this counter, `get()` reads the count and `set()` changes it. Bite updates the view when the count changes.
 
 ```html
 @derive(bite.EventHandler)
@@ -96,7 +96,7 @@ Bite was born on 2026-12-28. Because version numbers track Blood compiler releas
 |---|---|---|---|
 | **Phase 1: Feature parity** | Match modern React / Solid 2 app capabilities | Done | Core reactive UI, `Memo<T>`, routing with View Transitions, portals, HMR, `Loading`/`Errored`, DOM ref lifecycle, and zero-bundler JS interop all ship |
 | **Phase 2: Performance & footprint** | Within 10% of Solid 2 on DOM speed; less RAM than JS frameworks on real apps; < 50 KB Brotli hello-world transfer | Targets hit | Benchmarks on Blood 0.0.30 sit within 1.5% of Solid 2 on DOM speed (1.046x vs 1.030x), beat Vue 3.5, blood-web, and React 19, and rank #1 on 10k-row tab RAM (182.7 MB vs 190.1 MB), with 44.3 KB Brotli hello world |
-| **Phase 3: Ideal Blood DX** | Find the best way to express DOM UI in Blood | ~85% | Blood HTML (`.blh`) ships across all examples with HTML tags, `<if>` / `<match>` / `<for>`, PascalCase component tags, live `children: bite.View`, conditional opening-tag attributes, and compile-time static templates. Event handler shorthand and further DX polish remain |
+| **Phase 3: Ideal Blood DX** | Find the best way to express DOM UI in Blood | ~85% | Blood HTML (`.blh`) ships across all examples with HTML tags, `<if>` / `<match>` / `<for>`, PascalCase component tags, live `children: bite.View`, conditional opening-tag attributes, and compile-time static templates. Read signals with `get()`, write them with `set(value)`, and bind handlers with `on:click={reset}` |
 
 ### Phase 1 checklist
 
@@ -188,15 +188,11 @@ Or create an app inside an empty or fresh folder you already made (`mkdir myapp 
 
 Open `http://127.0.0.1:8173`. `bite dev` compiles WASM, traces your imports to watch Blood files and bundle colocated component CSS, serves a clean HTML shell (or your own `html`), and hot-reloads on save.
 
-Every Bite app is still a plain Blood package with explicit wiring in `bite.toml`, so you can also add Bite to any existing Blood package with `blood pkg add github:anttikissa/bite@v0.0.30.8 --path pkg/bite` and `ffi: Ffi { symbols: ["bite_*"] }`.
+Every Bite app is still a plain Blood package with explicit wiring in `bite.toml`, so you can also add Bite to any existing Blood package with the `bite` dependency and `ffi` settings from a fresh starter's `package.blood`. Use the same version for the CLI and the package.
 
 ### Full-stack app (UI + server + workers in one project)
 
-Add `pkg/bite.server` to the same project:
-
-```sh
-blood pkg add github:anttikissa/bite@v0.0.30.8 --path pkg/bite.server
-```
+Use `bite new myapp --template fullstack` for a new project. For an existing app, copy the `bite.server` dependency and grants from a full-stack starter that uses the same Bite version.
 
 Declare the server, optional background workers, scheduled jobs, app settings, and browser apps in `bite.toml` (put your files in any folders you like):
 
@@ -238,7 +234,7 @@ With `bite dev`, you can edit a form and see the result without reloading the pa
 
 ### Which form values survive?
 
-Try typing a task in [Todo](examples/todo/client/main.blood) without submitting it. Change the button label in [TodoForm](examples/todo/client/components/TodoForm.blh) and save. The draft survives because `TodoApp` stores it in a `bite.Signal<str>`. The binding works in both directions:
+Try typing a task in [Todo](examples/todo/client/components/Todo.blh) without submitting it. Change the button label in [TodoForm](examples/todo/client/components/TodoForm.blh) and save. The draft survives because `TodoApp` stores it in a `bite.Signal<str>`. The binding works in both directions:
 
 ```html
 <input type="text" value={app.draft.get()} on:input={edit_draft}>
@@ -248,7 +244,9 @@ Try typing a task in [Todo](examples/todo/client/main.blood) without submitting 
 
 ```blood
 @derive(bite.EventHandler)
-fn edit_draft(mut app: TodoApp, ev: bite.Event) { if ev is .Input { text, .. } { app.draft.set(text.clone()) } }
+fn edit_draft(mut app: TodoApp, ev: bite.Event) {
+    if ev is .Input { text, .. } { app.draft.set(text.clone()) }
+}
 ```
 
 If you read the fields only on submit, the snapshot has no record of what you typed. In a checkout form, for example, bind the name and payment method. The view can then show the card fields again when the restored payment method is credit card.

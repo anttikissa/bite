@@ -8,13 +8,13 @@ Your Blood code never touches JS globals directly. Instead, `Cx` and `DomRef` qu
 
 ## Element references (`DomRef`) and commands
 
-Allocate a `DomRef` from `Ids` and place `${app.input_ref}` inside an opening tag:
+In `App.new()`, create `input_ref` with `ids.dom_ref()`. In `.blh`, bind it to the input with `ref`. The `draft` signal holds the text:
 
-```blood
-<input type="text" ${app.input_ref} prop:value=${draft} on:input=${ctx.on(edit_draft.with())}>
+```html
+<input type="text" ref={app.input_ref} value={app.draft.get()} on:input={edit_draft}>
 ```
 
-In `on()`, queue imperative commands that execute after the DOM flush:
+The [input handler](/docs/concepts/components) saves the text with `app.draft.set(text.clone())`. To focus the input after a submit, declare `mut ctx: bite.Cx` in the submit handler and call `ctx.focus(app.input_ref)`. Bite runs these commands after updating the page:
 
 - `ctx.focus(r)` / `ctx.focus_no_scroll(r)` — move focus safely.
 - `ctx.set_selection(r, start_u16, end_u16)` — set input/textarea selection in UTF-16 code units.

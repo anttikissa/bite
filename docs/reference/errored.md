@@ -23,27 +23,21 @@ pub fn Errored.reset(e: Errored, mut ctx: Cx)
 - `e.error(mut ctx)` — returns the current error message, and subscribes this owner to changes.
 - `e.reset(mut ctx)` — clears the error and mounts `body` again.
 
-## Example
+## Example in `.blh`
+
+Create `waiting: ids.loading()` and `errored: ids.errored()` in `App.new()`. Use the callback's context, `rctx`, to connect the retry button to its handler:
+
+```html
+let panels = app.waiting.show(mut ctx, body, <p class="loading">Loading panels...</p>)
+app.errored.show(mut ctx, panels, { err, mut rctx =>
+    <div class="error">
+      <p>{err}</p>
+      <button type="button" on:click={rctx.on(retry.with())}>Retry</button>
+    </div>
+})
+```
 
 ```blood
-// In App.new:
-waiting: ids.loading(),
-errored: ids.errored(),
-
-// In a component:
-let panels = app.waiting.show(mut ctx, body, bite.html"<p class='loading'>Loading panels...</p>")
-app.errored.show(
-    mut ctx,
-    panels,
-    { err, mut ctx => bite.html"""
-        <div class="error">
-          <p>${err}</p>
-          <button on:click=${ctx.on(retry.with())}>Retry</button>
-        </div>
-    """ },
-)
-
-// In an event handler:
 @derive(bite.EventHandler)
 fn retry(mut app: App, mut ctx: bite.Cx) {
     app.errored.reset(mut ctx)

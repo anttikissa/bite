@@ -26,7 +26,7 @@ The installer builds `~/.blood/bin/bite` and adds `~/.blood/bin` to your shell `
 Every Bite app is a plain Blood package wired explicitly in `bite.toml`:
 
 1. `package.blood` adds Bite and declares `ffi: Ffi { symbols: ["bite_*"] }` so Blood exports Bite's WASM entry points.
-2. UI code lives in any folder you choose (for example `client/main.blood`, matching the [Todo app](https://github.com/anttikissa/bite/blob/main/examples/todo/client/main.blood)).
+2. UI code lives in any folder you choose (for example `client/main.blh` and `client/components/Counter.blh` in the starter).
 3. `bite.toml` declares your entries and optional `[settings]`:
 
 ```toml
@@ -45,7 +45,7 @@ css = "client/styles.css"
 
 ## Apple counter in Blood HTML (`.blh`)
 
-In the [live apple counter](https://bite.kissa.dev/), state lives in a single `Signal<u64>`. The component mixes real HTML tags with native Blood `<match>` and `<if>` control flow directly inside a Blood function:
+In the [live apple counter](https://bite.kissa.dev/), state lives in a single `Signal<u64>`. `app.count.get()` reads the count in both `view` and `add`. When `set()` changes the count, Bite runs `view` again. The buttons run `add` and `reset` only on a click:
 
 ```html
 @derive(bite.EventHandler)

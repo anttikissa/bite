@@ -4,9 +4,9 @@ Bite pairs explicit `bite.toml` project configuration and colocated component CS
 
 ## Colocated component CSS
 
-Put a `.css` file next to any `.blood` module, such as `TodoRow.blood` and `TodoRow.css`.
+Put the stylesheet beside the component, for example `TodoRow.blh` and `TodoRow.css`. This also works for plain `.blood` files.
 
-When serving `<url>/styles.css`, `bite.server` starts with your optional base `css` stylesheet from `bite.toml`. It then traces every reachable `.blood` module from the app's `entry` and appends only the matching `.css` files. Unused components add zero bytes, with no bundler or manual list. In `bite dev`, saving a `.css` file updates the page immediately without resetting app state.
+When serving `<url>/styles.css`, `bite.server` starts with your optional base `css` stylesheet from `bite.toml`. It then traces every reachable `.blh` and `.blood` module from the app's `entry` and appends only the matching `.css` files. Unused components add zero bytes, with no bundler or manual list. In `bite dev`, saving a `.css` file updates the page immediately without resetting app state.
 
 Bite bundles plain CSS without imposing a naming scheme or preprocessor. For example, you can scope a component's rules under its root class with native CSS nesting and `>` so rules do not leak into child components:
 
@@ -86,7 +86,7 @@ layer MyRoutes: bite.server.AppRoutes needs { sql.Db, http.SseHub } {
 
 - **Static & Brotli asset caching** with ETags and 304 Not Modified in prod.
 - **Access control (`AppRoutes.access`)** running before caches, 304, Markdown negotiation, and proxies, failing closed on non-root apps and sending `Cache-Control: private, no-store` on private responses.
-- **Live HMR (`/__hmr`)** in dev driven by entry-based tracing over `.blood` and `.css` files.
+- **Live HMR (`/__hmr`)** in dev driven by entry-based tracing over `.blh`, `.blood`, and `.css` files.
 - **SSR `PublicPage` routing**, `robots.txt`, `sitemap.xml`, `/llms.txt`, `Accept: text/markdown`, and real 404 pages.
 - **Reverse proxies (`ProxyRule`)** and **sibling process supervision (`ProcessSpec`)** with crash backoff and reverse-order clean shutdown. On macOS and Linux, the processes also stop if the supervising server crashes or is killed by force.
 

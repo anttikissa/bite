@@ -25,18 +25,17 @@ pub fn Projection.set(mut s: Projection, mut ctx: Cx, next: Option<u64>)
 - `s.untrack()` — reads the current selection without subscribing.
 - `s.set(mut ctx, next)` — updates the selection. If unchanged, does nothing. Otherwise wakes only the old ID's subscriber, the new ID's subscriber, and any `s.get` reader.
 
-## Example
+## Example in `.blh`
 
-```blood
-// Inside each of 1,000 table rows (only 2 rows rerun on click!):
+When the selection moves to another row, only the old and new rows need to update.
+
+```html
 @derive(bite.Component)
 fn view_row(app: App, mut ctx: bite.Cx, id: u64) -> bite.View {
     let active = app.selected.is_selected(mut ctx, id)
-    bite.html"""
-    <tr class:selected=${active} on:click=${ctx.on(select.with(id))}>
-      <td>${id}</td>
+    <tr class:selected={active} on:click={select.with(id)}>
+      <td>{id}</td>
     </tr>
-    """
 }
 
 @derive(bite.EventHandler)

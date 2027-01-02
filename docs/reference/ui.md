@@ -27,7 +27,8 @@ pub struct Program<S> {
 ## Marked functions
 
 - The first parameter is the app: `app: App` in a component, `mut app: App` in an event handler.
-- `mut ctx: bite.Cx` and `ev: bite.Event` are recognized by type and can be left out. Only event handlers can take an `Event`.
+- In `.blh`, Bite supplies the context for `app.count.get()`, `app.count.set(n)`, and `on:click={add}`. Declare `mut ctx: bite.Cx` for calls that use it directly, such as `ctx.focus(r)` or `app.items.ids(mut ctx)`.
+- Add `ev: bite.Event` only to handlers that need the event data. Bite recognizes `Cx` and `Event` by type.
 - All other parameters are typed props (and their types need `bind.Pack`, except an optional `children: bite.View` parameter). `@derive(bite.Component)` generates `{Name}.with(..)`, `{Name}Props`, and `{Name}.tag(..)` so PascalCase components work directly as tags in `.blh` (`<TodoRow {id} />`, `<Dialog title="Hi">...</Dialog>`).
 - Keep components free of side effects. Change state in event handlers.
 

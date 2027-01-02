@@ -22,10 +22,10 @@ Bite:           Runtime passes `app` directly to App, Layout, Feed, and Message
 
 Bite passes your app struct `app` to every component and event handler automatically. That single design choice removes the problem `Context` exists to solve:
 
-1. **Zero prop drilling.** Any deep component (including portals and adopted list items) already holds `app` and reads any `Signal<T>` or `Collection<T>` directly: `app.pref_compact.get()`.
+1. **Zero prop drilling.** A nested component can read `app.pref_compact.get()` directly. Its parents do not need to read or pass the preference.
 2. **No global-state hazard.** `app` belongs to one running app instance, not a module global. Server renders (`bite.render_app`), unit tests, and multiple mounted apps stay isolated.
 3. **Fine-grained by default.** Reading individual signals on `app` subscribes a component only to the fields it actually uses.
-4. **Explicit per-subtree data.** When two parts of one page need different local values (such as four Kanban columns or two editor panes), pass the ID to the component (`view_column.with(col)`, `view_panel.with(id)`) or an inline helper takes a normal argument.
+4. **Explicit per-subtree data.** When two parts of one page need different values, pass an ID to each component, for example `<Column {id} />`.
 
 Even for reusable UI helpers that do not know your `App` type, `Context<T>` did not help in Bite. Because Bite allocates reactive handles on `App` (`cs.context()`), a helper still needed `app` or the `Context<T>` handle passed as a parameter just to read it. Passing a plain value or `Signal<T>` directly is simpler and avoids the extra indirection.
 
@@ -33,7 +33,7 @@ Even for reusable UI helpers that do not know your `App` type, `Context<T>` did 
 
 We added `Context<T>` in v0.0.28.3 and adopted it across our examples. When we audited every call site across 18 apps, only 3 used it -- and none of them improved:
 
-- **Auth (`me_ctx`):** Replaced `app.me.get(mut ctx)` with `app.me_ctx.get_or(...)` inside functions that already received `app`. It added a second field and a provider wrapper for no gain.
+- **Auth (`me_ctx`):** The functions that needed the current user already received `app`. A second field and a provider wrapper did the same job as `app.me.get()`.
 - **Kanban (`col_ctx`):** Every card already stored `c.col` in `app.cards`. Context only avoided one lookup.
 - **Snack (`ws_ctx`):** Actively hurt performance. It bundled 7 unrelated signals (display name, presence, status emoji, status text, guest flag, compact mode, theme) into one `WorkspaceCtx` struct. Updating a user's status emoji or presence invalidated `ws_ctx` and re-rendered every `Message` in the feed, even though messages only cared about compact mode and author ownership.
 
@@ -41,11 +41,13 @@ On top of encouraging coarse context structs that defeat fine-grained reactivity
 
 ## Coming from React or Solid
 
+`bite.Cx` serves a different purpose. A component uses it for calls such as `ctx.url()`. An event handler uses it for commands such as `ctx.focus(r)`. Shared state lives on `app`.
+
 | React / Solid pattern | Bite equivalent |
 |---|---|
 | `ThemeContext` / `AuthContext` | Put `theme: Signal<str>` or `me: Signal<User>` on `App` and read `app.theme.get()` directly. |
 | Derived shared value in a provider | Put a `Memo<T>` on `App` and read `app.summary.get(mut ctx, ...)` anywhere. |
-| Subtree-scoped ID (column, tab, pane) | Pass the ID to the component (`view_card.with(id)`). |
+| Subtree-scoped ID (column, tab, pane) | Pass the ID to the component (`<Card {id} />`). |
 | Visual theme override for a subtree | Set a `data-theme` attribute and let native CSS custom properties cascade. |
 | Isolated state for SSR and tests | Construct a fresh `App.new()` per request or test -- no provider wrappers needed. |
 

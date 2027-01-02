@@ -20,6 +20,8 @@ pub fn empty() -> Hole
 pub fn raw_html(html: str) -> Hole
 ```
 
+In a plain `.blood` component, declare `mut ctx: bite.Cx` and pass it to signal methods, for example `let count = app.count.get(mut ctx)`. In a `.blh` component, write `let count = app.count.get()`.
+
 ## Supported interpolation types (`IntoHole`)
 
 You can place any of these directly inside `${...}`:

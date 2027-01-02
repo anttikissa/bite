@@ -87,6 +87,8 @@ fn online_changed(mut app: App, ev: bite.Event) { if ev is .Js { data, .. } { ap
 fn stop_watching(mut app: App, mut ctx: bite.Cx) { ctx.abort(app.watch) }
 ```
 
+Show the result with `<p>{app.status.get()}</p>`. When a reply changes `status`, Bite updates the paragraph.
+
 `ctx.js` returns the number of the call. Keep it if you want to stop the call. After `ctx.abort`, no more answers arrive.
 
 Choose the call that fits:
@@ -96,7 +98,7 @@ Choose the call that fits:
 | `ctx.js(name, data, reply)` | You want an answer. |
 | `ctx.js_at(ref, name, data, reply)` | The function also needs an element, such as a `<video>`. |
 | `ctx.post_js(.None, name, data)` | You do not need an answer. |
-| `${ref.attach(name, data, reply)}` in the HTML | The function must run for as long as the element is on the page. |
+| `attach={ref.attach(name, data, reply)}` in `.blh` | The function must run for as long as the element is on the page. |
 
 To send several values, use JSON: `JSON.stringify` in JavaScript, and a struct with `@derive(std.Json)` and `std.json.decode` in Blood.
 
@@ -111,6 +113,6 @@ To send several values, use JSON: `JSON.stringify` in JavaScript, and a struct w
 
 ## A full example to copy
 
-[Device Features](/examples/device) uses this pattern for location, compass, voice, video, and photos. Start from its [`bridge.js`](https://github.com/anttikissa/bite/blob/main/examples/device/client/bridge.js) and [`main.blood`](https://github.com/anttikissa/bite/blob/main/examples/device/client/main.blood).
+[Device Features](/examples/device) uses this pattern for location, compass, voice, video, and photos. Start from its [`bridge.js`](https://github.com/anttikissa/bite/blob/main/examples/device/client/bridge.js) and [`Device.blh`](https://github.com/anttikissa/bite/blob/main/examples/device/client/components/Device.blh).
 
 For Web Workers, see [Recipes](/recipes). For sound processing, see [Bite-106](/examples/bite-106).

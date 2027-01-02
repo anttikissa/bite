@@ -9,14 +9,14 @@ Bite treats asynchronous loading, HTTP/SSE streaming, and error recovery as firs
 
 ## Stale-while-revalidate with `Query<K, T>`
 
-Allocate a `Query<K, T>` from `Ids`:
+Create `feed` with `ids.query()` in `App.new()`. In the event handler that opens a channel, start the request:
 
 ```blood
 // Start a keyed GET request (cancels any earlier in-flight request automatically)
 let req_id = app.feed.fetch_get(mut ctx, channel_id, "/api/messages?ch=${channel_id}", ctx.on(feed_loaded.with()))
 ```
 
-In `on()`, handle `Event.Net` chunks and call `Query.resolve` or `Query.fail`. Both return `false` and ignore the reply if a newer request has already superseded `req_id`:
+In `feed_loaded`, handle `Event.Net` chunks and call `Query.resolve` or `Query.fail`. Both return `false` and ignore the reply if a newer request has already superseded `req_id`:
 
 ```blood
 @derive(bite.EventHandler)

@@ -29,7 +29,7 @@ Ordinary Blood generics and comparisons stay untouched: `Vec<u64>`, `a < b`, `a 
 - **Auto-properties:** Dynamic `value` on `<input>`, `<textarea>`, and `<select>`, and dynamic `checked` / `indeterminate` on `<input>`, automatically bind the live DOM property (`prop:*`). Use `attr:value={...}` to force an HTML attribute, and `prop:name={...}` for any other property.
 - **Enumerated booleans:** Dynamic `aria-*`, `draggable`, `spellcheck`, and `contenteditable` use `bite.enum_attr(...)`, serializing `bool` as `"true"` / `"false"` instead of toggling attribute presence.
 - **Directives and refs:** Keep `class:name={cond}`, `style:prop={val}`, `on:event={handler}`, `ref={dom_ref}`, and `attach={dom_ref.attach(...)}`.
-- **Signals:** On a typed parameter's direct `bite.Signal<T>` field, `app.count.get()` reads the value and `app.count.set(value)` updates it. Bite supplies the context in marked components and event handlers. In helpers, declare a `mut ctx: bite.Cx` parameter. Explicit calls with `mut ctx` remain valid.
+- **Signals:** On a typed parameter's direct `bite.Signal<T>` field declared in the same package, `app.count.get()` reads the value and `app.count.set(value)` updates it. A component or memo tracks its reads. A handler reads the current value. Bite supplies the context in marked components and event handlers. In helpers, declare a `mut ctx: bite.Cx` parameter. Explicit calls with `mut ctx` remain valid.
 - **Events:** `on:click={save}` and `on:click={remove.with(id)}` bind marked event handlers to the component's context. A helper must have one `bite.Cx` parameter. Explicit bindings and expressions that return a handler keep their meaning. Every `on:*` value goes through `bite.event_hole`, so other types are compile errors.
 - **Fragments:** Use `<>...</>` when returning multiple root siblings from a value expression. Adjacent root elements in a block tail merge automatically.
 
@@ -72,7 +72,7 @@ Inside control tags, you are already writing Blood. Single unspaced expressions 
 
 ### 4.3 `<for>` (Inline and Keyed)
 
-- **Inline list (`bite.view_list`):** compiles to a direct Blood `for` loop, so the body can freely use `mut ctx` (`on:click`, `Signal.get`, `Local.of`):
+- **Inline list (`bite.view_list`):** compiles to a direct Blood `for` loop, so the body can read signals, bind handlers, and call methods such as `app.menu.of(mut ctx)`:
   ```html
   <for p in prios>
     <option value={p.0}>{p.1}</option>
@@ -117,7 +117,7 @@ Any `@derive(bite.Component)` function gets a generated `<Name>Props` struct and
 - **Component with children:** declare `children: bite.View` on the component function:
   ```blood
   @derive(bite.Component)
-  fn Dialog(app: App, mut ctx: bite.Cx, title: str, children: bite.View) -> bite.View {
+  fn Dialog(app: App, title: str, children: bite.View) -> bite.View {
       <section class="Dialog">
         <h2>{title}</h2>
         <div class="body">{children}</div>

@@ -27,14 +27,14 @@ Understanding the two halves of that architecture makes Bite's performance profi
 
 Every function annotated with `@derive(bite.Component)` is an independent **reactive owner**.
 
-When Bite renders a component, it records which values the component reads. In `.blh`, Bite supplies the context for signal fields automatically:
+Bite records the values a component reads each time it runs. The same `app.count.get()` in an event handler just returns the current value. A memo tracks its own reads, even when a handler asks for its result.
 
 - `app.count.get()` subscribes this owner to `count`.
 - `app.rows.get(mut ctx, id)` subscribes this owner only to row `id`.
 - `app.selected.is_selected(mut ctx, id)` subscribes this owner only to selection changes involving `id`.
 - `app.summary.get(mut ctx, ...)` subscribes this owner to a cached `Memo<T>`.
 
-When an event handler writes to a signal or collection row, Bite marks **only the owners that read that exact handle** dirty, coalesces multiple writes in the same event into one flush pass, and reruns dirty owners shallowest-first.
+When `app.count.set(n)` changes the count, Bite schedules the components that read it. Bite groups writes from one event and runs the affected components in order, starting with the parents.
 
 If a branch stops reading a signal (for example, an `<if>` branch flips from true to false), Bite diffs the owner's read set and removes the stale subscription automatically.
 
@@ -101,7 +101,7 @@ Keyed loops (`<for id in ids key id><Card {id} /></for>`) reconcile child owners
 Bite separates server HTML from interactive WebAssembly cleanly instead of trying to hydrate one into the other:
 
 - **Pure server HTML (0 B JS, 0 B WASM):** Content pages, docs, landing pages, and data tables render natively in Blood directly to HTML bytes. No hydration markers, no serialized state blobs, and no hydration mismatch errors.
-- **Interactive WebAssembly (wholesale mount):** Interactive apps compile to freestanding zero-import WebAssembly (`wasm32-unknown-unknown`) and mount cleanly into their container.
+- **Interactive WebAssembly (wholesale mount):** Interactive apps compile to freestanding WebAssembly (`wasm32-unknown-unknown`) and mount cleanly into their container.
 
 See [Rendering & SSR](/docs/concepts/ssr) for server rendering modes, including direct-to-bytes streaming templates.
 
@@ -111,21 +111,21 @@ See [Rendering & SSR](/docs/concepts/ssr) for server rendering modes, including 
 
 | Framework | Reactivity granularity | DOM update strategy | Templates | SSR & hydration | Runtime |
 |---|---|---|---|---|---|
-| **Bite** | Component owners (`Signal`, `Collection`, `Projection`, `Memo`) | Compile-time static `<template>` + flat hole diffing (no VDOM) | Blood HTML (`.blh`) & `bite.html` | Pure SSR or wholesale WASM mount (**no hydration**) | Blood -> zero-import WASM + ~12 KB JS host |
+| **Bite** | Component owners (`Signal`, `Collection`, `Projection`, `Memo`) | Compile-time static `<template>` + flat hole diffing (no VDOM) | Blood HTML (`.blh`) & `bite.html` | Pure SSR or wholesale WASM mount (**no hydration**) | Blood -> WASM + ~12 KB JS host |
 | **[Solid 2](https://docs.solidjs.com/concepts/reactivity)** | Per-expression fine-grained closures (components run once) | Compiled DOM creation + direct reactive node bindings (no VDOM) | JSX compiled by Babel/Vite | SSR + hydration (SolidStart) | JavaScript |
 | **[Vue 3](https://vuejs.org/guide/extras/reactivity-in-depth.html)** | Component `ReactiveEffect` (tracks reads during render) | Compiler-optimized VDOM with static hoisting & patch flags | Single-File Components (`.vue`) | SSR + hydration (Nuxt / Vue SSR) | JavaScript |
 | **[Preact Signals](https://preactjs.com/guide/v10/signals/)** | Component tracking + direct text-node signal bindings | Lightweight VDOM diffing + signal text fast path | JSX / HTM | SSR + hydration | JavaScript |
 | **[MobX](https://mobx.js.org/understanding-reactivity.html)** | Tracked reactions / `observer` components | Delegates rendering to React/Preact VDOM | Host framework (usually JSX) | Host framework | JavaScript |
 | **[Lit](https://lit.dev/docs/templates/overview/)** | Reactive properties on Web Components | Static `<template>` cloning + dynamic part dirty checking (no VDOM) | JS tagged template literals (`html\`...\``) | Declarative Shadow DOM + hydration | JavaScript |
 | **[React](https://react.dev/learn/render-and-commit)** | Component state (`useState`); reruns subtree top-down | Virtual DOM fiber tree diffing + commit phase | JSX | SSR + RSC + hydration | JavaScript |
-| **[blood-web](https://github.com/anomalyco/blood-web)** | Elm-style `init`/`update`/`draw` (`Cmds`/`Subs`) + opt-in `View.memo` | 56 B flat-arena VDOM reconciler + optional `web.slots` template API | Blood builder functions (`View.tag`, `View.cls`) | Progressive tiers (0 B / tap JS / WASM islands) + **zero-marker in-place hydration** | Blood -> zero-import WASM + tiered JS runtimes |
+| **[blood-web](https://github.com/anomalyco/blood-web)** | Elm-style `init`/`update`/`draw` (`Cmds`/`Subs`) + opt-in `View.memo` | 56 B flat-arena VDOM reconciler + optional `web.slots` template API | Blood builder functions (`View.tag`, `View.cls`) | Progressive tiers (0 B / tap JS / WASM islands) + **zero-marker in-place hydration** | Blood -> WASM + tiered JS runtimes |
 
 ### Bite vs React
 
 In [React](https://react.dev/learn/render-and-commit), calling `setState` schedules a re-render of that component and every child below it unless memoized. React rebuilds virtual element objects, diffs the fiber tree, and commits DOM changes.
 
 In Bite:
-- Updating a `Signal<T>` or `Collection<T>` row wakes **only** the owners that read it. Parent and sibling components do not run.
+- Updating a `Signal<T>` or `Collection<T>` row wakes **only** the owners that read it. Parents and siblings that do not read it stay idle.
 - `Projection` updates only the old and new selected rows (2 owners instead of 1,000).
 - There is no virtual DOM tree allocation or tree diff — only flat hole comparisons on dirty owners.
 - There are no dependency arrays (`useEffect`, `useMemo`, `useCallback`) and no Rules of Hooks.
@@ -148,7 +148,7 @@ Where Vue 3 and Preact hand the component's output to a VDOM diff, Bite pairs th
 
 ### Bite vs blood-web
 
-[blood-web](https://github.com/anomalyco/blood-web) is another Blood 0.0.30 web framework that compiles to freestanding zero-import WebAssembly with no JavaScript toolchain. Both projects share Blood's strengths — small native servers, fast WebAssembly, and zero Node/npm build steps — while making deliberately different architectural bets:
+[blood-web](https://github.com/anomalyco/blood-web) is another Blood 0.0.30 web framework that compiles to freestanding WebAssembly with no JavaScript toolchain. Both projects share Blood's strengths — small native servers, fast WebAssembly, and zero Node/npm build steps — while making deliberately different architectural bets:
 
 - **State & reactivity:** blood-web follows an Elm-style `init`/`update`/`draw` architecture with a flat-arena VDOM reconciler (`Tree` + opt-in `View.memo`) and a separate VDOM-free `web.slots` escape hatch. Bite makes signal-driven component-owner reactivity (`Signal`, `Collection`, `Projection`, `Memo`) and flat static templates the single default path — no manual `View.memo` boundaries and no two separate view systems.
 - **Templates:** blood-web constructs views with Blood builder calls (`View.tag`, `View.cls`, `View.table`). Bite compiles Blood HTML (`.blh`) templates directly into precomputed static templates and hashes, with `<if>`, `<match>`, `<for>`, and `<Component />` tags.
@@ -158,9 +158,9 @@ Where Vue 3 and Preact hand the component's output to a VDOM diff, Bite pairs th
 
 ## Performance tips for Bite authors
 
-Because reactivity runs at component-owner granularity, three simple habits keep large apps fast:
+Because reactivity runs at component-owner granularity, four simple habits keep large apps fast:
 
 1. **Give hot rows and panels their own `@derive(bite.Component)`:** Put `<Row {id} />` inside `<for id in ids key id>` so updating row #42 never reruns the parent table.
-2. **Keep high-frequency reads out of container owners:** If a root component reads both `app.rows.ids(mut ctx)` and a fast-changing `app.selected.get(mut ctx)`, changing selection reruns the root and scans the row ID list. Read `selected` in a small `<Stats />` child component instead.
+2. **Read fast-changing values where you display them:** If a table reads both `app.rows.ids(mut ctx)` and the draft signal `app.draft.get()`, typing runs the table again. Read the draft in a separate form component instead.
 3. **Cache derived filters and totals in `Memo<T>`:** If a derived summary scans a collection, wrap it in `Memo<T>` so unchanged results short-circuit downstream renders.
 4. **Use leaf components for 10,000-row lists:** Slotted `<Wrapper>...</Wrapper>` children are great for dialogs, cards, and layout shells, but the parent builds their child `View` on every parent redraw. For massive keyed tables, pass IDs to leaf row components (`<BenchRow {id} />`).

@@ -55,7 +55,7 @@ priv fn App.new() -> App {
 
 ## Caveats
 
-- Create one `Ids` per app struct in `App.new()`. Do not instantiate a second `Ids.new()` inside a helper struct unless you pass `mut ids: bite.Ids` into the helper so IDs stay globally unique.
+Create one `Ids` in `App.new()`. If a helper creates signals or other handles, pass it the same allocator as `mut ids: bite.Ids` so each handle gets a unique ID.
 
 ## Related
 

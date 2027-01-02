@@ -2,7 +2,7 @@
 
 When your app manages many records — todo items, chat messages, kanban cards, spreadsheet cells, or 10,000 employee rows — put them in a `Collection<T>`.
 
-A `Collection<T>` maps `u64` record IDs to values of type `T`. Every read and write is tracked at the granularity of an individual row ID or group ID, so editing one row never wakes up other rows or the parent list.
+A `Collection<T>` maps `u64` record IDs to values of type `T`. Bite tracks the list of IDs separately from the contents of each row. When each row reads its own record, editing it leaves the parent list and the other rows alone.
 
 > **Compared to Solid 2, React, and Redux:**
 > - **SolidJS 2.0:** Solid has no direct equivalent. Solid's `createStore` tracks each property of nested objects and arrays. `Collection<T>` tracks whole records by ID and has built-in grouped lists. Use a `Signal<T>` for each field that must update on its own.
@@ -30,12 +30,12 @@ priv fn BoardApp.new() -> BoardApp {
 }
 ```
 
-Read the list of IDs in the parent owner and read each row inside its child owner:
+Read the IDs in the parent and each record in its own component. Unlike `app.count.get()` on a signal, collection methods such as `ids` and `get` take `mut ctx`:
 
 ```html
 // Parent owner subscribes ONLY to the ID list (inserts/deletes/reorders)
 @derive(bite.Component)
-fn view(app: App, mut ctx: bite.Cx) -> bite.View {
+fn view(app: BoardApp, mut ctx: bite.Cx) -> bite.View {
     let ids = app.cards.ids(mut ctx)
 
     <ul>
@@ -47,7 +47,7 @@ fn view(app: App, mut ctx: bite.Cx) -> bite.View {
 
 // Row owner subscribes ONLY to row `id`
 @derive(bite.Component)
-fn CardRow(app: App, mut ctx: bite.Cx, id: u64) -> bite.View {
+fn CardRow(app: BoardApp, mut ctx: bite.Cx, id: u64) -> bite.View {
     let .Some(card) = app.cards.get(mut ctx, id) else { return bite.none() }
 
     <li>{card.title.clone()}</li>
@@ -65,7 +65,7 @@ Many apps group records by a parent key — kanban columns, chat channels, or fo
 - `Collection.group_ids` subscribes an owner only to one group's ID list.
 - `Collection.move_grouped` moves a row from one group to another (or reorders within the same group) in a single atomic operation.
 
-When a keyed child moves from one `bite.for_each` list to another during the same flush (for example, dragging a card from "Todo" to "Done"), Bite **adopts** the existing DOM node and its `Local<T>` state instead of destroying and recreating it.
+When you drag a card from "Todo" to "Done", the card moves between two keyed `<for>` loops in the same update. Bite keeps the card's DOM node and its `Local<T>` state, so an open editor stays open.
 
 ## Updating rows in place
 

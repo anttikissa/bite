@@ -38,20 +38,20 @@ pub fn await_result<T, E, R: IntoHole>(res: Result<T, E>, fmt_err: E -> str, rea
 - `suspend()` — tells the nearest enclosing `Loading` to show its fallback.
 - `errored(msg)` — tells the nearest enclosing `Errored` to show its fallback.
 
-## Example
+## Example in `.blh`
 
-```blood
+```html
 let state = app.profile.state(mut ctx)
 
 // Option 1: local fallback (no enclosing Loading required)
 let card = bite.loading(
     state,
-    bite.LoadingOpts { fallback: bite.html"<div class='skeleton'>Loading...</div>" },
-    { p => bite.html"<h2>${p.name}</h2>" },
+    bite.LoadingOpts { fallback: <div class="skeleton">Loading...</div> },
+    { p => <h2>{p.name}</h2> },
 )
 
 // Option 2: use the enclosing Loading and Errored
-let body = bite.await_view(state, { p => bite.html"<h2>${p.name}</h2>" })
+let body = bite.await_view(state, { p => <h2>{p.name}</h2> })
 ```
 
 ## Hot reload behavior

@@ -2,7 +2,7 @@
 
 Complete reference for every public type, function, directive, and server primitive in `pkg/bite` and `pkg/bite.server`.
 
-Every inline code symbol on `bite.kissa.dev` links directly to its reference page here. New to Bite? Start with the [Learn overview](/docs) first.
+New to Bite? Start with the [counter](/docs/quick-start). In `.blh`, use `app.count.get()` and `app.count.set(value)` to read and write a `Signal<T>`. The [Signal reference](/docs/reference/signal) also gives the signatures for plain `.blood` files.
 
 ## Reactivity & State
 

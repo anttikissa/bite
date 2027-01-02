@@ -21,24 +21,23 @@ pub fn Local.set<T: bind.Pack>(l: Local<T>, mut ctx: Cx, v: T)
 - `l.of(mut ctx)` — returns the current owner's value (or `Default.default()` on first read) and subscribes this owner.
 - `l.set(mut ctx, v)` — updates only the current owner's value and wakes only this owner.
 
-## Example
+## Example in `.blh`
 
-```blood
+```html
 @derive(bind.Pack, bite.Schema)
 pub struct BoardApp {
     pub menu_open: bite.Local<bool>
 }
 
-// In a component:
-let open = app.menu_open.of(mut ctx)
-bite.html"""
-<article class="Card">
-  <button on:click=${ctx.on(toggle_menu.with())}>Menu</button>
-  ${if open { bite.html"<div class='dropdown'>Actions</div>" } else { bite.none() }}
-</article>
-"""
+@derive(bite.Component)
+fn Card(app: BoardApp, mut ctx: bite.Cx) -> bite.View {
+    let open = app.menu_open.of(mut ctx)
+    <article class="Card">
+      <button type="button" on:click={toggle_menu}>Menu</button>
+      <if open><div class="dropdown">Actions</div></if>
+    </article>
+}
 
-// In an event handler:
 @derive(bite.EventHandler)
 fn toggle_menu(mut app: BoardApp, mut ctx: bite.Cx) {
     let cur = app.menu_open.of(mut ctx)
@@ -48,7 +47,7 @@ fn toggle_menu(mut app: BoardApp, mut ctx: bite.Cx) {
 
 ## Lifecycle & adoption
 
-- **Reordering or cross-column moves (`bite.for_each` + `Collection.move_grouped`):** `Local<T>` state is preserved automatically alongside the DOM node.
+- **Reordering or moving between columns:** A card in a keyed `<for>` loop keeps its DOM node and `Local<T>` state when you move it with `Collection.move_grouped`.
 - **Disposal:** When an owner unmounts, Bite drops its local entries cleanly.
 - **Hot reload (HMR):** Ephemeral local UI state resets on a fresh runtime reload, while app-level `Signal<T>` and `Collection<T>` state is restored via `bind.Pack`.
 

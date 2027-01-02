@@ -50,26 +50,34 @@ pub fn Collection.clear<T>(mut s: Collection<T>, mut ctx: Cx)
 - `s.swap_order(mut ctx, a, b)` — swaps two IDs in the global order list.
 - `s.remove(mut ctx, id)` / `s.clear_group(mut ctx, group)` / `s.clear(mut ctx)` — deletes rows and wakes affected lists.
 
-## Example
+## Example in `.blh`
 
-```blood
-// Parent column subscribes only to its column's ID list:
-let ids = app.cards.group_ids(mut ctx, col_id)
-bite.html"<section>${bite.for_each(ids, { id => id }, { id => view_card.with(id) })}</section>"
+Each column reads its list of IDs. Each card reads its own record.
 
-// Card owner subscribes only to its own row:
-let .Some(card) = app.cards.get(mut ctx, id) else { return bite.none() }
-let title = card.title.clone()
-bite.html"<article class='Card'>${title}</article>"
+```html
+@derive(bite.Component)
+fn Column(app: BoardApp, mut ctx: bite.Cx, col_id: u64) -> bite.View {
+    let ids = app.cards.group_ids(mut ctx, col_id)
+    <section class="Column">
+      <for id in ids key id>
+        <Card {id} />
+      </for>
+    </section>
+}
 
-// Moving a card to another column adopts its DOM + Local<T> state:
-app.cards.move_grouped(mut ctx, card_id, next_col, 0u64)
+@derive(bite.Component)
+fn Card(app: BoardApp, mut ctx: bite.Cx, id: u64) -> bite.View {
+    let .Some(card) = app.cards.get(mut ctx, id) else { return bite.none() }
+    <article class="Card">{card.title.clone()}</article>
+}
 ```
+
+To move a card to the top of another column, call `app.cards.move_grouped(mut ctx, card_id, next_col, 0u64)` in an event handler. The card keeps its DOM node and its `Local<T>` state.
 
 ## Common problems
 
-- **Returning a borrowed field directly to `bite.html`:** Because `Collection.get` returns `Option<view T>`, copy strings or values you interpolate (`let title = card.title.clone()`).
-- **Calling `Collection.get` for every item inside the parent view:** That subscribes the parent to every row. Delegate row rendering to a component with `bite.for_each`.
+- **Passing a borrowed field to the template:** `Collection.get` returns `Option<view T>`. Clone strings such as `card.title` before displaying them.
+- **Reading every card in the column component:** That subscribes the column to every row. Read each record in a separate component inside the keyed `<for>` loop.
 
 ## Related
 

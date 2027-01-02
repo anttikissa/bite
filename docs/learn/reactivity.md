@@ -2,12 +2,25 @@
 
 Bite tracks the values each component reads. When a value changes, Bite reruns only the components and memos that depend on it. It then updates the parts of the page that changed.
 
-For the full architectural deep dive — including diagrams and comparisons with Solid 2, Vue 3, Preact Signals, MobX, Lit, React, and blood-web — read [How Bite Works Under the Hood](/docs/concepts/how-bite-works).
+## Reading and writing `Signal<T>`
 
-> **How this compares at a glance:**
-> - **[Vue 3](https://vuejs.org/guide/extras/reactivity-in-depth.html) / [MobX](https://mobx.js.org/understanding-reactivity.html) / [Preact Signals](https://preactjs.com/guide/v10/signals/):** Same execution rule — any reactive value read while a component runs subscribes that component automatically, and writes rerun only affected components. Unlike Vue and Preact, Bite skips virtual DOM diffing and patches static template holes directly.
-> - **[Solid 2](https://docs.solidjs.com/concepts/reactivity):** Bite shares Solid 2's clear primitive names (`Signal<T>`, `Memo<T>`, `Projection`, `Loading`, `Errored`, `for_each`). Unlike Solid's run-once expression closures, Bite reruns the dirty component owner function so normal Blood control flow (`if`, `match`, `for`) and ownership rules work naturally.
-> - **[React](https://react.dev/learn/render-and-commit):** Updating a `Signal<T>` never re-renders the parent subtree and never diffs a virtual DOM. There are no dependency arrays and no Rules of Hooks.
+As in the [starter counter](/docs/quick-start), `Counter` displays a number. The `add` handler changes it. Both read the same signal with `get()`.
+
+```html
+@derive(bite.Component)
+fn Counter(app: App) -> bite.View {
+    <button type="button" on:click={add}>Count: {app.count.get()}</button>
+}
+
+@derive(bite.EventHandler)
+fn add(mut app: App) {
+    app.count.set(app.count.get() + 1i64)
+}
+```
+
+Each click runs `add` once. When `set()` changes the count, Bite runs `Counter` again. Setting the same value twice causes no extra update.
+
+You can also write `let n = app.count.get()` and use `n` in a condition, a loop, or a helper. Bite tracks the read even when it happens outside the markup.
 
 ## Allocating handles with `Ids`
 
@@ -19,35 +32,23 @@ priv fn App.new() -> App {
     App {
         count: ids.signal(0i64),
         selected: ids.projection(),
-        total: ids.memo(),
-        open_menu: ids.local(),
+        summary: ids.memo(),
+        menu_open: ids.local(),
     }
 }
 ```
 
-## Reading and writing `Signal<T>`
-
-In `.blh`, use `app.count.get()` in both components and event handlers. A component or memo that reads the count subscribes to changes. An event handler just gets the current value.
-
-```blood
-// Inside a component: subscribes this owner to `app.count`
-let n = app.count.get()
-
-// Inside an event handler: updates `app.count` and notifies subscribers
-app.count.set(app.count.get() + 1i64)
-```
-
-`n` is a plain Blood value. Use it directly in `if`, `match`, `<if>`, `<match>`, and helper calls.
-
 ## Derived values with `Memo<T>`
 
-A `Memo<T>` caches a derived value and recomputes it only when a value it read changes. If the recomputed result equals the old value, downstream owners do not re-render at all.
+A `Memo<T>` caches a result. In [Todo](/examples/todo), the list depends on the filter and the tasks. Typing in the draft does not change either one, so Bite reuses the result.
+
+The memo and collection methods take `mut ctx`. Declare `mut ctx: bite.Cx` in the component or helper that calls them. The filter is a signal, so read it with `get()` as usual.
 
 ```blood
 let sum = app.summary.get(mut ctx, { mut ctx =>
+    let filter = app.filter.get()
     let ids = app.items.ids(mut ctx)
-    // Expensive filter or aggregation here
-    compute_summary(app, ids, mut ctx)
+    compute_summary(app, filter, ids, mut ctx)
 })
 ```
 
@@ -55,7 +56,7 @@ Memos also support per-key caching with `Memo.get_key` and manual eviction with 
 
 ## O(1) active selection with `Projection`
 
-If 1,000 rows check a signal with `app.selected.get() == .Some(row_id)`, changing the active row wakes all 1,000 rows. Use `Projection` instead:
+If 1,000 rows check a signal with `app.selected_id.get() == .Some(row_id)`, changing the active row wakes all 1,000 rows. Use `Projection` instead:
 
 ```html
 // Inside Row component: subscribes ONLY to changes affecting `id`
@@ -70,14 +71,14 @@ When `app.selected.set(mut ctx, .Some(new_id))` runs, Bite notifies only the pre
 
 ## Per-instance state with `Local<T>`
 
-App-level `Signal<T>` values are global across the app. When every mounted instance of a reusable child component needs its own private UI state (such as whether a card's dropdown menu is open), use `Local<T>`:
+Components in one app share the signals on `app`. When every mounted instance of a reusable child component needs its own private UI state (such as whether a card's dropdown menu is open), use `Local<T>`:
 
 ```blood
-// Inside Card component: each mounted Card owner gets its own bool
-let open = app.menu_open.of(mut ctx)
-
-// Toggle only this Card's local state
-app.menu_open.set(mut ctx, !open)
+@derive(bite.EventHandler)
+fn toggle_menu(mut app: App, mut ctx: bite.Cx) {
+    let open = app.menu_open.of(mut ctx)
+    app.menu_open.set(mut ctx, !open)
+}
 ```
 
 When a child component moves between columns via `Collection.move_grouped`, its `Local<T>` state travels with its DOM node. When the component unmounts, Bite drops its local state automatically.
@@ -85,7 +86,13 @@ When a child component moves between columns via `Collection.move_grouped`, its 
 ## Common problems
 
 - **Reading a fast-changing signal in a plain helper:** A helper shares its caller's subscriptions; a component owns its own. Make the helper a component, such as `<TodoForm />` in the Todo example.
-- **A component misses an update:** Use `get()` when the component should update. Use `untrack()` only when you want to read a value without subscribing to its changes.
-- **Reading a fast-changing signal in a list container:** If a root component reads both `app.rows.ids(mut ctx)` and `app.selected.get(mut ctx)`, every selection change reruns the container and scans all row IDs. Move the status readout into a small child component.
+- **Reading a fast-changing signal in a list container:** If the list reads `app.draft.get()`, typing runs the entire list again. Read the draft in the form instead.
 - **Passing a borrowed `view` string straight into a template:** `Collection.get` returns `Option<view T>`. Clone owned fields (`it.text.clone()`) when embedding them in markup.
 - **Creating duplicate IDs manually:** Always allocate handles from one `Ids` instance instead of calling `Signal.new(1u32, ...)` by hand.
+
+For the full architectural deep dive — including diagrams and comparisons with Solid 2, Vue 3, Preact Signals, MobX, Lit, React, and blood-web — read [How Bite Works Under the Hood](/docs/concepts/how-bite-works).
+
+> **How this compares at a glance:**
+> - **[Vue 3](https://vuejs.org/guide/extras/reactivity-in-depth.html) / [MobX](https://mobx.js.org/understanding-reactivity.html) / [Preact Signals](https://preactjs.com/guide/v10/signals/):** Same execution rule — any reactive value read while a component runs subscribes that component automatically, and writes rerun only affected components. Unlike Vue and Preact, Bite skips virtual DOM diffing and patches static template holes directly.
+> - **[Solid 2](https://docs.solidjs.com/concepts/reactivity):** Bite shares Solid 2's clear primitive names (`Signal<T>`, `Memo<T>`, `Projection`, `Loading`, `Errored`, `for_each`). Unlike Solid's run-once expression closures, Bite reruns the dirty component owner function so normal Blood control flow (`if`, `match`, `for`) and ownership rules work naturally.
+> - **[React](https://react.dev/learn/render-and-commit):** Updating a `Signal<T>` never re-renders the parent subtree and never diffs a virtual DOM. There are no dependency arrays and no Rules of Hooks.

@@ -4,20 +4,20 @@ Reusable patterns shipped with Bite so apps and agents get multiplayer sync, cle
 
 ## 1. Colocated, Tree-Shaken Component CSS
 
-Put a matching `.css` file next to any `.blood` module:
+Put the component's CSS next to its `.blh` or `.blood` file:
 
 ```text
 client/
-  main.blood
+  main.blh
   styles.css              # base tokens & shell rules
   components/
-    Avatar.blood
+    Avatar.blh
     Avatar.css
-    Message.blood
+    Message.blh
     Message.css
 ```
 
-When `bite.server` builds or serves `<url>/styles.css`, it starts with the app's optional `css` base stylesheet from `bite.toml`, traces the reachable module graph from the app's `entry` across all imported Blood namespaces, and appends only the `.css` files sitting next to reachable `.blood` modules. Unused components add zero bytes to `styles.css`. In dev mode, editing any component `.css` hot-reloads styles immediately without reloading WASM state.
+Bite starts with the optional base stylesheet you specify as `css` in `bite.toml`. It follows imports from the app's `entry` and adds the CSS files next to reachable modules. With `bite dev`, you can edit CSS and see the result without losing the app's state.
 
 Bite bundles plain CSS, so you can organize styles however you prefer. Scoping each component under its own root class with native CSS nesting and `>` (for example `.Message { > .head { ... } > .body { ... } }`) keeps rules from leaking into child components without a preprocessor.
 
@@ -57,12 +57,15 @@ Bite answers `Accept: text/markdown` for every page listed in `bite.server.Confi
 
 ## 6. Loading and Error Boundaries (`bite.Loading`, `bite.Errored`, `bite.await_view`)
 
-Allocate `waiting: ids.loading()` and `errored: ids.errored()` on your `App` and wrap any subtree without adding wrapper DOM elements (safe inside `<table>` / `<tbody>` / flex / grid):
+Create `waiting: ids.loading()` and `errored: ids.errored()` in `App.new()`. In the `.blh` component, wrap the content without adding a DOM element. Bind the retry button to the error callback's context:
 
-```blood
+```html
 let guarded = app.waiting.show(mut ctx, body, loading_view)
-app.errored.show(mut ctx, guarded, { err, mut ctx =>
-    bite.html"<div class='error'>${err} <button on:click=${ctx.on(retry.with())}>Retry</button></div>"
+app.errored.show(mut ctx, guarded, { err, mut rctx =>
+    <div class="error">
+      <p>{err}</p>
+      <button type="button" on:click={rctx.on(retry.with())}>Retry</button>
+    </div>
 })
 ```
 
@@ -76,7 +79,7 @@ app.errored.show(mut ctx, guarded, { err, mut ctx =>
 For your first bridge, follow [Write a bridge](/docs/write-a-bridge).
 
 - **Bring a piece of JS:** declare `js = "client/bridge.js"` in `bite.toml` (`bite.server` serves it at `<url>/app.js` and passes `{ bridge }` into `mountModule`). List helper scripts such as Web Workers or `AudioWorklet` processors in `files = [...]` so Bite serves them at `<url>/<filename>`.
-- **Declarative DOM ref lifecycle:** `<canvas ${app.canvas.attach("my.canvas", cfg, ctx.on(canvas_event.with()))}>` binds the `DomRef`, calls `bridge["my.canvas"]({ el, data, signal, emit, fail, wasm })` after mount, and automatically runs its returned cleanup function on config change, unmount, bulk clear, or HMR.
+- **Connect a bridge to an element:** In `.blh`, write `<canvas attach={app.canvas.attach("my.canvas", cfg, ctx.on(canvas_event.with()))}></canvas>`. Bite calls `bridge["my.canvas"]({ el, data, signal, emit, fail, wasm })` after mount. It runs the cleanup function when the configuration changes or the element disappears.
 - **Zero-JS optional Web APIs (`pkg/bite/web.blood` + lazy `host/bite-web.js`):** `bite.storage_get`/`storage_set`, `bite.idb_get`/`idb_set`, `r.observe_resize`, `r.observe_intersect`, `ctx.dom_call`, and binary `bite.CanvasCmds` (`ctx.canvas_draw`). Minimal apps never download `bite-web.js`.
 
 ### Run Blood in a Web Worker
@@ -160,13 +163,12 @@ For an AudioWorklet, see the [app bridge](../examples/bite-106/client/bridge.js)
 
 ## 8. Cached Derived Computations (`bite.Memo<T>`)
 
-Allocate `summary: ids.memo<Summary>()` on `App` (a small copyable ID, zero closures on `App`, full HMR compatibility) and evaluate with `get` or `get_key`:
+Create `summary: ids.memo<Summary>()` in `App.new()`. In a `.blh` component or helper, read the filter signal and the list inside the memo so Bite knows when to recompute the summary:
 
 ```blood
 let sum = app.summary.get(mut ctx, { mut ctx =>
     let flt = app.filter.get()
     let ids = app.items.ids(mut ctx)
-    // Only reruns when `filter` or `items` change.
     compute_summary(app, flt, ids, mut ctx)
 })
 ```

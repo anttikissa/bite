@@ -24,7 +24,9 @@ pub fn Memo.evict_key<T>(m: Memo<T>, mut ctx: Cx, key: u64)
 - `m.get_key(mut ctx, key, compute)` — computes and caches an independent derived value per `u64` key (for example, one layout summary per chat channel or kanban column).
 - `m.evict_key(mut ctx, key)` — removes a cached entry for `key` to free memory when a key is no longer needed.
 
-## Example
+## Example in `.blh`
+
+The memo reads the filter signal and the task IDs. A change to either makes Bite recompute the summary the next time it is needed. Reading the draft outside the memo does not affect the summary.
 
 ```blood
 @derive(Eq, bind.Pack, bite.Schema)

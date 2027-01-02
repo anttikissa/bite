@@ -7,6 +7,29 @@ A Bite component is a Blood function that returns a `View`. An event handler is 
 
 ## Components and event handlers
 
+In [Todo](/examples/todo), the form displays the draft. The input handler saves each edit in the same signal:
+
+```html
+@derive(bite.EventHandler)
+fn edit_draft(mut app: TodoApp, ev: bite.Event) {
+    if ev is .Input { text, .. } { app.draft.set(text.clone()) }
+}
+
+@derive(bite.Component)
+fn TodoForm(app: TodoApp) -> bite.View {
+    <form class="TodoForm" on:submit={submit}>
+      <input type="text" value={app.draft.get()} on:input={edit_draft}>
+      <button type="submit">Add</button>
+    </form>
+}
+```
+
+Typing runs `edit_draft`. When the draft changes, Bite runs `TodoForm` again. The list does not read the draft, so it stays as it is.
+
+## A component for each task
+
+Each row reads one record from a `Collection<T>`. Collection methods take `mut ctx` and the row ID:
+
 ```html
 // client/components/TodoRow.blh
 namespace todo
@@ -34,14 +57,14 @@ fn TodoRow(app: TodoApp, mut ctx: bite.Cx, id: u64) -> bite.View {
 ```
 
 - The first parameter is your app. Write `mut app` in an event handler.
-- Add `mut ctx: bite.Cx` when the function reads state, changes state, or asks the browser for something.
+- In `.blh`, Bite supplies the context for signal fields and `on:` attributes. Declare `mut ctx: bite.Cx` when you use it directly, for example in `app.items.get(mut ctx, id)` or `ctx.focus(app.input_ref)`.
 - Add `ev: bite.Event` to an event handler that needs typed text, keys, pointer coordinates, or server replies.
 - Every other parameter is a typed prop. Mount a PascalCase component with `<TodoRow {id} />` (shorthand for `<TodoRow id={id} />`).
-- Use `on:click={reset}` or pass arguments with `on:click={remove.with(id)}`. Bite uses the component's `bite.Cx` parameter. The handler can omit `ctx` and `ev` if it does not use them.
+- Use `on:click={reset}` for a handler without arguments. Use `on:click={remove.with(id)}` to pass the row ID when the user clicks.
 
 A small piece of markup that does not need its own reactive owner can be a plain Blood function returning `bite.View`. Call it explicitly inside braces: `{view_header(rem, total)}`.
 
-**A helper shares its caller's subscriptions; a component owns its own.** If a helper reads a signal, a change to that signal reruns the whole caller. The Todo form reads the draft, so it is a component, `<TodoForm />`. As a helper, it would rerun the list on every keystroke.
+**A helper shares its caller's subscriptions; a component owns its own.** If the list called a helper that read `app.draft.get()`, each keystroke would run the list again. A plain helper that reads signals or binds events needs a `mut ctx: bite.Cx` parameter.
 
 ## Component `children`
 
@@ -49,7 +72,7 @@ Declare `children: bite.View` on any `@derive(bite.Component)` function to accep
 
 ```html
 @derive(bite.Component)
-fn Dialog(app: App, mut ctx: bite.Cx, title: str, children: bite.View) -> bite.View {
+fn Dialog(app: App, title: str, children: bite.View) -> bite.View {
     <section class="Dialog">
       <h2>{title}</h2>
       <div class="body">{children}</div>
