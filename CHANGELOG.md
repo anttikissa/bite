@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.30.10 — 2027-01-02
+
+- Fixed a build error when installing Bite from a fresh download.
+
 ## 0.0.30.9 — 2027-01-02
 
 - In `.blh`, read signal fields with `get()` and change them with `set(value)`. Bite tracks reads in components and memos automatically.

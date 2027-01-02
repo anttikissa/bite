@@ -30,6 +30,7 @@ For deployments, set `BITE_HOME` to the directory that contains the live `curren
 
 ## Documentation and release checks
 
+- Before tagging a release, run `./install.sh` from a clean `git archive` of the release commit with temporary `BITE_BIN_DIR` and `BITE_SHARE_DIR`. Generated files in a working copy can hide missing sources.
 - Never publish or finish a change with obsolete documentation. Whenever configuration, CLI behavior, server behavior, or public APIs change, audit and update every affected README section, Learn guide, Reference page, Recipe, website intro page, landing page, and `server/site/docs_catalog.blood` entry in the same pass before pushing or releasing.
 - Copy outside links from the real page, never guess an address from a similar one. Run `./check-links.sh` before you publish docs or website copy.
 - Keep the Hello World download under 50 KB Brotli. `./check-size.sh` measures it and fails at the limit. If the download grows by more than 1 KB between releases, investigate why.
