@@ -1,4 +1,6 @@
-Bite is a web framework for [Blood](https://github.com/anomalyco/blood). You write the browser UI, the HTTP server, and background workers in Blood. The UI runs as WebAssembly and updates only the parts of the page that changed. Every app is wired explicitly in `bite.toml` with no implicit folder rules.
+Bite is a web framework for [Blood](https://github.com/anomalyco/blood). **Blood + HTML > JS + XML**
+
+Blood HTML (`.blh`) is the version of JSX we always wanted: real HTML5 markup, component tags, and native control flow directly inside ordinary Blood code. You write the browser UI, the HTTP server, and background workers in Blood, with no JavaScript toolchain, no virtual DOM, and no hydration. Every app is wired explicitly in `bite.toml` with no implicit folder rules.
 
 ## Start an app
 
@@ -43,7 +45,7 @@ css = "client/styles.css"
 
 ## Apple counter in Blood HTML (`.blh`)
 
-In the [live apple counter](https://bite.kissa.dev/), state lives in a single `Signal<u64>`, and the component renders real HTML5 tags with native Blood `<match>` and `<if>` control flow compiled to static templates:
+In the [live apple counter](https://bite.kissa.dev/), state lives in a single `Signal<u64>`. The component mixes real HTML5 tags with native Blood `<match>` and `<if>` control flow directly inside a Blood function:
 
 ```html
 @derive(bite.EventHandler)

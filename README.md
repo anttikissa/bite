@@ -16,7 +16,11 @@ The text below was AI-written, and you can probably ignore most of it. It contai
 
 ## What is this
 
-A reactive DOM framework for [Blood](https://github.com/anomalyco/blood) WebAssembly with HTML5-first Blood HTML (`.blh`) templates and native SSR without hydration. Live showcase: [bite.kissa.dev](https://bite.kissa.dev).
+A reactive web framework for [Blood](https://github.com/anomalyco/blood) WebAssembly and native SSR without hydration. Live showcase: [bite.kissa.dev](https://bite.kissa.dev).
+
+**Blood + HTML > JS + XML**
+
+Blood HTML (`.blh`) is the version of JSX we always wanted: real HTML5 markup directly inside ordinary Blood code, with PascalCase component tags (`<TodoRow {id} />`, `<Dialog title="Hi">...</Dialog>`) and native `<if>` / `<match>` / `<for>` control flow. There is nothing to register, no virtual DOM, and no JavaScript toolchain.
 
 ```html
 @derive(bite.EventHandler)
@@ -53,7 +57,7 @@ fn view(app: App, mut ctx: bite.Cx) -> bite.View {
 }
 ```
 
-Write components in Blood HTML (`.blh`) with real HTML5 tags, `<if>` / `<match>` / `<for>` control flow, and PascalCase component tags (`<TodoRow {id} />`, `<Dialog title="Hi">...</Dialog>`). There is nothing to register and no JavaScript toolchain.
+Void elements (`<input>`, `<br>`) need no `/>`, standard HTML attributes (`class`, `for`, `autocomplete`) work as written, and the compiler catches invalid HTML5 nesting early. See the [Blood HTML Reference](docs/reference/blh.md).
 
 ## Why Bite and project goals
 

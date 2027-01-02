@@ -1,8 +1,27 @@
 # Blood HTML (`.blh`) Reference
 
-Blood HTML (`.blh`) is Bite's HTML5-first template language. A `.blh` file is ordinary Blood code that allows HTML5 markup directly in expression position, compiled by `bite dev` and `bite build` into precomputed `bite.static_builder(...)` calls with 1-to-1 line preservation.
+**Blood + HTML > JS + XML**
 
-You can mix `.blh` and plain `.blood` files freely in the same package.
+Blood HTML (`.blh`) is Bite's answer to JSX. A `.blh` file is ordinary Blood code that lets you write real HTML5 markup and PascalCase components directly in expression position, compiled by `bite dev` and `bite build` into precomputed `bite.static_builder(...)` calls with 1-to-1 line preservation.
+
+If you know JSX, the mental model is the same: functions return UI, `{expr}` interpolates values, `<>...</>` groups siblings, and `<Dialog title="Hi">...</Dialog>` passes typed props and `children`. The difference is that `.blh` builds on HTML5 and Blood instead of XML and JavaScript. You can mix `.blh` and plain `.blood` files freely in the same package.
+
+## JSX vs Blood HTML
+
+| Feature | JSX | Blood HTML (`.blh`) |
+|---|---|---|
+| Base grammar | XML inside JavaScript/TypeScript | HTML5 inside Blood |
+| Void elements | Must self-close (`<input />`, `<br />`) | Need no `/>` (`<input>`, `<br>`) |
+| Non-void self-closing | Allowed (`<div />`) | Compile error (write `<div></div>`; SVG/MathML allow `/>`) |
+| Attribute names | React uses `className` and `htmlFor` | Standard HTML (`class`, `for`, `tabindex`); `className` and `htmlFor` fail at compile time |
+| Attribute interpolation | JS expression in braces (`href={"/users/" + id}`) | Direct interpolation in quotes (`href="/users/${id}"`) |
+| Event handlers | React uses `onClick={fn}` | `on:click={save}` or `on:click={remove.with(id)}` (`onClick` fails at compile time) |
+| Conditionals & lists | Ternaries, `&&`, `.map()`, or wrapper components | `<if>` / `<else>`, exhaustive `<match>` / `<case>`, and `<for>` |
+| Conditional attributes | Per-attribute ternaries or `{...props}` spreads | `<if>` and `<match>` inside opening tags |
+| Components & props | `<TodoRow id={id} />`, `<Dialog>...</Dialog>` | `<TodoRow {id} />` shorthand, `<Dialog>...</Dialog>` with typed `children: bite.View` |
+| Comments & whitespace | `{/* comment */}`; line breaks need `{" "}` | `<!-- comment -->`; HTML5 whitespace preserved |
+| Invalid HTML5 nesting | Not checked by JSX syntax | Caught at compile time |
+| Raw HTML | `dangerouslySetInnerHTML` in React | `{@html expr}` |
 
 ## HTML5 rules (not XML)
 
