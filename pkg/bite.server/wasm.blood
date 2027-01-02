@@ -335,11 +335,30 @@ priv fn validate_and_compress_wasm(wasm_path: str) -> Result<BuildSizes, str> ne
     .Ok { value: BuildSizes { raw: bytes.len(), br: br_len } }
 }
 
+/// Uses `<ns>.prod.bite_call` for production builds when the generated dispatch file provides it,
+/// dropping dev-only HMR snapshot codecs while keeping `<ns>.root` for dev and custom entries.
+priv fn resolve_prod_entry(root: str, entry: str) -> str needs { std.sys.Fs } {
+    if !entry.ends_with(".root") { return entry.clone() }
+    let ns = entry[0u64..(entry.len() - 5u64)]
+    let candidate = join_path(join_path(package_src_dir(root), "dist/dispatch"), "${ns}.prod.blood")
+    if file_exists(candidate) { return "${ns}.prod.bite_call" }
+    let workspace = join_path(root, "workspace.blood")
+    if file_exists(workspace) {
+        let raw = try { std.sys.Fs.read_text(workspace)? } catch { std.sys.IoError { .. } | std.Malformed { .. } => return entry.clone() }
+        for d in workspace_members(raw) {
+            let p = join_path(join_path(package_src_dir(join_path(root, d)), "dist/dispatch"), "${ns}.prod.blood")
+            if file_exists(p) { return "${ns}.prod.bite_call" }
+        }
+    }
+    entry.clone()
+}
+
 pub fn run_wasm_build(root: str, entry: str, out_wasm: str, release: Option<bite.Optimize>, full: bool) -> Result<BuildSizes, str> needs { std.sys.Fs, std.sys.Process } {
     if write_dispatch(root) is .Err { error } { return .Err { error } }
     ensure_parent_dir(out_wasm)
+    let build_entry = if release is .Some(_) { resolve_prod_entry(root, entry) } else { entry.clone() }
     let _out = try {
-        std.sys.Process.run(wasm_command(root, entry, out_wasm, release, full))?
+        std.sys.Process.run(wasm_command(root, build_entry, out_wasm, release, full))?
     } catch {
         std.sys.Nonzero { output } => {
             let detail = if !output.stderr.trim().is_empty() {

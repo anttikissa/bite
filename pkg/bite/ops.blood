@@ -21,7 +21,7 @@ pub const OP_HOLE_CLEAR: u8 = 8u8
 pub const OP_HOLE_RAW_HTML: u8 = 9u8
 pub const OP_HOLE_EVENT: u8 = 10u8
 pub const OP_HOLE_REF: u8 = 11u8
-// 12u8 reserved
+pub const OP_HOLE_I64: u8 = 12u8
 pub const OP_FOCUS: u8 = 13u8
 pub const OP_SPLICE_VALUE: u8 = 14u8
 pub const OP_SET_SELECTION: u8 = 15u8
@@ -56,7 +56,6 @@ pub struct OpWriter {
     pub ops: std.bytes.Bytes
     pub strs: std.bytes.Bytes
     pub utf16_pos: u32
-    pub encoded: std.bytes.Bytes
 }
 
 pub fn OpWriter.new() -> OpWriter {
@@ -65,7 +64,6 @@ pub fn OpWriter.new() -> OpWriter {
         ops: std.bytes.Bytes.with_capacity(512u64)
         strs: std.bytes.Bytes.with_capacity(512u64)
         utf16_pos: 0u32
-        encoded: std.bytes.Bytes.with_capacity(1024u64)
     }
 }
 
@@ -84,6 +82,15 @@ pub fn OpWriter.push_u32(mut w: OpWriter, v: u32) {
     while x >= 128u32 {
         w.ops.push_byte(((x & 127u32) | 128u32).to_u8())
         x = x >> 7u32
+    }
+    w.ops.push_byte(x.to_u8())
+}
+
+pub fn OpWriter.push_u64(mut w: OpWriter, v: u64) {
+    let x = v
+    while x >= 128u64 {
+        w.ops.push_byte(((x & 127u64) | 128u64).to_u8())
+        x = x >> 7u64
     }
     w.ops.push_byte(x.to_u8())
 }
@@ -154,14 +161,12 @@ pub fn OpWriter.hole_text(mut w: OpWriter, inst_id: u32, slot: u32, text: str) {
     w.push_str(text)
 }
 
-/// Decimal digits and the optional sign are ASCII. Format them directly into
-/// the pool and use the byte difference as the UTF-16 length, avoiding both a
-/// temporary string and a second pass over its digits.
+/// Encode signed integers directly as zigzag LEB128 in the op stream so WASM
+/// avoids decimal formatting tables and string-pool allocations.
 pub fn OpWriter.hole_i64(mut w: OpWriter, inst_id: u32, slot: u32, n: i64) {
-    w.pair(OP_HOLE_TEXT, inst_id, slot)
-    let start = w.strs.len()
-    w.strs.push_i64(n)
-    w.span((w.strs.len() - start).to_u32())
+    w.pair(OP_HOLE_I64, inst_id, slot)
+    let zz = if n >= 0i64 { n.to_u64() << 1u64 } else { ((-1i64 - n).to_u64() << 1u64) | 1u64 }
+    w.push_u64(zz)
 }
 
 pub fn OpWriter.hole_flag(mut w: OpWriter, inst_id: u32, slot: u32, on: bool) {
@@ -284,14 +289,17 @@ priv fn copy_to(mut out: [u8], at: u64, bytes: [u8]) {
     for i in 0..bytes.len() { out[at + i] = bytes[i] }
 }
 
-/// Write straight into the host buffer when it fits. On overflow, append to
-/// the saved buffer instead of zeroing a second output slice. The host calls
-/// write_last through host_flush without replaying the event or its effects.
+/// Write straight into the host buffer when it fits. On overflow, return the
+/// needed byte count; `ops` and `strs` stay intact for `write_last` through
+/// `host_flush` without copying into an intermediate buffer.
 pub fn OpWriter.finish_into(mut w: OpWriter, mut out: [u8]) -> u32 {
+    w.write_last(mut out)
+}
+
+pub fn OpWriter.write_last(w: OpWriter, mut out: [u8]) -> u32 {
     let olen = w.ops.len().to_u32()
     let slen = w.strs.len().to_u32()
     if olen == 0u32 && w.flags == 0u32 {
-        w.encoded.clear()
         return 0u32
     }
     let total = 16u64 + olen.to_u64() + slen.to_u64()
@@ -302,20 +310,6 @@ pub fn OpWriter.finish_into(mut w: OpWriter, mut out: [u8]) -> u32 {
         std.bytes.store_u32_le_slice(mut out, 12u64, slen)
         copy_to(mut out, 16u64, w.ops.view_of())
         copy_to(mut out, 16u64 + olen.to_u64(), w.strs.view_of())
-    } else {
-        w.encoded.clear()
-        w.encoded.push_u32_le(BTOP_MAGIC)
-        w.encoded.push_u32_le(w.flags)
-        w.encoded.push_u32_le(olen)
-        w.encoded.push_u32_le(slen)
-        w.encoded.push_bytes(w.ops.view_of())
-        w.encoded.push_bytes(w.strs.view_of())
     }
     total.to_u32()
-}
-
-pub fn OpWriter.write_last(w: OpWriter, mut out: [u8]) -> u32 {
-    let n = w.encoded.len()
-    if n <= out.len() { copy_to(mut out, 0u64, w.encoded.view_of()) }
-    n.to_u32()
 }

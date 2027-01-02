@@ -64,6 +64,11 @@ const dvOf = (b, n = b.byteLength) => new DataView(b.buffer, b.byteOffset, n);
 const ERR_CSS = "background:#321820;color:#fda4af;border:1px solid #692e3f;";
 const px10 = (v) => Math.round((v || 0) * 10);
 const clearMap = (m, fn) => { for (const v of m.values()) fn(v); m.clear(); };
+function decodeBigI64(bytes, p, lo, s) {
+  let big = BigInt(lo), bs = BigInt(s), b;
+  do { b = bytes[p++]; big |= BigInt(b & 127) << bs; bs += 7n; } while (b & 128);
+  return [String((big & 1n) ? -((big >> 1n) + 1n) : (big >> 1n)), p];
+}
 const mk = (tag, css, text) => {
   const e = document.createElement(tag);
   if (css) e.style.cssText = css;
@@ -535,7 +540,9 @@ export async function mountModule(url, rootEl, opts = {}) {
     return n ? new Uint8Array(state.ex.memory.buffer, state.outPtr, n).slice() : EMPTY_BYTES;
   }
 
-  const flush = (op, oc) => state.ex.bite_flush(state.handle, op, oc);
+  const hostCall = (op, op_ = 0, oc = 0, ip = 0, il = 0, a0 = 0, a1 = 0, a2 = 0, a3 = 0, a4 = 0) =>
+    Number(state.ex.bite_call(op, state.handle, a0, a1, a2, a3, a4, ip, il, op_, oc));
+  const flush = (op, oc) => hostCall(2, op, oc);
 
   // Apply all writes before measuring layout. The resume export can request
   // another measurement. The runtime limits how many follow each other, so a
@@ -551,10 +558,10 @@ export async function mountModule(url, rootEl, opts = {}) {
         if (!ready() || state.ex !== ex) return;
         try {
           const queries = applyOps(copy, domEv);
-          if (queries.length && ex.bite_resume) {
+          if (queries.length) {
             const resBuf = runMeasureQueries(queries);
             runBatch((op, oc) => withIn(resBuf, (ip, il) =>
-              state.ex.bite_resume(state.handle, ip, il, op, oc)
+              hostCall(4, op, oc, ip, il)
             ), domEv, true);
           }
         } catch (err) {
@@ -577,10 +584,10 @@ export async function mountModule(url, rootEl, opts = {}) {
   }
 
   function deliverAsync(reqId, kind, status, data) {
-    if (!ready() || !state.ex.bite_async) return;
+    if (!ready()) return;
     const bytes = toBytes(data);
     runBatch((op, oc) => withIn(bytes, (ip, il) =>
-      state.ex.bite_async(state.handle, reqId, kind, status, ip, il, op, oc)
+      hostCall(5, op, oc, ip, il, reqId, kind, status)
     ));
   }
 
@@ -944,7 +951,7 @@ export async function mountModule(url, rootEl, opts = {}) {
     if (ex.slotBoxes) {
       for (const box of ex.slotBoxes) {
         if (!box) continue;
-        for (const kid of box.kids) releaseInstTree(kid);
+        for (const kid of box.kids) if (kid.box === box) releaseInstTree(kid);
         box.kids = [];
         if (box.parEl.__btBox === box) box.parEl.__btBox = null;
       }
@@ -1012,6 +1019,20 @@ export async function mountModule(url, rootEl, opts = {}) {
       let v = b & 127, s = 7;
       do { b = bytes[p++]; v |= (b & 127) << s; s += 7; } while (b & 128);
       return v >>> 0;
+    };
+    const i64Str = () => {
+      let b = bytes[p++];
+      if (b < 128) return String((b & 1) ? -((b >>> 1) + 1) : (b >>> 1));
+      let v = b & 127, s = 7;
+      while (s < 28) {
+        b = bytes[p++];
+        v |= (b & 127) << s;
+        if (b < 128) return String((v & 1) ? -((v >>> 1) + 1) : (v >>> 1));
+        s += 7;
+      }
+      const r = decodeBigI64(bytes, p, v, 28);
+      p = r[1];
+      return r[0];
     };
     const str = () => { const o = u(), l = u(); return l ? allStr.slice(o, o + l) : ""; };
 
@@ -1200,10 +1221,11 @@ export async function mountModule(url, rootEl, opts = {}) {
           break;
         }
         case 6: // OP_HOLE_TEXT
-        case 7: { // OP_HOLE_FLAG
+        case 7: // OP_HOLE_FLAG
+        case 12: { // OP_HOLE_I64
           const instId = u(), slot = u();
           const flag = op === 7;
-          const value = flag ? !!bytes[p++] : str();
+          const value = flag ? !!bytes[p++] : (op === 12 ? i64Str() : str());
           const inst = insts[instId];
           if (!inst) break;
           const tpl = inst.tpl;
@@ -1642,7 +1664,7 @@ export async function mountModule(url, rootEl, opts = {}) {
     const timed = evName && opts.onTiming;
     const t0 = timed ? performance.now() : 0;
     runBatch((op, oc) => withIn(payload, (ip, il) =>
-      state.ex.bite_event(state.handle, owner, gen, instId, slot, evKind, ip, il, op, oc)
+      hostCall(3, op, oc, ip, il, owner, gen, instId, slot, evKind)
     ), ev);
     if (timed) {
       const syncMs = performance.now() - t0;
@@ -1736,7 +1758,7 @@ export async function mountModule(url, rootEl, opts = {}) {
   // the application transition in that case and on boot. Recheck readiness
   // in the callback because a hot reload may have closed the module meanwhile.
   function deliverNavigate(nextUrl, nativeTransition = false, transition = null) {
-    if (!ready() || !state.ex.bite_navigate) return;
+    if (!ready()) return;
     const targetUrl = nextUrl || "/";
     const prevUrl = lastUrl;
     lastUrl = targetUrl;
@@ -1744,7 +1766,7 @@ export async function mountModule(url, rootEl, opts = {}) {
     const run = (skipVt = false) => {
       if (!ready() || state.ex !== ex) return;
       runBatch((op, oc) => withIn(TE.encode(targetUrl), (ip, il) =>
-        state.ex.bite_navigate(state.handle, ip, il, op, oc)
+        hostCall(6, op, oc, ip, il)
       ), null, skipVt);
     };
     if (nativeTransition) { run(true); return; }
@@ -1904,7 +1926,7 @@ export async function mountModule(url, rootEl, opts = {}) {
     state.scrollPending.clear();
     clearPortals();
     clearHead();
-    if (state.handle) state.ex.bite_close(state.handle);
+    if (state.handle) hostCall(7);
     state.handle = 0n;
     if (state.outPtr) state.ex.blood_free(state.outPtr, state.outCap);
     state.outPtr = state.outCap = 0;
@@ -1930,15 +1952,15 @@ export async function mountModule(url, rootEl, opts = {}) {
     state.refs.clear();
     state.refBinds.clear();
     rootEl.textContent = "";
-    state.handle = ex.bite_open();
+    state.handle = ex.bite_call(0, 0n, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     // Every app gets its URL. Only an app with a navigation action handles its own links.
-    state.routes = ex.bite_routes ? !!ex.bite_routes() : !!ex.bite_navigate;
+    state.routes = !!ex.bite_call(10, 0n, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     state.reloading = false;
     state.crashed = false;
-    if (savedState && savedState.length) {
-      runBatch((op, oc) => withIn(savedState, (ip, il) => ex.bite_import_state(state.handle, ip, il, op, oc)));
+    if (savedState && savedState.length && ex.bite_hmr) {
+      runBatch((op, oc) => withIn(savedState, (ip, il) => ex.bite_hmr(9, state.handle, ip, il, op, oc)));
     } else {
-      runBatch((op, oc) => ex.bite_init(state.handle, op, oc));
+      runBatch((op, oc) => hostCall(1, op, oc));
     }
     if (opts.router !== false) deliverNavigate(pathOf(location), true);
     state.bootMs = performance.now() - t0;
@@ -1955,9 +1977,9 @@ export async function mountModule(url, rootEl, opts = {}) {
   return {
     state,
     exportState() {
-      if (!state.handle || state.crashed) return EMPTY_BYTES;
+      if (!state.handle || state.crashed || !state.ex.bite_hmr) return EMPTY_BYTES;
       try {
-        const save = (op, oc) => state.ex.bite_export_state(state.handle, op, oc);
+        const save = (op, oc) => state.ex.bite_hmr(8, state.handle, 0, 0, op, oc);
         state.lastGoodSnap = readOutput(save, save);
         return state.lastGoodSnap;
       } catch {

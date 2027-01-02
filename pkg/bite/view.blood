@@ -21,14 +21,14 @@ pub struct DomRef { pub id: u32 }
 /// Implicitly binds `r` to the element and aborts automatically on unmount or clear.
 pub fn DomRef.attach(r: DomRef, name: str, data: [u8], reply: Handler) -> Hole {
     let copy = slice_copy_range(data, 0u64, data.len())
-    Hole.Attach { r, name: name.clone(), data: move copy, reply: .Some(reply.clone()) }
+    Hole.Attach { data: [AttachHole { r, name: name.clone(), data: move copy, reply: .Some(reply.clone()) }] }
 }
 
 /// Declaratively attaches a JS bridge handler with no reply callback; still receives a
 /// nonzero request ID so its cleanup runs automatically when the element unmounts.
 pub fn DomRef.attach_post(r: DomRef, name: str, data: [u8]) -> Hole {
     let copy = slice_copy_range(data, 0u64, data.len())
-    Hole.Attach { r, name: name.clone(), data: move copy, reply: .None }
+    Hole.Attach { data: [AttachHole { r, name: name.clone(), data: move copy, reply: .None }] }
 }
 
 /// Declaratively attaches a page-wide JS bridge handler without binding a `DomRef`.
@@ -148,6 +148,29 @@ impl<T: bind.Pack> bind.Pack for Async<T> {
     }
 }
 
+/// Out-of-line payloads for the three rare large hole variants so ordinary
+/// scalar/event holes stay compact in `ChunkInst.holes` and `View.holes`.
+pub struct KidsHole {
+    pub keys: Vec<u64>
+    pub nodes_data: Vec<u8>
+    pub node_ends: Vec<u32>
+    pub keyed: bool
+    pub app: u64
+}
+
+pub struct AttachHole {
+    pub r: DomRef
+    pub name: str
+    pub data: Vec<u8>
+    pub reply: Option<Handler>
+}
+
+pub struct PortalHole {
+    pub target: str
+    pub node: Vec<u8>
+    pub app: u64
+}
+
 /// Typed slot value inside `bite.html"""..."""`.
 pub enum Hole {
     Empty
@@ -157,14 +180,14 @@ pub enum Hole {
     RawHtml { html: str }
     On { h: Handler }
     Ref { r: DomRef }
-    Attach { r: DomRef, name: str, data: Vec<u8>, reply: Option<Handler> }
+    Attach { data: Vec<AttachHole> }
     BoundaryMark { source: u32, errored: bool }
     Suspend
     Fail { msg: str }
     Sub { chunk: u32 }
     Subs { chunks: Vec<u32> }
-    Kids { keys: Vec<u64>, nodes_data: Vec<u8>, node_ends: Vec<u32>, keyed: bool, app: u64 }
-    Portal { target: str, node: Vec<u8>, app: u64 }
+    Kids { data: Vec<KidsHole> }
+    Portal { data: Vec<PortalHole> }
 }
 
 /// Match packed nodes directly in the shared child buffer. The same small byte
@@ -445,11 +468,11 @@ pub fn raw_html(html: str) -> Hole { Hole.RawHtml { html: html.clone() } }
 pub fn child<A: bind.Pack>(call: ComponentCall<A>) -> Hole {
     let data = pack(call)
     let end = data.len().to_u32()
-    Hole.Kids { keys: [0u64], nodes_data: move data, node_ends: [end], keyed: false, app: call.app }
+    Hole.Kids { data: [KidsHole { keys: [0u64], nodes_data: move data, node_ends: [end], keyed: false, app: call.app }] }
 }
 
 pub fn portal<A: bind.Pack>(target: str, call: ComponentCall<A>) -> Hole {
-    Hole.Portal { target: target.clone(), node: pack(call), app: call.app }
+    Hole.Portal { data: [PortalHole { target: target.clone(), node: pack(call), app: call.app }] }
 }
 
 /// Pack the keyed list into a single byte buffer. Each end offset is also the
@@ -468,7 +491,7 @@ pub fn for_each<T, A: bind.Pack>(xs: [T], key: T -> u64, item: T -> ComponentCal
         node_ends.push(w.len().to_u32())
     }
     let nodes_data = bind.derive.vec_from_buf<u8>(move w)
-    Hole.Kids { keys, nodes_data, node_ends, keyed: true, app }
+    Hole.Kids { data: [KidsHole { keys, nodes_data, node_ends, keyed: true, app }] }
 }
 
 pub fn for_each_view<T>(xs: [T], item: T -> View) -> ViewList {

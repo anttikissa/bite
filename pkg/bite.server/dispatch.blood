@@ -123,66 +123,44 @@ priv fn find_apps(files: [BloodFile]) -> Vec<str> {
     apps
 }
 
-/// Blood keeps only what the entry function reaches, so `root` names every export.
-priv fn exports(app: str) -> str {
+/// Production-only WASM entry in `<space>.prod`: links only `bite_call` so Blood
+/// drops dev-only HMR snapshot/restore codecs (`bite_hmr`, `bind.Pack` for `App`).
+priv fn prod_source(space: str, app: str) -> str {
     """
-        @export("bite_open")
-        pub fn bite_open() -> u64 {
-            let program = ${app}.parts()
-            bite.host_open<${app}>((program.init)(), ${app}.schema_hash())
+        ${WRITTEN}
+        namespace ${space}.prod
+
+        @export("bite_call")
+        pub fn bite_call(op: u32, handle: u64, a0: u32, a1: u32, a2: u32, a3: u32, a4: u32, inp: [u8], mut out: [u8]) -> u64 {
+            if op == 0u32 {
+                let program = ${app}.parts()
+                return bite.host_open_raw<${app}>((program.init)(), ${app}.schema_hash())
+            }
+            if op == 10u32 {
+                return if ${app}.parts().url_changed is .Some(_) { 1u64 } else { 0u64 }
+            }
+            bite.host_call<${app}>(op, handle, a0, a1, a2, a3, a4, inp, mut out)
         }
+        """
+}
 
-        @export("bite_init")
-        pub fn bite_init(handle: u64, mut out: [u8]) -> u32 { bite.host_init<${app}>(handle, mut out) }
-
-        @export("bite_flush")
-        pub fn bite_flush(handle: u64, mut out: [u8]) -> u32 { bite.host_flush<${app}>(handle, mut out) }
-
-        @export("bite_event")
-        pub fn bite_event(handle: u64, owner: u32, gen: u32, inst: u32, slot: u32, kind: u32, payload: [u8], mut out: [u8]) -> u32 {
-            bite.host_event<${app}>(handle, owner, gen, inst, slot, kind, payload, mut out)
+/// Dev/HMR WASM entry in `<space>`: pulls in `<space>.prod.bite_call` plus `bite_hmr`.
+priv fn hmr_exports(space: str, app: str) -> str {
+    """
+        @export("bite_hmr")
+        pub fn bite_hmr(op: u32, handle: u64, inp: [u8], mut out: [u8]) -> u32 {
+            if op == 8u32 { return bite.host_export_state<${app}>(handle, mut out) }
+            if op == 9u32 { return bite.host_import_state<${app}>(handle, inp, mut out) }
+            0u32
         }
-
-        @export("bite_export_state")
-        pub fn bite_export_state(handle: u64, mut out: [u8]) -> u32 { bite.host_export_state<${app}>(handle, mut out) }
-
-        @export("bite_import_state")
-        pub fn bite_import_state(handle: u64, data: [u8], mut out: [u8]) -> u32 { bite.host_import_state<${app}>(handle, data, mut out) }
-
-        @export("bite_close")
-        pub fn bite_close(handle: u64) -> u32 { bite.host_close<${app}>(handle) }
-
-        @export("bite_resume")
-        pub fn bite_resume(handle: u64, payload: [u8], mut out: [u8]) -> u32 { bite.host_resume<${app}>(handle, payload, mut out) }
-
-        @export("bite_async")
-        pub fn bite_async(handle: u64, req_id: u32, kind: u32, status: u32, payload: [u8], mut out: [u8]) -> u32 {
-            bite.host_async<${app}>(handle, req_id, kind, status, payload, mut out)
-        }
-
-        @export("bite_navigate")
-        pub fn bite_navigate(handle: u64, url: [u8], mut out: [u8]) -> u32 { bite.host_navigate<${app}>(handle, url, mut out) }
-
-        /// 1 when the app sets `url_changed` and so handles its own links.
-        @export("bite_routes")
-        pub fn bite_routes() -> u32 { if ${app}.parts().url_changed is .Some(_) { 1u32 } else { 0u32 } }
 
         @export("bite_root")
         pub fn root(flag: u32) -> u32 {
             if flag == 0x4b41_4e32u32 {
-                let h = bite_open()
                 let inp: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
                 let out: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
-                let _ = bite_init(h, mut out)
-                let _ = bite_flush(h, mut out)
-                let _ = bite_event(h, 0u32, 0u32, 0u32, 0u32, 0u32, inp, mut out)
-                let _ = bite_resume(h, inp, mut out)
-                let _ = bite_async(h, 0u32, 0u32, 0u32, inp, mut out)
-                let _ = bite_navigate(h, inp, mut out)
-                let _ = bite_routes()
-                let _ = bite_export_state(h, mut out)
-                let _ = bite_import_state(h, inp, mut out)
-                let _ = bite_close(h)
+                let h = ${space}.prod.bite_call(0u32, 0u64, 0u32, 0u32, 0u32, 0u32, 0u32, inp, mut out)
+                let _ = bite_hmr(8u32, h, inp, mut out)
             }
             0x4b41_4e32u32
         }
@@ -247,10 +225,11 @@ priv fn app_source(app: str, marks: [MarkedFn]) -> Result<str, str> {
 
 
         """
-    .Ok { value: "${code}${exports(app)}" }
+    .Ok { value: "${code}${hmr_exports(space, app)}" }
 }
 
-/// Turns a package's source files into one connecting file for each app in it.
+/// Turns a package's source files into connecting files for each app in it:
+/// `<space>.blood` (Ui impl + dev/HMR entry) and `<space>.prod.blood` (prod entry without HMR).
 pub fn dispatch_files(files: [BloodFile]) -> Result<Vec<DispatchFile>, str> {
     let apps = find_apps(files)
     let marks = match find_marks(files) {
@@ -273,7 +252,10 @@ pub fn dispatch_files(files: [BloodFile]) -> Result<Vec<DispatchFile>, str> {
             if split_entry(other).0.starts_with("${space}.") { return .Err { error: "${other}: move this app out of `${space}`, which has its own app. Use namespaces side by side, such as `${space}.main`" } }
         }
         match app_source(app, marks) {
-            .Ok { value } => out.push(DispatchFile { name, source: value })
+            .Ok { value } => {
+                out.push(DispatchFile { name, source: value })
+                out.push(DispatchFile { name: "${space}.prod.blood", source: prod_source(space, app) })
+            }
             .Err { error } => return .Err { error }
         }
     }
@@ -329,7 +311,9 @@ priv fn package_name(raw: str) -> str {
 /// With two apps in a package, Blood puts both into the one whose namespace is the name of
 /// the package or its folder, and then the build fails.
 priv fn shared_name(files: [DispatchFile], names: [str]) -> Option<str> {
-    if files.len() < 2u64 { return .None }
+    let apps = 0u64
+    for f in files { if !f.name.ends_with(".prod.blood") { apps += 1u64 } }
+    if apps < 2u64 { return .None }
     for f in files {
         for name in names {
             if f.name == "${name}.blood" { return .Some("${name}: this package has several apps, so none of them can use the name of the package or its folder as its namespace. Use a namespace such as `${name}.main`") }

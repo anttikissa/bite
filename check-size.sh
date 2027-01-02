@@ -11,7 +11,7 @@ mkdir -p dist
 ./build-one.sh bite_cli.main dist/bite 1 off cli pkg
 ./dist/bite --write-dispatch size/hello
 echo "==> Building Hello World" >&2
-blood build hello.root -o dist/hello.raw.wasm --emit cdylib --target wasm32-unknown-unknown --opt z --lto full
+blood build hello.prod.bite_call -o dist/hello.raw.wasm --emit cdylib --target wasm32-unknown-unknown --opt z --lto full
 wasm-opt -Oz --enable-bulk-memory --enable-simd --enable-sign-ext --enable-nontrapping-float-to-int --enable-mutable-globals --enable-multivalue --strip-debug --strip-producers --reorder-functions --reorder-locals dist/hello.raw.wasm -o dist/hello.wasm
 wasm=$(brotli -q 11 -c dist/hello.wasm | wc -c)
 js=$(brotli -q 11 -c host/bite.min.js | wc -c)

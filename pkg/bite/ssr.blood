@@ -135,8 +135,9 @@ pub fn render_app_with_head<S: Ui>(
     let app_head = Head.new()
     for i in 0..rt.owners.len() {
         let o = rt.owners[i]
-        if o.live && !o.head_html.is_empty() {
-            app_head.set_owner_tags(i.to_u32(), o.mount_seq, parse_head_html(o.head_html))
+        let hh = rt.owner_head_html(i.to_u32())
+        if o.live && !hh.is_empty() {
+            app_head.set_owner_tags(i.to_u32(), o.mount_seq, parse_head_html(hh))
         }
     }
     if !app_head.is_empty() { head.merge(app_head) }
@@ -1267,7 +1268,8 @@ priv fn emit_content_hole(
                 }
             }
         }
-        .Portal { target, .. } => {
+        .Portal { data } => {
+            let target = if data.is_empty() { "" } else { data[0u64].target.clone() }
             fail RenderError { message: "SSR does not support visible portal target '${target}'" }
         }
         .BoundaryMark { .. } => {
@@ -1277,8 +1279,8 @@ priv fn emit_content_hole(
         }
         .Suspend => fail RenderError { message: "unsettled suspend() outside a Loading during SSR" }
         .Fail { msg } => fail RenderError { message: "unsettled errored('${msg}') outside an Errored during SSR" }
-        .Attach { r, .. } => {
-            if r.id != 0u32 {
+        .Attach { data } => {
+            if !data.is_empty() && data[0u64].r.id != 0u32 {
                 fail RenderError { message: "DomRef.attach is only valid inside an opening tag" }
             }
         }
