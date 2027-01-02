@@ -307,7 +307,7 @@ priv fn file_size_bytes(path: str) -> u64 needs { std.sys.Fs } {
 /// `release` holds the optimization goal of a production build. `.None` makes a fast development build.
 /// Production builds default to thin LTO; pass `full: true` for full LTO.
 priv fn wasm_command(root: str, entry: str, out_wasm: str, release: Option<bite.Optimize>, full: bool) -> std.sys.Command {
-    let args: Vec<str> = ["build", entry.clone(), "-o", out_wasm.clone(), "--emit", "cdylib", "--target", "wasm32-unknown-unknown"]
+    let args: Vec<str> = ["--no-color", "build", entry.clone(), "-o", out_wasm.clone(), "--emit", "cdylib", "--target", "wasm32-unknown-unknown"]
     let mode: Vec<str> = match release {
         .Some(goal) => ["--opt", if goal == .Speed { "3" } else { "z" }, "--lto", if full { "full" } else { "thin" }]
         .None => ["--dev"]
@@ -375,11 +375,37 @@ pub fn run_wasm_build(root: str, entry: str, out_wasm: str, release: Option<bite
 
 priv fn native_command(root: str, entry: str, out_bin: str, mode: NativeBuild) -> std.sys.Command {
     let args: Vec<str> = match mode {
-        .Dev => ["build", entry.clone(), "-o", out_bin.clone(), "--dev"]
-        .Fast => ["build", entry.clone(), "-o", out_bin.clone(), "--opt", "1", "--lto", "off"]
-        .Full => ["build", entry.clone(), "-o", out_bin.clone(), "--opt", "3", "--lto", "full"]
+        .Dev => ["--no-color", "build", entry.clone(), "-o", out_bin.clone(), "--dev"]
+        .Fast => ["--no-color", "build", entry.clone(), "-o", out_bin.clone(), "--opt", "1", "--lto", "off"]
+        .Full => ["--no-color", "build", entry.clone(), "-o", out_bin.clone(), "--opt", "3", "--lto", "full"]
     }
     std.sys.Command { program: "blood", args, cwd: root.clone(), stdout: .Capture, stderr: .Capture, timeout_ns: 0u64 }
+}
+
+priv fn check_command(root: str, entries: [str]) -> std.sys.Command {
+    let args: Vec<str> = ["--no-color", "check"]
+    for entry in entries {
+        args.push(entry.clone())
+    }
+    std.sys.Command { program: "blood", args, cwd: root.clone(), stdout: .Capture, stderr: .Capture, timeout_ns: 0u64 }
+}
+
+pub fn run_blood_check(root: str, entries: [str]) -> Result<(), str> needs { std.sys.Fs, std.sys.Process } {
+    if write_dispatch(root) is .Err { error } { return .Err { error } }
+    let _out = try {
+        std.sys.Process.run(check_command(root, entries))?
+    } catch {
+        std.sys.Nonzero { output } => {
+            let detail = if !output.stderr.trim().is_empty() {
+                output.stderr.clone()
+            } else {
+                output.stdout.clone()
+            }
+            return .Err { error: rewrite_blh_diagnostics(root, detail) }
+        },
+        std.sys.IoError { kind, .. } => return .Err { error: "failed to launch blood: ${std.text.show(kind)}" },
+    }
+    .Ok { value: () }
 }
 
 pub fn run_native_build(root: str, entry: str, out_bin: str, mode: NativeBuild) -> Result<u64, str> needs { std.sys.Fs, std.sys.Process } {

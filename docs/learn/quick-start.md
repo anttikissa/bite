@@ -114,7 +114,7 @@ fn view(app: App, mut ctx: bite.Cx) -> bite.View {
 - `@derive(bite.EventHandler)` marks an event handler function (`add.with(1)` passes typed arguments).
 - `.blh` compiles real HTML tags, `<match>`, and `<if>` into precomputed static templates with 1-to-1 line numbers.
 
-`bite dev` and `bite build` compile `.blh` files and connect marked functions automatically. After you add, rename, or remove a `.blh` file or marked function, run `bite build` once before a plain `blood check` or `blood test`, or keep `bite dev` running.
+`bite dev`, `bite check`, and `bite build` compile `.blh` files and connect marked functions automatically. Run `bite check` to typecheck your app and `.blh` templates without building binaries. After you add, rename, or remove a `.blh` file or marked function, run `bite check` (or keep `bite dev` running) before a plain `blood test`.
 
 Create `bite.toml` in the project root:
 

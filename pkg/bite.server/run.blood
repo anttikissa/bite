@@ -1,4 +1,4 @@
-/// `bite dev`, `bite build`, and `bite serve` driven by `bite.toml`.
+/// `bite dev`, `bite check`, `bite build`, and `bite serve` driven by `bite.toml`.
 /// Supervises `server` and `workers` as independent sibling processes with targeted dev reloads.
 namespace bite.server
 
@@ -437,16 +437,71 @@ priv fn run_project_prod(
     }
 }
 
+priv fn push_check_entry(mut groups: Vec<(str, Vec<str>)>, dir: str, entry: str) {
+    if entry.is_empty() { return }
+    for i in 0u64..groups.len() {
+        if groups[i].0 == dir {
+            for e in groups[i].1 {
+                if e == entry { return }
+            }
+            groups[i].1.push(entry.clone())
+            return
+        }
+    }
+    groups.push((dir.clone(), [entry.clone()]))
+}
+
+priv fn collect_check_groups(root: str, project: bite.Config) -> Vec<(str, Vec<str>)> needs { std.sys.Fs } {
+    let groups: Vec<(str, Vec<str>)> = []
+    for t in project_targets(root, project, false) {
+        let dir = resolve_abs_path(target_build_dir(root, t))
+        push_check_entry(mut groups, dir, t.entry)
+    }
+    let abs_root = resolve_abs_path(root)
+    if !project.server.is_empty() {
+        push_check_entry(mut groups, abs_root, project.server)
+    }
+    for w_entry in project.workers {
+        push_check_entry(mut groups, abs_root, w_entry)
+    }
+    for job in project.cron {
+        push_check_entry(mut groups, abs_root, job.entry)
+    }
+    groups
+}
+
+priv fn check_project(root: str, project: bite.Config) -> bool needs { std.sys.Host } {
+    let t0 = std.sys.Clock.now()
+    let groups = collect_check_groups(root, project)
+    let ok = true
+    for g in groups {
+        let dir = g.0
+        let entries = g.1
+        let gt0 = std.sys.Clock.now()
+        if run_blood_check(dir, entries) is .Err { error } {
+            let elapsed_ms = (std.sys.Clock.now() - gt0) / 1_000_000u64
+            std.sys.Stdio.eprintln("bite: check failed in ${format_duration_ms(elapsed_ms)}:\n${error}")
+            ok = false
+        }
+    }
+    if ok {
+        let total_ms = (std.sys.Clock.now() - t0) / 1_000_000u64
+        std.sys.Stdio.eprintln("bite: check ok in ${format_duration_ms(total_ms)}")
+    }
+    ok
+}
+
 priv fn print_run_usage() needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("bite new     Create a new Bite project (basic, bare, or fullstack)")
     std.sys.Stdio.eprintln("bite dev     Build, serve, and rebuild after each change")
+    std.sys.Stdio.eprintln("bite check   Typecheck .blh templates, apps, server, workers, and cron")
     std.sys.Stdio.eprintln("bite build   Build for production (--full for full LTO)")
     std.sys.Stdio.eprintln("bite serve   Serve the production build")
     std.sys.Stdio.eprintln("bite update  Update the bite CLI to the latest release (--check, --force)")
     std.sys.Stdio.eprintln("Options: [--full] [--port 8173] [--max-conns 32768] [--root DIR] [--proxy /api=http://127.0.0.1:8080] [-- <server-args...>]")
 }
 
-/// Runs `new`, `dev`, `build`, `serve`, or `update` from the command line. Returns the exit code.
+/// Runs `new`, `dev`, `check`, `build`, `serve`, or `update` from the command line. Returns the exit code.
 pub fn run() -> u8 needs { std.sys.Host } {
     let args = std.os.args()
     if !args.is_empty() && args[0u64] == "new" {
@@ -485,7 +540,7 @@ pub fn run() -> u8 needs { std.sys.Host } {
                 i += 1u64
             }
             break
-        } else if command.is_empty() && (a == "dev" || a == "build" || a == "serve") {
+        } else if command.is_empty() && (a == "dev" || a == "check" || a == "build" || a == "serve") {
             command = a.clone()
         } else if a == "--full" {
             full = true
@@ -532,6 +587,10 @@ pub fn run() -> u8 needs { std.sys.Host } {
     if project_problem(abs_root, loaded.config) is .Some(problem) {
         std.sys.Stdio.eprintln("bite: ${problem}")
         return 1u8
+    }
+
+    if command == "check" {
+        return if check_project(abs_root, loaded.config) { 0u8 } else { 1u8 }
     }
 
     if command == "build" {
@@ -601,4 +660,40 @@ test "build_server_args forwards arbitrary flags after -- unchanged" {
     assert args[8u64] == "/tmp/a.db"
     assert args[9u64] == "--bots"
     assert args[10u64] == "50"
+}
+
+test "collect_check_groups groups and deduplicates entries by build directory" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bite-check-groups-")?
+        defer std.r#test.TempDir.close(move tmp) ?? ()
+        let dir = tmp.path()
+        let extra = join_path(dir, "extra")
+        std.sys.Fs.make_dir_all(extra)?
+        let project = bite.Config {
+            server: "app.server.main"
+            workers: ["app.worker.main", "app.server.main"]
+            cron: [bite.CronJob { time: "0 * * * *", entry: "app.cron.main" }]
+            apps: [
+                bite.App {
+                    url: "/"
+                    entry: "app.client.root"
+                    wasms: [
+                        bite.Wasm { url: "sub.wasm", entry: "extra.root", dir: "extra" }
+                        bite.Wasm { url: "dup.wasm", entry: "extra.root", dir: "extra" }
+                    ]
+                }
+            ]
+        }
+        let groups = collect_check_groups(dir, project)
+        assert groups.len() == 2u64
+        assert groups[0u64].0 == resolve_abs_path(dir)
+        assert groups[0u64].1.len() == 4u64
+        assert groups[0u64].1[0u64] == "app.client.root"
+        assert groups[0u64].1[1u64] == "app.server.main"
+        assert groups[0u64].1[2u64] == "app.worker.main"
+        assert groups[0u64].1[3u64] == "app.cron.main"
+        assert groups[1u64].0 == resolve_abs_path(extra)
+        assert groups[1u64].1.len() == 1u64
+        assert groups[1u64].1[0u64] == "extra.root"
+    }
 }

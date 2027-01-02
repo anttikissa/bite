@@ -408,12 +408,107 @@ test "write_package_blh writes and cleans up @blh_stream companion files and rew
         let main_path = join_path(dir, "dist/blh/Orders.blood")
         let ssr_path = join_path(dir, "dist/blh/Orders__ssr.blood")
         assert file_exists(main_path) && file_exists(ssr_path)
-        let diag = rewrite_blh_diagnostics(dir, "error at dist/blh/Orders__ssr.blood:5:9 and dist/blh/Orders.blood:5:9")
-        assert diag == "error at Orders.blh:5:9 and Orders.blh:5:9"
+        // Expanded line 5 drops shifted column; unchanged line 4 keeps column.
+        let diag = rewrite_blh_diagnostics(dir, "error at dist/blh/Orders__ssr.blood:5:9 and dist/blh/Orders.blood:5:9 and dist/blh/Orders.blood:4:8")
+        assert diag == "error at Orders.blh:5 and Orders.blh:5 and Orders.blh:4:8"
+        // Carets are dropped for expanded lines and kept for identical lines; notes stay intact.
+        let block = """
+ --> dist/blh/Orders.blood:5:42
+  |
+5 |     { let __blh_b0 = bite.static_builder("<p>\x01</p>", 1u64, 1u64); __blh_b0.val(x); __blh_b0.finish() }
+  |                                           ^^^^^
+  | help: check the value type
+ --> dist/blh/Orders.blood:4:12
+  |
+4 | pub fn row(x: str) -> bite.View {
+  |            ^
+"""
+        let rewritten = rewrite_blh_diagnostics(dir, block)
+        assert rewritten.contains(" --> Orders.blh:5\n")
+        assert rewritten.contains("5 |     <p>{x}</p>\n")
+        assert !rewritten.contains("static_builder")
+        assert !rewritten.contains("^^^^^")
+        assert rewritten.contains("  | help: check the value type\n")
+        assert rewritten.contains(" --> Orders.blh:4:12\n")
+        assert rewritten.contains("  |            ^")
         // Removing @blh_stream removes the stale __ssr.blood companion cleanly
         let src2 = "namespace demo\n\npub fn row(x: str) -> bite.View {\n    <p>{x}</p>\n}\n"
         std.sys.Fs.write(join_path(dir, "Orders.blh"), std.bytes.of_str(src2))?
         assert write_package_blh(dir) is .Ok { .. }
         assert file_exists(main_path) && !file_exists(ssr_path)
+    }
+}
+
+test "run_blood_check rewrites workspace member, SSR companion, and mixed Blood/template errors" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bite-check-diag-")?
+        defer std.r#test.TempDir.close(move tmp) ?? ()
+        let dir = tmp.path()
+        let src_dir = join_path(dir, "web/src")
+        std.sys.Fs.make_dir_all(src_dir)?
+        std.sys.Fs.write(join_path(dir, "workspace.blood"), std.bytes.of_str("Workspace {\n    members: [\"web\"]\n}\n"))?
+        std.sys.Fs.write(join_path(dir, "web/package.blood"), std.bytes.of_str("Package {\n    name: \"demo\"\n    src: \"src\"\n}\n"))?
+        let stub = """
+namespace bite
+
+pub struct View {}
+
+pub struct StaticBuilder {}
+
+pub fn static_builder(_s: str, _id: u64, _holes: u64) -> StaticBuilder { StaticBuilder {} }
+
+pub fn StaticBuilder.val(_self: StaticBuilder, _v: str) {}
+pub fn StaticBuilder.finish(_self: StaticBuilder) -> View { View {} }
+
+pub struct HtmlOut {}
+
+pub fn HtmlOut.lit(mut _out: HtmlOut, _s: str) {}
+pub fn HtmlOut.text(mut _out: HtmlOut, _s: str) {}
+"""
+        std.sys.Fs.write(join_path(src_dir, "bite_stub.blood"), std.bytes.of_str(stub))?
+        let plain = """
+namespace demo
+
+pub fn blood_err() -> i32 {
+    "bad"
+}
+"""
+        std.sys.Fs.write(join_path(src_dir, "plain.blood"), std.bytes.of_str(plain))?
+        let blh = """
+namespace demo
+
+pub fn plain_in_blh() -> i32 {
+    let n: i32 = "nope"
+    n
+}
+
+@blh_stream(write_row)
+pub fn row() -> bite.View {
+    <p>{123u64}</p>
+}
+"""
+        std.sys.Fs.write(join_path(src_dir, "Orders.blh"), std.bytes.of_str(blh))?
+
+        // Check mixed plain .blood, plain-line .blh, template-line .blh, and @blh_stream SSR errors.
+        let res = run_blood_check(dir, ["demo.blood_err", "demo.plain_in_blh", "demo.row", "demo.write_row"])
+        assert res is .Err { .. }
+        let .Err { error } = res else { return }
+        assert !error.contains("dist/blh/")
+        assert !error.contains("static_builder")
+        assert !error.contains("HtmlOut.lit")
+        assert error.contains("(demo.row)")
+        assert error.contains("(demo.write_row)")
+        assert error.contains("web/src/plain.blood:4:")
+        assert error.contains("web/src/Orders.blh:4:")
+        assert error.contains("4 |     let n: i32 = \"nope\"")
+        assert error.contains(" --> web/src/Orders.blh:10\n")
+        assert error.contains("10 |     <p>{123u64}</p>")
+
+        // Fix the errors and verify run_blood_check passes cleanly.
+        let fixed_plain = "namespace demo\n\npub fn blood_err() -> i32 { 1 }\n"
+        let fixed_blh = "namespace demo\n\npub fn plain_in_blh() -> i32 { 1 }\n\n@blh_stream(write_row)\npub fn row() -> bite.View {\n    <p>{\"ok\"}</p>\n}\n"
+        std.sys.Fs.write(join_path(src_dir, "plain.blood"), std.bytes.of_str(fixed_plain))?
+        std.sys.Fs.write(join_path(src_dir, "Orders.blh"), std.bytes.of_str(fixed_blh))?
+        assert run_blood_check(dir, ["demo.blood_err", "demo.plain_in_blh", "demo.row", "demo.write_row"]) is .Ok { .. }
     }
 }

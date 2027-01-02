@@ -3450,36 +3450,239 @@ priv fn is_blh_generated(text: str) -> bool {
     text.contains(BLH_WRITTEN)
 }
 
-/// Rewrites `dist/blh/<encoded>.blood` and `dist/blh/<encoded>__ssr.blood`
-/// paths in Blood compiler output back to `<rel>.blh`.
-pub fn rewrite_blh_diagnostics(root: str, msg: str) -> str needs { std.sys.Fs } {
-    if !msg.contains("dist/blh/") { return msg.clone() }
-    let src_dir = package_src_dir(root)
-    let paths: Vec<(str, str)> = []
-    let problems: Vec<str> = []
-    collect_pkg_blh_paths_rec(src_dir, src_dir, mut paths, mut problems)
-    let out = msg.clone()
-    for pair in paths {
-        let rel = pair.1
-        let gen_ssr = "dist/blh/${blh_ssr_gen_filename(rel)}"
-        if out.contains(gen_ssr) {
-            out = replace_all_str(out, gen_ssr, rel)
-        }
-        let gen = "dist/blh/${blh_gen_filename(rel)}"
-        if out.contains(gen) {
-            out = replace_all_str(out, gen, rel)
-        }
-    }
+priv struct BlhDiagSource {
+    gen_path: str
+    orig_display: str
+    gen_lines: Vec<str>
+    orig_lines: Vec<str>
+}
+
+priv fn strip_cr(line: str) -> str {
+    if line.ends_with("\r") { slice_str_b(line, 0u64, line.len() - 1u64) } else { line.clone() }
+}
+
+priv fn split_lines_plain(text: str) -> Vec<str> {
+    let parts = text.split("\n")
+    let out: Vec<str> = []
+    for p in parts { out.push(strip_cr(p)) }
     out
 }
 
-priv fn replace_all_str(s: str, needle: str, rep: str) -> str {
-    if needle.is_empty() || !s.contains(needle) { return s.clone() }
-    let parts = s.split(needle)
-    let out = std.bytes.Bytes.with_capacity(s.len())
-    for i in 0u64..parts.len() {
-        if i > 0u64 { out.push_str(rep) }
-        out.push_str(parts[i])
+priv fn find_sub_from(s: str, needle: str, from: u64) -> Option<u64> {
+    if needle.is_empty() || from + needle.len() > s.len() { return .None }
+    let limit = s.len() - needle.len()
+    let i = from
+    while i <= limit {
+        let matched = for j in 0u64..needle.len() {
+            if s.byte(i + j) != needle.byte(j) { break false }
+        } else { true }
+        if matched { return .Some(i) }
+        i += 1u64
     }
-    std.text.from_utf8_lossy(out.view_of())
+    .None
+}
+
+priv fn rfind_sub(s: str, needle: str) -> Option<u64> {
+    let last: Option<u64> = .None
+    let pos = 0u64
+    while find_sub_from(s, needle, pos) is .Some(idx) {
+        last = .Some(idx)
+        pos = idx + 1u64
+    }
+    last
+}
+
+priv fn is_diag_path_char(b: u8) -> bool {
+    if b <= 32u8 { return false }
+    match b {
+        34u8 | 39u8 | 40u8 | 41u8 | 44u8 | 58u8 | 59u8 | 60u8 | 62u8 | 91u8 | 93u8 | 96u8 | 123u8 | 125u8 => false
+        _ => true
+    }
+}
+
+priv fn extract_blh_source_footer(gen_text: str) -> Option<str> {
+    let prefix = "${BLH_WRITTEN} source:"
+    let lines = gen_text.split("\n")
+    let i = lines.len()
+    while i > 0u64 {
+        i -= 1u64
+        let line = strip_cr(lines[i])
+        if line.starts_with(prefix) {
+            let rel = slice_str_b(line, prefix.len(), line.len()).trim()
+            if !rel.is_empty() { return .Some(rel) }
+        }
+        if !line.trim().is_empty() { break }
+    }
+    .None
+}
+
+priv fn resolve_blh_diag_source(root: str, gen_path: str, mut cache: Vec<BlhDiagSource>) -> Option<u64> needs { std.sys.Fs } {
+    for i in 0u64..cache.len() {
+        if cache[i].gen_path == gen_path { return .Some(i) }
+    }
+    if !gen_path.ends_with(".blood") { return .None }
+    let .Some(marker) = rfind_sub(gen_path, "dist/blh/") else { return .None }
+    let disk_gen = if gen_path.starts_with("/") { gen_path.clone() } else { join_path(root, gen_path) }
+    if !file_exists(disk_gen) && !gen_path.starts_with("/") {
+        let fallback = join_path(package_src_dir(root), gen_path)
+        if file_exists(fallback) { disk_gen = fallback }
+    }
+    let gen_text = try { std.sys.Fs.read_text(disk_gen)? } catch { std.sys.IoError { .. } | std.Malformed { .. } => return .None }
+    let .Some(rel) = extract_blh_source_footer(gen_text) else { return .None }
+    let .Some(disk_marker) = rfind_sub(disk_gen, "dist/blh/") else { return .None }
+    let orig_disk = "${slice_str_b(disk_gen, 0u64, disk_marker)}${rel}"
+    let orig_text = try { std.sys.Fs.read_text(orig_disk)? } catch { std.sys.IoError { .. } | std.Malformed { .. } => return .None }
+    let orig_display = "${slice_str_b(gen_path, 0u64, marker)}${rel}"
+    let idx = cache.len()
+    cache.push(BlhDiagSource {
+        gen_path: gen_path.clone()
+        orig_display
+        gen_lines: split_lines_plain(gen_text)
+        orig_lines: split_lines_plain(orig_text)
+    })
+    .Some(idx)
+}
+
+priv fn blh_diag_line_matches(src: BlhDiagSource, line_no: u64) -> bool {
+    if line_no == 0u64 || line_no > src.gen_lines.len() || line_no > src.orig_lines.len() { return false }
+    src.gen_lines[line_no - 1u64] == src.orig_lines[line_no - 1u64]
+}
+
+priv fn scan_digits_end(s: str, start: u64) -> u64 {
+    let i = start
+    while i < s.len() && is_ascii_digit(s.byte(i)) { i += 1u64 }
+    i
+}
+
+priv fn rewrite_blh_diag_line(root: str, line: str, mut cache: Vec<BlhDiagSource>) -> (str, Option<(u64, bool)>) needs { std.sys.Fs } {
+    if !line.contains("dist/blh/") { return (line.clone(), .None) }
+    let out = std.bytes.Bytes.with_capacity(line.len())
+    let pos = 0u64
+    let is_pointer = line.trim().starts_with("-->")
+    let pointer: Option<(u64, bool)> = .None
+    while find_sub_from(line, "dist/blh/", pos) is .Some(marker) {
+        let path_start = marker
+        while path_start > pos && is_diag_path_char(line.byte(path_start - 1u64)) {
+            path_start -= 1u64
+        }
+        let path_end = marker + 9u64
+        while path_end < line.len() && is_diag_path_char(line.byte(path_end)) {
+            path_end += 1u64
+        }
+        let gen_path = slice_str_b(line, path_start, path_end)
+        let .Some(file_idx) = resolve_blh_diag_source(root, gen_path, mut cache) else {
+            out.push_str(slice_str_b(line, pos, path_end))
+            pos = path_end
+            continue
+        }
+        out.push_str(slice_str_b(line, pos, path_start))
+        out.push_str(cache[file_idx].orig_display)
+        if path_end < line.len() && line.byte(path_end) == 58u8 {
+            let line_end = scan_digits_end(line, path_end + 1u64)
+            if line_end > path_end + 1u64 {
+                let line_no = parse_u64_default(slice_str_b(line, path_end + 1u64, line_end), 0u64)
+                let same = blh_diag_line_matches(cache[file_idx], line_no)
+                let next_pos = line_end
+                if line_end < line.len() && line.byte(line_end) == 58u8 {
+                    let col_end = scan_digits_end(line, line_end + 1u64)
+                    if col_end > line_end + 1u64 {
+                        if same {
+                            out.push_str(slice_str_b(line, path_end, col_end))
+                        } else {
+                            out.push_str(slice_str_b(line, path_end, line_end))
+                        }
+                        next_pos = col_end
+                    } else {
+                        out.push_str(slice_str_b(line, path_end, line_end))
+                    }
+                } else {
+                    out.push_str(slice_str_b(line, path_end, line_end))
+                }
+                if is_pointer { pointer = .Some((file_idx, same)) }
+                pos = next_pos
+                continue
+            }
+        }
+        pos = path_end
+    }
+    out.push_str(slice_str_b(line, pos, line.len()))
+    (std.text.from_utf8_lossy(out.view_of()), pointer)
+}
+
+priv fn parse_diag_gutter(line: str) -> Option<(Option<u64>, u64)> {
+    let i = 0u64
+    while i < line.len() && line.byte(i) == 32u8 { i += 1u64 }
+    let digits_start = i
+    while i < line.len() && is_ascii_digit(line.byte(i)) { i += 1u64 }
+    let digits_end = i
+    while i < line.len() && line.byte(i) == 32u8 { i += 1u64 }
+    if i >= line.len() || line.byte(i) != 124u8 { return .None }
+    if i + 1u64 < line.len() && line.byte(i + 1u64) != 32u8 { return .None }
+    let line_no: Option<u64> = if digits_end > digits_start {
+        .Some(parse_u64_default(slice_str_b(line, digits_start, digits_end), 0u64))
+    } else {
+        .None
+    }
+    .Some((line_no, i))
+}
+
+priv fn is_diag_caret_only(s: str) -> bool {
+    let has_mark = false
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if b == 94u8 || b == 126u8 || b == 45u8 {
+            has_mark = true
+        } else if b != 32u8 && b != 9u8 {
+            return false
+        }
+    }
+    has_mark
+}
+
+/// Rewrites `dist/blh/<encoded>.blood` and `dist/blh/<encoded>__ssr.blood`
+/// diagnostics back to the original `.blh` path and source line.
+/// Keeps columns and carets only when the source and generated lines match.
+pub fn rewrite_blh_diagnostics(root: str, msg: str) -> str needs { std.sys.Fs } {
+    if !msg.contains("dist/blh/") { return msg.clone() }
+    let lines = msg.split("\n")
+    let out: Vec<str> = []
+    let cache: Vec<BlhDiagSource> = []
+    let active: Option<(u64, bool)> = .None
+    for raw_line in lines {
+        let line = strip_cr(raw_line)
+        if active is .Some((file_idx, keep_col)) {
+            if parse_diag_gutter(line) is .Some((opt_gline, bar_idx)) {
+                match opt_gline {
+                    .Some(gline) => {
+                        let orig_lines = cache[file_idx].orig_lines
+                        if gline >= 1u64 && gline <= orig_lines.len() {
+                            let prefix = slice_str_b(line, 0u64, bar_idx + 1u64)
+                            let orig_line = orig_lines[gline - 1u64]
+                            out.push(if orig_line.is_empty() { prefix } else { "${prefix} ${orig_line}" })
+                        } else {
+                            out.push(line)
+                        }
+                    }
+                    .None => {
+                        let after = slice_str_b(line, bar_idx + 1u64, line.len())
+                        if !keep_col && is_diag_caret_only(after) {
+                            continue
+                        }
+                        out.push(line)
+                    }
+                }
+                continue
+            }
+            active = .None
+        }
+        let (rewritten, pointer) = rewrite_blh_diag_line(root, line, mut cache)
+        if pointer is .Some(p) { active = .Some(p) }
+        out.push(rewritten)
+    }
+    let joined = std.bytes.Bytes.with_capacity(msg.len())
+    for i in 0u64..out.len() {
+        if i > 0u64 { joined.push_byte(10u8) }
+        joined.push_str(out[i])
+    }
+    std.text.from_utf8_lossy(joined.view_of())
 }

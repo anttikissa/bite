@@ -161,7 +161,9 @@ priv fn poll_build(mut q: BuildQueue, root: str, now: u64) -> Option<BuildDone> 
     let stage = if target.worker.is_empty() { "${target.build_out}.next.wasm" } else { "${target.build_out}.next" }
     let success = out.status == std.sys.Exit.Code { code: 0u8 }
     if !success {
-        build_error(target.entry, elapsed, if out.stderr.is_empty() { out.stdout } else { out.stderr })
+        let dir = if target.build_dir.is_empty() { root.clone() } else { target.build_dir.clone() }
+        let raw_err = if out.stderr.is_empty() { out.stdout } else { out.stderr }
+        build_error(target.entry, elapsed, rewrite_blh_diagnostics(dir, raw_err))
         return .None
     }
     if target.worker.is_empty() {

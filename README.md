@@ -221,6 +221,7 @@ Run the exact same commands:
 ```sh
 bite new     # creates a new project (basic, bare, or fullstack)
 bite dev     # builds WASM, server, and workers; hot-reloads UI; restarts changed processes
+bite check   # compiles .blh templates and typechecks apps, server, workers, and cron
 bite build   # builds dist/apps/app.wasm, dist/server, dist/workers/*, and dist/cron/* (--full for full LTO)
 bite serve   # runs the server, workers, and [cron] jobs in production
 bite update  # updates the bite CLI to the latest release (--check, --force)

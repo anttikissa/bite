@@ -2,7 +2,7 @@
 
 **Blood + HTML > JS + XML**
 
-Blood HTML (`.blh`) is Bite's answer to JSX. A `.blh` file is ordinary Blood code that lets you write real HTML markup and PascalCase components directly in expression position, compiled by `bite dev` and `bite build` into precomputed `bite.static_builder(...)` calls with 1-to-1 line preservation.
+Blood HTML (`.blh`) is Bite's answer to JSX. A `.blh` file is ordinary Blood code that lets you write real HTML markup and PascalCase components directly in expression position, compiled by `bite dev`, `bite check`, and `bite build` into precomputed `bite.static_builder(...)` calls with 1-to-1 line preservation.
 
 If you know JSX, the mental model is the same: functions return UI, `{expr}` interpolates values, `<>...</>` groups siblings, and `<Dialog title="Hi">...</Dialog>` passes typed props and `children`. The difference is that `.blh` builds on HTML and Blood instead of XML and JavaScript. You can mix `.blh` and plain `.blood` files freely in the same package.
 
@@ -237,7 +237,7 @@ Same-file calls to other `@blh_stream` functions (`{row_view(r.id, r.name, r.act
 
 ## Compilation and diagnostics
 
-- `bite dev`, `bite build`, and `bite --write-dispatch` compile `.blh` files into `<package>/dist/blh/*.blood` (and `*__ssr.blood` for `@blh_stream` files, gitignored automatically) and rewrite compiler errors back to the original `.blh` file and line number.
+- `bite dev`, `bite check`, `bite build`, and `bite --write-dispatch` compile `.blh` files into `<package>/dist/blh/*.blood` (and `*__ssr.blood` for `@blh_stream` files, gitignored automatically). Compiler diagnostics rewrite paths and code excerpts back to the original `.blh` file and source line.
 - Generated file names replace `/` with `__`. If two files get the same name, such as `a/b.blh` and `a__b.blh`, the build stops and names both files.
 - Each client `.blh` template precomputes its static HTML string and FNV-1a template hash at compile time via `bite.static_builder(html, tid, holes)`.
 - For the complete formal grammar and lowering rules, see `docs/BLH_SPEC.md`.

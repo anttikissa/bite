@@ -70,7 +70,7 @@ fn view(app: App, mut ctx: bite.Cx) -> bite.View {
 
 ## Builds
 
-Bite connects the marked functions to your app each time `bite dev` or `bite build` runs. You never list them. After you add, rename or remove a marked function, run `bite build` once before a plain `blood check` or `blood test`, or keep `bite dev` running.
+Bite connects the marked functions to your app each time `bite dev`, `bite check`, or `bite build` runs. You never list them. Run `bite check` to typecheck without building binaries, or run it before a plain `blood test` after you add, rename, or remove a marked function.
 
 The build writes one file per app to `dist/dispatch`. Keep `dist` out of Git. Blood refuses to build an app if this file misses a marked function.
 

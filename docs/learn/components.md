@@ -154,7 +154,7 @@ pub fn TodoApp.parts() -> bite.Program<TodoApp> {
 
 Two more fields are optional: `boot` names an event handler that runs once when the app opens, and `url_changed` runs on open and whenever the URL changes. See [Program, components & event handlers](/docs/reference/ui).
 
-`bite dev` and `bite build` compile `.blh` files and connect all marked functions automatically. After adding, renaming, or removing a marked function or `.blh` file, run `bite build` (or keep `bite dev` running) before a plain `blood check` or `blood test`.
+`bite dev`, `bite check`, and `bite build` compile `.blh` files and connect all marked functions automatically. Run `bite check` to typecheck your app and `.blh` templates without building binaries, or run it before a plain `blood test` after adding, renaming, or removing a marked function or `.blh` file.
 
 ## Mounting portals
 
