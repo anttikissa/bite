@@ -1,0 +1,30 @@
+namespace bench
+
+// Event handlers
+
+@derive(bite.EventHandler)
+fn select(mut app: BenchApp, mut ctx: bite.Cx, id: u64) {
+    app.selected.set(mut ctx, .Some(id))
+    app.action.set(mut ctx, "Selected #${id}")
+}
+
+@derive(bite.EventHandler)
+fn delete(mut app: BenchApp, mut ctx: bite.Cx, id: u64) {
+    app.rows.remove(mut ctx, id)
+    if app.selected.untrack() == .Some(id) { app.selected.clear(mut ctx) }
+    app.action.set(mut ctx, "Deleted #${id}")
+}
+
+// View
+
+@derive(bite.Component)
+fn BenchRow(app: BenchApp, mut ctx: bite.Cx, id: u64) -> bite.View {
+    let .Some(row) = app.rows.get(mut ctx, id) else { return bite.none() }
+    let selected = app.selected.is_selected(mut ctx, id)
+
+    <tr class="BenchRow" class:selected={selected}>
+      <td class="id">{id}</td>
+      <td class="label"><a class="link" on:click={ctx.on(select.with(id))}>{row.label.clone()}</a></td>
+      <td class="act"><button type="button" class="remove" aria-label="Remove row" on:click={ctx.on(delete.with(id))}>&times;</button></td>
+    </tr>
+}
