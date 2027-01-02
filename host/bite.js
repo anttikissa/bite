@@ -35,6 +35,8 @@ const SK_CONTAINER = 7;
 const SK_NODE = 8;
 const SK_EV = 9;
 const SK_EL = 10;
+const SOLE = 1;
+const LEADING_WS = 2;
 
 // Instance bitflags packed with batch id: `(batch << 3) | flags`.
 const F_DETACHED = 1;
@@ -176,6 +178,7 @@ function compileTemplate(rawHtml) {
   tpl.innerHTML = out;
   const nodeSlots = new Map();
   const lastNeeded = new Map();
+  const whitespace = node => node.nodeType === 3 && /^[\t\n\f\r ]+$/.test(node.data);
 
   // Preserve parser-sensitive table and select structure. A sole content
   // hole can use the container directly; a mixed one keeps its comment as
@@ -203,8 +206,12 @@ function compileTemplate(rawHtml) {
         const i = node.data.slice(3) | 0;
         const structural = STRUCT_TAGS.has(parent.tagName);
         if (parent === tpl.content) slotTop[i] = 1;
-        slotSole[i] = parent.nodeType === 1 && parent.firstChild === node && !next;
-        if (structural && slotSole[i]) {
+        const prev = node.previousSibling;
+        if (parent.nodeType === 1 && (!prev || (!prev.previousSibling && whitespace(prev))) &&
+            (!next || (!next.nextSibling && whitespace(next)))) {
+          slotSole[i] = prev ? SOLE | LEADING_WS : SOLE;
+        }
+        if (structural && !prev && !next && parent.nodeType === 1) {
           node.remove();
           slotKinds[i] = SK_CONTAINER;
           const slots = nodeSlots.get(parent) || [];
@@ -855,7 +862,8 @@ export async function mountModule(url, rootEl, opts = {}) {
   function getSlotBox(parInst, parSlot, parEl) {
     const boxes = ensureExtra(parInst).slotBoxes ??= new Array(parInst.tpl.slotCount);
     if (!boxes[parSlot]) {
-      const box = { parInst, parSlot, parEl, kids: [], materialized: false };
+      const offset = parInst.tpl.slotSole[parSlot] & LEADING_WS ? 1 : 0;
+      const box = { parInst, parSlot, parEl, offset, kids: [], materialized: false };
       boxes[parSlot] = box;
       parEl.__btBox = box;
     }
@@ -881,6 +889,7 @@ export async function mountModule(url, rootEl, opts = {}) {
     if (!box || box.materialized) return;
     box.materialized = true;
     let node = box.parEl.firstChild;
+    if (box.offset) node = node.nextSibling;
     for (const kid of box.kids) {
       if (!node) break;
       if (!kid.root && kid.tpl.singleRoot) bindRoot(kid, node);
@@ -890,7 +899,7 @@ export async function mountModule(url, rootEl, opts = {}) {
 
   function ensureDom(inst) {
     if (!inst.root && inst.tpl.singleRoot && inst.box && !inst.box.materialized) {
-      const el = inst.box.parEl.childNodes[inst.idx];
+      const el = inst.box.parEl.childNodes[inst.box.offset + inst.idx];
       if (el) bindRoot(inst, el);
     }
     return inst.root;
@@ -1493,8 +1502,10 @@ export async function mountModule(url, rootEl, opts = {}) {
             } else {
               const par = slotNode.parentNode;
               if (par) {
-                par.textContent = "";
-                par.appendChild(slotNode);
+                const keep = [slotNode];
+                if (tpl.slotSole[parSlot] & LEADING_WS) keep.unshift(par.firstChild);
+                if (slotNode.nextSibling) keep.push(slotNode.nextSibling);
+                par.replaceChildren(...keep);
               }
             }
           } else if (list) {
@@ -1573,7 +1584,7 @@ export async function mountModule(url, rootEl, opts = {}) {
       const parent = r.parentNode;
       const box = parent?.__btBox;
       if (!inst && box && !box.materialized) {
-        let idx = 0;
+        let idx = -box.offset;
         for (let s = r.previousSibling; s; s = s.previousSibling) idx++;
         const kid = box.kids[idx];
         if (kid && state.insts[kid.id] === kid) {
