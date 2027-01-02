@@ -10,6 +10,28 @@ Every route in a Bite site uses one of two clean modes:
 > **Why no hydration?**
 > Hybrid SSR + hydration frameworks (such as Next.js, Nuxt, or SolidStart) must serialize state, embed hydration markers, download the entire app bundle just to attach listeners, and reconcile server HTML with client code — creating hydration mismatch bugs and extra bundle size. Bite follows an **either-or** model closer to [Astro](https://docs.astro.build) static HTML plus independent interactive roots, except both sides are written in Blood using the same `bite.html` templates.
 
+## Streaming HTML directly to bytes
+
+For high-throughput server routes and large tables, stream HTML directly into a single byte buffer with `bite.render_page_bytes` or `bite.render_stream`. You can emit elements through `HtmlWriter` or write HTML template strings with `bite.ssr"..."`:
+
+```blood
+let body = bite.render_page_bytes("Orders") { w =>
+    w.el("table", "orders") { w =>
+        w.el("tbody") { w =>
+            for o in rows {
+                w.el("tr", if o.paid { "" } else { "is-open" }) { w =>
+                    w.text_el("td", o.id)
+                    w.text_el("td", o.customer)
+                    w.text_el("td", o.cents)
+                }
+            }
+        }
+    }
+}
+```
+
+Both `HtmlWriter` and `bite.ssr"..."` escape text and attributes, block unsafe `on*` and `srcdoc` attributes, sanitize URLs, and emit zero hydration markers.
+
 ## Rendering views with `bite.render_html`
 
 Use `bite.render_html` for stateless views, layouts, landing pages, documentation, and lists built with `bite.for_each_view`:
