@@ -84,6 +84,7 @@ When a child component moves between columns via `Collection.move_grouped`, its 
 
 ## Common problems
 
+- **Reading a fast-changing signal in a plain helper:** A helper shares its caller's subscriptions; a component owns its own. Make the helper a component, such as `<TodoForm />` in the Todo example.
 - **Reading a signal with `untrack()` inside a component:** The view renders once and does not update when the signal changes. Always use `.get(mut ctx)` inside a component.
 - **Reading a fast-changing signal in a list container:** If a root component reads both `app.rows.ids(mut ctx)` and `app.selected.get(mut ctx)`, every selection change reruns the container and scans all row IDs. Move the status readout into a small child component.
 - **Passing a borrowed `view` string straight into a template:** `Collection.get` returns `Option<view T>`. Clone owned fields (`it.text.clone()`) when embedding them in markup.

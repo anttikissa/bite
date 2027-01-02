@@ -267,7 +267,7 @@ Run `./build.sh` to build only Bite. Run `./build-showcase.sh` to build Bite and
 To test and build Bite:
 
 ```sh
-blood test pkg/bite/ pkg/bite.server/ server/ examples/snack/ examples/sigma/
+blood test pkg/bite/ pkg/bite.server/ server/ examples/todo/ examples/snack/ examples/sigma/
 ./build.sh
 ```
 

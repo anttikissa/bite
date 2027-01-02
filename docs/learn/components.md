@@ -41,6 +41,8 @@ fn TodoRow(app: TodoApp, mut ctx: bite.Cx, id: u64) -> bite.View {
 
 A small piece of markup that does not need its own reactive owner can be a plain Blood function returning `bite.View`. Call it explicitly inside braces: `{view_header(rem, total)}`.
 
+**A helper shares its caller's subscriptions; a component owns its own.** If a helper reads a signal, a change to that signal reruns the whole caller. The Todo form reads the draft, so it is a component, `<TodoForm />`. As a helper, it would rerun the list on every keystroke.
+
 ## Component `children`
 
 Declare `children: bite.View` on any `@derive(bite.Component)` function to accept body markup:
