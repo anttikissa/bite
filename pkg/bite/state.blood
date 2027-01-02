@@ -685,7 +685,7 @@ pub fn Loading.new(source: u32) -> Loading { Loading { source } }
 /// mounted but hidden, so its requests and local state continue. Errors pass
 /// through to the nearest enclosing `Errored`.
 pub fn Loading.show(l: Loading, mut ctx: Cx, body: View, fallback: View) -> View {
-    let mark = Hole.BoundaryMark { source: l.source, errored: false }
+    let mark = Hole.BoundaryMark { source: l.source, errored: false, owner: ctx.owner, gen: ctx.gen }
     if l.is_pending(mut ctx) {
         bite.html"${mark}${body}${fallback}"
     } else {
@@ -707,7 +707,7 @@ pub fn Errored.new(source: u32) -> Errored { Errored { source } }
 /// fallback until `reset`. Pending descendants pass through to the nearest
 /// enclosing `Loading`.
 pub fn Errored.show(e: Errored, mut ctx: Cx, body: View, fallback: (str, mut Cx) -> View) -> View {
-    let mark = Hole.BoundaryMark { source: e.source, errored: true }
+    let mark = Hole.BoundaryMark { source: e.source, errored: true, owner: ctx.owner, gen: ctx.gen }
     if e.error(mut ctx) is .Some(err) {
         let fv = fallback(err, mut ctx)
         bite.html"${mark}${empty()}${fv}"
@@ -795,6 +795,10 @@ pub trait Ui {
     fn url_changed() -> Vec<u8> { [] }
     /// Draws the component that a packed call names.
     fn draw(a: Self, call: [u8], mut ctx: Cx) -> View
+    /// Draws a component that also receives live children from its parent.
+    fn draw_children(a: Self, call: [u8], _children: View, mut ctx: Cx) -> View {
+        a.draw(call, mut ctx)
+    }
     /// Runs the event handler that a packed call names.
     fn act(mut a: Self, call: [u8], ev: Event, mut ctx: Cx)
 }

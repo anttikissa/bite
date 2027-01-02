@@ -375,6 +375,8 @@ pub struct ChunkInst {
     pub kid_owners: Vec<(u32, Vec<u32>)>
     pub boundary_source: u32
     pub boundary_errored: bool
+    pub boundary_owner: u32
+    pub boundary_gen: u32
     pub parked: bool
 }
 
@@ -423,6 +425,7 @@ pub struct Want {
     pub keys: Vec<u64>
     pub nodes_data: Vec<u8>
     pub node_ends: Vec<u32>
+    pub children: Vec<View>
     pub keyed: bool
 }
 
@@ -459,6 +462,7 @@ pub struct Runtime {
     portal_targets: Vec<(u32, str)>
     head_htmls: Vec<(u32, str)>
     owner_memo_epochs: Vec<(u32, Vec<(u32, u64)>)>
+    owner_children: Vec<(u32, View)>
     attach_reqs: Vec<(u32, u32, u32)>
     pub held: Vec<u32>
     pub orphans: Vec<u32>
@@ -490,6 +494,8 @@ priv fn new_inst(owner: u32, dense_tid: u32, parent_inst: u32) -> ChunkInst {
         kid_owners: []
         boundary_source: 0u32
         boundary_errored: false
+        boundary_owner: 0u32
+        boundary_gen: 0u32
         parked: false
     }
 }
@@ -521,6 +527,7 @@ pub fn Runtime.new() -> Runtime {
         portal_targets: []
         head_htmls: []
         owner_memo_epochs: []
+        owner_children: []
         attach_reqs: []
         held: []
         orphans: []
@@ -700,6 +707,41 @@ priv fn Runtime.owner_memos_unchanged(mut rt: Runtime, id: u32) -> bool {
         }
     }
     true
+}
+
+priv fn Runtime.owner_children_view(rt: Runtime, id: u32) -> View {
+    if rt.owner_children.is_empty() { return none() }
+    for i in 0..rt.owner_children.len() {
+        if rt.owner_children[i].0 == id { return rt.owner_children[i].1.clone() }
+    }
+    none()
+}
+
+priv fn Runtime.has_owner_children(rt: Runtime, id: u32) -> bool {
+    if rt.owner_children.is_empty() { return false }
+    for i in 0..rt.owner_children.len() {
+        if rt.owner_children[i].0 == id { return true }
+    }
+    false
+}
+
+priv fn Runtime.set_owner_children(mut rt: Runtime, id: u32, move v: View) {
+    for i in 0..rt.owner_children.len() {
+        if rt.owner_children[i].0 == id {
+            rt.owner_children[i] = (id, move v)
+            return
+        }
+    }
+    rt.owner_children.push((id, move v))
+}
+
+priv fn Runtime.clear_owner_children(mut rt: Runtime, id: u32) {
+    for i in 0..rt.owner_children.len() {
+        if rt.owner_children[i].0 == id {
+            let _ = try rt.owner_children.swap_remove(i)
+            return
+        }
+    }
 }
 
 /// Recycled IDs keep the generation that disposal advanced. This rejects events
@@ -912,6 +954,8 @@ priv fn Runtime.destroy_inst_opts(mut rt: Runtime, inst_id: u32, orphan_kids: bo
         kid_owners: []
         boundary_source: 0u32
         boundary_errored: false
+        boundary_owner: 0u32
+        boundary_gen: 0u32
         parked: false
     }
     rt.free_insts.push(inst_id)
@@ -958,6 +1002,9 @@ priv fn Runtime.dispose_owner_opts(mut rt: Runtime, id: u32, emit_remove: bool) 
                 break
             }
         }
+    }
+    if !rt.owner_children.is_empty() {
+        rt.clear_owner_children(id)
     }
     let root_inst = rt.owners[i].root_inst
     rt.owners[i] = Owner {
@@ -1070,7 +1117,7 @@ priv fn Runtime.patch_chunk(
             let clear = match old {
                 .Sub { .. } | .Subs { .. } => !(next is .Sub { .. }) && !(next is .Subs { .. })
                 .Kids { .. } | .Portal { .. } => !(next is .Kids { .. }) && !(next is .Portal { .. })
-                .On { .. } => !(next is .On { .. })
+                .On { .. } => !(next is .On { .. }) && !(next is .EventOff)
                 _ => false
             }
             if clear { rt.clear_slot_structural(inst_id, slot, old is .On { .. }) }
@@ -1085,16 +1132,31 @@ priv fn Runtime.patch_chunk(
                 .Kids { data } => {
                     next_holes[k] = Hole.Kids { data: [] }
                     if data.try_pop() is .Some(kh) {
-                        let KidsHole { keys, nodes_data, node_ends, keyed, app } = move kh
-                        rt.prepare_kids_slot(owner_id, inst_id, slot, "", move keys, move nodes_data, move node_ends, keyed, app, mut wants)
+                        let KidsHole { keys, nodes_data, node_ends, child_ranges, keyed, app } = move kh
+                        let child_views: Vec<View> = if child_ranges.is_empty() {
+                            []
+                        } else {
+                            let cv: Vec<View> = Vec.with_capacity(child_ranges.len())
+                            for ri in 0..child_ranges.len() {
+                                let r = child_ranges[ri]
+                                cv.push(extract_sub_view(view, r.0, r.1))
+                            }
+                            cv
+                        }
+                        rt.prepare_kids_slot(owner_id, inst_id, slot, "", move keys, move nodes_data, move node_ends, move child_views, keyed, app, mut wants)
                     }
                 }
                 .Portal { data } => {
                     next_holes[k] = Hole.Portal { data: [] }
                     if data.try_pop() is .Some(ph) {
-                        let PortalHole { target, node, app } = move ph
+                        let PortalHole { target, node, child_first, child_count, app } = move ph
                         let end = node.len().to_u32()
-                        rt.prepare_kids_slot(owner_id, inst_id, slot, target, [0u64], move node, [end], false, app, mut wants)
+                        let child_views: Vec<View> = if child_count > 0u32 {
+                            [extract_sub_view(view, child_first, child_count)]
+                        } else {
+                            []
+                        }
+                        rt.prepare_kids_slot(owner_id, inst_id, slot, target, [0u64], move node, [end], move child_views, false, app, mut wants)
                     }
                 }
                 _ => {}
@@ -1117,6 +1179,12 @@ priv fn Runtime.patch_chunk(
                     rt.ops.hole_event(inst_id, slot, h.owner, h.gen, true)
                 }
             }
+            .EventOff => {
+                let need_unbind = if has_old { !(old_holes[k] is .EventOff) } else { true }
+                if need_unbind {
+                    rt.ops.hole_event(inst_id, slot, 0u32, 0u32, false)
+                }
+            }
             .Attach { data } => {
                 if !data.is_empty() {
                     let a = data[0u64]
@@ -1127,9 +1195,11 @@ priv fn Runtime.patch_chunk(
                     rt.ops.js_call(req_id, a.r.id, a.name, a.data)
                 }
             }
-            .BoundaryMark { source, errored } => {
+            .BoundaryMark { source, errored, owner: b_owner, gen: b_gen } => {
                 rt.insts[iu].boundary_source = source
                 rt.insts[iu].boundary_errored = errored
+                rt.insts[iu].boundary_owner = b_owner
+                rt.insts[iu].boundary_gen = b_gen
                 if !rt.boundary_insts.contains(inst_id) {
                     rt.boundary_insts.push(inst_id)
                 }
@@ -1183,6 +1253,13 @@ priv fn Runtime.sync_owner_props(mut rt: Runtime, id: u32, w: Want, k: u64) {
         rt.owners[id.to_u64()].props = slice_copy_range(w.nodes_data, start, end)
         rt.mark_dirty(id)
     }
+    if !w.children.is_empty() {
+        rt.set_owner_children(id, w.children[k].clone())
+        rt.mark_dirty_opts(id, true)
+    } else if rt.has_owner_children(id) {
+        rt.clear_owner_children(id)
+        rt.mark_dirty_opts(id, true)
+    }
 }
 
 /// After trimming common ends, a swap exchanges the two extremes and leaves
@@ -1209,6 +1286,7 @@ priv fn Runtime.prepare_kids_slot(
     move keys: Vec<u64>,
     move nodes_data: Vec<u8>,
     move node_ends: Vec<u32>,
+    move children: Vec<View>,
     keyed: bool,
     app: u64,
     mut wants: Vec<ListPatch>
@@ -1222,6 +1300,7 @@ priv fn Runtime.prepare_kids_slot(
         keys: move keys
         nodes_data: move nodes_data
         node_ends: move node_ends
+        children: move children
         keyed
     }
     let iu = inst_id.to_u64()
@@ -1294,6 +1373,13 @@ priv fn Runtime.adopt_match(mut rt: Runtime, idx: KeyIndex, w: Want, k: u64) -> 
             && bytes_eq_range(o.props, w.nodes_data, node_start(w.node_ends, k), w.node_ends[k].to_u64())
         {
             rt.adopt_owner(id, w.parent_owner, w.parent_inst, w.slot)
+            if !w.children.is_empty() {
+                rt.set_owner_children(id, w.children[k].clone())
+                rt.mark_dirty_opts(id, true)
+            } else if rt.has_owner_children(id) {
+                rt.clear_owner_children(id)
+                rt.mark_dirty_opts(id, true)
+            }
             rt.stat_adoptions += 1u64
             return .Some(id)
         }
@@ -1350,6 +1436,9 @@ priv fn Runtime.link_want(mut rt: Runtime, patch: ListPatch, orphan_idx: KeyInde
         } else {
             let props = slice_copy_range(w.nodes_data, node_start(w.node_ends, k), w.node_ends[k].to_u64())
             let id = rt.alloc_owner(w.keys[k], move props, w.keyed, w.parent_owner, w.parent_inst, w.slot, w.portal_target)
+            if !w.children.is_empty() {
+                rt.set_owner_children(id, w.children[k].clone())
+            }
             rt.owners[id.to_u64()].mount_before_inst = before
             kids.push(id)
         }
@@ -1488,13 +1577,14 @@ priv fn Runtime.run_owner<S: Ui>(
     mut rt: Runtime, a: S, id: u32, mut wants: Vec<ListPatch>
 ) {
     let i = id.to_u64()
+    let kids_view = rt.owner_children_view(id)
     let locals = move rt.locals
     let memos = move rt.memos
     let url = move rt.url
     let ctx = Cx.new_with_req(id, rt.owners[i].gen, rt.next_req_id, move url, false, move locals, move memos)
     ctx.app = Ui.app<S>()
     rt.app = ctx.app
-    let v = a.draw(rt.owners[i].props, mut ctx)
+    let v = a.draw_children(rt.owners[i].props, kids_view, mut ctx)
     rt.next_req_id = ctx.next_req_id
     rt.url = move ctx.cur_url
     rt.locals = move ctx.locals
@@ -1684,8 +1774,10 @@ priv fn Runtime.step_boundaries(mut rt: Runtime, parking: bool) -> bool {
     for i in 0..rt.boundary_insts.len() {
         let id = rt.boundary_insts[i]
         let inst = rt.insts[id.to_u64()]
-        let owner = inst.owner
-        let key = LocalKey { owner, gen: rt.owners[owner.to_u64()].gen, source: inst.boundary_source }
+        let owner = inst.boundary_owner
+        let gen = inst.boundary_gen
+        if owner.to_u64() >= rt.owners.len() || !rt.owners[owner.to_u64()].live || rt.owners[owner.to_u64()].gen != gen { continue }
+        let key = LocalKey { owner, gen, source: inst.boundary_source }
         let status = if bound_index(rt.locals, key) is .Some(pos) { rt.locals.bounds[pos].1 } else { BOUNDARY_READY }
         if parking {
             rt.set_parked(id, status == BOUNDARY_PENDING)

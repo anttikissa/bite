@@ -312,6 +312,7 @@ priv fn target_watched_blood_paths(cfg: Config, t: WasmTarget) -> Vec<str> needs
     if !t.sources.is_empty() {
         let out: Vec<str> = []
         for entry in scan_dirs(t.sources, ".blood") { out.push(entry.0.clone()) }
+        for entry in scan_dirs(t.sources, ".blh") { out.push(entry.0.clone()) }
         return out
     }
     trace_entry_watch_files(target_build_dir(cfg.root, t), t.entry, cfg.project.out_dir)
@@ -330,9 +331,9 @@ priv fn css_hrefs_for_path(cfg: Config, path: str) -> Vec<str> needs { std.sys.F
         let app_css = app_watched_css_paths(cfg.root, app, cfg.project.out_dir)
         let in_app = app_css.contains(path)
         if !in_app && path.ends_with(".css") {
-            let sibling_blood = "${slice_str_b(path, 0u64, path.len() - 4u64)}.blood"
+            let base = slice_str_b(path, 0u64, path.len() - 4u64)
             let watched_blood = trace_entry_watch_files(cfg.root, app.entry, cfg.project.out_dir)
-            if watched_blood.contains(sibling_blood) { in_app = true }
+            if watched_blood.contains("${base}.blood") || watched_blood.contains("${base}.blh") { in_app = true }
         }
         if in_app {
             let href = app.file_url("styles.css")
@@ -366,6 +367,9 @@ priv fn watch_blood_files(cfg: Config) -> Vec<(str, i64)> needs { std.sys.Fs } {
         for entry in scan_dir_mtimes(d, ".blood") {
             if !paths.contains(entry.0) { paths.push(entry.0.clone()) }
         }
+        for entry in scan_dir_mtimes(d, ".blh") {
+            if !paths.contains(entry.0) { paths.push(entry.0.clone()) }
+        }
     }
     for t in effective_targets(cfg) {
         for p in target_watched_blood_paths(cfg, t) {
@@ -374,6 +378,9 @@ priv fn watch_blood_files(cfg: Config) -> Vec<(str, i64)> needs { std.sys.Fs } {
     }
     for p in cfg.processes {
         for entry in scan_dirs(p.dev_sources, ".blood") {
+            if !paths.contains(entry.0) { paths.push(entry.0.clone()) }
+        }
+        for entry in scan_dirs(p.dev_sources, ".blh") {
             if !paths.contains(entry.0) { paths.push(entry.0.clone()) }
         }
     }

@@ -1,0 +1,2884 @@
+/// Blood HTML (`.blh`) compiler.
+/// Lowers HTML5-first markup, control-flow tags (`<if>`, `<else>`, `<match>`, `<case>`,
+/// `<for>`), conditional opening-tag attributes/directives, and PascalCase component tags
+/// (leaf and slotted children) into precomputed `bite.static_builder(...)` calls while
+/// preserving 1-to-1 source line numbers.
+namespace bite.server
+
+priv const BLH_WRITTEN: str = "// Written by the Bite build. Changes here are lost."
+
+priv struct BlhParser {
+    src: str
+    path: str
+    pos: u64
+    line: u64
+    col: u64
+    depth: u64
+    temp_seq: u64
+}
+
+priv fn next_temp(mut p: BlhParser) -> u64 {
+    let id = p.temp_seq
+    p.temp_seq += 1u64
+    id
+}
+
+priv struct OpenTag {
+    name: str
+    lower: str
+    line: u64
+    col: u64
+    foreign: bool
+}
+
+priv enum TplStep {
+    Val { expr: str, nls_before: u64 }
+    Stmt { code: str, nls_before: u64 }
+}
+
+priv struct BlhTemplate {
+    lits: Vec<str>
+    steps: Vec<TplStep>
+    cur_lit: std.bytes.Bytes
+    cur_nls: u64
+    holes: u64
+}
+
+priv fn tpl_new() -> BlhTemplate {
+    BlhTemplate {
+        lits: []
+        steps: []
+        cur_lit: std.bytes.Bytes.with_capacity(128u64)
+        cur_nls: 0u64
+        holes: 0u64
+    }
+}
+
+priv fn tpl_push_byte(mut t: BlhTemplate, b: u8) {
+    t.cur_lit.push_byte(b)
+    if b == 10u8 { t.cur_nls += 1u64 }
+}
+
+priv fn tpl_push_str(mut t: BlhTemplate, s: str) {
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        t.cur_lit.push_byte(b)
+        if b == 10u8 { t.cur_nls += 1u64 }
+    }
+}
+
+priv fn tpl_push_stmt(mut t: BlhTemplate, code: str) {
+    t.steps.push(TplStep.Stmt { code: code.clone(), nls_before: t.cur_nls })
+    t.cur_nls = 0u64
+}
+
+priv fn tpl_push_val(mut t: BlhTemplate, expr: str) {
+    let lit = std.text.from_utf8_lossy(t.cur_lit.view_of())
+    t.lits.push(move lit)
+    t.steps.push(TplStep.Val { expr: expr.clone(), nls_before: t.cur_nls })
+    t.cur_lit = std.bytes.Bytes.with_capacity(64u64)
+    t.cur_nls = 0u64
+    t.holes += 1u64
+}
+
+/// FNV-1a 64-bit hash matching `bite.hash_str` byte-for-byte.
+priv fn blh_hash_bytes(b: [u8]) -> u64 {
+    let h = 0xcbf29ce484222325u64
+    for i in 0u64..b.len() {
+        h = (h ^ b[i].to_u64()).wrapping_mul(0x100000001b3u64)
+    }
+    h
+}
+
+priv fn tpl_finish(mut t: BlhTemplate, builder_id: u64) -> str {
+    let last_lit = std.text.from_utf8_lossy(t.cur_lit.view_of())
+    t.lits.push(move last_lit)
+    let tail_nls = t.cur_nls
+
+    let full = std.bytes.Bytes.with_capacity(256u64)
+    for i in 0u64..t.lits.len() {
+        if i > 0u64 { full.push_byte(1u8) }
+        full.push_str(t.lits[i])
+    }
+    let tid = blh_hash_bytes(full.view_of())
+    let full_str = std.text.from_utf8_lossy(full.view_of())
+
+    let bname = "_b${builder_id}"
+    let out = std.bytes.Bytes.with_capacity(full_str.len() + t.holes * 48u64 + 128u64)
+    out.push_str("{ let ${bname} = bite.static_builder(\"")
+    push_blood_str_escaped(mut out, full_str)
+    out.push_str("\", ${tid}u64, ${t.holes}u64); ")
+    for i in 0u64..t.steps.len() {
+        match t.steps[i] {
+            .Stmt { code, nls_before } => {
+                for _ in 0u64..nls_before { out.push_byte(10u8) }
+                out.push_str(code)
+                let tr = code.trim()
+                if tr.ends_with(";") { out.push_byte(32u8) } else { out.push_str("; ") }
+            }
+            .Val { expr, nls_before } => {
+                for _ in 0u64..nls_before { out.push_byte(10u8) }
+                out.push_str("${bname}.val(")
+                out.push_str(expr)
+                out.push_str("); ")
+            }
+        }
+    }
+    for _ in 0u64..tail_nls { out.push_byte(10u8) }
+    out.push_str("${bname}.finish() }")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn push_blood_str_escaped(mut out: std.bytes.Bytes, s: str) {
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if b == 1u8 { out.push_str("\\x01") }
+        else if b == 92u8 { out.push_str("\\\\") }
+        else if b == 34u8 { out.push_str("\\\"") }
+        else if b == 10u8 { out.push_str("\\n") }
+        else if b == 13u8 { out.push_str("\\r") }
+        else if b == 9u8 { out.push_str("\\t") }
+        else if b == 36u8 { out.push_str("$$$$") }
+        else { out.push_byte(b) }
+    }
+}
+
+priv fn count_nls(s: str) -> u64 {
+    let n = 0u64
+    for i in 0u64..s.len() {
+        if s.byte(i) == 10u8 { n += 1u64 }
+    }
+    n
+}
+
+priv fn push_nls(mut out: std.bytes.Bytes, n: u64) {
+    for _ in 0u64..n { out.push_byte(10u8) }
+}
+
+// ---------------------------------------------------------------------------
+// Character and HTML5 table helpers
+// ---------------------------------------------------------------------------
+
+priv fn is_ascii_alpha(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
+}
+
+priv fn is_ascii_upper(b: u8) -> bool {
+    b >= 65u8 && b <= 90u8
+}
+
+priv fn is_ascii_digit(b: u8) -> bool {
+    b >= 48u8 && b <= 57u8
+}
+
+priv fn is_ws(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+}
+
+priv fn is_tag_char(b: u8) -> bool {
+    is_ascii_alpha(b) || is_ascii_digit(b) || b == 45u8 || b == 95u8 || b == 46u8
+}
+
+priv fn is_attr_start(b: u8) -> bool {
+    is_ascii_alpha(b) || b == 95u8 || b == 58u8
+}
+
+priv fn is_attr_char(b: u8) -> bool {
+    is_ascii_alpha(b) || is_ascii_digit(b) || b == 95u8 || b == 46u8 || b == 58u8 || b == 45u8
+}
+
+priv fn to_ascii_lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if b >= 65u8 && b <= 90u8 { out.push_byte(b + 32u8) } else { out.push_byte(b) }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn is_component_tag_name(raw: str) -> bool {
+    if raw.is_empty() { return false }
+    let last_dot = 0u64
+    let has_dot = false
+    for i in 0u64..raw.len() {
+        if raw.byte(i) == 46u8 { last_dot = i; has_dot = true }
+    }
+    let idx = if has_dot { last_dot + 1u64 } else { 0u64 }
+    idx < raw.len() && is_ascii_upper(raw.byte(idx))
+}
+
+priv fn is_html_void(lower: str) -> bool {
+    match lower {
+        "area" | "base" | "br" | "col" | "embed" | "hr" | "img"
+        | "input" | "link" | "meta" | "param" | "source" | "track" | "wbr" => true
+        _ => false
+    }
+}
+
+priv fn is_p_closing_block(lower: str) -> bool {
+    match lower {
+        "div" | "p" | "section" | "article" | "header" | "footer" | "nav" | "main"
+        | "aside" | "ul" | "ol" | "li" | "table" | "form" | "blockquote" | "pre"
+        | "hr" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => true
+        _ => false
+    }
+}
+
+priv fn is_enum_bool_attr(lower: str) -> bool {
+    lower.starts_with("aria-") || lower == "draggable" || lower == "spellcheck" || lower == "contenteditable"
+}
+
+priv fn is_auto_prop_attr(tag_lower: str, attr_lower: str) -> bool {
+    if attr_lower == "value" {
+        return tag_lower == "input" || tag_lower == "textarea" || tag_lower == "select"
+    }
+    if attr_lower == "checked" || attr_lower == "indeterminate" {
+        return tag_lower == "input"
+    }
+    false
+}
+
+priv fn is_expr_start_keyword(word: str) -> bool {
+    match word {
+        "return" | "else" | "break" | "yield" | "in" | "move" | "mut" => true
+        _ => false
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Parser primitives
+// ---------------------------------------------------------------------------
+
+priv fn p_eof(p: BlhParser) -> bool { p.pos >= p.src.len() }
+
+priv fn p_peek(p: BlhParser) -> u8 {
+    if p.pos < p.src.len() { p.src.byte(p.pos) } else { 0u8 }
+}
+
+priv fn p_peek_at(p: BlhParser, off: u64) -> u8 {
+    if p.pos + off < p.src.len() { p.src.byte(p.pos + off) } else { 0u8 }
+}
+
+priv fn p_adv(mut p: BlhParser) -> u8 {
+    if p.pos >= p.src.len() { return 0u8 }
+    let b = p.src.byte(p.pos)
+    p.pos += 1u64
+    if b == 10u8 {
+        p.line += 1u64
+        p.col = 1u64
+    } else {
+        p.col += 1u64
+    }
+    b
+}
+
+priv fn p_err(p: BlhParser, line: u64, col: u64, msg: str) -> str {
+    "${p.path}:${line}:${col}: ${msg}"
+}
+
+priv fn p_starts_with(p: BlhParser, s: str) -> bool {
+    if p.pos + s.len() > p.src.len() { return false }
+    for i in 0u64..s.len() {
+        if p.src.byte(p.pos + i) != s.byte(i) { return false }
+    }
+    true
+}
+
+priv fn peek_tag_name_at(src: str, pos: u64) -> str {
+    if pos >= src.len() || src.byte(pos) != 60u8 { return "" }
+    let i = pos + 1u64
+    if i >= src.len() || !is_ascii_alpha(src.byte(i)) { return "" }
+    let start = i
+    while i < src.len() && is_tag_char(src.byte(i)) { i += 1u64 }
+    if i >= src.len() { return "" }
+    let end_b = src.byte(i)
+    if !(is_ws(end_b) || end_b == 62u8 || end_b == 47u8) { return "" }
+    slice_str_b(src, start, i)
+}
+
+/// True when `p` sits on `<` immediately followed by `>` (fragment `<>`) or
+/// an ASCII tag name (`[a-zA-Z][a-zA-Z0-9_.-]*`) followed by whitespace, `>`, or `/`.
+priv fn is_html_opener(p: BlhParser) -> bool {
+    if p_peek(p) != 60u8 { return false }
+    if p_peek_at(p, 1u64) == 62u8 { return true }
+    !peek_tag_name_at(p.src, p.pos).is_empty()
+}
+
+priv fn peek_next_html_sibling(p: BlhParser) -> bool {
+    let i = p.pos
+    let n = p.src.len()
+    while i < n {
+        let b = p.src.byte(i)
+        if is_ws(b) { i += 1u64; continue }
+        if b == 60u8 && i + 3u64 < n && p.src.byte(i + 1u64) == 33u8 && p.src.byte(i + 2u64) == 45u8 && p.src.byte(i + 3u64) == 45u8 {
+            i += 4u64
+            while i + 2u64 < n && !(p.src.byte(i) == 45u8 && p.src.byte(i + 1u64) == 45u8 && p.src.byte(i + 2u64) == 62u8) { i += 1u64 }
+            if i + 2u64 < n { i += 3u64 } else { return false }
+            continue
+        }
+        break
+    }
+    if i >= n || p.src.byte(i) != 60u8 { return false }
+    let probe = BlhParser { src: p.src.clone(), path: p.path.clone(), pos: i, line: p.line, col: p.col, depth: p.depth, temp_seq: p.temp_seq }
+    is_html_opener(probe)
+}
+
+/// Skips whitespace and HTML comments, returning true if the next token is `<else>` or `<else ...>`.
+priv fn peek_else_tag(p: BlhParser) -> bool {
+    let i = p.pos
+    let n = p.src.len()
+    while i < n {
+        let b = p.src.byte(i)
+        if is_ws(b) { i += 1u64; continue }
+        if b == 60u8 && i + 3u64 < n && p.src.byte(i + 1u64) == 33u8 && p.src.byte(i + 2u64) == 45u8 && p.src.byte(i + 3u64) == 45u8 {
+            i += 4u64
+            while i + 2u64 < n && !(p.src.byte(i) == 45u8 && p.src.byte(i + 1u64) == 45u8 && p.src.byte(i + 2u64) == 62u8) { i += 1u64 }
+            if i + 2u64 < n { i += 3u64 } else { return false }
+            continue
+        }
+        break
+    }
+    peek_tag_name_at(p.src, i) == "else"
+}
+
+priv fn skip_ws_and_html_comments(mut p: BlhParser) -> Result<u64, str> {
+    let nls = 0u64
+    while !p_eof(p) {
+        let b = p_peek(p)
+        if is_ws(b) {
+            if p_adv(mut p) == 10u8 { nls += 1u64 }
+        } else if p_starts_with(p, "<!--") {
+            match skip_html_comment(mut p) {
+                .Ok { value: cn } => { nls += cn }
+                .Err { error } => return .Err { error }
+            }
+        } else {
+            break
+        }
+    }
+    .Ok { value: nls }
+}
+
+// ---------------------------------------------------------------------------
+// Blood lexical scanning & expression transformation
+// ---------------------------------------------------------------------------
+
+priv fn scan_blood_line_comment(mut p: BlhParser, mut out: std.bytes.Bytes) {
+    while !p_eof(p) {
+        let b = p_adv(mut p)
+        out.push_byte(b)
+        if b == 10u8 { return }
+    }
+}
+
+priv fn scan_blood_block_comment(mut p: BlhParser, mut out: std.bytes.Bytes) -> Result<bool, str> {
+    let sl = p.line
+    let sc = p.col
+    let had_nl = false
+    out.push_byte(p_adv(mut p))
+    out.push_byte(p_adv(mut p))
+    let depth = 1u64
+    while !p_eof(p) && depth > 0u64 {
+        if p_peek(p) == 47u8 && p_peek_at(p, 1u64) == 42u8 {
+            out.push_byte(p_adv(mut p))
+            out.push_byte(p_adv(mut p))
+            depth += 1u64
+        } else if p_peek(p) == 42u8 && p_peek_at(p, 1u64) == 47u8 {
+            out.push_byte(p_adv(mut p))
+            out.push_byte(p_adv(mut p))
+            depth -= 1u64
+        } else {
+            let b = p_adv(mut p)
+            if b == 10u8 { had_nl = true }
+            out.push_byte(b)
+        }
+    }
+    if depth > 0u64 { return .Err { error: p_err(p, sl, sc, "unterminated block comment") } }
+    .Ok { value: had_nl }
+}
+
+priv fn scan_blood_raw_string(mut p: BlhParser, mut out: std.bytes.Bytes) -> Result<(), str> {
+    let sl = p.line
+    let sc = p.col
+    out.push_byte(p_adv(mut p)) // 'r'
+    let hashes = 0u64
+    while p_peek(p) == 35u8 {
+        out.push_byte(p_adv(mut p))
+        hashes += 1u64
+    }
+    out.push_byte(p_adv(mut p)) // '"'
+    while !p_eof(p) {
+        let b = p_adv(mut p)
+        out.push_byte(b)
+        if b == 34u8 {
+            let ok = for k in 0u64..hashes {
+                if p_peek_at(p, k) != 35u8 { break false }
+            } else { true }
+            if ok {
+                for _ in 0u64..hashes { out.push_byte(p_adv(mut p)) }
+                return .Ok { value: () }
+            }
+        }
+    }
+    .Err { error: p_err(p, sl, sc, "unterminated raw string literal") }
+}
+
+priv fn scan_blood_string(mut p: BlhParser, mut out: std.bytes.Bytes) -> Result<(), str> {
+    let sl = p.line
+    let sc = p.col
+    let triple = p_peek(p) == 34u8 && p_peek_at(p, 1u64) == 34u8 && p_peek_at(p, 2u64) == 34u8
+    if triple {
+        out.push_byte(p_adv(mut p))
+        out.push_byte(p_adv(mut p))
+        out.push_byte(p_adv(mut p))
+    } else {
+        out.push_byte(p_adv(mut p))
+    }
+    while !p_eof(p) {
+        let b = p_peek(p)
+        if b == 92u8 {
+            out.push_byte(p_adv(mut p))
+            if !p_eof(p) { out.push_byte(p_adv(mut p)) }
+            continue
+        }
+        if b == 36u8 && p_peek_at(p, 1u64) == 36u8 {
+            out.push_byte(p_adv(mut p))
+            out.push_byte(p_adv(mut p))
+            continue
+        }
+        if b == 36u8 && p_peek_at(p, 1u64) == 123u8 {
+            out.push_byte(p_adv(mut p))
+            out.push_byte(p_adv(mut p))
+            if parse_blood_until(mut p, mut out, 125u8, true) is .Err { error } { return .Err { error } }
+            out.push_byte(p_adv(mut p)) // '}'
+            continue
+        }
+        if triple {
+            if b == 34u8 && p_peek_at(p, 1u64) == 34u8 && p_peek_at(p, 2u64) == 34u8 {
+                out.push_byte(p_adv(mut p))
+                out.push_byte(p_adv(mut p))
+                out.push_byte(p_adv(mut p))
+                return .Ok { value: () }
+            }
+        } else if b == 34u8 {
+            out.push_byte(p_adv(mut p))
+            return .Ok { value: () }
+        }
+        out.push_byte(p_adv(mut p))
+    }
+    .Err { error: p_err(p, sl, sc, "unterminated string literal") }
+}
+
+priv fn scan_blood_char(mut p: BlhParser, mut out: std.bytes.Bytes) -> Result<(), str> {
+    let sl = p.line
+    let sc = p.col
+    out.push_byte(p_adv(mut p)) // '\''
+    while !p_eof(p) {
+        let b = p_adv(mut p)
+        out.push_byte(b)
+        if b == 92u8 && !p_eof(p) {
+            out.push_byte(p_adv(mut p))
+        } else if b == 39u8 {
+            return .Ok { value: () }
+        } else if b == 10u8 {
+            return .Err { error: p_err(p, sl, sc, "unterminated char literal") }
+        }
+    }
+    .Err { error: p_err(p, sl, sc, "unterminated char literal") }
+}
+
+priv fn is_raw_string_start(p: BlhParser) -> bool {
+    if p_peek(p) != 114u8 { return false }
+    let k = 1u64
+    while p.pos + k < p.src.len() && p.src.byte(p.pos + k) == 35u8 { k += 1u64 }
+    p.pos + k < p.src.len() && p.src.byte(p.pos + k) == 34u8
+}
+
+priv fn parse_blood_until(
+    mut p: BlhParser,
+    mut out: std.bytes.Bytes,
+    stop_delim: u8,
+    in_brace_block: bool,
+) -> Result<(), str> {
+    let expr_start = true
+    let at_line_start = true
+    let allow_block_siblings = in_brace_block
+    let start_line = p.line
+    let start_col = p.col
+
+    while !p_eof(p) {
+        let b = p_peek(p)
+        if stop_delim != 0u8 && b == stop_delim {
+            return .Ok { value: () }
+        }
+        if b == 32u8 || b == 9u8 || b == 13u8 {
+            out.push_byte(p_adv(mut p))
+            continue
+        }
+        if b == 10u8 {
+            out.push_byte(p_adv(mut p))
+            at_line_start = true
+            continue
+        }
+        if b == 47u8 && p_peek_at(p, 1u64) == 47u8 {
+            scan_blood_line_comment(mut p, mut out)
+            at_line_start = true
+            continue
+        }
+        if b == 47u8 && p_peek_at(p, 1u64) == 42u8 {
+            match scan_blood_block_comment(mut p, mut out) {
+                .Ok { value: had_nl } => { if had_nl { at_line_start = true } }
+                .Err { error } => return .Err { error }
+            }
+            continue
+        }
+        if is_raw_string_start(p) {
+            if scan_blood_raw_string(mut p, mut out) is .Err { error } { return .Err { error } }
+            expr_start = false
+            at_line_start = false
+            continue
+        }
+        if b == 34u8 {
+            if scan_blood_string(mut p, mut out) is .Err { error } { return .Err { error } }
+            expr_start = false
+            at_line_start = false
+            continue
+        }
+        if b == 39u8 {
+            if scan_blood_char(mut p, mut out) is .Err { error } { return .Err { error } }
+            expr_start = false
+            at_line_start = false
+            continue
+        }
+        if b == 60u8 {
+            let can_html = expr_start || (at_line_start && in_brace_block)
+            if can_html && is_html_opener(p) {
+                let merge_sib = in_brace_block && at_line_start && !expr_start
+                let merge_sib_after_brace = in_brace_block && allow_block_siblings && expr_start && p.pos > 0u64 && prev_sig_was_open_brace(p.src, p.pos)
+                match parse_html_expr(mut p, merge_sib || merge_sib_after_brace) {
+                    .Ok { value: code } => out.push_str(code)
+                    .Err { error } => return .Err { error }
+                }
+                expr_start = false
+                at_line_start = false
+                continue
+            }
+            out.push_byte(p_adv(mut p))
+            if p_peek(p) == 61u8 || p_peek(p) == 60u8 { out.push_byte(p_adv(mut p)) }
+            expr_start = false
+            at_line_start = false
+            continue
+        }
+        if b == 123u8 { // '{'
+            out.push_byte(p_adv(mut p))
+            if parse_blood_until(mut p, mut out, 125u8, true) is .Err { error } { return .Err { error } }
+            if p_eof(p) { return .Err { error: p_err(p, start_line, start_col, "unclosed `{`") } }
+            out.push_byte(p_adv(mut p))
+            expr_start = false
+            at_line_start = false
+            continue
+        }
+        if b == 40u8 { // '('
+            out.push_byte(p_adv(mut p))
+            if parse_blood_until(mut p, mut out, 41u8, false) is .Err { error } { return .Err { error } }
+            if p_eof(p) { return .Err { error: p_err(p, start_line, start_col, "unclosed `(`") } }
+            out.push_byte(p_adv(mut p))
+            expr_start = false
+            at_line_start = false
+            continue
+        }
+        if b == 91u8 { // '['
+            out.push_byte(p_adv(mut p))
+            if parse_blood_until(mut p, mut out, 93u8, false) is .Err { error } { return .Err { error } }
+            if p_eof(p) { return .Err { error: p_err(p, start_line, start_col, "unclosed `[`") } }
+            out.push_byte(p_adv(mut p))
+            expr_start = false
+            at_line_start = false
+            continue
+        }
+        if is_ident_start(b) {
+            let ws = p.pos
+            while !p_eof(p) && is_ident_char(p_peek(p)) {
+                out.push_byte(p_adv(mut p))
+            }
+            let word = slice_str_b(p.src, ws, p.pos)
+            expr_start = is_expr_start_keyword(word)
+            at_line_start = false
+            continue
+        }
+        if is_ascii_digit(b) {
+            while !p_eof(p) && (is_ident_char(p_peek(p)) || p_peek(p) == 46u8) {
+                if p_peek(p) == 46u8 && p_peek_at(p, 1u64) == 46u8 { break }
+                out.push_byte(p_adv(mut p))
+            }
+            expr_start = false
+            at_line_start = false
+            continue
+        }
+        if b == 61u8 && p_peek_at(p, 1u64) == 62u8 { // `=>`
+            out.push_byte(p_adv(mut p))
+            out.push_byte(p_adv(mut p))
+            expr_start = true
+            at_line_start = false
+            continue
+        }
+        if b == 61u8 && p_peek_at(p, 1u64) == 61u8 { // `==`
+            out.push_byte(p_adv(mut p))
+            out.push_byte(p_adv(mut p))
+            expr_start = false
+            at_line_start = false
+            continue
+        }
+        if b == 63u8 && p_peek_at(p, 1u64) == 63u8 { // `??`
+            out.push_byte(p_adv(mut p))
+            out.push_byte(p_adv(mut p))
+            expr_start = true
+            at_line_start = false
+            continue
+        }
+        if b == 45u8 && p_peek_at(p, 1u64) == 62u8 { // `->`
+            out.push_byte(p_adv(mut p))
+            out.push_byte(p_adv(mut p))
+            expr_start = false
+            at_line_start = false
+            continue
+        }
+        out.push_byte(p_adv(mut p))
+        expr_start = (b == 61u8 || b == 44u8 || b == 59u8 || b == 58u8)
+        at_line_start = false
+    }
+    if stop_delim != 0u8 {
+        return .Err { error: p_err(p, start_line, start_col, "unexpected end of file before closing delimiter") }
+    }
+    .Ok { value: () }
+}
+
+priv fn prev_sig_was_open_brace(src: str, pos: u64) -> bool {
+    let i = pos
+    while i > 0u64 {
+        i -= 1u64
+        let b = src.byte(i)
+        if is_ws(b) { continue }
+        return b == 123u8
+    }
+    false
+}
+
+// ---------------------------------------------------------------------------
+// Control-tag header expression and pattern parsers
+// ---------------------------------------------------------------------------
+
+priv struct CtrlExpr {
+    code: str
+    nls_before: u64
+    nls_after: u64
+}
+
+/// Parses a single unspaced atom (`enabled`, `!done`, `a.b`, `xs.is_empty()`) OR a
+/// parenthesized expression `(a > b)`, `(x is .Some(v))`, stopping before `>` (or
+/// before keyword `key` when `stop_on_key` is true). Strips the single outer `(...)`.
+priv fn parse_ctrl_expr(mut p: BlhParser, tag_label: str, stop_on_key: bool) -> Result<CtrlExpr, str> {
+    let nls_before = 0u64
+    while !p_eof(p) && is_ws(p_peek(p)) {
+        if p_adv(mut p) == 10u8 { nls_before += 1u64 }
+    }
+    let sl = p.line
+    let sc = p.col
+    if p_eof(p) || p_peek(p) == 62u8 {
+        return .Err { error: p_err(p, sl, sc, "expected expression in `<${tag_label} ...>`") }
+    }
+    let out = std.bytes.Bytes.with_capacity(48u64)
+    let was_grouped = false
+    if p_peek(p) == 40u8 {
+        was_grouped = true
+        let _ = p_adv(mut p) // '('
+        if parse_blood_until(mut p, mut out, 41u8, false) is .Err { error } { return .Err { error } }
+        if p_eof(p) { return .Err { error: p_err(p, sl, sc, "unclosed `(` in `<${tag_label} (...)>`") } }
+        let _ = p_adv(mut p) // ')'
+    } else {
+        // Parse one unspaced atom: optional `!`, identifier, optional `.field` / `(...)` / `[...]` chain
+        if p_peek(p) == 33u8 { out.push_byte(p_adv(mut p)) }
+        if p_eof(p) || !(is_ident_start(p_peek(p)) || is_ascii_digit(p_peek(p))) {
+            return .Err { error: p_err(p, sl, sc, "wrap compound expression in parentheses: `<${tag_label} (...)>`") }
+        }
+        while !p_eof(p) && is_ident_char(p_peek(p)) { out.push_byte(p_adv(mut p)) }
+        loop {
+            let b = p_peek(p)
+            if b == 46u8 && p_peek_at(p, 1u64) != 46u8 {
+                out.push_byte(p_adv(mut p))
+                while !p_eof(p) && is_ident_char(p_peek(p)) { out.push_byte(p_adv(mut p)) }
+                continue
+            }
+            if b == 40u8 {
+                out.push_byte(p_adv(mut p))
+                if parse_blood_until(mut p, mut out, 41u8, false) is .Err { error } { return .Err { error } }
+                if p_eof(p) { return .Err { error: p_err(p, sl, sc, "unclosed `(` in `<${tag_label}>`") } }
+                out.push_byte(p_adv(mut p))
+                continue
+            }
+            if b == 91u8 {
+                out.push_byte(p_adv(mut p))
+                if parse_blood_until(mut p, mut out, 93u8, false) is .Err { error } { return .Err { error } }
+                if p_eof(p) { return .Err { error: p_err(p, sl, sc, "unclosed `[` in `<${tag_label}>`") } }
+                out.push_byte(p_adv(mut p))
+                continue
+            }
+            break
+        }
+    }
+    let code = std.text.from_utf8_lossy(out.view_of())
+    if code.trim().is_empty() {
+        return .Err { error: p_err(p, sl, sc, "empty expression in `<${tag_label}>`") }
+    }
+    let nls_after = 0u64
+    while !p_eof(p) && is_ws(p_peek(p)) {
+        if p_adv(mut p) == 10u8 { nls_after += 1u64 }
+    }
+    if stop_on_key {
+        if p_peek(p) == 62u8 {
+            return .Ok { value: CtrlExpr { code, nls_before, nls_after } }
+        }
+        let (kw, _) = peek_first_word_after_ws(p.src, p.pos)
+        if kw == "key" {
+            return .Ok { value: CtrlExpr { code, nls_before, nls_after } }
+        }
+        return .Err { error: p_err(p, p.line, p.col, "wrap compound expression in parentheses: `<${tag_label} (...)>`") }
+    }
+    if p_peek(p) != 62u8 {
+        return .Err { error: p_err(p, p.line, p.col, "wrap compound expression in parentheses: `<${tag_label} (...)>`") }
+    }
+    let gt_line = p.line
+    let gt_col = p.col
+    let _ = p_adv(mut p) // '>'
+    if !was_grouped {
+        let j = p.pos
+        while j < p.src.len() {
+            let ch = p.src.byte(j)
+            if ch == 10u8 || ch == 60u8 { break }
+            if ch == 62u8 {
+                return .Err { error: p_err(p, gt_line, gt_col, "wrap comparisons containing `>` in parentheses: `<${tag_label} (...)>`") }
+            }
+            j += 1u64
+        }
+    }
+    .Ok { value: CtrlExpr { code, nls_before, nls_after } }
+}
+
+/// Parses a `<case pat>` pattern header up to `>` at balanced depth 0.
+priv fn parse_case_pattern(mut p: BlhParser, sl: u64, sc: u64) -> Result<CtrlExpr, str> {
+    let nls_before = 0u64
+    while !p_eof(p) && is_ws(p_peek(p)) {
+        if p_adv(mut p) == 10u8 { nls_before += 1u64 }
+    }
+    let out = std.bytes.Bytes.with_capacity(32u64)
+    while !p_eof(p) {
+        let b = p_peek(p)
+        if b == 62u8 {
+            let _ = p_adv(mut p) // '>'
+            let pat = std.text.from_utf8_lossy(out.view_of())
+            if pat.trim().is_empty() {
+                return .Err { error: p_err(p, sl, sc, "expected pattern in `<case ...>`") }
+            }
+            return .Ok { value: CtrlExpr { code: pat, nls_before, nls_after: 0u64 } }
+        }
+        if b == 40u8 {
+            out.push_byte(p_adv(mut p))
+            if parse_blood_until(mut p, mut out, 41u8, false) is .Err { error } { return .Err { error } }
+            if p_eof(p) { return .Err { error: p_err(p, sl, sc, "unclosed `(` in `<case ...>`") } }
+            out.push_byte(p_adv(mut p))
+            continue
+        }
+        if b == 123u8 {
+            out.push_byte(p_adv(mut p))
+            if parse_blood_until(mut p, mut out, 125u8, false) is .Err { error } { return .Err { error } }
+            if p_eof(p) { return .Err { error: p_err(p, sl, sc, "unclosed `{` in `<case ...>`") } }
+            out.push_byte(p_adv(mut p))
+            continue
+        }
+        if b == 91u8 {
+            out.push_byte(p_adv(mut p))
+            if parse_blood_until(mut p, mut out, 93u8, false) is .Err { error } { return .Err { error } }
+            if p_eof(p) { return .Err { error: p_err(p, sl, sc, "unclosed `[` in `<case ...>`") } }
+            out.push_byte(p_adv(mut p))
+            continue
+        }
+        if b == 34u8 {
+            if scan_blood_string(mut p, mut out) is .Err { error } { return .Err { error } }
+            continue
+        }
+        if b == 39u8 {
+            if scan_blood_char(mut p, mut out) is .Err { error } { return .Err { error } }
+            continue
+        }
+        out.push_byte(p_adv(mut p))
+    }
+    .Err { error: p_err(p, sl, sc, "unclosed `<case ...>` tag") }
+}
+
+priv fn expect_close_tag(mut p: BlhParser, expected: str, open_line: u64, open_col: u64) -> Result<u64, str> {
+    let cl = p.line
+    let cc = p.col
+    if !(p_peek(p) == 60u8 && p_peek_at(p, 1u64) == 47u8) {
+        return .Err { error: p_err(p, open_line, open_col, "expected `</${expected}>`") }
+    }
+    let _ = p_adv(mut p)
+    let _ = p_adv(mut p)
+    let ns = p.pos
+    while !p_eof(p) && is_tag_char(p_peek(p)) { let _ = p_adv(mut p) }
+    let raw = slice_str_b(p.src, ns, p.pos)
+    let nls = 0u64
+    while !p_eof(p) && is_ws(p_peek(p)) {
+        if p_adv(mut p) == 10u8 { nls += 1u64 }
+    }
+    if p_peek(p) != 62u8 {
+        return .Err { error: p_err(p, cl, cc, "expected `>` after `</${raw}`") }
+    }
+    let _ = p_adv(mut p)
+    if raw != expected {
+        return .Err { error: p_err(p, cl, cc, "mismatched closing tag `</${raw}>`; expected `</${expected}>` (opened at line ${open_line}:${open_col})") }
+    }
+    .Ok { value: nls }
+}
+
+// ---------------------------------------------------------------------------
+// HTML5 & .blh template parser (top-level expressions & body children)
+// ---------------------------------------------------------------------------
+
+priv fn parse_html_expr(mut p: BlhParser, allow_siblings: bool) -> Result<str, str> {
+    let builder_id = p.depth
+    p.depth += 1u64
+    let tpl = tpl_new()
+    let stack: Vec<OpenTag> = []
+
+    if p_starts_with(p, "<>") {
+        let fl = p.line
+        let fc = p.col
+        let _ = p_adv(mut p)
+        let _ = p_adv(mut p)
+        if parse_html_children(mut p, mut tpl, mut stack, true, "", fl, fc, builder_id) is .Err { error } {
+            p.depth -= 1u64
+            return .Err { error }
+        }
+    } else {
+        if parse_markup_node(mut p, mut tpl, mut stack, builder_id) is .Err { error } {
+            p.depth -= 1u64
+            return .Err { error }
+        }
+        if allow_siblings {
+            while peek_next_html_sibling(p) {
+                while !p_eof(p) {
+                    let b = p_peek(p)
+                    if is_ws(b) {
+                        tpl_push_byte(mut tpl, p_adv(mut p))
+                    } else if p_starts_with(p, "<!--") {
+                        match skip_html_comment(mut p) {
+                            .Ok { value: nls } => { tpl.cur_nls += nls }
+                            .Err { error } => { p.depth -= 1u64; return .Err { error } }
+                        }
+                    } else {
+                        break
+                    }
+                }
+                if parse_markup_node(mut p, mut tpl, mut stack, builder_id) is .Err { error } {
+                    p.depth -= 1u64
+                    return .Err { error }
+                }
+            }
+        }
+    }
+
+    p.depth -= 1u64
+    .Ok { value: tpl_finish(mut tpl, builder_id) }
+}
+
+/// Parses a single `<...>` node (HTML/SVG element, control tag, or PascalCase component tag)
+/// into the active `BlhTemplate`.
+priv fn parse_markup_node(mut p: BlhParser, mut tpl: BlhTemplate, mut stack: Vec<OpenTag>, builder_id: u64) -> Result<(), str> {
+    let raw_name = peek_tag_name_at(p.src, p.pos)
+    let foreign = in_foreign_stack(stack)
+    if !foreign {
+        if raw_name == "if" {
+            match parse_body_if_tag(mut p) {
+                .Ok { value: expr } => { tpl_push_val(mut tpl, expr); return .Ok { value: () } }
+                .Err { error } => return .Err { error }
+            }
+        }
+        if raw_name == "else" {
+            return .Err { error: p_err(p, p.line, p.col, "unexpected `<else>` without a preceding `<if>`") }
+        }
+        if raw_name == "match" {
+            match parse_body_match_tag(mut p) {
+                .Ok { value: expr } => { tpl_push_val(mut tpl, expr); return .Ok { value: () } }
+                .Err { error } => return .Err { error }
+            }
+        }
+        if raw_name == "case" {
+            return .Err { error: p_err(p, p.line, p.col, "unexpected `<case>` outside `<match>`") }
+        }
+        if raw_name == "for" {
+            return parse_body_for_tag(mut p, mut tpl, builder_id)
+        }
+        if is_component_tag_name(raw_name) {
+            match parse_component_tag(mut p) {
+                .Ok { value: expr } => { tpl_push_val(mut tpl, expr); return .Ok { value: () } }
+                .Err { error } => return .Err { error }
+            }
+        }
+    }
+    parse_html_element(mut p, mut tpl, mut stack, builder_id)
+}
+
+/// Parses a child view body until `</stop_tag>` and compiles it as a standalone `bite.View` expression.
+priv fn parse_sub_view_until(mut p: BlhParser, stop_tag: str, open_line: u64, open_col: u64) -> Result<str, str> {
+    let bid = p.depth
+    p.depth += 1u64
+    let sub = tpl_new()
+    let sub_stack: Vec<OpenTag> = []
+    if parse_html_children(mut p, mut sub, mut sub_stack, false, stop_tag, open_line, open_col, bid) is .Err { error } {
+        p.depth -= 1u64
+        return .Err { error }
+    }
+    p.depth -= 1u64
+    // Empty body produces `bite.none()` cleanly while preserving newlines
+    if sub.holes == 0u64 && sub.steps.is_empty() && sub.cur_lit.view_of().is_empty() {
+        let out = std.bytes.Bytes.with_capacity(16u64)
+        push_nls(mut out, sub.cur_nls)
+        out.push_str("bite.none()")
+        return .Ok { value: std.text.from_utf8_lossy(out.view_of()) }
+    }
+    .Ok { value: tpl_finish(mut sub, bid) }
+}
+
+priv fn parse_body_if_tag(mut p: BlhParser) -> Result<str, str> {
+    let sl = p.line
+    let sc = p.col
+    let out = std.bytes.Bytes.with_capacity(128u64)
+    // Consume `<if`
+    for _ in 0u64..3u64 { let _ = p_adv(mut p) }
+    let cond = match parse_ctrl_expr(mut p, "if", false) {
+        .Ok { value } => value
+        .Err { error } => return .Err { error }
+    }
+    push_nls(mut out, cond.nls_before)
+    out.push_str("if ")
+    out.push_str(cond.code)
+    push_nls(mut out, cond.nls_after)
+    out.push_str(" { ")
+    match parse_sub_view_until(mut p, "if", sl, sc) {
+        .Ok { value: body } => out.push_str(body)
+        .Err { error } => return .Err { error }
+    }
+    out.push_str(" }")
+
+    let has_final_else = false
+    while peek_else_tag(p) {
+        let gap_nls = match skip_ws_and_html_comments(mut p) {
+            .Ok { value } => value
+            .Err { error } => return .Err { error }
+        }
+        push_nls(mut out, gap_nls)
+        let el = p.line
+        let ec = p.col
+        // Consume `<else`
+        for _ in 0u64..5u64 { let _ = p_adv(mut p) }
+        let ws_nls = 0u64
+        while !p_eof(p) && is_ws(p_peek(p)) {
+            if p_adv(mut p) == 10u8 { ws_nls += 1u64 }
+        }
+        if p_peek(p) == 62u8 {
+            let _ = p_adv(mut p) // '>'
+            push_nls(mut out, ws_nls)
+            out.push_str(" else { ")
+            match parse_sub_view_until(mut p, "else", el, ec) {
+                .Ok { value: body } => out.push_str(body)
+                .Err { error } => return .Err { error }
+            }
+            out.push_str(" }")
+            has_final_else = true
+            break
+        }
+        // Check `if` after `<else `
+        let (kw, _) = peek_first_word_after_ws(p.src, p.pos)
+        if kw != "if" {
+            return .Err { error: p_err(p, el, ec, "expected `>` or `if (...)` after `<else`") }
+        }
+        let _ = p_adv(mut p) // 'i'
+        let _ = p_adv(mut p) // 'f'
+        let econd = match parse_ctrl_expr(mut p, "else if", false) {
+            .Ok { value } => value
+            .Err { error } => return .Err { error }
+        }
+        push_nls(mut out, ws_nls + econd.nls_before)
+        out.push_str(" else if ")
+        out.push_str(econd.code)
+        push_nls(mut out, econd.nls_after)
+        out.push_str(" { ")
+        match parse_sub_view_until(mut p, "else", el, ec) {
+            .Ok { value: body } => out.push_str(body)
+            .Err { error } => return .Err { error }
+        }
+        out.push_str(" }")
+    }
+    if !has_final_else {
+        out.push_str(" else { bite.none() }")
+    }
+    .Ok { value: std.text.from_utf8_lossy(out.view_of()) }
+}
+
+priv fn parse_body_match_tag(mut p: BlhParser) -> Result<str, str> {
+    let sl = p.line
+    let sc = p.col
+    let out = std.bytes.Bytes.with_capacity(160u64)
+    // Consume `<match`
+    for _ in 0u64..6u64 { let _ = p_adv(mut p) }
+    let scrut = match parse_ctrl_expr(mut p, "match", false) {
+        .Ok { value } => value
+        .Err { error } => return .Err { error }
+    }
+    push_nls(mut out, scrut.nls_before)
+    out.push_str("match ")
+    out.push_str(scrut.code)
+    push_nls(mut out, scrut.nls_after)
+    out.push_str(" { ")
+    let arm_count = 0u64
+    loop {
+        let gap_nls = match skip_ws_and_html_comments(mut p) {
+            .Ok { value } => value
+            .Err { error } => return .Err { error }
+        }
+        push_nls(mut out, gap_nls)
+        if p_eof(p) {
+            return .Err { error: p_err(p, sl, sc, "unclosed `<match>` (missing `</match>`)") }
+        }
+        if p_peek(p) == 60u8 && p_peek_at(p, 1u64) == 47u8 {
+            match expect_close_tag(mut p, "match", sl, sc) {
+                .Ok { value: cn } => { push_nls(mut out, cn); break }
+                .Err { error } => return .Err { error }
+            }
+        }
+        if peek_tag_name_at(p.src, p.pos) != "case" {
+            return .Err { error: p_err(p, p.line, p.col, "expected `<case ...>` or `</match>` inside `<match>`") }
+        }
+        let cl = p.line
+        let cc = p.col
+        for _ in 0u64..5u64 { let _ = p_adv(mut p) } // "<case"
+        let pat = match parse_case_pattern(mut p, cl, cc) {
+            .Ok { value } => value
+            .Err { error } => return .Err { error }
+        }
+        if arm_count > 0u64 { out.push_str(", ") }
+        push_nls(mut out, pat.nls_before)
+        out.push_str(pat.code)
+        out.push_str(" => ")
+        match parse_sub_view_until(mut p, "case", cl, cc) {
+            .Ok { value: body } => out.push_str(body)
+            .Err { error } => return .Err { error }
+        }
+        arm_count += 1u64
+    }
+    if arm_count == 0u64 {
+        return .Err { error: p_err(p, sl, sc, "`<match>` requires at least one `<case ...>` arm") }
+    }
+    out.push_str(" }")
+    .Ok { value: std.text.from_utf8_lossy(out.view_of()) }
+}
+
+priv fn parse_body_for_tag(mut p: BlhParser, mut tpl: BlhTemplate, builder_id: u64) -> Result<(), str> {
+    let sl = p.line
+    let sc = p.col
+    // Consume `<for`
+    for _ in 0u64..4u64 { let _ = p_adv(mut p) }
+    let pat_buf = std.bytes.Bytes.with_capacity(24u64)
+    let paren_d = 0u64
+    let brack_d = 0u64
+    let brace_d = 0u64
+    let found_in = false
+    while !p_eof(p) {
+        let b = p_peek(p)
+        if b == 40u8 { paren_d += 1u64; pat_buf.push_byte(p_adv(mut p)); continue }
+        if b == 41u8 && paren_d > 0u64 { paren_d -= 1u64; pat_buf.push_byte(p_adv(mut p)); continue }
+        if b == 91u8 { brack_d += 1u64; pat_buf.push_byte(p_adv(mut p)); continue }
+        if b == 93u8 && brack_d > 0u64 { brack_d -= 1u64; pat_buf.push_byte(p_adv(mut p)); continue }
+        if b == 123u8 { brace_d += 1u64; pat_buf.push_byte(p_adv(mut p)); continue }
+        if b == 125u8 && brace_d > 0u64 { brace_d -= 1u64; pat_buf.push_byte(p_adv(mut p)); continue }
+        if paren_d == 0u64 && brack_d == 0u64 && brace_d == 0u64 && is_ident_start(b) {
+            let ws = p.pos
+            while !p_eof(p) && is_ident_char(p_peek(p)) { let _ = p_adv(mut p) }
+            let w = slice_str_b(p.src, ws, p.pos)
+            if w == "in" { found_in = true; break }
+            pat_buf.push_str(w)
+            continue
+        }
+        if b == 62u8 { break }
+        pat_buf.push_byte(p_adv(mut p))
+    }
+    if !found_in {
+        return .Err { error: p_err(p, sl, sc, "expected `in` inside `<for <pat> in <items>>`") }
+    }
+    let pat = std.text.from_utf8_lossy(pat_buf.view_of())
+    if pat.trim().is_empty() {
+        return .Err { error: p_err(p, sl, sc, "missing loop variable in `<for ... in ...>`") }
+    }
+
+    let iter_e = match parse_ctrl_expr(mut p, "for", true) {
+        .Ok { value } => value
+        .Err { error } => return .Err { error }
+    }
+
+    let is_keyed = false
+    let key_code = ""
+    let key_nls_before = 0u64
+    let key_nls_after = 0u64
+    if p_peek(p) == 62u8 {
+        let _ = p_adv(mut p) // '>'
+    } else {
+        // Must be `key`
+        for _ in 0u64..3u64 { let _ = p_adv(mut p) } // "key"
+        let ke = match parse_ctrl_expr(mut p, "for ... key", false) {
+            .Ok { value } => value
+            .Err { error } => return .Err { error }
+        }
+        is_keyed = true
+        key_code = ke.code
+        key_nls_before = ke.nls_before
+        key_nls_after = ke.nls_after
+    }
+
+    if is_keyed {
+        let lead_nls = match skip_ws_and_html_comments(mut p) {
+            .Ok { value } => value
+            .Err { error } => return .Err { error }
+        }
+        let item_expr = ""
+        if p_peek(p) == 123u8 {
+            match parse_braced_blood_expr(mut p) {
+                .Ok { value } => { item_expr = value }
+                .Err { error } => return .Err { error }
+            }
+        } else {
+            let cname = peek_tag_name_at(p.src, p.pos)
+            if is_component_tag_name(cname) {
+                match parse_component_tag(mut p) {
+                    .Ok { value } => { item_expr = value }
+                    .Err { error } => return .Err { error }
+                }
+            } else {
+                return .Err { error: p_err(p, p.line, p.col, "keyed `<for ... key ...>` mounts component owners; render a component tag like `<TodoRow {id} />` (or drop `key` for inline HTML)") }
+            }
+        }
+        let trail_nls = match skip_ws_and_html_comments(mut p) {
+            .Ok { value } => value
+            .Err { error } => return .Err { error }
+        }
+        let close_nls = match expect_close_tag(mut p, "for", sl, sc) {
+            .Ok { value } => value
+            .Err { error } => return .Err { error }
+        }
+        let tid = next_temp(mut p)
+        let kl_name = "_kl${tid}"
+        let bname = "_b${builder_id}"
+        let stmt = std.bytes.Bytes.with_capacity(160u64)
+        stmt.push_str("let ${kl_name} = bite.keyed_list(); for ")
+        stmt.push_str(pat)
+        stmt.push_str(" in ")
+        push_nls(mut stmt, iter_e.nls_before)
+        stmt.push_str(iter_e.code)
+        push_nls(mut stmt, iter_e.nls_after + key_nls_before)
+        stmt.push_str(" { ")
+        push_nls(mut stmt, key_nls_after + lead_nls)
+        stmt.push_str("${kl_name}.push(")
+        stmt.push_str(key_code)
+        stmt.push_str(", ")
+        stmt.push_str(item_expr)
+        stmt.push_str(", mut ${bname}); ")
+        push_nls(mut stmt, trail_nls + close_nls)
+        stmt.push_str("}")
+        tpl_push_stmt(mut tpl, std.text.from_utf8_lossy(stmt.view_of()))
+        tpl_push_val(mut tpl, "${kl_name}.finish()")
+        return .Ok { value: () }
+    }
+
+    // Inline `<for pat in iter>...</for>` -> direct loop building `Vec<bite.View>`
+    let body_view = match parse_sub_view_until(mut p, "for", sl, sc) {
+        .Ok { value } => value
+        .Err { error } => return .Err { error }
+    }
+    let tid = next_temp(mut p)
+    let vl_name = "_vl${tid}"
+    let expr = std.bytes.Bytes.with_capacity(body_view.len() + 96u64)
+    expr.push_str("{ let ${vl_name}: Vec<bite.View> = []; for ")
+    expr.push_str(pat)
+    expr.push_str(" in ")
+    push_nls(mut expr, iter_e.nls_before)
+    expr.push_str(iter_e.code)
+    push_nls(mut expr, iter_e.nls_after)
+    expr.push_str(" { ${vl_name}.push(")
+    expr.push_str(body_view)
+    expr.push_str("); }; bite.view_list(move ${vl_name}) }")
+    tpl_push_val(mut tpl, std.text.from_utf8_lossy(expr.view_of()))
+    .Ok { value: () }
+}
+
+// ---------------------------------------------------------------------------
+// PascalCase component tags (`<TodoRow {id} />`, `<Dialog title="Hi">...</Dialog>`)
+// ---------------------------------------------------------------------------
+
+priv struct PropEntry {
+    name: str
+    expr: str
+    line: u64
+    col: u64
+}
+
+priv struct PropBranch {
+    cond: Option<str>
+    pat: str
+    props: Vec<PropEntry>
+    nls_before: u64
+    nls_after: u64
+}
+
+priv enum PropItem {
+    Plain { prop: PropEntry, nls_before: u64 }
+    IfGroup { branches: Vec<PropBranch>, nls_before: u64 }
+    MatchGroup { scrutinee: str, branches: Vec<PropBranch>, nls_before: u64, nls_scrut_after: u64 }
+}
+
+priv fn parse_prop_entries_until_close(mut p: BlhParser, comp_name: str, stop_tag: str, open_line: u64, open_col: u64) -> Result<Vec<PropEntry>, str> {
+    let props: Vec<PropEntry> = []
+    loop {
+        while !p_eof(p) && is_ws(p_peek(p)) { let _ = p_adv(mut p) }
+        if p_eof(p) {
+            return .Err { error: p_err(p, open_line, open_col, "unclosed `<${stop_tag}>` inside `<${comp_name}>`") }
+        }
+        if p_peek(p) == 60u8 && p_peek_at(p, 1u64) == 47u8 {
+            if expect_close_tag(mut p, stop_tag, open_line, open_col) is .Err { error } { return .Err { error } }
+            return .Ok { value: props }
+        }
+        match parse_one_prop(mut p, comp_name) {
+            .Ok { value: prop } => {
+                if props.any({ x => x.name == prop.name }) {
+                    return .Err { error: p_err(p, prop.line, prop.col, "duplicate prop `${prop.name}` on `<${comp_name}>`") }
+                }
+                props.push(prop)
+            }
+            .Err { error } => return .Err { error }
+        }
+    }
+}
+
+priv fn parse_one_prop(mut p: BlhParser, comp_name: str) -> Result<PropEntry, str> {
+    let pl = p.line
+    let pc = p.col
+    if p_peek(p) == 123u8 {
+        match parse_braced_blood_expr(mut p) {
+            .Ok { value: raw } => {
+                let name = raw.trim()
+                if name.is_empty() || !is_ident_start(name.byte(0u64)) {
+                    return .Err { error: p_err(p, pl, pc, "prop shorthand `{name}` on `<${comp_name}>` must be a single identifier") }
+                }
+                for i in 1u64..name.len() {
+                    if !is_ident_char(name.byte(i)) {
+                        return .Err { error: p_err(p, pl, pc, "prop shorthand `{name}` on `<${comp_name}>` must be a single identifier (use `prop={expr}`)") }
+                    }
+                }
+                return .Ok { value: PropEntry { name: name.clone(), expr: raw, line: pl, col: pc } }
+            }
+            .Err { error } => return .Err { error }
+        }
+    }
+    if !is_ident_start(p_peek(p)) {
+        return .Err { error: p_err(p, pl, pc, "unexpected character in `<${comp_name}>` prop list") }
+    }
+    let ns = p.pos
+    while !p_eof(p) && is_ident_char(p_peek(p)) { let _ = p_adv(mut p) }
+    let name = slice_str_b(p.src, ns, p.pos)
+    while !p_eof(p) && is_ws(p_peek(p)) { let _ = p_adv(mut p) }
+    if p_peek(p) != 61u8 {
+        return .Ok { value: PropEntry { name, expr: "true", line: pl, col: pc } }
+    }
+    let _ = p_adv(mut p) // '='
+    while !p_eof(p) && is_ws(p_peek(p)) { let _ = p_adv(mut p) }
+    let vb = p_peek(p)
+    if vb == 123u8 {
+        match parse_braced_blood_expr(mut p) {
+            .Ok { value: expr } => return .Ok { value: PropEntry { name, expr, line: pl, col: pc } }
+            .Err { error } => return .Err { error }
+        }
+    }
+    if vb == 34u8 || vb == 39u8 {
+        match parse_quoted_attr(mut p, vb) {
+            .Ok { value: qa } => {
+                if qa.is_dynamic {
+                    return .Ok { value: PropEntry { name, expr: qa.value, line: pl, col: pc } }
+                }
+                let lit = std.bytes.Bytes.with_capacity(qa.value.len() + 4u64)
+                lit.push_byte(34u8)
+                push_blood_str_escaped(mut lit, qa.value)
+                lit.push_byte(34u8)
+                return .Ok { value: PropEntry { name, expr: std.text.from_utf8_lossy(lit.view_of()), line: pl, col: pc } }
+            }
+            .Err { error } => return .Err { error }
+        }
+    }
+    .Err { error: p_err(p, pl, pc, "expected `{expr}` or quoted string for prop `${name}` on `<${comp_name}>`") }
+}
+
+priv fn same_prop_names(a: [PropEntry], b: [PropEntry]) -> bool {
+    if a.len() != b.len() { return false }
+    for x in a {
+        if !b.any({ y => y.name == x.name }) { return false }
+    }
+    true
+}
+
+priv fn prop_expr_by_name(props: [PropEntry], name: str) -> str {
+    for x in props {
+        if x.name == name { return x.expr.clone() }
+    }
+    ""
+}
+
+priv fn parse_component_tag(mut p: BlhParser) -> Result<str, str> {
+    let tl = p.line
+    let tc = p.col
+    let _ = p_adv(mut p) // '<'
+    let ns = p.pos
+    while !p_eof(p) && is_tag_char(p_peek(p)) { let _ = p_adv(mut p) }
+    let comp_name = slice_str_b(p.src, ns, p.pos)
+    let items: Vec<PropItem> = []
+    let seen_props: Vec<str> = []
+    let self_closing = false
+    let close_nls = 0u64
+
+    loop {
+        let ws_nls = 0u64
+        while !p_eof(p) && is_ws(p_peek(p)) {
+            if p_adv(mut p) == 10u8 { ws_nls += 1u64 }
+        }
+        if p_eof(p) {
+            return .Err { error: p_err(p, tl, tc, "unclosed component tag `<${comp_name}`") }
+        }
+        if p_peek(p) == 62u8 {
+            let _ = p_adv(mut p)
+            close_nls = ws_nls
+            break
+        }
+        if p_peek(p) == 47u8 && p_peek_at(p, 1u64) == 62u8 {
+            let _ = p_adv(mut p)
+            let _ = p_adv(mut p)
+            close_nls = ws_nls
+            self_closing = true
+            break
+        }
+        if p_peek(p) == 60u8 {
+            let kw = peek_tag_name_at(p.src, p.pos)
+            if kw == "for" {
+                return .Err { error: p_err(p, p.line, p.col, "`<for>` is not allowed inside a component opening tag") }
+            }
+            if kw == "if" {
+                let il = p.line
+                let ic = p.col
+                for _ in 0u64..3u64 { let _ = p_adv(mut p) }
+                let cond = match parse_ctrl_expr(mut p, "if", false) {
+                    .Ok { value } => value
+                    .Err { error } => return .Err { error }
+                }
+                let first_props = match parse_prop_entries_until_close(mut p, comp_name, "if", il, ic) {
+                    .Ok { value } => value
+                    .Err { error } => return .Err { error }
+                }
+                let branches: Vec<PropBranch> = [PropBranch { cond: .Some(cond.code), pat: "", props: first_props, nls_before: cond.nls_before, nls_after: cond.nls_after }]
+                let has_else = false
+                while peek_else_tag(p) {
+                    let gn = match skip_ws_and_html_comments(mut p) { .Ok { value } => value, .Err { error } => return .Err { error } }
+                    let el = p.line
+                    let ec = p.col
+                    for _ in 0u64..5u64 { let _ = p_adv(mut p) }
+                    let wn = 0u64
+                    while !p_eof(p) && is_ws(p_peek(p)) { if p_adv(mut p) == 10u8 { wn += 1u64 } }
+                    if p_peek(p) == 62u8 {
+                        let _ = p_adv(mut p)
+                        let ep = match parse_prop_entries_until_close(mut p, comp_name, "else", el, ec) {
+                            .Ok { value } => value
+                            .Err { error } => return .Err { error }
+                        }
+                        branches.push(PropBranch { cond: .None, pat: "", props: ep, nls_before: gn + wn, nls_after: 0u64 })
+                        has_else = true
+                        break
+                    }
+                    let (ekw, _) = peek_first_word_after_ws(p.src, p.pos)
+                    if ekw != "if" { return .Err { error: p_err(p, el, ec, "expected `>` or `if (...)` after `<else`") } }
+                    let _ = p_adv(mut p); let _ = p_adv(mut p)
+                    let econd = match parse_ctrl_expr(mut p, "else if", false) { .Ok { value } => value, .Err { error } => return .Err { error } }
+                    let ep = match parse_prop_entries_until_close(mut p, comp_name, "else", el, ec) {
+                        .Ok { value } => value
+                        .Err { error } => return .Err { error }
+                    }
+                    branches.push(PropBranch { cond: .Some(econd.code), pat: "", props: ep, nls_before: gn + wn + econd.nls_before, nls_after: econd.nls_after })
+                }
+                if !has_else {
+                    return .Err { error: p_err(p, il, ic, "conditional props on `<${comp_name}>` must assign the same prop names on every branch (add `<else>`)") }
+                }
+                let base = branches[0u64].props
+                for bi in 1u64..branches.len() {
+                    if !same_prop_names(base, branches[bi].props) {
+                        return .Err { error: p_err(p, il, ic, "all branches of conditional props on `<${comp_name}>` must set the same prop names") }
+                    }
+                }
+                for pr in base {
+                    if seen_props.contains(pr.name) {
+                        return .Err { error: p_err(p, pr.line, pr.col, "duplicate prop `${pr.name}` on `<${comp_name}>`") }
+                    }
+                    seen_props.push(pr.name.clone())
+                }
+                items.push(PropItem.IfGroup { branches, nls_before: ws_nls })
+                continue
+            }
+            if kw == "match" {
+                let ml = p.line
+                let mc = p.col
+                for _ in 0u64..6u64 { let _ = p_adv(mut p) }
+                let scrut = match parse_ctrl_expr(mut p, "match", false) {
+                    .Ok { value } => value
+                    .Err { error } => return .Err { error }
+                }
+                let branches: Vec<PropBranch> = []
+                loop {
+                    let gn = match skip_ws_and_html_comments(mut p) { .Ok { value } => value, .Err { error } => return .Err { error } }
+                    if p_eof(p) { return .Err { error: p_err(p, ml, mc, "unclosed `<match>` inside `<${comp_name}>`") } }
+                    if p_peek(p) == 60u8 && p_peek_at(p, 1u64) == 47u8 {
+                        if expect_close_tag(mut p, "match", ml, mc) is .Err { error } { return .Err { error } }
+                        break
+                    }
+                    if peek_tag_name_at(p.src, p.pos) != "case" {
+                        return .Err { error: p_err(p, p.line, p.col, "expected `<case ...>` inside `<match>` on `<${comp_name}>`") }
+                    }
+                    let cl = p.line; let cc = p.col
+                    for _ in 0u64..5u64 { let _ = p_adv(mut p) }
+                    let pat = match parse_case_pattern(mut p, cl, cc) { .Ok { value } => value, .Err { error } => return .Err { error } }
+                    let cp = match parse_prop_entries_until_close(mut p, comp_name, "case", cl, cc) { .Ok { value } => value, .Err { error } => return .Err { error } }
+                    branches.push(PropBranch { cond: .None, pat: pat.code, props: cp, nls_before: gn + pat.nls_before, nls_after: pat.nls_after })
+                }
+                if branches.is_empty() { return .Err { error: p_err(p, ml, mc, "`<match>` on `<${comp_name}>` requires at least one `<case>`") } }
+                let base = branches[0u64].props
+                for bi in 1u64..branches.len() {
+                    if !same_prop_names(base, branches[bi].props) {
+                        return .Err { error: p_err(p, ml, mc, "all `<case>` arms on `<${comp_name}>` must set the same prop names") }
+                    }
+                }
+                for pr in base {
+                    if seen_props.contains(pr.name) {
+                        return .Err { error: p_err(p, pr.line, pr.col, "duplicate prop `${pr.name}` on `<${comp_name}>`") }
+                    }
+                    seen_props.push(pr.name.clone())
+                }
+                items.push(PropItem.MatchGroup { scrutinee: scrut.code, branches, nls_before: ws_nls + scrut.nls_before, nls_scrut_after: scrut.nls_after })
+                continue
+            }
+        }
+        match parse_one_prop(mut p, comp_name) {
+            .Ok { value: prop } => {
+                if seen_props.contains(prop.name) {
+                    return .Err { error: p_err(p, prop.line, prop.col, "duplicate prop `${prop.name}` on `<${comp_name}>`") }
+                }
+                seen_props.push(prop.name.clone())
+                items.push(PropItem.Plain { prop, nls_before: ws_nls })
+            }
+            .Err { error } => return .Err { error }
+        }
+    }
+
+    let children_expr = ""
+    if !self_closing {
+        if seen_props.contains("children") {
+            return .Err { error: p_err(p, tl, tc, "do not pass both `children={...}` and body markup on `<${comp_name}>`") }
+        }
+        match parse_sub_view_until(mut p, comp_name, tl, tc) {
+            .Ok { value } => { children_expr = value }
+            .Err { error } => return .Err { error }
+        }
+    }
+
+    let has_groups = items.any({ it => !(it is .Plain { .. }) })
+    let out = std.bytes.Bytes.with_capacity(128u64)
+    let field_inits: Vec<str> = []
+
+    if has_groups { out.push_str("{ ") }
+    for it in items {
+        match it {
+            .Plain { prop, nls_before } => {
+                let fb = std.bytes.Bytes.with_capacity(prop.name.len() + prop.expr.len() + 8u64)
+                push_nls(mut fb, nls_before)
+                fb.push_str("${prop.name}: ")
+                fb.push_str(prop.expr)
+                field_inits.push(std.text.from_utf8_lossy(fb.view_of()))
+            }
+            .IfGroup { branches, nls_before } => {
+                let base = branches[0u64].props
+                if base.is_empty() { continue }
+                let vars: Vec<str> = []
+                for pr in base {
+                    let vn = "_p${next_temp(mut p)}"
+                    vars.push(vn.clone())
+                    field_inits.push("${pr.name}: ${vn}")
+                }
+                push_nls(mut out, nls_before)
+                out.push_str("let ")
+                if vars.len() == 1u64 {
+                    out.push_str(vars[0u64])
+                } else {
+                    out.push_byte(40u8)
+                    for vi in 0u64..vars.len() {
+                        if vi > 0u64 { out.push_str(", ") }
+                        out.push_str(vars[vi])
+                    }
+                    out.push_byte(41u8)
+                }
+                out.push_str(" = ")
+                for bi in 0u64..branches.len() {
+                    let br = branches[bi]
+                    push_nls(mut out, br.nls_before)
+                    if bi == 0u64 {
+                        out.push_str("if ")
+                        if br.cond is .Some(c) { out.push_str(c) }
+                    } else if br.cond is .Some(c) {
+                        out.push_str(" else if ")
+                        out.push_str(c)
+                    } else {
+                        out.push_str(" else")
+                    }
+                    push_nls(mut out, br.nls_after)
+                    out.push_str(" { ")
+                    if base.len() == 1u64 {
+                        out.push_str(prop_expr_by_name(br.props, base[0u64].name))
+                    } else {
+                        out.push_byte(40u8)
+                        for pi in 0u64..base.len() {
+                            if pi > 0u64 { out.push_str(", ") }
+                            out.push_str(prop_expr_by_name(br.props, base[pi].name))
+                        }
+                        out.push_byte(41u8)
+                    }
+                    out.push_str(" }")
+                }
+                out.push_str("; ")
+            }
+            .MatchGroup { scrutinee, branches, nls_before, nls_scrut_after } => {
+                let base = branches[0u64].props
+                if base.is_empty() { continue }
+                let vars: Vec<str> = []
+                for pr in base {
+                    let vn = "_p${next_temp(mut p)}"
+                    vars.push(vn.clone())
+                    field_inits.push("${pr.name}: ${vn}")
+                }
+                push_nls(mut out, nls_before)
+                out.push_str("let ")
+                if vars.len() == 1u64 {
+                    out.push_str(vars[0u64])
+                } else {
+                    out.push_byte(40u8)
+                    for vi in 0u64..vars.len() {
+                        if vi > 0u64 { out.push_str(", ") }
+                        out.push_str(vars[vi])
+                    }
+                    out.push_byte(41u8)
+                }
+                out.push_str(" = match ")
+                out.push_str(scrutinee)
+                push_nls(mut out, nls_scrut_after)
+                out.push_str(" { ")
+                for bi in 0u64..branches.len() {
+                    let br = branches[bi]
+                    if bi > 0u64 { out.push_str(", ") }
+                    push_nls(mut out, br.nls_before)
+                    out.push_str(br.pat)
+                    out.push_str(" => ")
+                    if base.len() == 1u64 {
+                        out.push_str(prop_expr_by_name(br.props, base[0u64].name))
+                    } else {
+                        out.push_byte(40u8)
+                        for pi in 0u64..base.len() {
+                            if pi > 0u64 { out.push_str(", ") }
+                            out.push_str(prop_expr_by_name(br.props, base[pi].name))
+                        }
+                        out.push_byte(41u8)
+                    }
+                }
+                out.push_str(" }; ")
+            }
+        }
+    }
+
+    out.push_str("${comp_name}.tag(${comp_name}Props { ")
+    for fi in 0u64..field_inits.len() {
+        if fi > 0u64 { out.push_str(", ") }
+        out.push_str(field_inits[fi])
+    }
+    if !self_closing {
+        if !field_inits.is_empty() { out.push_str(", ") }
+        push_nls(mut out, close_nls)
+        out.push_str("children: ")
+        out.push_str(children_expr)
+    } else {
+        push_nls(mut out, close_nls)
+    }
+    out.push_str(" })")
+    if has_groups { out.push_str(" }") }
+    .Ok { value: std.text.from_utf8_lossy(out.view_of()) }
+}
+
+// ---------------------------------------------------------------------------
+// HTML/SVG opening-tag attribute IR & conditional attribute lowering
+// ---------------------------------------------------------------------------
+
+priv enum AttrVal {
+    Bare
+    StaticQuoted { quote: u8, value: str }
+    StaticUnquoted { value: str }
+    Dynamic { expr: str, from_quoted_str: bool }
+    BareHole { expr: str }
+}
+
+priv struct TagAttr {
+    ws_text: str
+    raw_attr: str
+    attr_lower: str
+    val: AttrVal
+    line: u64
+    col: u64
+    eq_nls: u64
+    target_key: str
+    emit_name: str
+    is_ref: bool
+    is_prop: bool
+    is_class_toggle: bool
+    is_style_prop: bool
+    is_event: bool
+    is_enum: bool
+    is_dynamic: bool
+}
+
+priv struct AttrBranch {
+    cond: Option<str>
+    pat: str
+    items: Vec<TagItem>
+    nls_before: u64
+    nls_after: u64
+    close_nls: u64
+}
+
+priv enum TagItem {
+    Attr { a: TagAttr }
+    IfGroup { branches: Vec<AttrBranch>, nls_before: u64, line: u64, col: u64 }
+    MatchGroup { scrutinee: str, branches: Vec<AttrBranch>, nls_before: u64, nls_scrut_after: u64, close_nls: u64, line: u64, col: u64 }
+}
+
+priv struct CondSlot {
+    target_key: str
+    emit_name: str
+    var_name: str
+    is_ref: bool
+    is_prop: bool
+    is_class_toggle: bool
+    is_event: bool
+}
+
+priv fn normalize_tag_attr(mut a: TagAttr, tag_lower: str, foreign: bool, in_cond: bool, ref_idx: u64) {
+    if a.val is .BareHole { .. } {
+        a.is_ref = true
+        a.is_dynamic = true
+        a.target_key = "_ref${ref_idx}"
+        a.emit_name = ""
+        return
+    }
+    a.is_dynamic = match a.val { .Dynamic { .. } => true, _ => false }
+    if a.attr_lower == "ref" || a.attr_lower == "attach" {
+        a.is_ref = true
+        a.is_dynamic = true
+        a.target_key = "_ref${ref_idx}"
+        a.emit_name = ""
+        return
+    }
+    if a.attr_lower.starts_with("attr:") {
+        let real = slice_str_b(a.raw_attr, 5u64, a.raw_attr.len())
+        a.emit_name = if foreign { real.clone() } else { to_ascii_lower(real) }
+        a.target_key = "attr:${a.emit_name}"
+        return
+    }
+    if a.attr_lower.starts_with("prop:") {
+        a.is_prop = true
+        a.emit_name = a.raw_attr.clone()
+        a.target_key = "prop:${slice_str_b(a.attr_lower, 5u64, a.attr_lower.len())}"
+        return
+    }
+    if a.attr_lower.starts_with("class:") {
+        a.is_class_toggle = true
+        a.emit_name = a.raw_attr.clone()
+        a.target_key = "class:${slice_str_b(a.raw_attr, 6u64, a.raw_attr.len())}"
+        return
+    }
+    if a.attr_lower.starts_with("style:") {
+        a.is_style_prop = true
+        a.emit_name = a.raw_attr.clone()
+        a.target_key = "style:${slice_str_b(a.attr_lower, 6u64, a.attr_lower.len())}"
+        return
+    }
+    if a.attr_lower.starts_with("on:") {
+        a.is_event = true
+        let ev = slice_str_b(a.attr_lower, 3u64, a.attr_lower.len())
+        a.emit_name = "on:${ev}"
+        a.target_key = "on:${ev}"
+        return
+    }
+    if !foreign && (a.is_dynamic || in_cond) && is_auto_prop_attr(tag_lower, a.attr_lower) {
+        a.is_prop = true
+        a.emit_name = "prop:${a.attr_lower}"
+        a.target_key = "prop:${a.attr_lower}"
+        return
+    }
+    let key_name = if foreign { a.raw_attr.clone() } else { a.attr_lower.clone() }
+    a.emit_name = key_name.clone()
+    a.target_key = "attr:${key_name}"
+    if !foreign && is_enum_bool_attr(a.attr_lower) {
+        a.is_enum = true
+    }
+}
+
+priv fn parse_tag_items_until(
+    mut p: BlhParser,
+    raw_name: str,
+    tag_lower: str,
+    foreign: bool,
+    stop_tag: str,
+    open_line: u64,
+    open_col: u64,
+) -> Result<(Vec<TagItem>, bool, u64), str> {
+    let items: Vec<TagItem> = []
+    let self_closing = false
+    let ref_seq = 0u64
+    let in_cond = !stop_tag.is_empty()
+
+    loop {
+        let ws_start = p.pos
+        while !p_eof(p) && is_ws(p_peek(p)) { let _ = p_adv(mut p) }
+        let ws_text = slice_str_b(p.src, ws_start, p.pos)
+        let ws_nls = count_nls(ws_text)
+
+        if p_eof(p) {
+            if in_cond {
+                return .Err { error: p_err(p, open_line, open_col, "unclosed `<${stop_tag}>` inside `<${raw_name}>`") }
+            }
+            return .Err { error: p_err(p, open_line, open_col, "unclosed opening tag `<${raw_name}`") }
+        }
+        if in_cond {
+            if p_peek(p) == 60u8 && p_peek_at(p, 1u64) == 47u8 {
+                match expect_close_tag(mut p, stop_tag, open_line, open_col) {
+                    .Ok { value: cn } => return .Ok { value: (items, false, ws_nls + cn) }
+                    .Err { error } => return .Err { error }
+                }
+            }
+        } else {
+            if p_peek(p) == 62u8 {
+                let _ = p_adv(mut p)
+                return .Ok { value: (items, false, ws_nls) }
+            }
+            if p_peek(p) == 47u8 && p_peek_at(p, 1u64) == 62u8 {
+                let _ = p_adv(mut p)
+                let _ = p_adv(mut p)
+                self_closing = true
+                return .Ok { value: (items, self_closing, ws_nls) }
+            }
+        }
+
+        // Conditional `<if>` / `<match>` inside opening tag
+        if p_peek(p) == 60u8 {
+            let kw = peek_tag_name_at(p.src, p.pos)
+            if kw == "for" {
+                return .Err { error: p_err(p, p.line, p.col, "`<for>` is not allowed inside an opening tag (attribute slots must be statically bounded)") }
+            }
+            if kw == "if" {
+                let il = p.line; let ic = p.col
+                for _ in 0u64..3u64 { let _ = p_adv(mut p) }
+                let cond = match parse_ctrl_expr(mut p, "if", false) { .Ok { value } => value, .Err { error } => return .Err { error } }
+                let (b_items, _, b_cn) = match parse_tag_items_until(mut p, raw_name, tag_lower, foreign, "if", il, ic) {
+                    .Ok { value } => value
+                    .Err { error } => return .Err { error }
+                }
+                let branches: Vec<AttrBranch> = [AttrBranch { cond: .Some(cond.code), pat: "", items: b_items, nls_before: cond.nls_before, nls_after: cond.nls_after, close_nls: b_cn }]
+                while peek_else_tag(p) {
+                    let gn = match skip_ws_and_html_comments(mut p) { .Ok { value } => value, .Err { error } => return .Err { error } }
+                    let el = p.line; let ec = p.col
+                    for _ in 0u64..5u64 { let _ = p_adv(mut p) }
+                    let wn = 0u64
+                    while !p_eof(p) && is_ws(p_peek(p)) { if p_adv(mut p) == 10u8 { wn += 1u64 } }
+                    if p_peek(p) == 62u8 {
+                        let _ = p_adv(mut p)
+                        let (e_items, _, e_cn) = match parse_tag_items_until(mut p, raw_name, tag_lower, foreign, "else", el, ec) {
+                            .Ok { value } => value
+                            .Err { error } => return .Err { error }
+                        }
+                        branches.push(AttrBranch { cond: .None, pat: "", items: e_items, nls_before: gn + wn, nls_after: 0u64, close_nls: e_cn })
+                        break
+                    }
+                    let (ekw, _) = peek_first_word_after_ws(p.src, p.pos)
+                    if ekw != "if" { return .Err { error: p_err(p, el, ec, "expected `>` or `if (...)` after `<else`") } }
+                    let _ = p_adv(mut p); let _ = p_adv(mut p)
+                    let econd = match parse_ctrl_expr(mut p, "else if", false) { .Ok { value } => value, .Err { error } => return .Err { error } }
+                    let (e_items, _, e_cn) = match parse_tag_items_until(mut p, raw_name, tag_lower, foreign, "else", el, ec) {
+                        .Ok { value } => value
+                        .Err { error } => return .Err { error }
+                    }
+                    branches.push(AttrBranch { cond: .Some(econd.code), pat: "", items: e_items, nls_before: gn + wn + econd.nls_before, nls_after: econd.nls_after, close_nls: e_cn })
+                }
+                items.push(TagItem.IfGroup { branches, nls_before: ws_nls, line: il, col: ic })
+                continue
+            }
+            if kw == "match" {
+                let ml = p.line; let mc = p.col
+                for _ in 0u64..6u64 { let _ = p_adv(mut p) }
+                let scrut = match parse_ctrl_expr(mut p, "match", false) { .Ok { value } => value, .Err { error } => return .Err { error } }
+                let branches: Vec<AttrBranch> = []
+                let m_close_nls = 0u64
+                loop {
+                    let gn = match skip_ws_and_html_comments(mut p) { .Ok { value } => value, .Err { error } => return .Err { error } }
+                    if p_eof(p) { return .Err { error: p_err(p, ml, mc, "unclosed `<match>` inside `<${raw_name}>`") } }
+                    if p_peek(p) == 60u8 && p_peek_at(p, 1u64) == 47u8 {
+                        match expect_close_tag(mut p, "match", ml, mc) {
+                            .Ok { value: cn } => { m_close_nls = gn + cn; break }
+                            .Err { error } => return .Err { error }
+                        }
+                    }
+                    if peek_tag_name_at(p.src, p.pos) != "case" {
+                        return .Err { error: p_err(p, p.line, p.col, "expected `<case ...>` or `</match>` inside `<match>` on `<${raw_name}>`") }
+                    }
+                    let cl = p.line; let cc = p.col
+                    for _ in 0u64..5u64 { let _ = p_adv(mut p) }
+                    let pat = match parse_case_pattern(mut p, cl, cc) { .Ok { value } => value, .Err { error } => return .Err { error } }
+                    let (c_items, _, c_cn) = match parse_tag_items_until(mut p, raw_name, tag_lower, foreign, "case", cl, cc) {
+                        .Ok { value } => value
+                        .Err { error } => return .Err { error }
+                    }
+                    branches.push(AttrBranch { cond: .None, pat: pat.code, items: c_items, nls_before: gn + pat.nls_before, nls_after: pat.nls_after, close_nls: c_cn })
+                }
+                if branches.is_empty() { return .Err { error: p_err(p, ml, mc, "`<match>` requires at least one `<case>` arm") } }
+                items.push(TagItem.MatchGroup { scrutinee: scrut.code, branches, nls_before: ws_nls + scrut.nls_before, nls_scrut_after: scrut.nls_after, close_nls: m_close_nls, line: ml, col: mc })
+                continue
+            }
+            return .Err { error: p_err(p, p.line, p.col, "unexpected `<${kw}>` inside `<${raw_name}>` opening tag") }
+        }
+
+        // Bare element-level `{expr}` (e.g. legacy `${dom_ref}` written as `{dom_ref}`)
+        if p_peek(p) == 123u8 {
+            let al = p.line; let ac = p.col
+            match parse_braced_blood_expr(mut p) {
+                .Ok { value: expr } => {
+                    let a = TagAttr {
+                        ws_text, raw_attr: "ref", attr_lower: "ref", val: AttrVal.BareHole { expr }
+                        line: al, col: ac, eq_nls: 0u64
+                        target_key: "", emit_name: "", is_ref: false, is_prop: false, is_class_toggle: false
+                        is_style_prop: false, is_event: false, is_enum: false, is_dynamic: true
+                    }
+                    normalize_tag_attr(mut a, tag_lower, foreign, in_cond, ref_seq)
+                    ref_seq += 1u64
+                    items.push(TagItem.Attr { a: move a })
+                }
+                .Err { error } => return .Err { error }
+            }
+            continue
+        }
+
+        let attr_line = p.line
+        let attr_col = p.col
+        if !is_attr_start(p_peek(p)) {
+            return .Err { error: p_err(p, attr_line, attr_col, "unexpected character in `<${raw_name}>` attribute list") }
+        }
+        let a_start = p.pos
+        while !p_eof(p) && is_attr_char(p_peek(p)) { let _ = p_adv(mut p) }
+        let raw_attr = slice_str_b(p.src, a_start, p.pos)
+        let attr_lower = to_ascii_lower(raw_attr)
+
+        let eq_ws_start = p.pos
+        while !p_eof(p) && is_ws(p_peek(p)) { let _ = p_adv(mut p) }
+        let eq_nls = count_nls(slice_str_b(p.src, eq_ws_start, p.pos))
+
+        let val = AttrVal.Bare
+        let is_dyn = false
+        if p_peek(p) != 61u8 {
+            if check_react_attr_typo(p, raw_attr, attr_line, attr_col, false) is .Err { error } { return .Err { error } }
+            val = AttrVal.Bare
+        } else {
+            let _ = p_adv(mut p) // '='
+            while !p_eof(p) && is_ws(p_peek(p)) {
+                if p_adv(mut p) == 10u8 { eq_nls += 1u64 }
+            }
+            if p_eof(p) {
+                return .Err { error: p_err(p, attr_line, attr_col, "expected attribute value after `${raw_attr}=`") }
+            }
+            let vb = p_peek(p)
+            if vb == 123u8 {
+                if check_react_attr_typo(p, raw_attr, attr_line, attr_col, true) is .Err { error } { return .Err { error } }
+                match parse_braced_blood_expr(mut p) {
+                    .Ok { value: expr } => { val = AttrVal.Dynamic { expr, from_quoted_str: false }; is_dyn = true }
+                    .Err { error } => return .Err { error }
+                }
+            } else if vb == 34u8 || vb == 39u8 {
+                match parse_quoted_attr(mut p, vb) {
+                    .Ok { value: qa } => {
+                        if qa.is_dynamic {
+                            if check_react_attr_typo(p, raw_attr, attr_line, attr_col, true) is .Err { error } { return .Err { error } }
+                            val = AttrVal.Dynamic { expr: qa.value, from_quoted_str: true }
+                            is_dyn = true
+                        } else {
+                            if check_react_attr_typo(p, raw_attr, attr_line, attr_col, false) is .Err { error } { return .Err { error } }
+                            val = AttrVal.StaticQuoted { quote: vb, value: qa.value }
+                        }
+                    }
+                    .Err { error } => return .Err { error }
+                }
+            } else {
+                if check_react_attr_typo(p, raw_attr, attr_line, attr_col, false) is .Err { error } { return .Err { error } }
+                let vs = p.pos
+                while !p_eof(p) && !is_ws(p_peek(p)) && p_peek(p) != 62u8 && p_peek(p) != 60u8 && !(p_peek(p) == 47u8 && p_peek_at(p, 1u64) == 62u8) {
+                    let _ = p_adv(mut p)
+                }
+                let sv = slice_str_b(p.src, vs, p.pos)
+                if sv.is_empty() {
+                    return .Err { error: p_err(p, attr_line, attr_col, "expected attribute value after `${raw_attr}=`") }
+                }
+                val = AttrVal.StaticUnquoted { value: sv }
+            }
+        }
+        let _ = is_dyn
+        let a = TagAttr {
+            ws_text, raw_attr, attr_lower, val, line: attr_line, col: attr_col, eq_nls
+            target_key: "", emit_name: "", is_ref: false, is_prop: false, is_class_toggle: false
+            is_style_prop: false, is_event: false, is_enum: false, is_dynamic: false
+        }
+        normalize_tag_attr(mut a, tag_lower, foreign, in_cond, ref_seq)
+        if a.is_ref { ref_seq += 1u64 }
+        items.push(TagItem.Attr { a: move a })
+    }
+}
+
+/// Validates duplicate targets per execution path and class/style mixing.
+priv fn validate_tag_items(p: BlhParser, raw_name: str, items: [TagItem], seen_in: [str], has_dyn_class: bool, has_cls_toggle: bool, has_dyn_style: bool, has_style_prop: bool) -> Result<(Vec<str>, bool, bool, bool, bool), str> {
+    let seen: Vec<str> = seen_in.to_vec()
+    let dc = has_dyn_class
+    let ct = has_cls_toggle
+    let ds = has_dyn_style
+    let sp = has_style_prop
+    for it in items {
+        match it {
+            .Attr { a } => {
+                if seen.contains(a.target_key) {
+                    return .Err { error: p_err(p, a.line, a.col, "duplicate attribute `${a.raw_attr}` on `<${raw_name}>`") }
+                }
+                seen.push(a.target_key.clone())
+                if a.target_key == "attr:class" && a.is_dynamic { dc = true }
+                if a.is_class_toggle { ct = true }
+                if a.target_key == "attr:style" && a.is_dynamic { ds = true }
+                if a.is_style_prop { sp = true }
+                if dc && ct {
+                    return .Err { error: p_err(p, a.line, a.col, "cannot mix dynamic `class` with `class:*` on `<${raw_name}>` (use static `class=\"...\"` plus `class:*`)") }
+                }
+                if ds && sp {
+                    return .Err { error: p_err(p, a.line, a.col, "cannot mix dynamic `style` with `style:*` on `<${raw_name}>`") }
+                }
+            }
+            .IfGroup { branches, line, col, .. } => {
+                let union_seen = seen.clone()
+                let any_dc = dc; let any_ct = ct; let any_ds = ds; let any_sp = sp
+                let has_else = false
+                let prop_targets: Vec<str> = []
+                for br in branches {
+                    if br.cond is .None { has_else = true }
+                    match validate_tag_items(p, raw_name, br.items, seen, dc, ct, ds, sp) {
+                        .Ok { value: (bs, bdc, bct, bds, bsp) } => {
+                            for k in bs {
+                                if !union_seen.contains(k) { union_seen.push(k.clone()) }
+                                if k.starts_with("prop:") && !seen.contains(k) && !prop_targets.contains(k) { prop_targets.push(k.clone()) }
+                            }
+                            if bdc { any_dc = true }
+                            if bct { any_ct = true }
+                            if bds { any_ds = true }
+                            if bsp { any_sp = true }
+                        }
+                        .Err { error } => return .Err { error }
+                    }
+                }
+                if any_dc && any_ct { return .Err { error: p_err(p, line, col, "cannot mix dynamic `class` with `class:*` on `<${raw_name}>`") } }
+                if any_ds && any_sp { return .Err { error: p_err(p, line, col, "cannot mix dynamic `style` with `style:*` on `<${raw_name}>`") } }
+                for pt in prop_targets {
+                    if !has_else {
+                        return .Err { error: p_err(p, line, col, "conditional `${pt}` on `<${raw_name}>` must be assigned on every branch (add `<else>`)") }
+                    }
+                    for br in branches {
+                        if !branch_always_assigns(br.items, pt) {
+                            return .Err { error: p_err(p, line, col, "conditional `${pt}` on `<${raw_name}>` must be assigned on every branch") }
+                        }
+                    }
+                }
+                seen = move union_seen
+                dc = any_dc; ct = any_ct; ds = any_ds; sp = any_sp
+            }
+            .MatchGroup { branches, line, col, .. } => {
+                let union_seen = seen.clone()
+                let any_dc = dc; let any_ct = ct; let any_ds = ds; let any_sp = sp
+                let prop_targets: Vec<str> = []
+                for br in branches {
+                    match validate_tag_items(p, raw_name, br.items, seen, dc, ct, ds, sp) {
+                        .Ok { value: (bs, bdc, bct, bds, bsp) } => {
+                            for k in bs {
+                                if !union_seen.contains(k) { union_seen.push(k.clone()) }
+                                if k.starts_with("prop:") && !seen.contains(k) && !prop_targets.contains(k) { prop_targets.push(k.clone()) }
+                            }
+                            if bdc { any_dc = true }
+                            if bct { any_ct = true }
+                            if bds { any_ds = true }
+                            if bsp { any_sp = true }
+                        }
+                        .Err { error } => return .Err { error }
+                    }
+                }
+                if any_dc && any_ct { return .Err { error: p_err(p, line, col, "cannot mix dynamic `class` with `class:*` on `<${raw_name}>`") } }
+                if any_ds && any_sp { return .Err { error: p_err(p, line, col, "cannot mix dynamic `style` with `style:*` on `<${raw_name}>`") } }
+                for pt in prop_targets {
+                    for br in branches {
+                        if !branch_always_assigns(br.items, pt) {
+                            return .Err { error: p_err(p, line, col, "conditional `${pt}` on `<${raw_name}>` must be assigned on every `<case>` arm") }
+                        }
+                    }
+                }
+                seen = move union_seen
+                dc = any_dc; ct = any_ct; ds = any_ds; sp = any_sp
+            }
+        }
+    }
+    .Ok { value: (seen, dc, ct, ds, sp) }
+}
+
+priv fn branch_always_assigns(items: [TagItem], key: str) -> bool {
+    for it in items {
+        match it {
+            .Attr { a } => { if a.target_key == key { return true } }
+            .IfGroup { branches, .. } => {
+                let has_else = branches.any({ b => b.cond is .None })
+                if has_else && branches.all({ b => branch_always_assigns(b.items, key) }) { return true }
+            }
+            .MatchGroup { branches, .. } => {
+                if !branches.is_empty() && branches.all({ b => branch_always_assigns(b.items, key) }) { return true }
+            }
+        }
+    }
+    false
+}
+
+priv fn collect_cond_slots(mut p: BlhParser, items: [TagItem], mut slots: Vec<CondSlot>) {
+    for it in items {
+        match it {
+            .Attr { a } => {
+                if !slots.any({ s => s.target_key == a.target_key }) {
+                    slots.push(CondSlot {
+                        target_key: a.target_key.clone()
+                        emit_name: a.emit_name.clone()
+                        var_name: "_a${next_temp(mut p)}"
+                        is_ref: a.is_ref
+                        is_prop: a.is_prop
+                        is_class_toggle: a.is_class_toggle
+                        is_event: a.is_event
+                    })
+                }
+            }
+            .IfGroup { branches, .. } => {
+                for br in branches { collect_cond_slots(mut p, br.items, mut slots) }
+            }
+            .MatchGroup { branches, .. } => {
+                for br in branches { collect_cond_slots(mut p, br.items, mut slots) }
+            }
+        }
+    }
+}
+
+priv fn slot_var_for(slots: [CondSlot], key: str) -> str {
+    for s in slots { if s.target_key == key { return s.var_name.clone() } }
+    ""
+}
+
+priv fn cond_attr_rhs(a: TagAttr) -> str {
+    if a.is_ref {
+        return match a.val {
+            .Dynamic { expr, .. } | .BareHole { expr } => "bite.ref_hole(${expr})"
+            _ => "bite.empty()"
+        }
+    }
+    if a.is_class_toggle {
+        return match a.val {
+            .Bare => "bite.Hole.Flag { on: true }"
+            .Dynamic { expr, .. } => "bite.Hole.Flag { on: ${expr} }"
+            _ => "bite.Hole.Flag { on: true }"
+        }
+    }
+    if a.is_event {
+        return match a.val {
+            .Dynamic { expr, .. } => "bite.event_hole(${expr})"
+            _ => "bite.event_off()"
+        }
+    }
+    if a.is_enum {
+        return match a.val {
+            .Bare => "bite.Hole.Text { s: \"true\" }"
+            .StaticQuoted { value, .. } | .StaticUnquoted { value } => {
+                let b = std.bytes.Bytes.with_capacity(value.len() + 24u64)
+                b.push_str("bite.Hole.Text { s: \"")
+                push_blood_str_escaped(mut b, value)
+                b.push_str("\" }")
+                std.text.from_utf8_lossy(b.view_of())
+            }
+            .Dynamic { expr, from_quoted_str } => {
+                if from_quoted_str { "bite.Hole.Text { s: ${expr} }" } else { "bite.enum_attr(${expr})" }
+            }
+            .BareHole { expr } => "bite.enum_attr(${expr})"
+        }
+    }
+    match a.val {
+        .Bare => "bite.Hole.Flag { on: true }"
+        .StaticQuoted { value, .. } | .StaticUnquoted { value } => {
+            let b = std.bytes.Bytes.with_capacity(value.len() + 24u64)
+            b.push_str("bite.Hole.Text { s: \"")
+            push_blood_str_escaped(mut b, value)
+            b.push_str("\" }")
+            std.text.from_utf8_lossy(b.view_of())
+        }
+        .Dynamic { expr, .. } | .BareHole { expr } => "bite.attr_hole(${expr})"
+    }
+}
+
+priv fn emit_cond_items_code(items: [TagItem], slots: [CondSlot], mut out: std.bytes.Bytes) {
+    for it in items {
+        match it {
+            .Attr { a } => {
+                push_nls(mut out, count_nls(a.ws_text) + a.eq_nls)
+                let vn = slot_var_for(slots, a.target_key)
+                out.push_str("${vn} = ")
+                out.push_str(cond_attr_rhs(a))
+                out.push_str("; ")
+            }
+            .IfGroup { branches, nls_before, .. } => {
+                push_nls(mut out, nls_before)
+                for bi in 0u64..branches.len() {
+                    let br = branches[bi]
+                    push_nls(mut out, br.nls_before)
+                    if bi == 0u64 {
+                        out.push_str("if ")
+                        if br.cond is .Some(c) { out.push_str(c) }
+                    } else if br.cond is .Some(c) {
+                        out.push_str(" else if ")
+                        out.push_str(c)
+                    } else {
+                        out.push_str(" else")
+                    }
+                    push_nls(mut out, br.nls_after)
+                    out.push_str(" { ")
+                    emit_cond_items_code(br.items, slots, mut out)
+                    push_nls(mut out, br.close_nls)
+                    out.push_str("}")
+                }
+                out.push_str("; ")
+            }
+            .MatchGroup { scrutinee, branches, nls_before, nls_scrut_after, close_nls, .. } => {
+                push_nls(mut out, nls_before)
+                out.push_str("match ")
+                out.push_str(scrutinee)
+                push_nls(mut out, nls_scrut_after)
+                out.push_str(" { ")
+                for bi in 0u64..branches.len() {
+                    let br = branches[bi]
+                    if bi > 0u64 { out.push_str(", ") }
+                    push_nls(mut out, br.nls_before)
+                    out.push_str(br.pat)
+                    out.push_str(" => { ")
+                    emit_cond_items_code(br.items, slots, mut out)
+                    push_nls(mut out, br.close_nls)
+                    out.push_str("}")
+                }
+                push_nls(mut out, close_nls)
+                out.push_str(" }; ")
+            }
+        }
+    }
+}
+
+priv fn emit_uncond_attr(mut tpl: BlhTemplate, a: TagAttr) {
+    let sep = if a.ws_text.is_empty() { " " } else { a.ws_text.clone() }
+    match a.val {
+        .Bare => {
+            if a.is_class_toggle {
+                tpl_push_str(mut tpl, sep)
+                tpl_push_str(mut tpl, a.emit_name)
+                tpl_push_byte(mut tpl, 61u8)
+                tpl.cur_nls += a.eq_nls
+                tpl_push_val(mut tpl, "true")
+            } else {
+                tpl_push_str(mut tpl, sep)
+                tpl_push_str(mut tpl, a.raw_attr)
+                tpl.cur_nls += a.eq_nls
+            }
+        }
+        .StaticQuoted { quote, value } => {
+            tpl_push_str(mut tpl, sep)
+            tpl_push_str(mut tpl, a.raw_attr)
+            tpl_push_byte(mut tpl, 61u8)
+            tpl_push_byte(mut tpl, quote)
+            tpl_push_str(mut tpl, value)
+            tpl_push_byte(mut tpl, quote)
+            tpl.cur_nls += a.eq_nls
+        }
+        .StaticUnquoted { value } => {
+            tpl_push_str(mut tpl, sep)
+            tpl_push_str(mut tpl, a.raw_attr)
+            tpl_push_str(mut tpl, "=\"")
+            tpl_push_str(mut tpl, value)
+            tpl_push_byte(mut tpl, 34u8)
+            tpl.cur_nls += a.eq_nls
+        }
+        .BareHole { expr } => {
+            tpl_push_str(mut tpl, sep)
+            tpl.cur_nls += a.eq_nls
+            tpl_push_val(mut tpl, expr)
+        }
+        .Dynamic { expr, from_quoted_str } => {
+            tpl_push_str(mut tpl, sep)
+            tpl.cur_nls += a.eq_nls
+            if a.is_ref {
+                tpl_push_val(mut tpl, expr)
+                return
+            }
+            tpl_push_str(mut tpl, a.emit_name)
+            tpl_push_byte(mut tpl, 61u8)
+            if a.is_enum && !from_quoted_str {
+                tpl_push_val(mut tpl, "bite.enum_attr(${expr})")
+            } else {
+                tpl_push_val(mut tpl, expr)
+            }
+        }
+    }
+}
+
+priv fn parse_html_element(mut p: BlhParser, mut tpl: BlhTemplate, mut stack: Vec<OpenTag>, builder_id: u64) -> Result<(), str> {
+    let tag_line = p.line
+    let tag_col = p.col
+    let _ = p_adv(mut p) // '<'
+    let name_start = p.pos
+    while !p_eof(p) && is_tag_char(p_peek(p)) { let _ = p_adv(mut p) }
+    let raw_name = slice_str_b(p.src, name_start, p.pos)
+    if raw_name.is_empty() {
+        return .Err { error: p_err(p, tag_line, tag_col, "expected HTML tag name after `<`") }
+    }
+    let lower = to_ascii_lower(raw_name)
+    let foreign = in_foreign_stack(stack) || lower == "svg" || lower == "math"
+    let emit_name = if foreign { raw_name.clone() } else { lower.clone() }
+
+    if validate_html_nesting(p, stack, raw_name, lower, tag_line, tag_col, foreign) is .Err { error } {
+        return .Err { error }
+    }
+
+    let (items, self_closing, close_nls) = match parse_tag_items_until(mut p, raw_name, lower, foreign, "", tag_line, tag_col) {
+        .Ok { value } => value
+        .Err { error } => return .Err { error }
+    }
+    if validate_tag_items(p, raw_name, items, [], false, false, false, false) is .Err { error } {
+        return .Err { error }
+    }
+
+    let has_cond = items.any({ it => !(it is .Attr { .. }) })
+
+    tpl_push_byte(mut tpl, 60u8) // '<'
+    tpl_push_str(mut tpl, emit_name)
+
+    if !has_cond {
+        for it in items {
+            if it is .Attr { a } { emit_uncond_attr(mut tpl, a) }
+        }
+        tpl.cur_nls += close_nls
+    } else {
+        // Emit unconditional attrs directly, collect conditional slots, emit prelude Stmt, then slot vals
+        let cond_items: Vec<TagItem> = []
+        for it in items {
+            match it {
+                .Attr { a } => emit_uncond_attr(mut tpl, a)
+                _ => cond_items.push(it.clone())
+            }
+        }
+        let slots: Vec<CondSlot> = []
+        collect_cond_slots(mut p, cond_items, mut slots)
+        let stmt = std.bytes.Bytes.with_capacity(128u64)
+        for s in slots {
+            let def_val = if s.is_class_toggle { "bite.Hole.Flag { on: false }" }
+                else if s.is_event { "bite.event_off()" }
+                else { "bite.empty()" }
+            stmt.push_str("let ${s.var_name}: bite.Hole = ${def_val}; ")
+        }
+        emit_cond_items_code(cond_items, slots, mut stmt)
+        tpl_push_stmt(mut tpl, std.text.from_utf8_lossy(stmt.view_of()))
+        for s in slots {
+            tpl_push_byte(mut tpl, 32u8)
+            if !s.is_ref {
+                tpl_push_str(mut tpl, s.emit_name)
+                tpl_push_byte(mut tpl, 61u8)
+            }
+            tpl_push_val(mut tpl, s.var_name)
+        }
+        tpl.cur_nls += close_nls
+    }
+
+    let is_void = !foreign && is_html_void(lower)
+    if self_closing {
+        if foreign {
+            tpl_push_str(mut tpl, "/>")
+            return .Ok { value: () }
+        }
+        if is_void {
+            tpl_push_byte(mut tpl, 62u8)
+            return .Ok { value: () }
+        }
+        return .Err { error: p_err(p, tag_line, tag_col, "`<${raw_name}/>` cannot be self-closing in HTML5; write `<${raw_name}></${raw_name}>`") }
+    }
+
+    tpl_push_byte(mut tpl, 62u8) // '>'
+    if is_void {
+        return .Ok { value: () }
+    }
+
+    stack.push(OpenTag { name: raw_name.clone(), lower: lower.clone(), line: tag_line, col: tag_col, foreign })
+
+    if !foreign && (lower == "script" || lower == "style") {
+        if parse_raw_tag_body(mut p, mut tpl, lower, tag_line, tag_col) is .Err { error } { return .Err { error } }
+        stack.truncate(stack.len() - 1u64)
+        return .Ok { value: () }
+    }
+
+    if parse_html_children(mut p, mut tpl, mut stack, false, "", tag_line, tag_col, builder_id) is .Err { error } {
+        return .Err { error }
+    }
+    stack.truncate(stack.len() - 1u64)
+    .Ok { value: () }
+}
+
+// ---------------------------------------------------------------------------
+// HTML5 comments, validation, quoted attrs, raw tags, and child loops
+// ---------------------------------------------------------------------------
+
+priv fn skip_html_comment(mut p: BlhParser) -> Result<u64, str> {
+    let sl = p.line
+    let sc = p.col
+    let nls = 0u64
+    for _ in 0u64..4u64 { let _ = p_adv(mut p) } // "<!--"
+    while !p_eof(p) {
+        if p_starts_with(p, "-->") {
+            for _ in 0u64..3u64 { let _ = p_adv(mut p) }
+            return .Ok { value: nls }
+        }
+        if p_adv(mut p) == 10u8 { nls += 1u64 }
+    }
+    .Err { error: p_err(p, sl, sc, "unterminated HTML comment `<!--`") }
+}
+
+priv fn in_foreign_stack(stack: [OpenTag]) -> bool {
+    for t in stack { if t.foreign { return true } }
+    false
+}
+
+priv fn has_open_tag(stack: [OpenTag], lower: str) -> bool {
+    for t in stack { if !t.foreign && t.lower == lower { return true } }
+    false
+}
+
+priv fn validate_html_nesting(p: BlhParser, stack: [OpenTag], tag_name: str, tag_lower: str, tag_line: u64, tag_col: u64, foreign: bool) -> Result<(), str> {
+    if foreign { return .Ok { value: () } }
+    if tag_lower == "button" && has_open_tag(stack, "button") {
+        return .Err { error: p_err(p, tag_line, tag_col, "nested `<button>` is invalid HTML5") }
+    }
+    if tag_lower == "a" && has_open_tag(stack, "a") {
+        return .Err { error: p_err(p, tag_line, tag_col, "nested `<a>` is invalid HTML5") }
+    }
+    if !stack.is_empty() && !stack[stack.len() - 1u64].foreign && stack[stack.len() - 1u64].lower == "p" && is_p_closing_block(tag_lower) {
+        return .Err { error: p_err(p, tag_line, tag_col, "`<${tag_name}>` cannot be nested inside `<p>` (browsers close `<p>` early and break bindings)") }
+    }
+    .Ok { value: () }
+}
+
+priv fn check_react_attr_typo(p: BlhParser, attr: str, line: u64, col: u64, is_dynamic: bool) -> Result<(), str> {
+    if attr == "className" {
+        return .Err { error: p_err(p, line, col, "use HTML `class` instead of React `className`") }
+    }
+    if attr == "htmlFor" {
+        return .Err { error: p_err(p, line, col, "use HTML `for` instead of React `htmlFor`") }
+    }
+    if attr.len() >= 3u64 && attr.starts_with("on") && is_ascii_upper(attr.byte(2u64)) {
+        let ev = to_ascii_lower(slice_str_b(attr, 2u64, attr.len()))
+        return .Err { error: p_err(p, line, col, "use Bite `on:${ev}` instead of React `${attr}`") }
+    }
+    if is_dynamic && attr.len() >= 3u64 && to_ascii_lower(attr).starts_with("on") && !attr.contains(":") {
+        let ev = to_ascii_lower(slice_str_b(attr, 2u64, attr.len()))
+        return .Err { error: p_err(p, line, col, "use Bite `on:${ev}={...}` instead of inline `${attr}={...}`") }
+    }
+    .Ok { value: () }
+}
+
+priv struct QuotedAttr {
+    is_dynamic: bool
+    value: str
+}
+
+priv fn parse_quoted_attr(mut p: BlhParser, quote: u8) -> Result<QuotedAttr, str> {
+    let sl = p.line
+    let sc = p.col
+    let _ = p_adv(mut p) // opening quote
+    let has_interp = false
+    let static_buf = std.bytes.Bytes.with_capacity(32u64)
+    let dyn_buf = std.bytes.Bytes.with_capacity(64u64)
+    dyn_buf.push_byte(34u8) // '"'
+
+    while !p_eof(p) {
+        let b = p_peek(p)
+        if b == quote {
+            let _ = p_adv(mut p)
+            if has_interp {
+                dyn_buf.push_byte(34u8)
+                return .Ok { value: QuotedAttr { is_dynamic: true, value: std.text.from_utf8_lossy(dyn_buf.view_of()) } }
+            }
+            return .Ok { value: QuotedAttr { is_dynamic: false, value: std.text.from_utf8_lossy(static_buf.view_of()) } }
+        }
+        if b == 36u8 && p_peek_at(p, 1u64) == 36u8 {
+            let _ = p_adv(mut p)
+            let _ = p_adv(mut p)
+            static_buf.push_byte(36u8)
+            dyn_buf.push_str("$$$$")
+            continue
+        }
+        if b == 36u8 && p_peek_at(p, 1u64) == 123u8 {
+            has_interp = true
+            let _ = p_adv(mut p)
+            let _ = p_adv(mut p)
+            dyn_buf.push_str("$${")
+            if parse_blood_until(mut p, mut dyn_buf, 125u8, false) is .Err { error } { return .Err { error } }
+            if p_eof(p) { return .Err { error: p_err(p, sl, sc, "unterminated `$${...}` in attribute") } }
+            let _ = p_adv(mut p) // '}'
+            dyn_buf.push_byte(125u8)
+            continue
+        }
+        let ch = p_adv(mut p)
+        static_buf.push_byte(ch)
+        if ch == 92u8 { dyn_buf.push_str("\\\\") }
+        else if ch == 34u8 { dyn_buf.push_str("\\\"") }
+        else if ch == 10u8 { dyn_buf.push_str("\\n") }
+        else if ch == 13u8 { dyn_buf.push_str("\\r") }
+        else if ch == 9u8 { dyn_buf.push_str("\\t") }
+        else if ch == 36u8 { dyn_buf.push_str("$$$$") }
+        else { dyn_buf.push_byte(ch) }
+    }
+    .Err { error: p_err(p, sl, sc, "unterminated quoted attribute") }
+}
+
+priv fn parse_raw_tag_body(mut p: BlhParser, mut tpl: BlhTemplate, lower: str, open_line: u64, open_col: u64) -> Result<(), str> {
+    let close_pat = "</${lower}"
+    while !p_eof(p) {
+        if p_peek(p) == 60u8 && p_peek_at(p, 1u64) == 47u8 {
+            let k = 2u64
+            while p.pos + k < p.src.len() && is_tag_char(p.src.byte(p.pos + k)) { k += 1u64 }
+            let cand = to_ascii_lower(slice_str_b(p.src, p.pos + 2u64, p.pos + k))
+            if cand == lower {
+                let end_k = k
+                while p.pos + end_k < p.src.len() && is_ws(p.src.byte(p.pos + end_k)) { end_k += 1u64 }
+                if p.pos + end_k < p.src.len() && p.src.byte(p.pos + end_k) == 62u8 {
+                    for _ in 0u64..(end_k + 1u64) { tpl_push_byte(mut tpl, p_adv(mut p)) }
+                    return .Ok { value: () }
+                }
+            }
+        }
+        tpl_push_byte(mut tpl, p_adv(mut p))
+    }
+    .Err { error: p_err(p, open_line, open_col, "unclosed `<${lower}>` tag (expected `${close_pat}>`)") }
+}
+
+priv fn parse_html_children(
+    mut p: BlhParser,
+    mut tpl: BlhTemplate,
+    mut stack: Vec<OpenTag>,
+    is_fragment: bool,
+    stop_tag: str,
+    open_line: u64,
+    open_col: u64,
+    builder_id: u64,
+) -> Result<(), str> {
+    while !p_eof(p) {
+        if p_starts_with(p, "<!--") {
+            match skip_html_comment(mut p) {
+                .Ok { value: nls } => { tpl.cur_nls += nls }
+                .Err { error } => return .Err { error }
+            }
+            continue
+        }
+        if p_peek(p) == 60u8 && p_peek_at(p, 1u64) == 47u8 {
+            let cl = p.line
+            let cc = p.col
+            let _ = p_adv(mut p) // '<'
+            let _ = p_adv(mut p) // '/'
+            if p_peek(p) == 62u8 {
+                let _ = p_adv(mut p)
+                if is_fragment && stack.is_empty() { return .Ok { value: () } }
+                if !stack.is_empty() {
+                    let top = stack[stack.len() - 1u64]
+                    return .Err { error: p_err(p, cl, cc, "unexpected `</>` while `<${top.name}>` (opened at line ${top.line}:${top.col}) is still open") }
+                }
+                return .Err { error: p_err(p, cl, cc, "unexpected `</>` before `</${stop_tag}>`") }
+            }
+            let ns = p.pos
+            while !p_eof(p) && is_tag_char(p_peek(p)) { let _ = p_adv(mut p) }
+            let close_raw = slice_str_b(p.src, ns, p.pos)
+            while !p_eof(p) && is_ws(p_peek(p)) {
+                if p_adv(mut p) == 10u8 { tpl.cur_nls += 1u64 }
+            }
+            if p_peek(p) != 62u8 {
+                return .Err { error: p_err(p, cl, cc, "expected `>` after `</${close_raw}`") }
+            }
+            let _ = p_adv(mut p) // '>'
+            if !stop_tag.is_empty() && stack.is_empty() {
+                if close_raw != stop_tag {
+                    return .Err { error: p_err(p, cl, cc, "mismatched closing tag `</${close_raw}>`; expected `</${stop_tag}>` (opened at line ${open_line}:${open_col})") }
+                }
+                return .Ok { value: () }
+            }
+            if is_fragment && stack.is_empty() {
+                return .Err { error: p_err(p, cl, cc, "unexpected `</${close_raw}>` inside `<>...</>` fragment (opened at line ${open_line}:${open_col})") }
+            }
+            let top = stack[stack.len() - 1u64]
+            let matches = if top.foreign { close_raw == top.name } else { to_ascii_lower(close_raw) == top.lower }
+            if !matches {
+                return .Err { error: p_err(p, cl, cc, "mismatched closing tag `</${close_raw}>`; expected `</${top.name}>` (opened at line ${top.line}:${top.col})") }
+            }
+            tpl_push_str(mut tpl, "</")
+            tpl_push_str(mut tpl, if top.foreign { top.name } else { top.lower })
+            tpl_push_byte(mut tpl, 62u8)
+            return .Ok { value: () }
+        }
+        if p_peek(p) == 60u8 && is_ascii_alpha(p_peek_at(p, 1u64)) {
+            if parse_markup_node(mut p, mut tpl, mut stack, builder_id) is .Err { error } { return .Err { error } }
+            continue
+        }
+        if p_peek(p) == 92u8 && (p_peek_at(p, 1u64) == 123u8 || p_peek_at(p, 1u64) == 125u8) {
+            let _ = p_adv(mut p)
+            tpl_push_byte(mut tpl, p_adv(mut p))
+            continue
+        }
+        if p_peek(p) == 123u8 {
+            match parse_child_braced_expr(mut p) {
+                .Ok { value: expr } => tpl_push_val(mut tpl, expr)
+                .Err { error } => return .Err { error }
+            }
+            continue
+        }
+        tpl_push_byte(mut tpl, p_adv(mut p))
+    }
+    if !stop_tag.is_empty() && stack.is_empty() {
+        return .Err { error: p_err(p, open_line, open_col, "unclosed `<${stop_tag}>` (missing `</${stop_tag}>`)") }
+    }
+    if is_fragment && stack.is_empty() {
+        return .Err { error: p_err(p, open_line, open_col, "unclosed fragment `<>` (missing `</>`)") }
+    }
+    let top = stack[stack.len() - 1u64]
+    .Err { error: p_err(p, top.line, top.col, "unclosed tag `<${top.name}>` (missing `</${top.name}>`)") }
+}
+
+// ---------------------------------------------------------------------------
+// Braced Blood expressions inside HTML (`{expr}`, `{if ...}`)
+// ---------------------------------------------------------------------------
+
+priv fn parse_braced_blood_expr(mut p: BlhParser) -> Result<str, str> {
+    let sl = p.line
+    let sc = p.col
+    let _ = p_adv(mut p) // '{'
+    let out = std.bytes.Bytes.with_capacity(48u64)
+    if parse_blood_until(mut p, mut out, 125u8, false) is .Err { error } { return .Err { error } }
+    if p_eof(p) { return .Err { error: p_err(p, sl, sc, "unclosed `{` expression") } }
+    let _ = p_adv(mut p) // '}'
+    let s = std.text.from_utf8_lossy(out.view_of())
+    if s.trim().is_empty() {
+        return .Err { error: p_err(p, sl, sc, "empty `{}` expression") }
+    }
+    .Ok { value: s }
+}
+
+priv fn peek_first_word_after_ws(src: str, pos: u64) -> (str, u64) {
+    let i = pos
+    let n = src.len()
+    while i < n && is_ws(src.byte(i)) { i += 1u64 }
+    let start = i
+    while i < n && is_ident_char(src.byte(i)) { i += 1u64 }
+    (slice_str_b(src, start, i), start)
+}
+
+priv fn parse_child_braced_expr(mut p: BlhParser) -> Result<str, str> {
+    let sl = p.line
+    let sc = p.col
+    let _ = p_adv(mut p) // '{'
+    let (word, _) = peek_first_word_after_ws(p.src, p.pos)
+    if word == "if" {
+        return parse_child_if_expr(mut p, sl, sc)
+    }
+    let out = std.bytes.Bytes.with_capacity(64u64)
+    if parse_blood_until(mut p, mut out, 125u8, false) is .Err { error } { return .Err { error } }
+    if p_eof(p) { return .Err { error: p_err(p, sl, sc, "unclosed `{` expression") } }
+    let _ = p_adv(mut p) // '}'
+    let s = std.text.from_utf8_lossy(out.view_of())
+    if s.trim().is_empty() {
+        return .Err { error: p_err(p, sl, sc, "empty `{}` expression") }
+    }
+    .Ok { value: s }
+}
+
+priv fn parse_child_if_expr(mut p: BlhParser, sl: u64, sc: u64) -> Result<str, str> {
+    let out = std.bytes.Bytes.with_capacity(128u64)
+    while !p_eof(p) && is_ws(p_peek(p)) { out.push_byte(p_adv(mut p)) }
+
+    let has_final_else = false
+    loop {
+        for _ in 0u64..2u64 { out.push_byte(p_adv(mut p)) }
+        loop {
+            if parse_blood_until(mut p, mut out, 123u8, false) is .Err { error } { return .Err { error } }
+            if p_eof(p) { return .Err { error: p_err(p, sl, sc, "unclosed `{if ...}` expression") } }
+            out.push_byte(p_adv(mut p))
+            if parse_blood_until(mut p, mut out, 125u8, true) is .Err { error } { return .Err { error } }
+            if p_eof(p) { return .Err { error: p_err(p, sl, sc, "unclosed `{` inside `{if ...}`") } }
+            out.push_byte(p_adv(mut p))
+            let next_i = skip_ws_and_comments_idx(p.src, p.pos)
+            let is_pat_cont = next_i < p.src.len() && (
+                p.src.byte(next_i) == 123u8
+                || (next_i + 1u64 < p.src.len() && p.src.byte(next_i) == 38u8 && p.src.byte(next_i + 1u64) == 38u8)
+                || (next_i + 1u64 < p.src.len() && p.src.byte(next_i) == 124u8 && p.src.byte(next_i + 1u64) == 124u8)
+            )
+            if !is_pat_cont { break }
+        }
+        let next_i = skip_ws_and_comments_idx(p.src, p.pos)
+        let (kw, _) = peek_first_word_after_ws(p.src, next_i)
+        if kw == "else" {
+            while p.pos < next_i + 4u64 { out.push_byte(p_adv(mut p)) }
+            let after_else = skip_ws_and_comments_idx(p.src, p.pos)
+            let (kw2, _) = peek_first_word_after_ws(p.src, after_else)
+            if kw2 == "if" {
+                while p.pos < after_else { out.push_byte(p_adv(mut p)) }
+                continue
+            }
+            if parse_blood_until(mut p, mut out, 123u8, false) is .Err { error } { return .Err { error } }
+            if p_eof(p) { return .Err { error: p_err(p, sl, sc, "expected `{` after `else`") } }
+            out.push_byte(p_adv(mut p))
+            if parse_blood_until(mut p, mut out, 125u8, true) is .Err { error } { return .Err { error } }
+            if p_eof(p) { return .Err { error: p_err(p, sl, sc, "unclosed `else {`") } }
+            out.push_byte(p_adv(mut p))
+            has_final_else = true
+            break
+        }
+        break
+    }
+
+    let next_i = skip_ws_and_comments_idx(p.src, p.pos)
+    if next_i < p.src.len() && p.src.byte(next_i) == 125u8 {
+        if !has_final_else {
+            out.push_str(" else { bite.none() }")
+        }
+        while p.pos < next_i { out.push_byte(p_adv(mut p)) }
+        let _ = p_adv(mut p)
+        return .Ok { value: std.text.from_utf8_lossy(out.view_of()) }
+    }
+    if parse_blood_until(mut p, mut out, 125u8, false) is .Err { error } { return .Err { error } }
+    if p_eof(p) { return .Err { error: p_err(p, sl, sc, "unclosed `{if ...}` expression") } }
+    let _ = p_adv(mut p)
+    .Ok { value: std.text.from_utf8_lossy(out.view_of()) }
+}
+
+priv fn skip_ws_and_comments_idx(src: str, start: u64) -> u64 {
+    let i = start
+    let n = src.len()
+    while i < n {
+        let b = src.byte(i)
+        if is_ws(b) { i += 1u64; continue }
+        if b == 47u8 && i + 1u64 < n && src.byte(i + 1u64) == 47u8 {
+            i += 2u64
+            while i < n && src.byte(i) != 10u8 { i += 1u64 }
+            continue
+        }
+        if b == 47u8 && i + 1u64 < n && src.byte(i + 1u64) == 42u8 {
+            let d = 1u64
+            i += 2u64
+            while i < n && d > 0u64 {
+                if src.byte(i) == 47u8 && i + 1u64 < n && src.byte(i + 1u64) == 42u8 { d += 1u64; i += 2u64 }
+                else if src.byte(i) == 42u8 && i + 1u64 < n && src.byte(i + 1u64) == 47u8 { d -= 1u64; i += 2u64 }
+                else { i += 1u64 }
+            }
+            continue
+        }
+        break
+    }
+    i
+}
+
+// ---------------------------------------------------------------------------
+// Public compile & package build integration
+// ---------------------------------------------------------------------------
+
+/// Compiles a `.blh` source string to valid `.blood` source, preserving 1-to-1 line numbers.
+pub fn compile_blh(src: str, path: str) -> Result<str, str> {
+    let p = BlhParser { src: src.clone(), path: path.clone(), pos: 0u64, line: 1u64, col: 1u64, depth: 0u64, temp_seq: 0u64 }
+    let out = std.bytes.Bytes.with_capacity(src.len() + 256u64)
+    if parse_blood_until(mut p, mut out, 0u8, false) is .Err { error } {
+        return .Err { error }
+    }
+    .Ok { value: std.text.from_utf8_lossy(out.view_of()) }
+}
+
+priv struct BlhGenFile {
+    rel: str
+    gen_name: str
+    source: str
+}
+
+priv fn blh_gen_filename(rel: str) -> str {
+    let stem = if rel.ends_with(".blh") { slice_str_b(rel, 0u64, rel.len() - 4u64) } else { rel.clone() }
+    let out = std.bytes.Bytes.with_capacity(stem.len() + 8u64)
+    for i in 0u64..stem.len() {
+        let b = stem.byte(i)
+        if b == 47u8 || b == 92u8 { out.push_str("__") } else { out.push_byte(b) }
+    }
+    out.push_str(".blood")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn collect_pkg_blh_paths_rec(dir: str, pkg_root: str, mut out: Vec<(str, str)>, mut problems: Vec<str>) needs { std.sys.Fs } {
+    let entries = try { std.sys.Fs.list(dir)? } catch { err => { problems.push("could not read ${dir}: ${std.text.show(err)}"); return } }
+    let dirs: Vec<str> = []
+    let files: Vec<str> = []
+    for e in entries {
+        let name = e.name
+        if name.starts_with(".") || name == "target" || name == "dist" { continue }
+        let full = join_path(dir, name)
+        if e.kind == std.sys.FileKind.Dir {
+            if file_exists(join_path(full, "package.blood")) { continue }
+            dirs.push(name.clone())
+        } else if name.ends_with(".blh") {
+            files.push(name.clone())
+        }
+    }
+    sort_strings(mut files)
+    sort_strings(mut dirs)
+    for name in files {
+        let full = join_path(dir, name)
+        let rel = if full.starts_with(pkg_root) {
+            let r0 = slice_str_b(full, pkg_root.len(), full.len())
+            if r0.starts_with("/") { slice_str_b(r0, 1u64, r0.len()) } else { r0 }
+        } else {
+            full.clone()
+        }
+        out.push((full, rel))
+    }
+    for d in dirs {
+        collect_pkg_blh_paths_rec(join_path(dir, d), pkg_root, mut out, mut problems)
+    }
+}
+
+/// Preprocesses all `.blh` files in one package into `<src>/dist/blh/*.blood`.
+pub fn write_package_blh(dir: str) -> Result<(), str> needs { std.sys.Fs } {
+    let src_dir = package_src_dir(dir)
+    let paths: Vec<(str, str)> = []
+    let problems: Vec<str> = []
+    collect_pkg_blh_paths_rec(src_dir, src_dir, mut paths, mut problems)
+    if !problems.is_empty() { return .Err { error: problems[0u64].clone() } }
+
+    let folder = join_path(src_dir, "dist/blh")
+    if paths.is_empty() && !dir_exists(folder) { return .Ok { value: () } }
+
+    let wanted: Vec<BlhGenFile> = []
+    for pair in paths {
+        let full = pair.0
+        let rel = pair.1.clone()
+        let raw = try {
+            std.sys.Fs.read_text(full)?
+        } catch {
+            std.sys.IoError { .. } => return .Err { error: "could not read ${full}" }
+            std.Malformed { .. } => return .Err { error: "${rel}: not valid UTF-8 text" }
+        }
+        let compiled = match compile_blh(raw, rel) {
+            .Ok { value } => value
+            .Err { error } => return .Err { error }
+        }
+        let source = if compiled.ends_with("\n") {
+            "${compiled}${BLH_WRITTEN} source:${rel}\n"
+        } else {
+            "${compiled}\n${BLH_WRITTEN} source:${rel}\n"
+        }
+        wanted.push(BlhGenFile { rel, gen_name: blh_gen_filename(rel), source })
+    }
+
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+        if !file_exists(join_path(folder, ".gitignore")) {
+            std.sys.Fs.write(join_path(folder, ".gitignore"), std.bytes.of_str("*\n"))?
+        }
+        for f in wanted {
+            let path = join_path(folder, f.gen_name)
+            let exists = file_exists(path)
+            let old = if exists { std.sys.Fs.read_text(path)? } else { "" }
+            if exists && !is_blh_generated(old) {
+                return .Err { error: "${path}: Bite needs this file name. Move your own file out of this folder" }
+            }
+            if old != f.source {
+                std.sys.Fs.write(path, std.bytes.of_str(f.source))?
+            }
+        }
+        for e in std.sys.Fs.list(folder)? {
+            if !e.name.ends_with(".blood") || wanted.any({ f => f.gen_name == e.name }) { continue }
+            let path = join_path(folder, e.name)
+            if is_blh_generated(std.sys.Fs.read_text(path)?) {
+                std.sys.Fs.remove(path)?
+            }
+        }
+    } catch {
+        std.sys.IoError { .. } => return .Err { error: "could not write ${folder}" }
+        std.Malformed { .. } => return .Err { error: "${folder}: a file is not valid text" }
+    }
+    .Ok { value: () }
+}
+
+priv fn is_blh_generated(text: str) -> bool {
+    text.contains(BLH_WRITTEN)
+}
+
+/// Rewrites `dist/blh/<encoded>.blood` paths in Blood compiler output back to `<rel>.blh`.
+pub fn rewrite_blh_diagnostics(root: str, msg: str) -> str needs { std.sys.Fs } {
+    if !msg.contains("dist/blh/") { return msg.clone() }
+    let src_dir = package_src_dir(root)
+    let paths: Vec<(str, str)> = []
+    let problems: Vec<str> = []
+    collect_pkg_blh_paths_rec(src_dir, src_dir, mut paths, mut problems)
+    let out = msg.clone()
+    for pair in paths {
+        let rel = pair.1
+        let gen = "dist/blh/${blh_gen_filename(rel)}"
+        if out.contains(gen) {
+            out = replace_all_str(out, gen, rel)
+        }
+    }
+    out
+}
+
+priv fn replace_all_str(s: str, needle: str, rep: str) -> str {
+    if needle.is_empty() || !s.contains(needle) { return s.clone() }
+    let parts = s.split(needle)
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0u64..parts.len() {
+        if i > 0u64 { out.push_str(rep) }
+        out.push_str(parts[i])
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}

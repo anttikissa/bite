@@ -154,6 +154,7 @@ pub struct KidsHole {
     pub keys: Vec<u64>
     pub nodes_data: Vec<u8>
     pub node_ends: Vec<u32>
+    pub child_ranges: Vec<(u32, u32)>
     pub keyed: bool
     pub app: u64
 }
@@ -168,6 +169,8 @@ pub struct AttachHole {
 pub struct PortalHole {
     pub target: str
     pub node: Vec<u8>
+    pub child_first: u32
+    pub child_count: u32
     pub app: u64
 }
 
@@ -179,9 +182,10 @@ pub enum Hole {
     Flag { on: bool }
     RawHtml { html: str }
     On { h: Handler }
+    EventOff
     Ref { r: DomRef }
     Attach { data: Vec<AttachHole> }
-    BoundaryMark { source: u32, errored: bool }
+    BoundaryMark { source: u32, errored: bool, owner: u32, gen: u32 }
     Suspend
     Fail { msg: str }
     Sub { chunk: u32 }
@@ -237,8 +241,9 @@ pub fn same_hole_val(a: Hole, b: Hole) -> bool {
         .Int { n } => if b is .Int { n: bn } { n == bn } else { false }
         .Flag { on } => if b is .Flag { on: bon } { on == bon } else { false }
         .RawHtml { html } => if b is .RawHtml { html: bh } { str_eq(html, bh) } else { false }
+        .EventOff => b is .EventOff
         .Ref { r } => if b is .Ref { r: br } { r.id == br.id } else { false }
-        .BoundaryMark { source, .. } => if b is .BoundaryMark { source: bs, .. } { source == bs } else { false }
+        .BoundaryMark { source, owner, gen, .. } => if b is .BoundaryMark { source: bs, owner: bo, gen: bg, .. } { source == bs && owner == bo && gen == bg } else { false }
         .Suspend => b is .Suspend
         .Fail { msg } => if b is .Fail { msg: bm } { str_eq(msg, bm) } else { false }
         _ => false
@@ -278,6 +283,7 @@ pub struct ViewList {
 
 pub struct Builder {
     html: str
+    tid: u64
     chunks: Vec<ViewChunk>
     holes: Vec<Hole>
     expected_holes: u64
@@ -290,6 +296,24 @@ pub struct Builder {
 pub fn builder(holes: u64, static_bytes: u64) -> Builder {
     Builder {
         html: str.with_capacity(static_bytes + holes)
+        tid: 0u64
+        chunks: []
+        holes: Vec.with_capacity(holes)
+        expected_holes: holes
+        parent_count: 0u64
+        has_subs: false
+        overflow_parent: []
+        n: 0u64
+    }
+}
+
+/// Starts a template builder with precomputed static HTML (already `\x01`-separated)
+/// and precomputed FNV-1a template identity hash. Avoids per-render string assembly
+/// and runtime byte hashing.
+pub fn static_builder(html: str, tid: u64, holes: u64) -> Builder {
+    Builder {
+        html: html.clone()
+        tid
         chunks: []
         holes: Vec.with_capacity(holes)
         expected_holes: holes
@@ -363,10 +387,126 @@ priv fn Builder.append_sub_view(mut b: Builder, v: View) -> Option<u32> {
                 for ci in 0..chunks.len() { shifted.push(chunks[ci] + base_chunk) }
                 b.holes.push(Hole.Subs { chunks: move shifted })
             }
+            .Kids { data } => {
+                let out_data: Vec<KidsHole> = Vec.with_capacity(data.len())
+                for di in 0..data.len() {
+                    let kh = data[di]
+                    let ranges: Vec<(u32, u32)> = Vec.with_capacity(kh.child_ranges.len())
+                    for ri in 0..kh.child_ranges.len() {
+                        let r = kh.child_ranges[ri]
+                        ranges.push(if r.1 > 0u32 { (r.0 + base_chunk, r.1) } else { (0u32, 0u32) })
+                    }
+                    out_data.push(KidsHole {
+                        keys: kh.keys.clone()
+                        nodes_data: kh.nodes_data.clone()
+                        node_ends: kh.node_ends.clone()
+                        child_ranges: move ranges
+                        keyed: kh.keyed
+                        app: kh.app
+                    })
+                }
+                b.holes.push(Hole.Kids { data: move out_data })
+            }
+            .Portal { data } => {
+                let out_data: Vec<PortalHole> = Vec.with_capacity(data.len())
+                for di in 0..data.len() {
+                    let ph = data[di]
+                    let fc = if ph.child_count > 0u32 { ph.child_first + base_chunk } else { 0u32 }
+                    out_data.push(PortalHole {
+                        target: ph.target.clone()
+                        node: ph.node.clone()
+                        child_first: fc
+                        child_count: ph.child_count
+                        app: ph.app
+                    })
+                }
+                b.holes.push(Hole.Portal { data: move out_data })
+            }
             _ => b.holes.push(v.holes[i].clone())
         }
     }
     .Some(base_chunk)
+}
+
+/// Appends a child view into the enclosing flat buffer without creating a `.Sub`
+/// edge on the parent, returning its `(first_chunk, chunk_count)` slice.
+priv fn Builder.append_raw_sub(mut b: Builder, v: View) -> (u32, u32) {
+    if v.chunks.is_empty() { return (0u32, 0u32) }
+    b.prepare_subs(v.chunks.len(), v.holes.len())
+    match b.append_sub_view(v) {
+        .Some(base_chunk) => (base_chunk, v.chunks.len().to_u32())
+        .None => (0u32, 0u32)
+    }
+}
+
+/// Extracts a contiguous child view range from a flat `View`, rebasing chunk and
+/// hole offsets so the returned `View` is standalone and flat.
+pub fn extract_sub_view(view: View, first: u32, count: u32) -> View {
+    if count == 0u32 { return none() }
+    let fu = first.to_u64()
+    let cu = count.to_u64()
+    let base_hole = view.chunks[fu].hole_start
+    let last = view.chunks[fu + cu - 1u64]
+    let end_hole = (last.hole_start + last.hole_len).to_u64()
+    let out_chunks: Vec<ViewChunk> = Vec.with_capacity(cu)
+    for i in 0..cu {
+        let c = view.chunks[fu + i]
+        out_chunks.push(ViewChunk {
+            html: c.html.clone()
+            tid: c.tid
+            hole_start: c.hole_start - base_hole
+            hole_len: c.hole_len
+        })
+    }
+    let bh = base_hole.to_u64()
+    let out_holes: Vec<Hole> = Vec.with_capacity(end_hole - bh)
+    for i in bh..end_hole {
+        match view.holes[i] {
+            .Sub { chunk } => out_holes.push(Hole.Sub { chunk: chunk - first })
+            .Subs { chunks } => {
+                let shifted: Vec<u32> = Vec.with_capacity(chunks.len())
+                for ci in 0..chunks.len() { shifted.push(chunks[ci] - first) }
+                out_holes.push(Hole.Subs { chunks: move shifted })
+            }
+            .Kids { data } => {
+                let out_data: Vec<KidsHole> = Vec.with_capacity(data.len())
+                for di in 0..data.len() {
+                    let kh = data[di]
+                    let ranges: Vec<(u32, u32)> = Vec.with_capacity(kh.child_ranges.len())
+                    for ri in 0..kh.child_ranges.len() {
+                        let r = kh.child_ranges[ri]
+                        ranges.push(if r.1 > 0u32 { (r.0 - first, r.1) } else { (0u32, 0u32) })
+                    }
+                    out_data.push(KidsHole {
+                        keys: kh.keys.clone()
+                        nodes_data: kh.nodes_data.clone()
+                        node_ends: kh.node_ends.clone()
+                        child_ranges: move ranges
+                        keyed: kh.keyed
+                        app: kh.app
+                    })
+                }
+                out_holes.push(Hole.Kids { data: move out_data })
+            }
+            .Portal { data } => {
+                let out_data: Vec<PortalHole> = Vec.with_capacity(data.len())
+                for di in 0..data.len() {
+                    let ph = data[di]
+                    let fc = if ph.child_count > 0u32 { ph.child_first - first } else { 0u32 }
+                    out_data.push(PortalHole {
+                        target: ph.target.clone()
+                        node: ph.node.clone()
+                        child_first: fc
+                        child_count: ph.child_count
+                        app: ph.app
+                    })
+                }
+                out_holes.push(Hole.Portal { data: move out_data })
+            }
+            _ => out_holes.push(view.holes[i].clone())
+        }
+    }
+    View { chunks: out_chunks, holes: out_holes }
 }
 
 pub fn Builder.push_view(mut b: Builder, v: View) {
@@ -418,6 +558,100 @@ impl IntoHole for DomRef { fn push(x: Self, mut b: Builder) { b.push_parent_hole
 impl IntoHole for View { fn push(x: Self, mut b: Builder) { b.push_view(x) } }
 impl IntoHole for ViewList { fn push(x: Self, mut b: Builder) { b.push_view_list(x) } }
 impl IntoHole for Hole { fn push(x: Self, mut b: Builder) { b.push_parent_hole(x.clone()) } }
+impl<T: IntoHole> IntoHole for Option<T> {
+    fn push(x: Self, mut b: Builder) {
+        match x {
+            .Some(v) => IntoHole.push(v, mut b)
+            .None => b.push_parent_hole(Hole.Empty)
+        }
+    }
+}
+impl<A: bind.Pack> IntoHole for ComponentCall<A> {
+    fn push(x: Self, mut b: Builder) { b.push_parent_hole(child(x)) }
+}
+impl<A: bind.Pack> IntoHole for SlottedCall<A> {
+    fn push(x: Self, mut b: Builder) {
+        let (fc, cnt) = b.append_raw_sub(x.children)
+        let data = pack(x.call)
+        let end = data.len().to_u32()
+        b.push_parent_hole(Hole.Kids { data: [KidsHole {
+            keys: [0u64]
+            nodes_data: move data
+            node_ends: [end]
+            child_ranges: [(fc, cnt)]
+            keyed: false
+            app: x.call.app
+        }] })
+    }
+}
+
+/// Converts boolean and string values for ARIA and HTML enumerated attributes
+/// (`aria-*`, `draggable`, `spellcheck`, `contenteditable`) so booleans serialize
+/// as `"true"` / `"false"` instead of toggling attribute presence.
+pub trait IntoEnumAttr { fn into_enum_attr(x: Self) -> Hole }
+impl IntoEnumAttr for bool { fn into_enum_attr(x: Self) -> Hole { Hole.Text { s: if x { "true" } else { "false" } } } }
+impl IntoEnumAttr for str { fn into_enum_attr(x: Self) -> Hole { Hole.Text { s: x.clone() } } }
+impl IntoEnumAttr for i64 { fn into_enum_attr(x: Self) -> Hole { Hole.Int { n: x } } }
+impl IntoEnumAttr for u64 { fn into_enum_attr(x: Self) -> Hole { Hole.Int { n: x.to_i64() } } }
+impl IntoEnumAttr for u32 { fn into_enum_attr(x: Self) -> Hole { Hole.Int { n: x.to_i64() } } }
+impl IntoEnumAttr for Hole { fn into_enum_attr(x: Self) -> Hole { x.clone() } }
+impl<T: IntoEnumAttr> IntoEnumAttr for Option<T> {
+    fn into_enum_attr(x: Self) -> Hole {
+        match x {
+            .Some(v) => IntoEnumAttr.into_enum_attr(v)
+            .None => Hole.Empty
+        }
+    }
+}
+pub fn enum_attr<T: IntoEnumAttr>(x: T) -> Hole { IntoEnumAttr.into_enum_attr(x) }
+
+/// Scalar-only attribute converter used by conditional attributes in `.blh`.
+pub trait IntoAttrHole { fn into_attr_hole(x: Self) -> Hole }
+impl IntoAttrHole for str { fn into_attr_hole(x: Self) -> Hole { Hole.Text { s: x.clone() } } }
+impl IntoAttrHole for bool { fn into_attr_hole(x: Self) -> Hole { Hole.Flag { on: x } } }
+impl IntoAttrHole for i64 { fn into_attr_hole(x: Self) -> Hole { Hole.Int { n: x } } }
+impl IntoAttrHole for u64 { fn into_attr_hole(x: Self) -> Hole { Hole.Int { n: x.to_i64() } } }
+impl IntoAttrHole for u32 { fn into_attr_hole(x: Self) -> Hole { Hole.Int { n: x.to_i64() } } }
+impl IntoAttrHole for Hole { fn into_attr_hole(x: Self) -> Hole { x.clone() } }
+impl<T: IntoAttrHole> IntoAttrHole for Option<T> {
+    fn into_attr_hole(x: Self) -> Hole {
+        match x {
+            .Some(v) => IntoAttrHole.into_attr_hole(v)
+            .None => Hole.Empty
+        }
+    }
+}
+pub fn attr_hole<T: IntoAttrHole>(x: T) -> Hole { IntoAttrHole.into_attr_hole(x) }
+
+/// Typed converter for conditional `on:*` slots.
+pub trait IntoEventHole { fn into_event_hole(x: Self) -> Hole }
+impl IntoEventHole for Handler { fn into_event_hole(x: Self) -> Hole { Hole.On { h: x.clone() } } }
+impl IntoEventHole for Hole { fn into_event_hole(x: Self) -> Hole { x.clone() } }
+impl IntoEventHole for Option<Handler> {
+    fn into_event_hole(x: Self) -> Hole {
+        match x {
+            .Some(h) => Hole.On { h: h.clone() }
+            .None => Hole.EventOff
+        }
+    }
+}
+pub fn event_hole<T: IntoEventHole>(x: T) -> Hole { IntoEventHole.into_event_hole(x) }
+
+/// Typed converter for conditional `ref` / `attach` slots.
+pub trait IntoRefHole { fn into_ref_hole(x: Self) -> Hole }
+impl IntoRefHole for DomRef { fn into_ref_hole(x: Self) -> Hole { Hole.Ref { r: x } } }
+impl IntoRefHole for Hole { fn into_ref_hole(x: Self) -> Hole { x.clone() } }
+impl IntoRefHole for Option<DomRef> {
+    fn into_ref_hole(x: Self) -> Hole {
+        match x {
+            .Some(r) => Hole.Ref { r }
+            .None => Hole.Empty
+        }
+    }
+}
+pub fn ref_hole<T: IntoRefHole>(x: T) -> Hole { IntoRefHole.into_ref_hole(x) }
+
+pub fn event_off() -> Hole { Hole.EventOff }
 
 pub fn Builder.val<T: IntoHole>(mut b: Builder, x: T) {
     IntoHole.push(x, mut b)
@@ -427,8 +661,8 @@ pub fn Builder.val<T: IntoHole>(mut b: Builder, x: T) {
 /// matches (the standard path), both `chunks` and `holes` are already in final
 /// layout with zero extra copies.
 pub fn Builder.finish(move b: Builder) -> View {
-    let Builder { html, chunks, holes, expected_holes, parent_count, has_subs, overflow_parent, .. } = move b
-    let tid = hash_str(html)
+    let Builder { html, tid: preset_tid, chunks, holes, expected_holes, parent_count, has_subs, overflow_parent, .. } = move b
+    let tid = if preset_tid != 0u64 { preset_tid } else { hash_str(html) }
     let p_len = parent_count.to_u32()
     if !has_subs {
         let out_chunks: Vec<ViewChunk> = Vec.with_capacity(1u64)
@@ -468,11 +702,11 @@ pub fn raw_html(html: str) -> Hole { Hole.RawHtml { html: html.clone() } }
 pub fn child<A: bind.Pack>(call: ComponentCall<A>) -> Hole {
     let data = pack(call)
     let end = data.len().to_u32()
-    Hole.Kids { data: [KidsHole { keys: [0u64], nodes_data: move data, node_ends: [end], keyed: false, app: call.app }] }
+    Hole.Kids { data: [KidsHole { keys: [0u64], nodes_data: move data, node_ends: [end], child_ranges: [], keyed: false, app: call.app }] }
 }
 
 pub fn portal<A: bind.Pack>(target: str, call: ComponentCall<A>) -> Hole {
-    Hole.Portal { data: [PortalHole { target: target.clone(), node: pack(call), app: call.app }] }
+    Hole.Portal { data: [PortalHole { target: target.clone(), node: pack(call), child_first: 0u32, child_count: 0u32, app: call.app }] }
 }
 
 /// Pack the keyed list into a single byte buffer. Each end offset is also the
@@ -491,8 +725,66 @@ pub fn for_each<T, A: bind.Pack>(xs: [T], key: T -> u64, item: T -> ComponentCal
         node_ends.push(w.len().to_u32())
     }
     let nodes_data = bind.derive.vec_from_buf<u8>(move w)
-    Hole.Kids { data: [KidsHole { keys, nodes_data, node_ends, keyed: true, app }] }
+    Hole.Kids { data: [KidsHole { keys, nodes_data, node_ends, child_ranges: [], keyed: true, app }] }
 }
+
+/// Direct loop collector for keyed `<for pat in iter key k>` in `.blh`.
+/// Accepts both leaf `ComponentCall<A>` and slotted `SlottedCall<A>` items,
+/// allowing the loop body to use `mut ctx` without closure capture restrictions.
+pub struct KeyedList {
+    keys: Vec<u64>
+    w: buf<u8>
+    node_ends: Vec<u32>
+    child_ranges: Vec<(u32, u32)>
+    has_children: bool
+    app: u64
+}
+
+pub fn keyed_list() -> KeyedList {
+    KeyedList { keys: [], w: std.buf.new<u8>(), node_ends: [], child_ranges: [], has_children: false, app: 0u64 }
+}
+
+pub trait IntoKeyedItem {
+    fn push_keyed(x: Self, key: u64, mut list: KeyedList, mut b: Builder)
+}
+
+impl<A: bind.Pack> IntoKeyedItem for ComponentCall<A> {
+    fn push_keyed(x: Self, key: u64, mut list: KeyedList, mut _b: Builder) {
+        if list.keys.is_empty() { list.app = x.app } else { assert x.app == list.app }
+        list.keys.push(key)
+        x.pack(mut list.w)
+        list.node_ends.push(list.w.len().to_u32())
+        if list.has_children { list.child_ranges.push((0u32, 0u32)) }
+    }
+}
+
+impl<A: bind.Pack> IntoKeyedItem for SlottedCall<A> {
+    fn push_keyed(x: Self, key: u64, mut list: KeyedList, mut b: Builder) {
+        if list.keys.is_empty() { list.app = x.call.app } else { assert x.call.app == list.app }
+        if !list.has_children {
+            list.has_children = true
+            for _ in 0..list.keys.len() { list.child_ranges.push((0u32, 0u32)) }
+        }
+        let range = b.append_raw_sub(x.children)
+        list.keys.push(key)
+        x.call.pack(mut list.w)
+        list.node_ends.push(list.w.len().to_u32())
+        list.child_ranges.push(range)
+    }
+}
+
+pub fn KeyedList.push<I: IntoKeyedItem>(mut list: KeyedList, key: u64, item: I, mut b: Builder) {
+    IntoKeyedItem.push_keyed(item, key, mut list, mut b)
+}
+
+pub fn KeyedList.finish(move list: KeyedList) -> Hole {
+    let KeyedList { keys, w, node_ends, child_ranges, has_children, app } = move list
+    let nodes_data = bind.derive.vec_from_buf<u8>(move w)
+    let ranges = if has_children { move child_ranges } else { [] }
+    Hole.Kids { data: [KidsHole { keys, nodes_data, node_ends, child_ranges: move ranges, keyed: true, app }] }
+}
+
+pub fn view_list(move items: Vec<View>) -> ViewList { ViewList { items } }
 
 pub fn for_each_view<T>(xs: [T], item: T -> View) -> ViewList {
     let items: Vec<View> = Vec.with_capacity(xs.len())

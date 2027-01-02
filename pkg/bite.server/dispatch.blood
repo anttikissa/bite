@@ -190,7 +190,7 @@ priv fn app_source(app: str, marks: [MarkedFn]) -> Result<str, str> {
         if m.handler {
             acts = "${acts}            ${i}u64 => ${m.path}.run(mut app_, mut ctx_, ev_, call_)\n"
         } else {
-            draws = "${draws}            ${i}u64 => ${m.path}.run(app_, mut ctx_, call_)\n"
+            draws = "${draws}            ${i}u64 => ${m.path}.run_children(app_, mut ctx_, call_, children_)\n"
         }
     }
     if draws.is_empty() { return .Err { error: "${app}: no function is marked `@derive(bite.Component)`" } }
@@ -205,6 +205,9 @@ priv fn app_source(app: str, marks: [MarkedFn]) -> Result<str, str> {
             fn boot() -> Vec<u8> { bite.pack_optional(${app}.parts().boot, ${tag}) }
             fn url_changed() -> Vec<u8> { bite.pack_optional(${app}.parts().url_changed, ${tag}) }
             fn draw(app_: Self, call_: [u8], mut ctx_: bite.Cx) -> bite.View {
+                app_.draw_children(call_, bite.none(), mut ctx_)
+            }
+            fn draw_children(app_: Self, call_: [u8], children_: bite.View, mut ctx_: bite.Cx) -> bite.View {
                 let view_: Option<bite.View> = match bite.call_number(call_) {
 
         ${draws}
@@ -322,13 +325,39 @@ priv fn shared_name(files: [DispatchFile], names: [str]) -> Option<str> {
     .None
 }
 
-/// Writes the connecting code for `dir`: one package, or a workspace with all its packages.
+priv fn parent_dir(path: str) -> str {
+    let trimmed = if path.len() > 1u64 && path.ends_with("/") { slice_str_b(path, 0u64, path.len() - 1u64) } else { path.clone() }
+    let last_slash: Option<u64> = .None
+    for i in 0u64..trimmed.len() {
+        if trimmed.byte(i) == 47u8 { last_slash = .Some(i) }
+    }
+    match last_slash {
+        .Some(pos) => if pos == 0u64 { "/" } else { slice_str_b(trimmed, 0u64, pos) }
+        .None => ""
+    }
+}
+
+priv fn find_workspace_root(dir: str) -> Option<str> needs { std.sys.Fs } {
+    let cur = try { std.sys.Fs.resolve(dir)? } catch { std.sys.IoError { .. } => dir.clone() }
+    loop {
+        if file_exists(join_path(cur, "workspace.blood")) { return .Some(cur) }
+        let up = parent_dir(cur)
+        if up.is_empty() || up == cur { return .None }
+        cur = move up
+    }
+}
+
+/// Writes the connecting code for `dir`: one package, or its enclosing workspace with all packages.
 /// Every build runs this first.
 pub fn write_dispatch(dir: str) -> Result<(), str> needs { std.sys.Fs } {
-    let dirs: Vec<str> = [dir.clone()]
-    let workspace = join_path(dir, "workspace.blood")
+    let root_dir = match find_workspace_root(dir) {
+        .Some(ws) => ws
+        .None => dir.clone()
+    }
+    let dirs: Vec<str> = [root_dir.clone()]
+    let workspace = join_path(root_dir, "workspace.blood")
     try {
-        if file_exists(workspace) { for d in workspace_members(std.sys.Fs.read_text(workspace)?) { dirs.push(join_path(dir, d)) } }
+        if file_exists(workspace) { for d in workspace_members(std.sys.Fs.read_text(workspace)?) { dirs.push(join_path(root_dir, d)) } }
         for i in 0..dirs.len() {
             let manifest = join_path(dirs[i], "package.blood")
             let names: Vec<str> = []
@@ -346,6 +375,7 @@ pub fn write_dispatch(dir: str) -> Result<(), str> needs { std.sys.Fs } {
 /// Writes one package, which has these names. Removes files of apps that are gone.
 /// Files that did not change stay untouched, and so do files that Bite did not write.
 priv fn write_package_dispatch(dir: str, names: [str]) -> Result<(), str> needs { std.sys.Fs } {
+    if write_package_blh(dir) is .Err { error } { return .Err { error } }
     let files = match read_package_blood_files(dir, "") {
         .Ok { value } => value
         .Err { error } => return .Err { error }

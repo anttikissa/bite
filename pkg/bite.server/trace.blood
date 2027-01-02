@@ -343,7 +343,7 @@ priv fn collect_pkg_blood_files_rec(
             if dir != pkg_root && file_exists(join_path(full, "package.blood")) { continue }
             if dir == pkg_root && file_exists(join_path(full, "package.blood")) { continue }
             dirs.push(name.clone())
-        } else if name.ends_with(".blood") && name != "package.blood" && name != "workspace.blood" && !name.ends_with("_tests.blood") {
+        } else if (name.ends_with(".blood") || name.ends_with(".blh")) && name != "package.blood" && name != "workspace.blood" && !name.ends_with("_tests.blood") {
             files.push(name.clone())
         }
     }
@@ -352,11 +352,22 @@ priv fn collect_pkg_blood_files_rec(
     for name in files {
         let full = join_path(dir, name)
         let raw = try { std.sys.Fs.read(full)? } catch { err => { problems.push("could not read ${full}: ${std.text.show(err)}"); continue } }
-        let code = strip_blood_noncode(std.text.from_utf8_lossy(raw.view_of()))
+        let raw_text = std.text.from_utf8_lossy(raw.view_of())
+        let is_blh = name.ends_with(".blh")
+        let ext_len = if is_blh { 4u64 } else { 6u64 }
+        let source_text = if is_blh {
+            match compile_blh(raw_text, full) {
+                .Ok { value } => value
+                .Err { .. } => raw_text.clone()
+            }
+        } else {
+            raw_text
+        }
+        let code = strip_blood_noncode(source_text)
         let ns = parse_namespace_decl(code)
         let exports = parse_decl_names(code)
-        let stem = slice_str_b(name, 0u64, name.len() - 6u64)
-        let css_candidate = "${slice_str_b(full, 0u64, full.len() - 6u64)}.css"
+        let stem = slice_str_b(name, 0u64, name.len() - ext_len)
+        let css_candidate = "${slice_str_b(full, 0u64, full.len() - ext_len)}.css"
         let css_path = if file_exists(css_candidate) { css_candidate } else { "" }
         let rel = if full.starts_with(pkg_root) {
             let r0 = slice_str_b(full, pkg_root.len(), full.len())

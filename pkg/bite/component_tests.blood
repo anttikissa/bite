@@ -215,3 +215,160 @@ test "an endless measuring loop stops and leaves nothing waiting" {
     }
     assert s.n == 9u64
 }
+
+@derive(bind.Pack)
+priv struct SlotApp {
+    title: Signal<str>
+    body_text: Signal<str>
+    loading_flag: Signal<bool>
+    clicks: Signal<u64>
+    dialog_local: Local<u64>
+    wait: Loading
+    items: Signal<Vec<u64>>
+}
+
+priv fn slot_app_new() -> SlotApp {
+    let ids = Ids.new()
+    SlotApp {
+        title: ids.signal("Hello")
+        body_text: ids.signal("Initial")
+        loading_flag: ids.signal(false)
+        clicks: ids.signal(0u64)
+        dialog_local: ids.local()
+        wait: ids.loading()
+        items: ids.signal([1u64, 2u64])
+    }
+}
+
+@derive(bite.EventHandler)
+priv fn slot_bump_parent(mut app: SlotApp, mut ctx: Cx) {
+    app.clicks.set(mut ctx, app.clicks.untrack() + 1u64)
+}
+
+@derive(bite.EventHandler)
+priv fn slot_bump_local(mut app: SlotApp, mut ctx: Cx) {
+    let cur = app.dialog_local.of(mut ctx)
+    app.dialog_local.set(mut ctx, cur + 1u64)
+}
+
+@derive(bite.EventHandler)
+priv fn slot_set_body(mut app: SlotApp, mut ctx: Cx, text: str) {
+    app.body_text.set(mut ctx, text.clone())
+}
+
+@derive(bite.EventHandler)
+priv fn slot_set_loading(mut app: SlotApp, mut ctx: Cx, on: bool) {
+    app.loading_flag.set(mut ctx, on)
+}
+
+@derive(bite.Component)
+priv fn SlotBadge(app: SlotApp, mut ctx: Cx, id: u64) -> View {
+    let c = app.clicks.get(mut ctx)
+    bite.html"<span class='badge'>${id}:${c}</span>"
+}
+
+@derive(bite.Component)
+priv fn SlotDialog(app: SlotApp, mut ctx: Cx, title: str, children: View) -> View {
+    let loc = app.dialog_local.of(mut ctx)
+    bite.html"<dialog data-loc=${loc}><h1>${title}</h1><div class='body'>${children}</div><button on:click=${ctx.on(slot_bump_local.with())}>+</button></dialog>"
+}
+
+@derive(bite.Component)
+priv fn SlotRoot(app: SlotApp, mut ctx: Cx) -> View {
+    let t = app.title.get(mut ctx)
+    let txt = app.body_text.get(mut ctx)
+    let pend = app.loading_flag.get(mut ctx)
+    let ids = app.items.get(mut ctx)
+    let inner = app.wait.show(
+        mut ctx,
+        bite.html"""
+        <p>${txt}</p>${if pend { suspend() } else { bite.html"<em>ok</em>" }}${SlotBadge.tag(SlotBadgeProps { id: 9u64 })}<button on:click=${ctx.on(slot_bump_parent.with())}>go</button>
+        """,
+        bite.html"<p class='fb'>wait</p>"
+    )
+    let b = static_builder("<main>\x01<ul>\x01</ul></main>", hash_str("<main>\x01<ul>\x01</ul></main>"), 2u64)
+    b.val(SlotDialog.tag(SlotDialogProps { title: t, children: inner }))
+    let kl = keyed_list()
+    for id in ids {
+        let item_body = bite.html"<b>${id}</b>"
+        kl.push(id, SlotDialog.tag(SlotDialogProps { title: "Row", children: item_body }), mut b)
+    }
+    b.val(kl.finish())
+    b.finish()
+}
+
+impl Numbered for slot_bump_parent_mark { fn number() -> u64 { 1u64 } }
+impl Numbered for slot_bump_local_mark { fn number() -> u64 { 2u64 } }
+impl Numbered for SlotBadge_mark { fn number() -> u64 { 3u64 } }
+impl Numbered for SlotDialog_mark { fn number() -> u64 { 4u64 } }
+impl Numbered for SlotRoot_mark { fn number() -> u64 { 5u64 } }
+impl Numbered for slot_set_body_mark { fn number() -> u64 { 6u64 } }
+impl Numbered for slot_set_loading_mark { fn number() -> u64 { 7u64 } }
+
+impl Ui for SlotApp {
+    fn root() -> Vec<u8> { pack(SlotRoot.with()) }
+    fn draw(a: Self, call: [u8], mut ctx: Cx) -> View { a.draw_children(call, none(), mut ctx) }
+    fn draw_children(a: Self, call: [u8], children: View, mut ctx: Cx) -> View {
+        let v: Option<View> = match call_number(call) {
+            3u64 => SlotBadge.run_children(a, mut ctx, call, children)
+            4u64 => SlotDialog.run_children(a, mut ctx, call, children)
+            5u64 => SlotRoot.run_children(a, mut ctx, call, children)
+            _ => .None
+        }
+        let .Some(out) = move v else { assert false; return none() }
+        out
+    }
+    fn act(mut a: Self, call: [u8], ev: Event, mut ctx: Cx) {
+        let ok = match call_number(call) {
+            1u64 => slot_bump_parent.run(mut a, mut ctx, ev, call)
+            2u64 => slot_bump_local.run(mut a, mut ctx, ev, call)
+            6u64 => slot_set_body.run(mut a, mut ctx, ev, call)
+            7u64 => slot_set_loading.run(mut a, mut ctx, ev, call)
+            _ => false
+        }
+        assert ok
+    }
+}
+
+test "slotted component children preserve local state, parent boundaries, and SSR" {
+    let app = slot_app_new()
+    let html1 = render_app<SlotApp>(app, "/")?
+    assert html1.contains("<dialog data-loc=\"0\"><h1>Hello</h1><div class=\"body\"><p>Initial</p><em>ok</em><span class=\"badge\">9:0</span><button>go</button></div><button>+</button></dialog>")
+    assert html1.contains("<b>1</b>") && html1.contains("<b>2</b>")
+
+    let rt = Runtime.new()
+    let root = rt.mount_root<SlotApp>(app)
+    // Find the first SlotDialog owner mounted directly under root
+    let root_inst = rt.owners[root.to_u64()].root_inst
+    let dialog_owner = rt.insts[root_inst.to_u64()].kid_owners[0u64].1[0u64]
+    // Mutate dialog's Local<u64>
+    let h_loc = Handler { owner: dialog_owner, gen: rt.owners[dialog_owner.to_u64()].gen, msg: pack(slot_bump_local.with()) }
+    rt.dispatch_handler<SlotApp>(mut app, h_loc, Event.None)
+    assert rt.stat_renders >= 2u64
+    let renders_before = rt.stat_renders
+    // Mutate parent body_text ONLY (dialog title prop unchanged!) -> dialog must refresh its children AND keep its Local<u64> == 1!
+    let h_body = Handler { owner: root, gen: rt.owners[root.to_u64()].gen, msg: pack(slot_set_body.with("Updated")) }
+    rt.dispatch_handler<SlotApp>(mut app, h_body, Event.None)
+    assert rt.stat_renders > renders_before
+    // Trigger Loading boundary inside SlotDialog's children -> root owner (boundary creator) wakes and shows fallback!
+    let h_load = Handler { owner: root, gen: rt.owners[root.to_u64()].gen, msg: pack(slot_set_loading.with(true)) }
+    rt.dispatch_handler<SlotApp>(mut app, h_load, Event.None)
+    // Verify parent boundary local state switched to BOUNDARY_PENDING on root owner
+    let bk = LocalKey { owner: root, gen: rt.owners[root.to_u64()].gen, source: app.wait.source }
+    assert rt.locals.get_bound(bk).0 == BOUNDARY_PENDING
+    // Verify dialog's Local<u64> is STILL 1
+    let lk = LocalKey { owner: dialog_owner, gen: rt.owners[dialog_owner.to_u64()].gen, source: app.dialog_local.source }
+    let .Some(loc_bytes) = rt.locals.get(lk) else { assert false; return }
+    assert unpack<u64>(loc_bytes) == .Some(1u64)
+}
+
+test "EventOff, enum_attr, attr_hole, and static_builder work in SSR and runtime" {
+    let html = "<button disabled=\x01 aria-busy=\x01 on:click=\x01>Go</button>"
+    let b = static_builder(html, hash_str(html), 3u64)
+    b.val(attr_hole(true))
+    b.val(enum_attr(false))
+    b.val(event_off())
+    let v = b.finish()
+    let out = render_html(v)?
+    assert out == "<button disabled aria-busy=\"false\">Go</button>"
+}

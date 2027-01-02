@@ -30,6 +30,9 @@ pub struct EventHandlerCall<A> { pub number: u64, pub args: A, pub app: u64 = 0u
 /// A component to draw: the function's number, its arguments and its app's tag.
 pub struct ComponentCall<A> { pub number: u64, pub args: A, pub app: u64 = 0u64 }
 
+/// A component call carrying a live parent-rendered child view (kept out of packed props).
+pub struct SlottedCall<A> { pub call: ComponentCall<A>, pub children: View }
+
 impl<A: bind.Pack> bind.Pack for EventHandlerCall<A> {
     fn pack(x: Self, mut out: buf<u8>) { push_number(x.number, mut out); x.args.pack(mut out) }
     fn unpack(_bytes: [u8], mut r: bind.Reader) -> Self fails { std.Malformed } { fail std.Malformed { at: r.at } }
@@ -65,6 +68,7 @@ pub fn pack_optional(call: Option<EventHandlerCall<NoArgs>>, app: u64) -> Vec<u8
 
 pub fn event_handler_call<M: Numbered, A>(move args: A) -> EventHandlerCall<A> { EventHandlerCall { number: M.number(), args, app: M.app() } }
 pub fn component_call<M: Numbered, A>(move args: A) -> ComponentCall<A> { ComponentCall { number: M.number(), args, app: M.app() } }
+pub fn slotted_call<A>(move call: ComponentCall<A>, move children: View) -> SlottedCall<A> { SlottedCall { call, children } }
 
 /// The function that a packed call names. The build's code runs the function with that number.
 pub fn call_number(call: [u8]) -> u64 {
@@ -84,7 +88,11 @@ pub fn call_args<M: Numbered, A: bind.Pack>(call: [u8]) -> Option<A> {
 @deriver(bite.derive_event_handler, outputs: ["enum {T}_mark", "fn {T}.with", "fn {T}.run"], uses: [bite.event_handler_call, bite.call_args, bite.EventHandlerCall, std.Option, bite.Event, bite.Cx, bite.View, bite.NoArgs])
 pub trait EventHandler {}
 
-@deriver(bite.derive_component, outputs: ["enum {T}_mark", "fn {T}.with", "fn {T}.run"], uses: [bite.component_call, bite.call_args, bite.ComponentCall, std.Option, bite.Event, bite.Cx, bite.View, bite.NoArgs])
+@deriver(
+    bite.derive_component,
+    outputs: ["enum {T}_mark", "struct {T}Props", "fn {T}.with", "fn {T}.tag", "fn {T}.run", "fn {T}.run_children"],
+    uses: [bite.component_call, bite.call_args, bite.ComponentCall, std.Option, bite.Event, bite.Cx, bite.View, bite.NoArgs, bite.SlottedCall, bite.slotted_call, bite.none]
+)
 pub trait Component {}
 
 pub fn derive_event_handler(s: std.meta.Schema) -> std.meta.DerivePlan { derive_call(s, true) }
@@ -108,20 +116,28 @@ priv fn call_problem(s: std.meta.Schema, sig: std.meta.FnSig, action: bool, even
     if !action && !(sig.params[0u64].convention is .Read) { return .Some("a component only reads the app: remove `mut` or `move` from its first parameter") }
     let contexts = 0u64
     let events = 0u64
+    let child_views = 0u64
     for p in sig.params {
         if is_def(s, p.ty, ctx) { contexts += 1u64 }
         if is_def(s, p.ty, event) { events += 1u64 }
+        if is_def(s, p.ty, view) {
+            if action { return .Some("an action cannot take `bite.View`") }
+            if p.name != "children" { return .Some("a `bite.View` component parameter must be named `children`") }
+            if p.convention is .Inout { return .Some("remove `mut` from `children: bite.View`") }
+            child_views += 1u64
+        }
     }
     if contexts > 1u64 { return .Some("take `bite.Cx` only once") }
     if events > 1u64 { return .Some("take `bite.Event` only once") }
+    if child_views > 1u64 { return .Some("take `children: bite.View` only once") }
     if !action && events > 0u64 { return .Some("a component has no event: only an action can take `bite.Event`") }
     if !action && !is_def(s, sig.return_type, view) { return .Some("a component must return `bite.View`") }
     if action && !(s.types[sig.return_type.id] is .Unit) { return .Some("an action returns nothing") }
     .None
 }
 
-/// The first parameter is the app. `Cx` and `Event` are recognized by type; every other
-/// parameter is an argument the view passes through `with`.
+/// The first parameter is the app. `Cx`, `Event`, and `children: View` are recognized by
+/// type; every other parameter is a packed argument passed through `with` and `Props`.
 priv fn derive_call(s: std.meta.Schema, action: bool) -> std.meta.DerivePlan {
     let .Fn { sig, .. } = s.defs[s.target.id].shape else {
         return std.meta.DerivePlan.Refuse { field: "", reason: "put this derive on a function" }
@@ -130,28 +146,60 @@ priv fn derive_call(s: std.meta.Schema, action: bool) -> std.meta.DerivePlan {
     if call_problem(s, sig, action, event, ctx, view) is .Some(reason) { return std.meta.DerivePlan.Refuse { field: "", reason } }
     let b = std.meta.builder(s)
     let mark = std.meta.push_ty(mut b, .Emitted { item: 0u64 })
+    let view_ty = std.meta.push_ty(mut b, .Named { def: view, args: [] })
 
+    let has_children = false
+    let props_fields: Vec<std.meta.StructField> = []
     let with_params: Vec<std.meta.ParamSig> = []
     let values: Vec<std.meta.Expr> = []
     let binds: Vec<std.meta.Pat> = []
-    let call: Vec<std.meta.CallArg> = []
+    let call_run: Vec<std.meta.CallArg> = []
+    let call_run_children: Vec<std.meta.CallArg> = []
     for i in 0..sig.params.len() {
         let p = sig.params[i]
-        let value = if i == 0u64 { std.meta.param(mut b, 0u32) }
-            else if is_def(s, p.ty, ctx) { std.meta.param(mut b, 1u32) }
-            else if is_def(s, p.ty, event) { std.meta.param(mut b, 2u32) }
-            else {
-                values.push(std.meta.param(mut b, with_params.len().to_u32()))
-                // Text and other owned values move into the call. Numbers and flags copy.
-                let owned = !(s.types[p.ty.id] is .Scalar { .. })
-                with_params.push(param_of(p.name, p.ty, if owned { .Move } else { .Read }))
-                binds.push(std.meta.push_pat(mut b, .Bind { name: p.name.clone() }))
-                std.meta.local(mut b, p.name)
+        if i == 0u64 {
+            let v = std.meta.param(mut b, 0u32)
+            call_run.push(std.meta.CallArg { convention: p.convention, value: v })
+            call_run_children.push(std.meta.CallArg { convention: p.convention, value: v })
+        } else if is_def(s, p.ty, ctx) {
+            let v = std.meta.param(mut b, 1u32)
+            call_run.push(std.meta.CallArg { convention: p.convention, value: v })
+            call_run_children.push(std.meta.CallArg { convention: p.convention, value: v })
+        } else if is_def(s, p.ty, event) {
+            let v = std.meta.param(mut b, 2u32)
+            call_run.push(std.meta.CallArg { convention: p.convention, value: v })
+            call_run_children.push(std.meta.CallArg { convention: p.convention, value: v })
+        } else if !action && is_def(s, p.ty, view) {
+            has_children = true
+            props_fields.push(std.meta.StructField { name: p.name.clone(), ty: p.ty, private: false })
+            let empty_view = std.meta.push_expr(mut b, .Call { callee: s.uses[10u64], type_args: [], has_member: false, member: "", args: [] })
+            call_run.push(std.meta.CallArg { convention: p.convention, value: empty_view })
+            let kid_param = std.meta.param(mut b, 3u32)
+            let kid_arg = if p.convention is .Move {
+                std.meta.push_expr(mut b, .Call {
+                    callee: std.meta.Def { id: std.meta.BUILTIN_CLONE_DEF_ID }
+                    type_args: []
+                    has_member: true
+                    member: "clone"
+                    args: [std.meta.read_arg(kid_param)]
+                })
+            } else { kid_param }
+            call_run_children.push(std.meta.CallArg { convention: p.convention, value: kid_arg })
+        } else {
+            values.push(std.meta.param(mut b, with_params.len().to_u32()))
+            // Text and other owned values move into the call. Numbers and flags copy.
+            let owned = !(s.types[p.ty.id] is .Scalar { .. })
+            with_params.push(param_of(p.name, p.ty, if owned { .Move } else { .Read }))
+            if !action {
+                props_fields.push(std.meta.StructField { name: p.name.clone(), ty: p.ty, private: false })
             }
-        call.push(std.meta.CallArg { convention: p.convention, value })
+            binds.push(std.meta.push_pat(mut b, .Bind { name: p.name.clone() }))
+            let loc = std.meta.local(mut b, p.name)
+            call_run.push(std.meta.CallArg { convention: p.convention, value: loc })
+            call_run_children.push(std.meta.CallArg { convention: p.convention, value: loc })
+        }
     }
 
-    let view_ty = std.meta.push_ty(mut b, .Named { def: view, args: [] })
     let n = with_params.len()
     let tys: Vec<std.meta.Ty> = []
     for p in with_params { tys.push(p.ty) }
@@ -174,20 +222,20 @@ priv fn derive_call(s: std.meta.Schema, action: bool) -> std.meta.DerivePlan {
 
     let bytes_param = std.meta.param(mut b, if action { 3u32 } else { 2u32 })
     let parsed = std.meta.push_expr(mut b, .Call { callee: call_args_fn, type_args: [mark, args_ty], has_member: false, member: "", args: [std.meta.CallArg { convention: .Read, value: bytes_param }] })
-    let result = std.meta.push_expr(mut b, .Call { callee: s.target, type_args: [], has_member: false, member: "", args: move call })
+    let result_run = std.meta.push_expr(mut b, .Call { callee: s.target, type_args: [], has_member: false, member: "", args: move call_run })
     let no = std.meta.push_expr(mut b, .Bool { value: false })
-    let yes = if action {
+    let yes_run = if action {
         let done = std.meta.push_expr(mut b, .Bool { value: true })
-        std.meta.push_expr(mut b, .Block { stmts: [result], has_tail: true, tail: done })
+        std.meta.push_expr(mut b, .Block { stmts: [result_run], has_tail: true, tail: done })
     } else {
-        std.meta.push_expr(mut b, .EnumInit { ty: option, type_args: [view_ty], variant: "Some", fields: [std.meta.FieldInit { name: "value", value: result }] })
+        std.meta.push_expr(mut b, .EnumInit { ty: option, type_args: [view_ty], variant: "Some", fields: [std.meta.FieldInit { name: "value", value: result_run }] })
     }
     let nothing = if action { no } else { std.meta.push_expr(mut b, .EnumInit { ty: option, type_args: [view_ty], variant: "None", fields: [] }) }
     let some = std.meta.push_pat(mut b, .Variant { ty: option, variant: "Some", fields: [std.meta.PatField { name: "value", pat: args_pat }] })
-    let none = std.meta.push_pat(mut b, .Variant { ty: option, variant: "None", fields: [] })
+    let none_pat = std.meta.push_pat(mut b, .Variant { ty: option, variant: "None", fields: [] })
     let run_body = std.meta.push_expr(mut b, .Match { scrutinee: parsed, arms: [
-        std.meta.MatchArm { pat: some, has_guard: false, guard: no, body: yes },
-        std.meta.MatchArm { pat: none, has_guard: false, guard: no, body: nothing }
+        std.meta.MatchArm { pat: some, has_guard: false, guard: no, body: yes_run },
+        std.meta.MatchArm { pat: none_pat, has_guard: false, guard: no, body: nothing }
     ] })
 
     let ctx_ty = std.meta.push_ty(mut b, .Named { def: ctx, args: [] })
@@ -199,9 +247,89 @@ priv fn derive_call(s: std.meta.Schema, action: bool) -> std.meta.DerivePlan {
     run_params.push(param_of("call", bytes_ty, .Read))
     let run_ty = if action { std.meta.push_ty(mut b, .Bool) } else { std.meta.push_ty(mut b, .Named { def: option, args: [view_ty] }) }
 
+    if action {
+        return std.meta.items(b, [
+            std.meta.Item.Type { name: "${sig.name}_mark", linear: false, variants: [std.meta.Variant { name: "Mark", fields: [], attrs: [], doc: "", positional: false, private: false }] },
+            std.meta.Item.Fn { name: "${sig.name}.with", params: with_params, return_type: call_ty, needs: [], overflow: .Default, body: with_body },
+            std.meta.Item.Fn { name: "${sig.name}.run", params: run_params, return_type: run_ty, needs: [], overflow: .Default, body: run_body }
+        ])
+    }
+
+    // Component-only: Props struct (item 1), .tag adapter (item 3), and .run_children (item 5).
+    let props_ty = std.meta.push_ty(mut b, .Emitted { item: 1u64 })
+    let props_param = std.meta.param(mut b, 0u32)
+    let pat_fields: Vec<std.meta.PatField> = []
+    let with_call_args: Vec<std.meta.CallArg> = []
+    for p in with_params {
+        let bind_p = std.meta.push_pat(mut b, .Bind { name: p.name.clone() })
+        pat_fields.push(std.meta.PatField { name: p.name.clone(), pat: bind_p })
+        let loc_p = std.meta.local(mut b, p.name)
+        with_call_args.push(std.meta.CallArg { convention: p.convention, value: loc_p })
+    }
+    if has_children {
+        let bind_c = std.meta.push_pat(mut b, .Bind { name: "children" })
+        pat_fields.push(std.meta.PatField { name: "children", pat: bind_c })
+    }
+    let inner_call = std.meta.push_expr(mut b, .Call {
+        callee: std.meta.emitted_def(2u64)
+        type_args: []
+        has_member: false
+        member: ""
+        args: move with_call_args
+    })
+    let tag_res_expr = if has_children {
+        let c_loc = std.meta.local(mut b, "children")
+        std.meta.push_expr(mut b, .Call {
+            callee: s.uses[9u64]
+            type_args: [args_ty]
+            has_member: false
+            member: ""
+            args: [
+                std.meta.CallArg { convention: .Move, value: inner_call },
+                std.meta.CallArg { convention: .Move, value: c_loc }
+            ]
+        })
+    } else {
+        inner_call
+    }
+    let tag_body = if pat_fields.is_empty() {
+        tag_res_expr
+    } else {
+        let struct_pat = std.meta.push_pat(mut b, .Struct { ty: std.meta.emitted_def(1u64), fields: move pat_fields })
+        std.meta.push_expr(mut b, .Destructure {
+            ty: props_ty
+            value: props_param
+            else_body: .None
+            pattern: struct_pat
+            body: tag_res_expr
+        })
+    }
+    let tag_ret_ty = if has_children {
+        std.meta.push_ty(mut b, .Named { def: s.uses[8u64], args: [args_ty] })
+    } else {
+        call_ty
+    }
+    let tag_params: Vec<std.meta.ParamSig> = [param_of("props", props_ty, .Move)]
+
+    let result_rc = std.meta.push_expr(mut b, .Call { callee: s.target, type_args: [], has_member: false, member: "", args: move call_run_children })
+    let yes_rc = std.meta.push_expr(mut b, .EnumInit { ty: option, type_args: [view_ty], variant: "Some", fields: [std.meta.FieldInit { name: "value", value: result_rc }] })
+    let rc_body = std.meta.push_expr(mut b, .Match { scrutinee: parsed, arms: [
+        std.meta.MatchArm { pat: some, has_guard: false, guard: no, body: yes_rc },
+        std.meta.MatchArm { pat: none_pat, has_guard: false, guard: no, body: nothing }
+    ] })
+    let rc_params: Vec<std.meta.ParamSig> = [
+        param_of("app", sig.params[0u64].ty, .Read),
+        param_of("ctx", ctx_ty, .Inout),
+        param_of("call", bytes_ty, .Read),
+        param_of("children", view_ty, .Read)
+    ]
+
     std.meta.items(b, [
         std.meta.Item.Type { name: "${sig.name}_mark", linear: false, variants: [std.meta.Variant { name: "Mark", fields: [], attrs: [], doc: "", positional: false, private: false }] },
+        std.meta.Item.Struct { name: "${sig.name}Props", linear: false, inherit_copy: false, fields: move props_fields },
         std.meta.Item.Fn { name: "${sig.name}.with", params: with_params, return_type: call_ty, needs: [], overflow: .Default, body: with_body },
-        std.meta.Item.Fn { name: "${sig.name}.run", params: run_params, return_type: run_ty, needs: [], overflow: .Default, body: run_body }
+        std.meta.Item.Fn { name: "${sig.name}.tag", params: tag_params, return_type: tag_ret_ty, needs: [], overflow: .Default, body: tag_body },
+        std.meta.Item.Fn { name: "${sig.name}.run", params: run_params, return_type: run_ty, needs: [], overflow: .Default, body: run_body },
+        std.meta.Item.Fn { name: "${sig.name}.run_children", params: rc_params, return_type: run_ty, needs: [], overflow: .Default, body: rc_body }
     ])
 }

@@ -438,7 +438,6 @@ export async function mountModule(url, rootEl, opts = {}) {
     insts: [null],
     refs: new Map(),
     refBinds: new Map(),
-    evMap: new WeakMap(),
     aborts: new Map(),
     sources: new Map(),
     timers: new Map(),
@@ -913,22 +912,6 @@ export async function mountModule(url, rootEl, opts = {}) {
     return inst.slots?.[dense];
   }
 
-  // Events are not stored in the dense DOM slot array. Only an unbind or
-  // cross-owner override needs to resolve the element ahead of dispatch.
-  function findEventElement(inst, evName, slot) {
-    const sel = '[data-bt-e~="' + evName + ':' + slot + '"]';
-    const root = ensureDom(inst);
-    const nodes = root ? [root] : inst.extra?.topNodes;
-    if (!nodes) return null;
-    for (const n of nodes) {
-      if (n.nodeType !== 1) continue;
-      if (n.matches(sel)) return n;
-      const found = n.querySelector(sel);
-      if (found) return found;
-    }
-    return null;
-  }
-
   function clearRaw(inst, slot) {
     const raw = inst.extra?.slotRaw;
     if (!raw?.[slot]) return;
@@ -956,7 +939,7 @@ export async function mountModule(url, rootEl, opts = {}) {
         if (box.parEl.__btBox === box) box.parEl.__btBox = null;
       }
     }
-    ex.refSlots = ex.slotBoxes = ex.slotRaw = ex.parked = ex.parkPh = null;
+    ex.refSlots = ex.slotBoxes = ex.slotRaw = ex.parked = ex.parkPh = ex.evOver = null;
   }
 
   function removeInstObj(inst) {
@@ -1337,16 +1320,13 @@ export async function mountModule(url, rootEl, opts = {}) {
           if (tpl.slotKinds[slotIdx] !== SK_EV) {
             fail("event handler requires an on:<event> slot");
           }
-          const evName = tpl.slotNames[slotIdx];
-          const el = findEventElement(inst, evName, slotIdx);
-          if (el) {
-            let m = state.evMap.get(el);
-            if (active && owner === inst.owner && gen === inst.gen) {
-              m?.delete(evName);
-            } else {
-              if (!m) state.evMap.set(el, m = new Map());
-              m.set(evName, active ? { instId, slot: slotIdx, owner, gen } : null);
-            }
+          if (active && owner === inst.owner && gen === inst.gen) {
+            const ov = inst.extra?.evOver;
+            if (ov) delete ov[slotIdx];
+          } else {
+            const ex = ensureExtra(inst);
+            if (!ex.evOver) ex.evOver = [];
+            ex.evOver[slotIdx] = active ? { instId, slot: slotIdx, owner, gen } : null;
           }
           break;
         }
@@ -1543,12 +1523,10 @@ export async function mountModule(url, rootEl, opts = {}) {
   }
 
   // Most handlers live entirely in the template's event attribute. Only a
-  // cross-owner binding or an explicit unbind needs a weak-map entry. A row
-  // cloned in bulk has no JS wrapper yet: count its preceding siblings once,
-  // then cache the instance on that row for subsequent events.
+  // cross-owner binding or an explicit unbind needs a per-instance override.
+  // A row cloned in bulk has no JS wrapper yet: count its preceding siblings
+  // once, then cache the instance on that row for subsequent events.
   function findEventBinding(el, evName) {
-    const m = state.evMap.get(el);
-    if (m?.has(evName)) return m.get(evName);
     const attr = el.getAttribute?.("data-bt-e");
     if (!attr) return null;
     const prefix = " " + evName + ":";
@@ -1570,7 +1548,11 @@ export async function mountModule(url, rootEl, opts = {}) {
           inst = kid;
         }
       }
-      if (inst) return { instId: inst.id, slot: slotIdx, owner: inst.owner, gen: inst.gen };
+      if (inst) {
+        const ov = inst.extra?.evOver;
+        if (ov && slotIdx in ov) return ov[slotIdx];
+        return { instId: inst.id, slot: slotIdx, owner: inst.owner, gen: inst.gen };
+      }
       r = parent;
     }
     return null;
@@ -1718,8 +1700,17 @@ export async function mountModule(url, rootEl, opts = {}) {
     if (ev.defaultPrevented) return;
     if (evName === "keydown") {
       const sel = "[data-bt-e*='globalkey:']";
-      const el = rootEl.querySelector(sel) || document.body.querySelector(sel);
-      const entry = el && findEventBinding(el, "globalkey");
+      let el = null, entry = null;
+      for (const cand of rootEl.querySelectorAll(sel)) {
+        const hit = findEventBinding(cand, "globalkey");
+        if (hit) { el = cand; entry = hit; break; }
+      }
+      if (!entry) {
+        for (const cand of document.body.querySelectorAll(sel)) {
+          const hit = findEventBinding(cand, "globalkey");
+          if (hit) { el = cand; entry = hit; break; }
+        }
+      }
       if (entry) {
         state.lastEventEl = el;
         dispatchDom(entry, EV_KEY, encodeKeyPayload(ev), ev, "globalkey");

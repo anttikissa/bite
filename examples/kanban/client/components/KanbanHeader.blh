@@ -36,49 +36,40 @@ fn filter_prio(mut app: Kanban, mut ctx: bite.Cx, prio: u32) { app.prio_filter.s
 
 // View
 
-priv fn prio_opt(val: str, label: str) -> bite.View {
-    bite.html"<option value=${val}>${label}</option>"
-}
-
 fn view_header(app: Kanban, mut ctx: bite.Cx) -> bite.View {
     let draft = app.draft.get(mut ctx)
     let dp = app.draft_prio.get(mut ctx)
     let q = app.search.get(mut ctx)
     let pf = app.prio_filter.get(mut ctx)
     let total = app.cards.len(mut ctx)
-    let dp_str = "${dp}"
-    let prio_opts = [
-        prio_opt("0", "P0 Critical"),
-        prio_opt("1", "P1 High"),
-        prio_opt("2", "P2 Normal"),
-    ]
-    bite.html"""
+    let prio_opts: Vec<(str, str)> = [("0", "P0 Critical"), ("1", "P1 High"), ("2", "P2 Normal")]
     <header class="KanbanHeader">
       <div class="top">
         <h1>Kanban</h1>
-        <span class="count">${total} cards</span>
+        <span class="count">{total} cards</span>
       </div>
       <div class="controls">
-        <form class="add" on:submit=${ctx.on(add_card.with())}>
+        <form class="add" on:submit={ctx.on(add_card.with())}>
           <input class="field title" type="text" aria-label="New card title" placeholder="Add a card to Backlog..."
-                 autocomplete="off" ${app.add_ref} prop:value=${draft}
-                 on:input=${ctx.on(edit_new_title.with())}>
-          <select class="field prio" aria-label="Priority of the new card" prop:value=${dp_str} on:change=${ctx.on(pick_new_prio.with())}>
-            ${bite.for_each_view(prio_opts, { v => v.clone() })}
+                 autocomplete="off" ref={app.add_ref} value={draft}
+                 on:input={ctx.on(edit_new_title.with())}>
+          <select class="field prio" aria-label="Priority of the new card" value="${dp}" on:change={ctx.on(pick_new_prio.with())}>
+            <for p in prio_opts>
+              <option value={p.0}>{p.1}</option>
+            </for>
           </select>
           <button type="submit" class="submit">Add</button>
         </form>
         <div class="filters">
           <input class="field search" type="search" aria-label="Search cards" placeholder="Search cards..."
-                 prop:value=${q} on:input=${ctx.on(edit_search.with())}>
+                 value={q} on:input={ctx.on(edit_search.with())}>
           <div class="group" role="group" aria-label="Filter priority">
-            <button type="button" class:active=${pf == 3u32} on:click=${ctx.on(filter_prio.with(3u32))}>All</button>
-            <button type="button" class:active=${pf == 0u32} on:click=${ctx.on(filter_prio.with(0u32))}>P0</button>
-            <button type="button" class:active=${pf == 1u32} on:click=${ctx.on(filter_prio.with(1u32))}>P1</button>
-            <button type="button" class:active=${pf == 2u32} on:click=${ctx.on(filter_prio.with(2u32))}>P2</button>
+            <button type="button" class:active={pf == 3u32} on:click={ctx.on(filter_prio.with(3u32))}>All</button>
+            <button type="button" class:active={pf == 0u32} on:click={ctx.on(filter_prio.with(0u32))}>P0</button>
+            <button type="button" class:active={pf == 1u32} on:click={ctx.on(filter_prio.with(1u32))}>P1</button>
+            <button type="button" class:active={pf == 2u32} on:click={ctx.on(filter_prio.with(2u32))}>P2</button>
           </div>
         </div>
       </div>
     </header>
-    """
 }

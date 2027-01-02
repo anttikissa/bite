@@ -1,0 +1,36 @@
+namespace kanban
+
+// Event handlers
+
+@derive(bite.EventHandler)
+fn move_to_top(mut app: Kanban, mut ctx: bite.Cx, id: u64) {
+    let .Some(c) = app.cards.untrack(id) else { return }
+    let col = c.col.to_u64()
+    let first = app.cards.untrack_group_ids(col)[0u64]
+    if first != id { app.cards.move_grouped(mut ctx, id, col, first) }
+}
+
+@derive(bite.EventHandler)
+fn delete_card(mut app: Kanban, mut ctx: bite.Cx, id: u64) { app.cards.remove(mut ctx, id) }
+
+// View
+
+/// The browser opens the menu, and closes it on Escape or a press outside.
+pub fn card_menu(id: u64, col: u32, mut ctx: bite.Cx) -> bite.View {
+    let menu = "card-menu-${id}"
+    let cols: Vec<u32> = [0u32, 1u32, 2u32, 3u32]
+    <div class="CardMenu">
+      <button type="button" class="trigger" aria-label="Card actions" popovertarget={menu}>
+        <svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16" fill="currentColor"><circle cx="3" cy="8" r="1.4"/><circle cx="8" cy="8" r="1.4"/><circle cx="13" cy="8" r="1.4"/></svg>
+      </button>
+      <div class="menu" id={menu} popover="auto">
+        <button type="button" popovertarget={menu} popovertargetaction="hide" on:click={ctx.on(move_to_top.with(id))}>Move to top</button>
+        <for to in cols>
+          <if (to != col)>
+            <button type="button" popovertarget={menu} popovertargetaction="hide" on:click={ctx.on(move_card.with(id, to))}>Move to {col_name(to)}</button>
+          </if>
+        </for>
+        <button type="button" class="danger" on:click={ctx.on(delete_card.with(id))}>Delete</button>
+      </div>
+    </div>
+}

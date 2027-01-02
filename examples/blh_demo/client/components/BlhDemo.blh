@@ -1,0 +1,137 @@
+namespace blh_demo
+
+@derive(Copy, Eq, bind.Pack, bite.Schema)
+pub enum Tone { Calm, Ready, Alert }
+
+@derive(Eq, bind.Pack, bite.Schema)
+pub struct PanelItem {
+    pub id: u64
+    pub name: str
+    pub note: str
+}
+
+@derive(bind.Pack, bite.Schema)
+pub struct DemoApp {
+    pub tone: bite.Signal<Tone>
+    pub busy: bite.Signal<bool>
+    pub active: bite.Signal<bool>
+    pub parent_count: bite.Signal<u64>
+    pub button_hits: bite.Signal<u64>
+    pub bubble_hits: bite.Signal<u64>
+    pub dialog_local: bite.Local<u64>
+    pub items: bite.Signal<Vec<PanelItem>>
+}
+
+pub fn DemoApp.new() -> DemoApp {
+    let ids = bite.Ids.new()
+    DemoApp {
+        tone: ids.signal(Tone.Calm)
+        busy: ids.signal(false)
+        active: ids.signal(false)
+        parent_count: ids.signal(0u64)
+        button_hits: ids.signal(0u64)
+        bubble_hits: ids.signal(0u64)
+        dialog_local: ids.local()
+        items: ids.signal([
+            PanelItem { id: 1u64, name: "Alpha", note: "First keyed slotted panel" },
+            PanelItem { id: 2u64, name: "Beta", note: "Second keyed slotted panel" },
+        ])
+    }
+}
+
+@derive(bite.EventHandler)
+fn set_tone(mut app: DemoApp, mut ctx: bite.Cx, next: Tone) {
+    app.tone.set(mut ctx, next)
+}
+
+@derive(bite.EventHandler)
+fn toggle_busy(mut app: DemoApp, mut ctx: bite.Cx) {
+    app.busy.set(mut ctx, !app.busy.untrack())
+}
+
+@derive(bite.EventHandler)
+fn toggle_active(mut app: DemoApp, mut ctx: bite.Cx) {
+    app.active.set(mut ctx, !app.active.untrack())
+}
+
+@derive(bite.EventHandler)
+fn bump_parent(mut app: DemoApp, mut ctx: bite.Cx) {
+    app.parent_count.set(mut ctx, app.parent_count.untrack() + 1u64)
+}
+
+@derive(bite.EventHandler)
+fn bump_button(mut app: DemoApp, mut ctx: bite.Cx) {
+    app.button_hits.set(mut ctx, app.button_hits.untrack() + 1u64)
+}
+
+@derive(bite.EventHandler)
+fn bump_bubble(mut app: DemoApp, mut ctx: bite.Cx) {
+    app.bubble_hits.set(mut ctx, app.bubble_hits.untrack() + 1u64)
+}
+
+@derive(bite.EventHandler)
+fn reverse_items(mut app: DemoApp, mut ctx: bite.Cx) {
+    let cur = app.items.untrack()
+    let rev: Vec<PanelItem> = []
+    let i = cur.len()
+    while i > 0u64 {
+        i -= 1u64
+        rev.push(cur[i].clone())
+    }
+    app.items.set(mut ctx, move rev)
+}
+
+@derive(bite.Component)
+fn view(app: DemoApp, mut ctx: bite.Cx) -> bite.View {
+    let tone = app.tone.get(mut ctx)
+    let busy = app.busy.get(mut ctx)
+    let active = app.active.get(mut ctx)
+    let pcount = app.parent_count.get(mut ctx)
+    let bhits = app.button_hits.get(mut ctx)
+    let bubbles = app.bubble_hits.get(mut ctx)
+    let items = app.items.get(mut ctx)
+
+    <main class="BlhDemo">
+      <header class="bar">
+        <h1>Blood HTML (.blh) Demo</h1>
+        <div class="controls">
+          <button type="button" class="ctrl" on:click={ctx.on(set_tone.with(Tone.Calm))}>Calm</button>
+          <button type="button" class="ctrl" on:click={ctx.on(set_tone.with(Tone.Ready))}>Ready</button>
+          <button type="button" class="ctrl" on:click={ctx.on(set_tone.with(Tone.Alert))}>Alert</button>
+          <button type="button" class="ctrl" on:click={ctx.on(toggle_active.with())}>Toggle Active</button>
+          <button type="button" class="ctrl" on:click={ctx.on(toggle_busy.with())}>Toggle Busy</button>
+          <button type="button" class="ctrl" on:click={ctx.on(reverse_items.with())}>Reverse Panels</button>
+        </div>
+      </header>
+
+      <Dialog title="Deployment Check" {tone}>
+        <p class="status">
+          <match tone>
+            <case .Calm>Mode: calm</case>
+            <case .Ready>Mode: ready</case>
+            <case .Alert>Mode: alert</case>
+          </match>
+          {" - parent count: ${pcount}"}
+        </p>
+        <div class="bubble-zone" on:click={ctx.on(bump_bubble.with())}>
+          <CustomButton
+            <if busy>label="Working..."</if>
+            <else if active>label="Run Action"</else>
+            <else>label="Inactive (click bubbles)"</else>
+            {active}
+            {busy}
+          />
+          <span class="counts">button={bhits} bubble={bubbles}</span>
+        </div>
+        <button type="button" class="parent-btn" on:click={ctx.on(bump_parent.with())}>Update Parent Child Slot</button>
+      </Dialog>
+
+      <div class="panels">
+        <for item in items key item.id>
+          <Panel heading={item.name.clone()}>
+            <p class="note">{item.note.clone()} (#{pcount})</p>
+          </Panel>
+        </for>
+      </div>
+    </main>
+}

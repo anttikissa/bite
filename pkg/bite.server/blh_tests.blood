@@ -1,0 +1,183 @@
+/// Tests for the Blood HTML (`.blh`) compiler: HTML5 void/foreign rules, precomputed
+/// `static_builder` templates, `<if>`/`<else>`/`<match>`/`<case>`/`<for>` tags,
+/// conditional opening-tag attributes/directives, PascalCase component tags with
+/// children, error diagnostics, and 1-to-1 line number preservation.
+namespace bite.server
+
+priv fn ok_blh(src: str) -> str {
+    match compile_blh(src, "Test.blh") {
+        .Ok { value } => value
+        .Err { error } => {
+            let _ = error
+            assert false
+            ""
+        }
+    }
+}
+
+priv fn err_blh(src: str) -> str {
+    match compile_blh(src, "Test.blh") {
+        .Ok { value } => {
+            let _ = value
+            assert false
+            ""
+        }
+        .Err { error } => error
+    }
+}
+
+test "blh compiles basic HTML5 void tags and static_builder with precomputed tid" {
+    let src = "fn view(draft: str) -> bite.View {\n  <form>\n    <input type=\"text\" value={draft} autocomplete=\"off\">\n    <br>\n  </form>\n}\n"
+    let out = ok_blh(src)
+    assert out.contains("bite.static_builder(")
+    assert out.contains("<input type=\\\"text\\\" prop:value=\\x01 autocomplete=\\\"off\\\">")
+    assert out.contains("<br>")
+    assert count_nls(out) == count_nls(src)
+}
+
+test "blh rejects non-void self-closing HTML tags and allows SVG self-closing" {
+    let e = err_blh("fn v() -> bite.View { <div/> }")
+    assert e.contains("cannot be self-closing")
+    let ok = ok_blh("fn v() -> bite.View { <svg viewBox=\"0 0 16 16\"><path d=\"M0 0\"/></svg> }")
+    assert ok.contains("<svg viewBox=\\\"0 0 16 16\\\"><path d=\\\"M0 0\\\"/></svg>")
+}
+
+test "blh disambiguates generics and comparisons from HTML" {
+    let src = "fn f(a: u64, b: u64) -> bite.View {\n  let xs: Vec<u64> = []\n  let lt = a < b\n  <p>{lt}</p>\n}\n"
+    let out = ok_blh(src)
+    assert out.contains("let xs: Vec<u64> = []")
+    assert out.contains("let lt = a < b")
+    assert out.contains("bite.static_builder(\"<p>\\x01</p>\"")
+    assert count_nls(out) == count_nls(src)
+}
+
+test "blh compiles if, else if, else, and match control tags" {
+    let src = """
+fn v(a: u64, b: u64, res: Option<str>) -> bite.View {
+  <div>
+    <if (a > b)>
+      <span>gt</span>
+    </if>
+    <else if (a == b)>
+      <span>eq</span>
+    </else>
+    <else>
+      <span>lt</span>
+    </else>
+    <match res>
+      <case .Some(s)><b>{s}</b></case>
+      <case .None><i>none</i></case>
+    </match>
+  </div>
+}
+"""
+    let out = ok_blh(src)
+    assert out.contains("if a > b")
+    assert out.contains("else if a == b")
+    assert out.contains("else {")
+    assert out.contains("match res")
+    assert out.contains(".Some(s) =>")
+    assert out.contains(".None =>")
+    assert count_nls(out) == count_nls(src)
+}
+
+test "blh requires parentheses for compound if conditions" {
+    let e1 = err_blh("fn v(a: u64, b: u64) -> bite.View { <div><if a > b><p>hi</p></if></div> }")
+    assert e1.contains("parentheses")
+    let e2 = err_blh("fn v(a: u64, b: u64) -> bite.View { <div><if a == b><p>hi</p></if></div> }")
+    assert e2.contains("parentheses")
+}
+
+test "blh compiles inline for and keyed for with component tags" {
+    let src = """
+fn v(ids: [u64], prios: [(str, str)]) -> bite.View {
+  <div>
+    <select>
+      <for p in prios>
+        <option value={p.0}>{p.1}</option>
+      </for>
+    </select>
+    <ul>
+      <for id in ids key id>
+        <TodoRow {id} />
+      </for>
+    </ul>
+  </div>
+}
+"""
+    let out = ok_blh(src)
+    assert out.contains("bite.view_list(move _vl")
+    assert out.contains("bite.keyed_list()")
+    assert out.contains("TodoRow.tag(TodoRowProps { id: id })")
+    assert count_nls(out) == count_nls(src)
+}
+
+test "blh rejects inline HTML inside keyed for" {
+    let e = err_blh("fn v(ids: [u64]) -> bite.View { <ul><for id in ids key id><li>{id}</li></for></ul> }")
+    assert e.contains("component tag")
+}
+
+test "blh compiles PascalCase component tags with children and conditional props" {
+    let src = """
+fn v(open: bool, title: str) -> bite.View {
+  <Dialog
+    <if open>label="Open"</if>
+    <else>label="Closed"</else>
+    {title}
+  >
+    <h1>{title}</h1>
+    <CustomButton kind="primary" />
+  </Dialog>
+}
+"""
+    let out = ok_blh(src)
+    assert out.contains("Dialog.tag(DialogProps {")
+    assert out.contains("children:")
+    assert out.contains("CustomButton.tag(CustomButtonProps { kind: \"primary\" })")
+    assert count_nls(out) == count_nls(src)
+}
+
+test "blh compiles conditional attributes and directives inside opening tags" {
+    let src = """
+fn v(busy: bool, ok: bool, h: bite.Handler) -> bite.View {
+  <button type="button" class="Btn"
+    <if busy>
+      disabled aria-busy="true" class:loading
+    </if>
+    <else>
+      on:click={h}
+    </else>
+  >Save</button>
+}
+"""
+    let out = ok_blh(src)
+    assert out.contains("let _a0: bite.Hole = bite.empty()")
+    assert out.contains("bite.Hole.Flag { on: false }")
+    assert out.contains("bite.event_off()")
+    assert out.contains("bite.event_hole(h)")
+    assert out.contains("disabled=\\x01")
+    assert out.contains("aria-busy=\\x01")
+    assert out.contains("class:loading=\\x01")
+    assert out.contains("on:click=\\x01")
+    assert count_nls(out) == count_nls(src)
+}
+
+test "blh validates conditional opening-tag edge cases" {
+    let e_for = err_blh("fn v(xs: [str]) -> bite.View { <div <for x in xs>data-x={x}</for>></div> }")
+    assert e_for.contains("not allowed inside an opening tag")
+
+    let e_dup = err_blh("fn v(a: bool) -> bite.View { <button disabled <if a>disabled</if>>x</button> }")
+    assert e_dup.contains("duplicate attribute")
+
+    let e_prop = err_blh("fn v(a: bool) -> bite.View { <input <if a>value=\"hi\"</if>> }")
+    assert e_prop.contains("must be assigned on every branch")
+
+    let e_mix = err_blh("fn v(c: str, on: bool) -> bite.View { <div class={c} <if on>class:active</if>></div> }")
+    assert e_mix.contains("cannot mix dynamic `class`")
+}
+
+test "blh catches React typos and invalid HTML5 nesting" {
+    assert err_blh("fn v() -> bite.View { <div className=\"a\"></div> }").contains("`class`")
+    assert err_blh("fn v() -> bite.View { <button><button>x</button></button> }").contains("nested `<button>`")
+    assert err_blh("fn v() -> bite.View { <p><div>x</div></p> }").contains("cannot be nested inside `<p>`")
+}
