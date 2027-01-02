@@ -351,3 +351,42 @@ test "Custom emojis render in text, stay literal in code and unknown names, and 
     assert emoji_candidates(list, "p").is_empty()
     assert emoji_name_from_input("Party Cat!") == "party_cat"
 }
+
+priv fn hit_values(standard: Vec<StdEmoji>, custom: Vec<CustomEmoji>, q: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for h in search_emojis(standard, custom, q) { out.push(h.value.clone()) }
+    out
+}
+
+test "Picker search ranks names before keywords and finds a typed emoji" {
+    let standard = parse_std_emoji("🧑‍🚒\tfirefighter\t\n🔥\tfire\tburn\n🚒\tfire_engine\t\n🎉\ttada\tparty hooray\n👍\t+1 thumbsup\tapprove\n❤️\theart\tlove\n")
+    let custom: Vec<CustomEmoji> = [
+        CustomEmoji { name: "blobparty", hash: "", uploaded: false },
+        CustomEmoji { name: "party_cat", hash: "ab", uploaded: true },
+    ]
+    assert hit_values(standard, custom, "fire") == ["🔥", "🧑‍🚒", "🚒"]
+    assert hit_values(standard, custom, "fir") == ["🔥", "🧑‍🚒", "🚒"]
+    assert hit_values(standard, custom, "Fire Eng") == ["🚒"]
+    assert hit_values(standard, custom, ":par") == ["party_cat", "blobparty", "🎉"]
+    assert hit_values(standard, custom, "thumbs") == ["👍"]
+    assert hit_values(standard, custom, "👍🏽") == ["👍🏽"]
+    assert hit_values(standard, custom, "❤") == ["❤"]
+    assert hit_values(standard, custom, "🔥🎉").is_empty() && hit_values(standard, custom, "ä").is_empty() && hit_values(standard, custom, " ").is_empty()
+    assert emoji_label("1️⃣") == "1️⃣" && emoji_label("party_cat") == ":party_cat:"
+}
+
+test "Arrow keys in the picker's search field move the highlight" {
+    let app = SnackApp.new()
+    let rt = bite.Runtime.new()
+    rt.url = "/snack/channel/c7k9m2x"
+    let root_id = rt.mount_root<SnackApp>(app)
+    let root_gen = rt.owners[root_id.to_u64()].gen
+    for key in ["ArrowDown", "ArrowRight", "ArrowDown"] {
+        rt.dispatch_handler<SnackApp>(
+            mut app,
+            bite.Handler { owner: root_id, gen: root_gen, msg: bite.pack(picker_key_down.with()) },
+            bite.Event.Key { key: key.clone(), mods: bite.MOD_EDITING, composing: false },
+        )
+    }
+    assert app.picker_idx.untrack() == .Some(7u64)
+}

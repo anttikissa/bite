@@ -48,6 +48,9 @@ pub const R_EMOJI_LIST: u32 = 1041u32
 pub const R_EMOJI_GET: u32 = 1042u32
 pub const R_EMOJI_SAVE: u32 = 1043u32
 pub const R_EMOJI_DELETE: u32 = 1044u32
+pub const R_EMOJI_NAMES: u32 = 1045u32
+/// The last route above. The server sends every ID up to this one to `handle_v2_route`.
+pub const R_V2_LAST: u32 = R_EMOJI_NAMES
 
 pub const ROUTE_SNACK_API_V2_BASE: u32 = 1100u32
 pub const MAX_TEXT_REQ_BYTES: u64 = 65536u64
@@ -95,6 +98,7 @@ pub fn register_v2_routes(mut b: http.RouterBuilder) fails { http.RouteConflict 
     b.add(.Delete, "/api/snack/replies/{id}", R_REPLY_DELETE)?
     b.add(.Get, "/api/snack/emoji", R_EMOJI_LIST)?
     b.add(.Get, "/api/snack/emoji/{name}", R_EMOJI_GET)?
+    b.add(.Get, "/api/snack/emoji-names", R_EMOJI_NAMES)?
     b.add(.Post, "/api/snack/emoji/{name}", R_EMOJI_SAVE)?
     b.add(.Delete, "/api/snack/emoji/{name}", R_EMOJI_DELETE)?
 }
@@ -759,6 +763,16 @@ pub fn handle_v2_route(
     }
     if rid == R_EMOJI_LIST {
         return http.Outcome.Reply(http.Response.text(200u16, list_custom_emoji(emoji_dirs)).with_header("Cache-Control", "no-store"))
+    }
+    if rid == R_EMOJI_NAMES {
+        let .Some(names) = standard_emoji_names(emoji_dirs) else {
+            return http.Outcome.Reply(http.Response.text(404u16, "Emoji names missing"))
+        }
+        return http.Outcome.Reply(
+            http.Response.bytes(200u16, move names)
+                .with_content_type("text/plain; charset=utf-8")
+                .with_header("Cache-Control", "public, max-age=86400"),
+        )
     }
     if rid == R_EMOJI_GET {
         let .Some((path, mime)) = custom_emoji_file(emoji_dirs, req.param(0u64) ?? "") else {

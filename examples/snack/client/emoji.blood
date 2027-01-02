@@ -83,6 +83,150 @@ pub fn emoji_candidates(list: Vec<CustomEmoji>, q: str) -> Vec<str> {
     out
 }
 
+/// A standard emoji with its names and keywords, from `emoji/names.txt`.
+@derive(Eq, bind.Pack, bite.Schema)
+pub struct StdEmoji {
+    pub emoji: str
+    pub names: Vec<str>
+    pub tags: Vec<str>
+}
+
+/// One emoji in the picker. `src` is empty for a standard emoji.
+pub struct EmojiHit {
+    pub value: str
+    pub name: str
+    pub src: str
+}
+
+pub fn parse_std_emoji(body: str) -> Vec<StdEmoji> {
+    let out: Vec<StdEmoji> = []
+    for line in body.split("\n") {
+        let p = snack.common.trim_cr(line).split("\t")
+        if p.len() >= 3u64 { out.push(StdEmoji { emoji: p[0u64].clone(), names: p[1u64].split(" "), tags: p[2u64].split(" ") }) }
+    }
+    out
+}
+
+/// Removes skin tones and variation selectors, so that every form of an emoji compares equal.
+priv fn base_emoji(s: str) -> str {
+    s.replace("🏻", "").replace("🏼", "").replace("🏽", "").replace("🏾", "").replace("🏿", "").replace("️", "")
+}
+
+priv fn custom_hit(e: CustomEmoji) -> EmojiHit { EmojiHit { value: e.name.clone(), name: ":${e.name}:", src: emoji_src(e) } }
+
+priv fn std_hit(e: StdEmoji, value: str) -> EmojiHit { EmojiHit { value: value.clone(), name: e.names[0u64].replace("_", " "), src: "" } }
+
+/// 0 is the full name, 1 the start of the name, 2 the start of a later word, 3 any other part, 4 no match.
+priv fn name_rank(name: str, q: str) -> u64 {
+    if bite.str_eq(name, q) { return 0u64 }
+    if name.starts_with(q) { return 1u64 }
+    if name.contains("_${q}") || name.contains("-${q}") { return 2u64 }
+    if name.contains(q) { 3u64 } else { 4u64 }
+}
+
+pub const MAX_EMOJI_HITS: u64 = 60u64
+
+/// Finds emojis by name or keyword, best match first. A typed emoji finds itself and keeps its skin tone.
+pub fn search_emojis(standard: Vec<StdEmoji>, custom: Vec<CustomEmoji>, raw: str) -> Vec<EmojiHit> {
+    let typed = raw.trim()
+    let q = typed.lower().replace(":", "").replace(" ", "_")
+    if q.is_empty() { return [] }
+    let base = base_emoji(typed)
+    let ranked: Vec<Vec<EmojiHit>> = [[], [], [], [], []]
+    for e in custom {
+        let r = name_rank(e.name, q)
+        if r < 4u64 { ranked[r].push(custom_hit(e)) }
+    }
+    for e in standard {
+        if bite.str_eq(base_emoji(e.emoji), base) { return [std_hit(e, typed)] }
+        let best = 4u64
+        for n in e.names { best = std.num.min(best, name_rank(n, q)) }
+        if best < 4u64 { ranked[best].push(std_hit(e, e.emoji)) }
+        else if e.tags.any({ t => t.starts_with(q) }) { ranked[4u64].push(std_hit(e, e.emoji)) }
+    }
+    ranked[1u64].sort_by_key({ h => h.name.len() })
+    let out: Vec<EmojiHit> = []
+    for group in ranked {
+        for h in group { if out.len() < MAX_EMOJI_HITS { out.push(h.clone()) } }
+    }
+    out
+}
+
+/// What the picker shows: search results, or the standard palette and then all custom emojis.
+pub fn SnackApp.picker_hits(app: SnackApp, mut ctx: bite.Cx) -> Vec<EmojiHit> {
+    let q = app.picker_query.get(mut ctx)
+    let standard = app.std_emoji.get(mut ctx)
+    let custom = app.custom_emoji.get(mut ctx)
+    if !q.trim().is_empty() { return search_emojis(standard, custom, q) }
+    let out: Vec<EmojiHit> = []
+    for em in palette_emojis() {
+        let hit = EmojiHit { value: em.clone(), name: "", src: "" }
+        for e in standard { if bite.str_eq(e.emoji, em) { hit = std_hit(e, em); break } }
+        out.push(hit)
+    }
+    for e in custom { out.push(custom_hit(e)) }
+    out
+}
+
+/// Top of item `i` in the scroll area. Matches the sizes in EmojiPicker.css.
+priv fn picker_item_top(i: u64, searching: bool) -> f32 {
+    let top = 8.0f32 + (i / 6u64).to_f32() * 40.0f32
+    if searching { top + 24.0f32 } else if i >= palette_emojis().len() { top + 36.0f32 } else { top }
+}
+
+@derive(bite.EventHandler)
+fn picker_input(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
+    let .Input { text, .. } = ev else { return }
+    app.picker_query.set(mut ctx, text.clone())
+    app.picker_idx.set(mut ctx, if text.trim().is_empty() { .None } else { .Some(0u64) })
+    ctx.set_scroll(app.picker_scroll_ref, 0u32, 0u32)
+}
+
+@derive(bite.EventHandler)
+fn highlight_emoji(mut app: SnackApp, mut ctx: bite.Cx, i: u64) { app.picker_idx.set(mut ctx, .Some(i)) }
+
+@derive(bite.EventHandler)
+fn picker_key_down(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
+    let .Key { key, mods, composing } = ev else { return }
+    if (mods & (bite.MOD_CTRL | bite.MOD_META | bite.MOD_SHIFT | bite.MOD_ALT)) != 0u8 || composing { return }
+    let hits = app.picker_hits(mut ctx)
+    if bite.str_eq(key, "Enter") {
+        ctx.prevent_default()
+        let i = app.picker_idx.untrack() ?? hits.len()
+        if i < hits.len() { app.add_reaction(mut ctx, app.picker_msg.untrack(), hits[i].value) }
+        return
+    }
+    let step = match key { "ArrowDown" => 6i64, "ArrowUp" => -6i64, "ArrowRight" => 1i64, "ArrowLeft" => -1i64, _ => 0i64 }
+    if step == 0i64 || hits.is_empty() { return }
+    ctx.prevent_default()
+    let next = match app.picker_idx.untrack() { .Some(i) => i.to_i64() + step, .None => 0i64 }
+    if next < 0i64 || next >= hits.len().to_i64() { return }
+    app.picker_idx.set(mut ctx, .Some(next.to_u64()))
+    ctx.query_rect(0u32, app.picker_scroll_ref, ctx.on(show_highlight.with()))
+}
+
+/// Scrolls the grid just enough to show the highlighted emoji.
+@derive(bite.EventHandler)
+fn show_highlight(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
+    let .Measure { rects } = ev else { return }
+    let .Some(i) = app.picker_idx.untrack() else { return }
+    if rects.is_empty() { return }
+    let top = picker_item_top(i, !app.picker_query.untrack().trim().is_empty())
+    let r = rects[0u64]
+    if top - 8.0f32 < r.extra0 { ctx.set_scroll(app.picker_scroll_ref, (top - 8.0f32).to_u32(), 0u32) }
+    else if top + 44.0f32 > r.extra0 + r.h { ctx.set_scroll(app.picker_scroll_ref, (top + 44.0f32 - r.h).to_u32(), 0u32) }
+}
+
+/// Loads the standard emoji names when the picker first opens.
+pub fn SnackApp.load_std_emoji(mut app: SnackApp, mut ctx: bite.Cx) {
+    if app.std_emoji.untrack().is_empty() { let _ = ctx.fetch_get("/api/snack/emoji-names", ctx.on(std_emoji_loaded.with())) }
+}
+
+@derive(bite.EventHandler)
+fn std_emoji_loaded(mut app: SnackApp, mut ctx: bite.Cx, ev: bite.Event) {
+    if ev is .Net { kind: .Done, status: 200u16, data, .. } { app.std_emoji.set(mut ctx, parse_std_emoji(bite.bytes_to_str(data))) }
+}
+
 pub fn SnackApp.load_custom_emoji(mut app: SnackApp, mut ctx: bite.Cx) {
     let _ = ctx.fetch_get("/api/snack/emoji", ctx.on(custom_emoji_loaded.with()))
 }

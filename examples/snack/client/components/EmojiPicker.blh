@@ -1,0 +1,87 @@
+/// Reaction picker: search field, emoji grid, and the name of the highlighted emoji.
+namespace snack.client
+
+@derive(bite.Component)
+fn EmojiPicker(app: SnackApp, mut ctx: bite.Cx) -> bite.View {
+    let px = app.picker_x.get(mut ctx)
+    let py = app.picker_y.get(mut ctx)
+    let pos_style = "left:${px}px;top:${py}px;"
+
+    <div class="EmojiPicker" role="dialog" aria-label="Add reaction" style={pos_style} on:click={stop_prop}>
+      <div class="head">
+        <span>Add reaction</span>
+        <button type="button" class="x" aria-label="Close" on:click={close_popovers}>×</button>
+      </div>
+      <div class="field">
+        <input
+          type="text"
+          class="input"
+          placeholder="Search emojis"
+          aria-label="Search emojis"
+          autocomplete="off"
+          autocapitalize="off"
+          spellcheck="false"
+          value={app.picker_query.get(mut ctx)}
+          ref={app.picker_ref}
+          on:input={picker_input}
+          on:keydown={picker_key_down}
+        >
+      </div>
+      <EmojiResults />
+      <EmojiFoot />
+    </div>
+}
+
+@derive(bite.Component)
+fn EmojiResults(app: SnackApp, mut ctx: bite.Cx) -> bite.View {
+    let searching = !app.picker_query.get(mut ctx).trim().is_empty()
+    let hits = app.picker_hits(mut ctx)
+    let first = if searching { hits.len() } else { palette_emojis().len() }
+
+    <div class="scroll" ref={app.picker_scroll_ref}>
+      <if searching><div class="label">{if hits.is_empty() { "No emojis found" } else { "Search results" }}</div></if>
+      <div class="grid">
+        <for i in (0u64..first)><EmojiItem i={i} value={hits[i].value.clone()} src={hits[i].src.clone()} /></for>
+      </div>
+      <if (hits.len() > first)>
+        <div class="label">Custom</div>
+        <div class="grid">
+          <for i in (first..hits.len())><EmojiItem i={i} value={hits[i].value.clone()} src={hits[i].src.clone()} /></for>
+        </div>
+      </if>
+    </div>
+}
+
+// A component, so that a new highlight redraws two items and leaves the grid alone.
+@derive(bite.Component)
+fn EmojiItem(app: SnackApp, mut ctx: bite.Cx, i: u64, value: str, src: str) -> bite.View {
+    let active = app.picker_idx.is_selected(mut ctx, i)
+    <button
+      type="button"
+      class="item"
+      class:active={active}
+      aria-label={emoji_label(value)}
+      on:click={pick_emoji.with(value.clone())}
+      on:pointermove={highlight_emoji.with(i)}
+    >
+      <if src.is_empty()>{value}</if>
+      <else><img class="CustomEmoji" src={src} alt=""></else>
+    </button>
+}
+
+@derive(bite.Component)
+fn EmojiFoot(app: SnackApp, mut ctx: bite.Cx) -> bite.View {
+    let hits = app.picker_hits(mut ctx)
+    let i = app.picker_idx.get(mut ctx) ?? hits.len()
+
+    <div class="foot">
+      <if (i < hits.len())>
+        <span class="emoji">
+          <if hits[i].src.is_empty()>{hits[i].value}</if>
+          <else><img class="CustomEmoji" src={hits[i].src} alt=""></else>
+        </span>
+        <span class="name">{hits[i].name}</span>
+      </if>
+      <button type="button" class="btn" on:click={open_settings.with(4u8)}>Add emoji</button>
+    </div>
+}
