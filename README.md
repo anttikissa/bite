@@ -20,7 +20,7 @@ A reactive web framework for [Blood](https://github.com/anomalyco/blood) WebAsse
 
 **Blood + HTML > JS + XML**
 
-Blood HTML (`.blh`) is the version of JSX we always wanted: real HTML5 markup directly inside ordinary Blood code, with PascalCase component tags (`<TodoRow {id} />`, `<Dialog title="Hi">...</Dialog>`) and native `<if>` / `<match>` / `<for>` control flow. There is nothing to register, no virtual DOM, and no JavaScript toolchain.
+Blood HTML (`.blh`) is the version of JSX we always wanted: real HTML markup directly inside ordinary Blood code, with PascalCase component tags (`<TodoRow {id} />`, `<Dialog title="Hi">...</Dialog>`) and native `<if>` / `<match>` / `<for>` control flow. There is nothing to register, no virtual DOM, and no JavaScript toolchain.
 
 ```html
 @derive(bite.EventHandler)
@@ -57,7 +57,7 @@ fn view(app: App, mut ctx: bite.Cx) -> bite.View {
 }
 ```
 
-Void elements (`<input>`, `<br>`) need no `/>`, standard HTML attributes (`class`, `for`, `autocomplete`) work as written, and the compiler catches invalid HTML5 nesting early. See the [Blood HTML Reference](docs/reference/blh.md).
+Void elements (`<input>`, `<br>`) need no `/>`, standard HTML attributes (`class`, `for`, `autocomplete`) work as written, and the compiler catches invalid HTML nesting early. See the [Blood HTML Reference](docs/reference/blh.md).
 
 ## Why Bite and project goals
 
@@ -96,7 +96,7 @@ Bite was born on 2026-12-28. Because version numbers track Blood compiler releas
 |---|---|---|---|
 | **Phase 1: Feature parity** | Match modern React / Solid 2 app capabilities | Done | Core reactive UI, `Memo<T>`, routing with View Transitions, portals, HMR, `Loading`/`Errored`, DOM ref lifecycle, and zero-bundler JS interop all ship |
 | **Phase 2: Performance & footprint** | Within 10% of Solid 2 on DOM speed; less RAM than JS frameworks on real apps; < 50 KB Brotli hello-world transfer | Targets hit | Benchmarks on Blood `0.0.30` sit within 1.5% of Solid 2 on DOM speed (`1.046x` vs `1.030x`), beat Vue 3.5, `blood-web`, and React 19, and rank #1 on 10k-row tab RAM (`182.7 MB` vs `190.1 MB`), with 44.3 KB Brotli hello world |
-| **Phase 3: Ideal Blood DX** | Find the best way to express DOM UI in Blood | ~85% | Blood HTML (`.blh`) ships across all examples with HTML5 tags, `<if>` / `<match>` / `<for>`, PascalCase component tags, live `children: bite.View`, conditional opening-tag attributes, and compile-time static templates. Event handler shorthand and further DX polish remain |
+| **Phase 3: Ideal Blood DX** | Find the best way to express DOM UI in Blood | ~85% | Blood HTML (`.blh`) ships across all examples with HTML tags, `<if>` / `<match>` / `<for>`, PascalCase component tags, live `children: bite.View`, conditional opening-tag attributes, and compile-time static templates. Event handler shorthand and further DX polish remain |
 
 ### Phase 1 checklist
 
@@ -115,7 +115,7 @@ Bite was born on 2026-12-28. Because version numbers track Blood compiler releas
 
 Bite combines **component-owner reactivity** (like [Vue 3](https://vuejs.org/guide/extras/reactivity-in-depth.html), [MobX](https://mobx.js.org/understanding-reactivity.html), and [Preact Signals](https://preactjs.com/guide/v10/signals/)) with **compile-time static HTML templates and flat hole patching** (like [Lit](https://lit.dev/docs/templates/overview/)). Bite uses Solid 2's clear state names (`Signal`, `Memo`, `Projection`, `Loading`, `Errored`), with no virtual DOM and no hydration. Read [How Bite Works Under the Hood](docs/learn/how-bite-works.md) for architecture diagrams and detailed comparisons with Solid 2, Vue 3, Preact, MobX, Lit, React, and [`blood-web`](https://github.com/anomalyco/blood-web).
 
-- **Blood HTML (`.blh`) templates:** Real HTML5 tags (`<input>`, `<br>`, `<svg>`), `<if>` / `<else>` / `<match>` / `<case>` / `<for>`, conditional opening-tag attributes/directives, and PascalCase component tags (`<TodoRow {id} />`, `<Dialog title="...">...</Dialog>`) compiled at build time into precomputed static HTML strings and template hashes (`bite.static_builder`). Plain `.blood` files can still use `bite.html"""..."""`.
+- **Blood HTML (`.blh`) templates:** Real HTML tags (`<input>`, `<br>`, `<svg>`), `<if>` / `<else>` / `<match>` / `<case>` / `<for>`, conditional opening-tag attributes/directives, and PascalCase component tags (`<TodoRow {id} />`, `<Dialog title="...">...</Dialog>`) compiled at build time into precomputed static HTML strings and template hashes (`bite.static_builder`). Plain `.blood` files can still use `bite.html"""..."""`.
 - **Component-owner reactive state:** `Signal<T>`, `Collection<T>`, `Projection`, `Local<T>`, `Memo<T>`, and `Query<K, T>` record which component owners read which handles, rerunning only affected owners and patching only changed holes in the real DOM.
 - **Code-first routing:** `ctx.url()` subscribes to the browser URL, `url.match_path("/channels/:id")` parses typed params/queries, normal `<a href="/channels/2">` links navigate via History API, and `data-transition` or `ctx.navigate_transition` runs View Transitions.
 - **Keyed lists and portals:** `<for id in ids key id><Row {id} /></for>` reorders with LIS minimal moves and adopts owners across containers while keeping their DOM nodes and local state intact; portals render overlays (menus, dialogs) into `document.body`.

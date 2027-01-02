@@ -20,7 +20,7 @@ If you are new to Bite, read these guides in order:
 2. [Project shapes](/docs/project-shapes) shows how to configure full-stack apps with `server`, `workers`, `[settings]`, and multiple `[apps.<name>]`, browser-only demos, or pure SSR sites.
 3. [How Bite Works Under the Hood](/docs/concepts/how-bite-works) explains component-owner reactivity, flat static templates, keyed reconciliation, and how Bite compares to Solid 2, Vue 3, Preact, MobX, Lit, React, and `blood-web`.
 4. [Reactivity & State](/docs/concepts/reactivity) covers `Ids`, `Signal<T>`, `Memo<T>`, `Projection`, and `Local<T>`.
-5. [Components & Blood HTML (`.blh`)](/docs/concepts/components) covers `Program<S>`, `.blh` HTML5 templates, `<if>`/`<match>`/`<for>`, component tags with `children`, conditional attributes, and portals.
+5. [Components & Blood HTML (`.blh`)](/docs/concepts/components) covers `Program<S>`, `.blh` HTML templates, `<if>`/`<match>`/`<for>`, component tags with `children`, conditional attributes, and portals.
 6. [Collections](/docs/concepts/collections) covers keyed rows and grouped lists in `Collection<T>`.
 
 ## How these docs are organized

@@ -1,9 +1,9 @@
 # Components & Blood HTML (`.blh`)
 
-A Bite component is a Blood function that returns a `View`. An event handler is a function that updates state or runs browser commands. You mark both with `@derive` and write markup in **Blood HTML (`.blh`)**: real HTML5 tags and PascalCase components directly inside ordinary Blood code.
+A Bite component is a Blood function that returns a `View`. An event handler is a function that updates state or runs browser commands. You mark both with `@derive` and write markup in **Blood HTML (`.blh`)**: real HTML tags and PascalCase components directly inside ordinary Blood code.
 
 > **Coming from JSX? Blood + HTML > JS + XML**
-> Blood HTML is Bite's answer to JSX, built on HTML5 instead of XML. You still write markup inside ordinary functions and pass props and `children` to PascalCase component tags. Unlike JSX, void elements (`<input>`, `<br>`, `<img>`) need no `/>`, HTML comments (`<!-- ... -->`) work, whitespace stays HTML5-faithful without `{" "}` hacks, and `<if>`, `<match>`, and `<for>` replace nested ternaries and `.map()` chains. Unlike React JSX, standard HTML attributes (`class`, `for`, `autocomplete`, `tabindex`) work as written. See the [Blood HTML Reference](/docs/reference/blh) for a side-by-side comparison and the full rule set.
+> Blood HTML is Bite's answer to JSX, built on HTML instead of XML. You still write markup inside ordinary functions and pass props and `children` to PascalCase component tags. Unlike JSX, void elements (`<input>`, `<br>`, `<img>`) need no `/>`, HTML comments (`<!-- ... -->`) work, whitespace stays HTML-faithful without `{" "}` hacks, and `<if>`, `<match>`, and `<for>` replace nested ternaries and `.map()` chains. Unlike React JSX, standard HTML attributes (`class`, `for`, `autocomplete`, `tabindex`) work as written. See the [Blood HTML Reference](/docs/reference/blh) for a side-by-side comparison and the full rule set.
 
 ## Components and event handlers
 

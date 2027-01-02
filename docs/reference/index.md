@@ -22,7 +22,7 @@ Looking for `createContext` / `useContext`? Read [Context considered harmful](/d
 | Primitive | Purpose | Closest equivalent |
 |---|---|---|
 | `Program<S>`, components & event handlers | Where an app starts, and the functions that draw and handle events | Component functions and event handlers |
-| [Blood HTML (`.blh`)](/docs/reference/blh) | HTML5-first templates, `<if>`/`<match>`/`<for>`, component tags, live `children`, conditional attributes | Vue SFC templates, Svelte templates, Lit |
+| [Blood HTML (`.blh`)](/docs/reference/blh) | HTML templates, `<if>`/`<match>`/`<for>`, component tags, live `children`, conditional attributes | Vue SFC templates, Svelte templates, Lit |
 | `bite.html` | Inline Blood HTML string interpolator and directives | Lit `html\`...\`` |
 | `bite.for_each` | Keyed reactive child component list | [Solid `<For>`](https://docs.solidjs.com/reference/solid-js/components-jsx/for), React keyed `.map` |
 | `bite.for_each_view` | Inline sibling `ViewList` without owners | Inline fragment list |

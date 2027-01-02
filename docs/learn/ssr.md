@@ -55,7 +55,7 @@ pub fn render_orders_page(rows: [Order], notice_html: str) -> str {
 }
 ```
 
-At build time, Bite compiles every `.blh` function with a `mut <name>: bite.HtmlOut` parameter straight into coalesced byte-buffer writes and native Blood `for`/`if`/`match` loops — with zero `View` or `Hole` allocations, zero hydration markers, and the exact same HTML5 escaping, URL validation, ARIA boolean handling, and form-control rules as `bite.render_html`.
+At build time, Bite compiles every `.blh` function with a `mut <name>: bite.HtmlOut` parameter straight into coalesced byte-buffer writes and native Blood `for`/`if`/`match` loops — with zero `View` or `Hole` allocations, zero hydration markers, and the exact same HTML escaping, URL validation, ARIA boolean handling, and form-control rules as `bite.render_html`.
 
 Inside a `mut out: bite.HtmlOut` function, call helper writers directly inside braces:
 

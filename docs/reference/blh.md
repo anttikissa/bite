@@ -2,15 +2,15 @@
 
 **Blood + HTML > JS + XML**
 
-Blood HTML (`.blh`) is Bite's answer to JSX. A `.blh` file is ordinary Blood code that lets you write real HTML5 markup and PascalCase components directly in expression position, compiled by `bite dev` and `bite build` into precomputed `bite.static_builder(...)` calls with 1-to-1 line preservation.
+Blood HTML (`.blh`) is Bite's answer to JSX. A `.blh` file is ordinary Blood code that lets you write real HTML markup and PascalCase components directly in expression position, compiled by `bite dev` and `bite build` into precomputed `bite.static_builder(...)` calls with 1-to-1 line preservation.
 
-If you know JSX, the mental model is the same: functions return UI, `{expr}` interpolates values, `<>...</>` groups siblings, and `<Dialog title="Hi">...</Dialog>` passes typed props and `children`. The difference is that `.blh` builds on HTML5 and Blood instead of XML and JavaScript. You can mix `.blh` and plain `.blood` files freely in the same package.
+If you know JSX, the mental model is the same: functions return UI, `{expr}` interpolates values, `<>...</>` groups siblings, and `<Dialog title="Hi">...</Dialog>` passes typed props and `children`. The difference is that `.blh` builds on HTML and Blood instead of XML and JavaScript. You can mix `.blh` and plain `.blood` files freely in the same package.
 
 ## JSX vs Blood HTML
 
 | Feature | JSX | Blood HTML (`.blh`) |
 |---|---|---|
-| Base grammar | XML inside JavaScript/TypeScript | HTML5 inside Blood |
+| Base grammar | XML inside JavaScript/TypeScript | HTML inside Blood |
 | Void elements | Must self-close (`<input />`, `<br />`) | Need no `/>` (`<input>`, `<br>`) |
 | Non-void self-closing | Allowed (`<div />`) | Compile error (write `<div></div>`; SVG/MathML allow `/>`) |
 | Attribute names | React uses `className` and `htmlFor` | Standard HTML (`class`, `for`, `tabindex`); `className` and `htmlFor` fail at compile time |
@@ -19,18 +19,18 @@ If you know JSX, the mental model is the same: functions return UI, `{expr}` int
 | Conditionals & lists | Ternaries, `&&`, `.map()`, or wrapper components | `<if>` / `<else>`, exhaustive `<match>` / `<case>`, and `<for>` |
 | Conditional attributes | Per-attribute ternaries or `{...props}` spreads | `<if>` and `<match>` inside opening tags |
 | Components & props | `<TodoRow id={id} />`, `<Dialog>...</Dialog>` | `<TodoRow {id} />` shorthand, `<Dialog>...</Dialog>` with typed `children: bite.View` |
-| Comments & whitespace | `{/* comment */}`; line breaks need `{" "}` | `<!-- comment -->`; HTML5 whitespace preserved |
-| Invalid HTML5 nesting | Not checked by JSX syntax | Caught at compile time |
+| Comments & whitespace | `{/* comment */}`; line breaks need `{" "}` | `<!-- comment -->`; HTML whitespace preserved |
+| Invalid HTML nesting | Not checked by JSX syntax | Caught at compile time |
 | Raw HTML | `dangerouslySetInnerHTML` in React | `{@html expr}` |
 
-## HTML5 rules (not XML)
+## HTML rules (not XML)
 
 - **Void elements** need no self-closing slash: `<input type="text">`, `<br>`, `<hr>`, `<img src={url} alt={alt}>`.
 - **Non-void elements** must have a closing tag (`<div></div>`). Self-closing `<div />` is a compile error.
 - **Foreign elements** (`<svg>`, `<math>`) preserve exact attribute casing (`viewBox`, `preserveAspectRatio`) and allow self-closing tags like `<path d="..." />`.
 - **Real HTML/DOM attribute names:** Use `class`, `for`, `tabindex`, `autocomplete`, `readonly`, `stroke-width`. React renames (`className`, `htmlFor`, `onClick`) are rejected at compile time with a helpful correction.
 - **Comments:** Standard HTML comments `<!-- ... -->` are stripped at compile time while preserving line numbers.
-- **Whitespace:** Preserved verbatim like HTML5 — no `{" "}` hacks.
+- **Whitespace:** Preserved verbatim like HTML — no `{" "}` hacks.
 - **Invalid nesting caught early:** Nested `<button>`, nested `<a>`, block elements inside `<p>`, and duplicate attributes fail at compile time instead of letting the browser silently repair the DOM. The nesting checks also look through `<if>`, `<case>`, and `<for>`.
 
 ## Expressions and interpolation

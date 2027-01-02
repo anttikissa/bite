@@ -112,7 +112,7 @@ fn view(app: App, mut ctx: bite.Cx) -> bite.View {
 - `App.parts()` names the initial state and the outermost component.
 - `@derive(bite.Component)` marks a component owner function.
 - `@derive(bite.EventHandler)` marks an event handler function (`add.with(1)` passes typed arguments).
-- `.blh` compiles real HTML5 tags, `<match>`, and `<if>` into precomputed static templates with 1-to-1 line numbers.
+- `.blh` compiles real HTML tags, `<match>`, and `<if>` into precomputed static templates with 1-to-1 line numbers.
 
 `bite dev` and `bite build` compile `.blh` files and connect marked functions automatically. After you add, rename, or remove a `.blh` file or marked function, run `bite build` once before a plain `blood check` or `blood test`, or keep `bite dev` running.
 

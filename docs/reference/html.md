@@ -1,6 +1,6 @@
 # bite.html & Directives
 
-`bite.html"""..."""` is Bite's inline [Blood `@interpolator`](https://blood-lang.org) for building HTML views inside plain `.blood` files. For most UI components, prefer [Blood HTML (`.blh`)](/docs/reference/blh), which adds HTML5 syntax, `<if>`/`<match>`/`<for>`, PascalCase component tags, live `children`, conditional attributes, and compile-time static template hashing (`bite.static_builder`).
+`bite.html"""..."""` is Bite's inline [Blood `@interpolator`](https://blood-lang.org) for building HTML views inside plain `.blood` files. For most UI components, prefer [Blood HTML (`.blh`)](/docs/reference/blh), which adds HTML syntax, `<if>`/`<match>`/`<for>`, PascalCase component tags, live `children`, conditional attributes, and compile-time static template hashing (`bite.static_builder`).
 
 > **Compared to Solid 2, React, Svelte, and Vue:**
 > - Like [Solid JSX](https://docs.solidjs.com/concepts/components-and-jsx) or [lit-html](https://lit.dev/docs/templates/overview/), static HTML is cloned from a `<template>` element once and never re-parsed.

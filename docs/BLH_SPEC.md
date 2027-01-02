@@ -1,10 +1,10 @@
 # Blood HTML (`.blh`) - Specification 0.1
 
-Blood HTML is an HTML5-first markup syntax for Blood and Bite. A `.blh` file is ordinary Blood code that lets you write real HTML5 directly as a `bite.View` expression. The Bite compiler lowers each `.blh` file into standard `.blood` code using precomputed `bite.static_builder(...)` calls, with zero JavaScript toolchain and full parity between browser WebAssembly and server-side rendering.
+A Blood HTML (`.blh`) file is ordinary Blood code that lets you write real HTML directly as a `bite.View` expression. The Bite compiler lowers each `.blh` file into standard `.blood` code using precomputed `bite.static_builder(...)` calls, with zero JavaScript toolchain and full parity between browser WebAssembly and server-side rendering.
 
 ## 1. Goals
 
-- **HTML5, not XML.** Void elements (`<input>`, `<br>`, `<img>`, `<hr>`, etc.) need no `/>`. Non-void self-closing HTML tags (`<div/>`) are a compile error. Foreign content (`<svg>`, `<math>`) preserves exact casing and allows self-closing elements (`<path ... />`).
+- **HTML, not XML.** Void elements (`<input>`, `<br>`, `<img>`, `<hr>`, etc.) need no `/>`. Non-void self-closing HTML tags (`<div/>`) are a compile error. Foreign content (`<svg>`, `<math>`) preserves exact casing and allows self-closing elements (`<path ... />`).
 - **Standard HTML/DOM names.** Write `class`, `for`, `autocomplete`, `tabindex`, `aria-*`, `data-*`, `popovertarget`, and `viewBox`. React renames (`className`, `htmlFor`, `onClick`) are rejected with a clear hint.
 - **Native Blood expressions and tag control flow.** Use `<if>`, `<else if>`, `<else>`, `<match>`/`<case>`, and `<for>` in markup, with `(...)` for grouping compound expressions and `{...}` for interpolating values.
 - **Real components with children.** Write `<TodoRow {id} />` and `<Dialog title="Confirm">...</Dialog>` without `.with(...)` boilerplate.
