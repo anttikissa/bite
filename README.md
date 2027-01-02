@@ -56,10 +56,10 @@ Bite lets you write heavy browser compute, reactive UI, and a real-time server i
 
 Measured on Linux ARM64 (Hetzner Cloud CAX21, single core for servers) and macOS ARM64 (Apple Silicon) with full optimizations (`bite build --full`):
 
-- **Server capacity & memory:** Idles under **3 MB RAM** (`2.8 MB` vs Bun `1.4.4`'s `18.4 MB`), holds **35,000 live HTTP connections** in **9.6 MB RAM** with zero drops, and reaches **40,000 req/s** (`+86%` over Bun).
-- **Live SQLite + SSE chat:** Runs **1,000 live users** in **19.3 MB RAM** at **1.5 ms p99** -- about 3x less RAM and 10x lower latency than Bun.
-- **Browser speed & memory:** Matches Solid 2 on keyed DOM speed (`1.026x` vs `1.066x` on Linux ARM Chromium; `1.042x` vs `1.053x` on macOS Apple Silicon Chrome) and stays ahead of React 19 and Rust WebAssembly frameworks (Dioxus, Leptos, Silkenweb). Real browser tab process RAM (`28.7 MB` at 1,000 rows, `163.5 MB` at 10,000 rows) matches Solid 2 within 2% to 3% and uses 7% to 13% less RAM than React 19, Leptos, and Dioxus.
-- **Download size:** Minimal Hello World is **46.1 KB Brotli** (under the 50 KB target). The keyed table app transfers **52.6 KB Brotli** -- smaller than React 19 (`57.8 KB`) and Dioxus (`116.5 KB`), close to Leptos (`49.3 KB`), and larger than Solid 2 (`20.0 KB`).
+- **Server memory & headroom (synthetic vs Bun `1.4.4`):** 2.8 MB idle RAM (`18.4 MB` in Bun), 19.3 MB RAM for 1,000 live SQLite+SSE users at 1.5 ms p99 (`50.7 MB` / `15.7 ms` in Bun), ~50% more concurrent chat users before saturation, and 35,000 live HTTP connections in 9.6 MB RAM. Native servers in Rust, Zig, or Go are expected to be comparable.
+- **Browser DOM performance:** Matches Solid 2 (`1.026x` vs `1.066x` on Linux ARM Chromium; `1.042x` vs `1.053x` on macOS ARM Chrome) and outperforms React 19 (`1.620x`), Dioxus (`1.122x`), and Leptos (`1.212x`).
+- **Browser memory:** Real OS tab RAM (`28.7 MB` at 1,000 rows, `163.5 MB` at 10,000 rows) matches Solid 2 within 2% to 3% and uses 7% to 13% less RAM than React 19, Leptos, and Dioxus.
+- **Minimum download size:** ~46 KB Brotli floor (Hello World is 46.1 KB for the WebAssembly runtime and JS host), so tiny apps cannot beat VanillaJS (1.0 KB) or Solid 2 (20.0 KB). The keyed table app transfers 52.6 KB (`-9%` vs React 19, `-55%` vs Dioxus). Real-world app comparisons against React and Solid ports of Snack are planned.
 
 See [BENCHMARKS.md](BENCHMARKS.md) for descriptions of every tested framework, full tables, and methodology.
 

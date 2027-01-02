@@ -1,42 +1,39 @@
 # Bite Benchmarks
 
-Full browser and server benchmark data for Bite `v0.0.30.7` on Blood `0.0.30` (measured 2027-01-01).
+Browser and server measurements for Bite `v0.0.30.7` on Blood `0.0.30` (measured 2027-01-01).
 
-Bite is built around one compiled language, clear docs, and a toolchain that works out of the box. Good performance is a natural side effect of compiling Blood cleanly rather than chasing microbenchmarks.
+## Summary
 
-## Key takeaways
-
-1. **One server core goes much further than JS.** On a single Linux ARM core, Bite idles under 3 MB RAM and runs 1,000 live SQLite+SSE users in 19 MB RAM at 1.5 ms p99 -- about 3x less RAM and 10x lower latency than Bun.
-2. **Browser tab RAM matches Solid 2 and beats heavier stacks.** Measured as real OS process RAM (DOM, JS heap, and WebAssembly memory together), Bite uses 28.7 MB at 1,000 rows and 163.5 MB at 10,000 rows -- within 2% to 3% of Solid 2, and 7% to 13% less than React 19, Leptos, and Dioxus.
-3. **Browser DOM speed sits in the top tier.** On Linux ARM Chromium, Bite (`1.026x` baseline) matches Solid 2 (`1.066x`, within 4%), stays ahead of the Rust WebAssembly frameworks (`1.12x` to `1.21x`), and is 37% faster than React 19 (`1.620x`). macOS Apple Silicon Chrome confirms the same tier (`1.042x` vs Solid 2's `1.053x`).
-4. **Compact for WebAssembly, larger than JS-only frameworks.** On the keyed table app, Bite transfers 52.6 KB Brotli -- smaller than React 19 (57.8 KB) and less than half of Dioxus (116.5 KB), while Solid 2 ships 20.0 KB because it needs no WebAssembly runtime. Hello World is 46.1 KB Brotli.
+1. **Server memory footprint and headroom:** 2.8 MB idle RAM and 19.3 MB for 1,000 live SQLite+SSE users at 1.5 ms p99 on one Linux ARM core, compared to Bun `1.4.4` at 18.4 MB idle and 50.7 MB / 15.7 ms p99. On the same synthetic workload, Bite serves roughly 50% more concurrent chat users before saturation than Bun (1,500 users at 86 ms p99 vs Bun saturating at 2.3 s p99). Only Bun was measured; native servers in Rust, Zig, or Go are expected to be comparable.
+2. **Browser DOM performance:** Matches Solid 2 (`1.026x` vs `1.066x` baseline on Linux ARM Chromium; `1.042x` vs `1.053x` on macOS ARM Chrome) and outperforms React 19 (`1.620x`), Dioxus (`1.122x`), and Leptos (`1.212x`).
+3. **Browser memory footprint:** Real OS tab process RAM (28.7 MB at 1,000 rows, 163.5 MB at 10,000 rows) matches Solid 2 within 2% to 3% and uses 7% to 13% less RAM than React 19, Leptos, and Dioxus.
+4. **Minimum download size:** Every Bite app has a ~46 KB Brotli floor (Hello World is 46.1 KB for Blood's WebAssembly runtime and Bite's 12.2 KB JS host). Tiny apps cannot beat hand-written VanillaJS (1.0 KB) or Solid 2 (20.0 KB). On the keyed table app, Bite transfers 52.6 KB -- smaller than React 19 (57.8 KB) and Dioxus (116.5 KB). Comparisons on larger apps against React and Solid ports of Snack are planned.
 
 ## What was tested
 
 - **Bite (`v0.0.30.7`, Blood):** Blood UI compiled to WebAssembly with a small JS host, plus a native Blood HTTP and SQLite server.
-- **Solid 2 (`2.0.6`, JavaScript):** Fine-grained reactive JS framework with no virtual DOM, widely considered the fastest JS UI framework.
-- **React (`19.3.1`, JavaScript):** The most widely used JS UI framework, built around a virtual DOM (`react-hooks`).
-- **`vanillajs-lite` (JavaScript, baseline only):** Minimal hand-written DOM code written solely for this benchmark. Nobody builds real apps this way; it exists only as the `1.000x` reference baseline.
+- **Solid 2 (`2.0.6`, JavaScript):** Fine-grained reactive JS framework with no virtual DOM.
+- **React (`19.3.1`, JavaScript):** Virtual-DOM JS UI framework (`react-hooks`).
+- **`vanillajs-lite` (JavaScript, baseline only):** Minimal hand-written DOM code written solely for this benchmark. Not a viable framework for real apps; included only as the `1.000x` lower-bound reference.
 - **Dioxus (`0.7.2`, Rust -> WebAssembly):** Full-stack Rust UI framework with React-like components.
 - **Leptos (`0.7`, Rust -> WebAssembly):** Full-stack Rust UI framework with fine-grained reactive signals.
-- **Silkenweb (`0.9.0`, Rust -> WebAssembly):** Lean reactive Rust UI framework focused on small WebAssembly size and speed.
-- **Bun (`1.4.4`, JavaScript/TypeScript):** Fast all-in-one JS runtime with a built-in HTTP server and SQLite driver, used as the server baseline.
+- **Bun (`1.4.4`, JavaScript/TypeScript):** JS runtime with a built-in HTTP server and SQLite driver, used as the server baseline.
 
-## Methodology & machines
+## Methodology and hardware
 
-- **Linux ARM64 (Hetzner Cloud CAX21, 4-vCPU Ampere Neoverse-N1, 8 GB RAM):** Ran all 7 browser frameworks in Chromium `158.0.8127.36` (interleaved in one run; 5 speed runs and 3 fresh-tab OS memory runs per workload, medians reported) and all single-core server tests (Blood `0.0.30` vs Bun `1.4.4`).
-- **macOS ARM64 (Apple Silicon):** Ran a 4-framework Chrome `159.0.8154.113` speed cross-check (5 runs each) covering Bite, Solid 2, React 19, and `vanillajs-lite`.
-- **Build settings:** Bite apps and servers were built with full optimizations (`bite build --full`, plus a `wasm-opt` size pass matching the Rust WebAssembly contenders). Competing browser builds are the official keyed builds from `krausest/js-framework-benchmark`. All 7 passed keyed DOM identity checks before timing.
+- **Linux ARM64 (Hetzner Cloud CAX21, 4-vCPU Ampere Neoverse-N1, 8 GB RAM):** Ran all 6 browser targets in Chromium `158.0.8127.36` (interleaved in one run; 5 speed runs and 3 fresh-tab OS memory runs per workload, medians reported) and all single-core server tests (Blood `0.0.30` vs Bun `1.4.4`).
+- **macOS ARM64 (Apple Silicon):** Ran a 4-target Chrome `159.0.8154.113` speed cross-check (5 runs each) covering Bite, Solid 2, React 19, and `vanillajs-lite`.
+- **Build settings:** Bite apps and servers used full optimizations (`bite build --full`, plus a `wasm-opt` size pass matching the Rust WebAssembly builds). Competing browser builds are the official keyed builds from `krausest/js-framework-benchmark`. All targets passed keyed DOM identity checks before timing.
 
 ---
 
 ## 1. Browser DOM speed (`js-framework-benchmark`, keyed)
 
-Lower is better. All ratios use `vanillajs-lite` (`1.000x`, hand-written JS baseline, not a framework) as the reference.
+Lower is better. Ratios use `vanillajs-lite` (`1.000x`, hand-written JS baseline, not a framework) as the reference.
 
-### Linux ARM64 Chromium 158 summary (all 7 frameworks)
+### Linux ARM64 Chromium 158 summary (6 targets)
 
-`vanillajs-lite` is the hand-written reference baseline (`1.000x`). Among real frameworks, **Bite** (`1.026x`) and **Solid 2** (`1.066x`) sit together in the top tier within 3.8%, ahead of the Rust WebAssembly frameworks (Dioxus, Silkenweb, and Leptos by 8.6% to 15.4%) and React 19 (by 36.7%).
+Among real frameworks, **Bite** (`1.026x`) and **Solid 2** (`1.066x`) are within 3.8%, ahead of Dioxus (`-8.6%`), Leptos (`-15.4%`), and React 19 (`-36.7%`).
 
 | Framework | Language | vs `vanillajs-lite` (baseline) | Bite vs framework |
 |---|---|---:|---:|
@@ -44,7 +41,6 @@ Lower is better. All ratios use `vanillajs-lite` (`1.000x`, hand-written JS base
 | **Bite** (`v0.0.30.7`) | Blood -> WASM | **+2.6% (1.026x)** | -- |
 | Solid 2 (`2.0.6`) | JS | +6.6% (1.066x) | **-3.8%** |
 | Dioxus (`0.7.2`) | Rust -> WASM | +12.2% (1.122x) | **-8.6%** |
-| Silkenweb (`0.9.0`) | Rust -> WASM | +15.5% (1.155x) | **-11.2%** |
 | Leptos (`0.7`) | Rust -> WASM | +21.2% (1.212x) | **-15.4%** |
 | React `19.3.1` | JS | +62.0% (1.620x) | **-36.7%** |
 
@@ -52,21 +48,21 @@ Lower is better. All ratios use `vanillajs-lite` (`1.000x`, hand-written JS base
 
 Bold marks the fastest real framework on each test (excluding the hand-written `vanillajs-lite` reference).
 
-| Test | `vanilla` | Bite | Solid 2 | Dioxus | Silkenweb | Leptos | React 19 |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| Create 1,000 rows | 215.7 ms | 214.4 ms | **210.7 ms** | 223.7 ms | 225.3 ms | 254.2 ms | 228.6 ms |
-| Replace 1,000 rows | 188.3 ms | **195.9 ms** | 236.0 ms | 242.4 ms | 249.8 ms | 280.1 ms | 291.3 ms |
-| Update every 10th | 134.3 ms | **140.2 ms** | 148.1 ms | 142.9 ms | 148.9 ms | 144.5 ms | 163.5 ms |
-| Select row | 54.0 ms | 49.6 ms | **43.4 ms** | 43.7 ms | 56.3 ms | 56.9 ms | 67.2 ms |
-| Swap two rows | 97.3 ms | **113.2 ms** | 116.3 ms | 113.9 ms | 118.0 ms | 117.9 ms | 918.1 ms |
-| Remove one row | 81.0 ms | **82.2 ms** | 86.4 ms | 84.9 ms | 88.5 ms | 88.5 ms | 91.3 ms |
-| Create 10,000 rows | 1,546.9 ms | **1,638.8 ms** | 1,694.5 ms | 1,852.7 ms | 1,860.3 ms | 2,087.0 ms | 2,179.4 ms |
-| Append 1,000 rows | 250.5 ms | 264.7 ms | **226.8 ms** | 280.1 ms | 236.9 ms | 258.0 ms | 260.4 ms |
-| Clear 1,000 rows | 97.6 ms | **93.7 ms** | 126.6 ms | 145.8 ms | 147.6 ms | 150.6 ms | 193.6 ms |
+| Test | `vanilla` | Bite | Solid 2 | Dioxus | Leptos | React 19 |
+|---|---:|---:|---:|---:|---:|---:|
+| Create 1,000 rows | 215.7 ms | 214.4 ms | **210.7 ms** | 223.7 ms | 254.2 ms | 228.6 ms |
+| Replace 1,000 rows | 188.3 ms | **195.9 ms** | 236.0 ms | 242.4 ms | 280.1 ms | 291.3 ms |
+| Update every 10th | 134.3 ms | **140.2 ms** | 148.1 ms | 142.9 ms | 144.5 ms | 163.5 ms |
+| Select row | 54.0 ms | 49.6 ms | **43.4 ms** | 43.7 ms | 56.9 ms | 67.2 ms |
+| Swap two rows | 97.3 ms | **113.2 ms** | 116.3 ms | 113.9 ms | 117.9 ms | 918.1 ms |
+| Remove one row | 81.0 ms | **82.2 ms** | 86.4 ms | 84.9 ms | 88.5 ms | 91.3 ms |
+| Create 10,000 rows | 1,546.9 ms | **1,638.8 ms** | 1,694.5 ms | 1,852.7 ms | 2,087.0 ms | 2,179.4 ms |
+| Append 1,000 rows | 250.5 ms | 264.7 ms | **226.8 ms** | 280.1 ms | 258.0 ms | 260.4 ms |
+| Clear 1,000 rows | 97.6 ms | **93.7 ms** | 126.6 ms | 145.8 ms | 150.6 ms | 193.6 ms |
 
-### macOS ARM64 (Apple Silicon) Chrome 159 cross-check (4 frameworks, `runs=5`)
+### macOS ARM64 (Apple Silicon) Chrome 159 cross-check (4 targets, `runs=5`)
 
-A paired run on macOS Apple Silicon Chrome confirmed the same tier: Bite (`1.042x`) and Solid 2 (`1.053x`) are effectively tied (1.0% apart), and Bite is 25.9% faster than React 19. The Rust WebAssembly frameworks were measured on Linux ARM64 only.
+On macOS Apple Silicon Chrome, Bite (`1.042x`) and Solid 2 (`1.053x`) are 1.0% apart, and Bite is 25.9% faster than React 19. Dioxus and Leptos were measured on Linux ARM64 only.
 
 | Framework | Language | vs `vanillajs-lite` (baseline) | Bite vs framework |
 |---|---|---:|---:|
@@ -91,37 +87,35 @@ A paired run on macOS Apple Silicon Chrome confirmed the same tier: Bite (`1.042
 
 ## 2. Browser tab memory (real OS process RAM)
 
-Every value below is the **actual unshared RAM (`Private_Dirty`)** used by that tab's Linux ARM64 Chromium 158 renderer process, read from `/proc/<pid>/smaps_rollup` after garbage collection (median of 3 fresh tabs per workload). Lower is better. Percentage differences compare every entry against **Solid 2** (the leanest real framework); `vanillajs-lite` is included as a non-framework reference.
+Values are unshared RAM (`Private_Dirty`) for each tab's Linux ARM64 Chromium 158 renderer process, read from `/proc/<pid>/smaps_rollup` after garbage collection (median of 3 fresh tabs per workload). Lower is better. Percentages compare against **Solid 2** (the leanest real framework); `vanillajs-lite` is listed as a non-framework reference.
 
-**Solid 2** is the leanest framework. **Bite** stays within 3.4% of Solid 2 at 1,000 rows and within 1.7% at 10,000 rows, while using the least RAM of all WebAssembly frameworks at 10,000 rows and after 5x create/clear: **8.3% to 9.6% less than Leptos**, **10.3% to 13.0% less than Dioxus**, and **6.9% to 11.0% less than React 19**.
+**Solid 2** uses the least RAM among real frameworks. **Bite** stays within 3.4% of Solid 2 at 1,000 rows and 1.7% at 10,000 rows, and uses less RAM than React 19 (`-7.1%` / `-11.0%`), Leptos (`-8.3%` / `-9.6%`), and Dioxus (`-10.3%` / `-13.0%`).
 
 | Framework | Language | Idle | 1,000 rows | 10,000 rows | After 5x clear |
 |---|---|---:|---:|---:|---:|
 | `vanillajs-lite` *(reference, not a framework)* | JS | -6.5% (7.9 MB) | -9.0% (25.3 MB) | -9.6% (145.4 MB) | -15.3% (13.4 MB) |
 | **Solid 2** (`2.0.6`) *(framework baseline)* | JS | **8.5 MB** | **27.8 MB** | **160.7 MB** | **15.9 MB** |
 | **Bite** (`v0.0.30.7`) | Blood -> WASM | +13.5% (9.6 MB) | +3.4% (28.7 MB) | +1.7% (163.5 MB) | +5.9% (16.8 MB) |
-| Silkenweb (`0.9.0`) | Rust -> WASM | +11.7% (9.5 MB) | +3.1% (28.6 MB) | +2.7% (165.0 MB) | +8.8% (17.3 MB) |
 | Leptos (`0.7`) | Rust -> WASM | +12.9% (9.6 MB) | +12.8% (31.3 MB) | +12.6% (180.9 MB) | +25.6% (19.9 MB) |
 | React `19.3.1` | JS | +10.2% (9.4 MB) | +11.1% (30.9 MB) | +14.2% (183.6 MB) | +8.1% (17.2 MB) |
 | Dioxus (`0.7.2`) | Rust -> WASM | +17.1% (9.9 MB) | +15.3% (32.0 MB) | +16.9% (187.9 MB) | +42.5% (22.6 MB) |
 
-**Why OS process RAM instead of Chrome's JS memory API:** The standard `js-framework-benchmark` memory test calls `performance.measureUserAgentSpecificMemory()`. In Chromium, that API omits `WebAssembly.Memory` (filling a 16 MB WebAssembly heap changed its reading by 0.0003 MB, whereas a 16 MB JS `ArrayBuffer` added 16.00 MB), which hides every WebAssembly framework's heap. Reading real OS process RAM (`Private_Dirty`) counts DOM nodes, the JS heap, WebAssembly linear memory, and compiled code together -- what the user's machine actually spends.
+**Measurement note:** The standard `js-framework-benchmark` memory test calls `performance.measureUserAgentSpecificMemory()`. In Chromium, that API omits `WebAssembly.Memory` (filling a 16 MB WebAssembly heap changed its reading by 0.0003 MB, whereas a 16 MB JS `ArrayBuffer` added 16.00 MB). Reading OS process `Private_Dirty` counts DOM nodes, JS heap, WebAssembly linear memory, and compiled code together.
 
 ---
 
 ## 3. Transfer and bundle sizes
 
-All Brotli sizes use `brotli -q 11`. Every WebAssembly row sums the `.wasm` module and its JavaScript glue or host (`host/bite.min.js` for Bite).
+All Brotli sizes use `brotli -q 11`. Every WebAssembly row sums the `.wasm` module and its JavaScript host or glue (`host/bite.min.js` for Bite).
 
 ### Framework comparison (keyed table app, plus Bite Hello World)
 
-Solid 2 is smallest among real frameworks because it ships no WebAssembly runtime. Among WebAssembly frameworks, Bite's `.wasm` binary (40.4 KB Brotli) is smaller than Silkenweb (41.2 KB), Leptos (46.1 KB), and Dioxus (106.8 KB); adding Bite's shared 12.2 KB JS host puts the total at 52.6 KB -- 9.0% smaller than React 19 and 54.8% smaller than Dioxus.
+Bite's Hello World floor is 46.1 KB Brotli (34.0 KB WASM + 12.2 KB JS host), so tiny apps cannot beat VanillaJS or Solid 2. On the keyed table app, Bite's `.wasm` binary (40.4 KB) is smaller than Leptos (46.1 KB) and Dioxus (106.8 KB); total transfer with the JS host is 52.6 KB (`-9.0%` vs React 19, `-54.8%` vs Dioxus).
 
 | App | Language | Raw | Brotli (`-q 11`) | Breakdown |
 |---|---|---:|---:|---|
 | `vanillajs-lite` *(reference, not a framework)* | JS | 2.3 KB | **1.0 KB** | `Main.js` (993 B) |
 | **Solid 2** (`2.0.6`) | JS | 56.9 KB | **20.0 KB** | `main.js` (20,015 B) |
-| Silkenweb (`0.9.0`) | Rust -> WASM | 176.8 KB | **44.9 KB** | 41.2 KB WASM + 3.7 KB JS |
 | **Bite Hello World** (`v0.0.30.7`) | Blood -> WASM | 121.9 KB | **46.1 KB** | 34.0 KB WASM + 12.2 KB host JS |
 | Leptos (`0.7`) | Rust -> WASM | 193.5 KB | **49.3 KB** | 46.1 KB WASM + 3.2 KB JS |
 | **Bite Benchmark** (`v0.0.30.7`) | Blood -> WASM | 141.2 KB | **52.6 KB** | 40.4 KB WASM + 12.2 KB host JS |
@@ -130,7 +124,7 @@ Solid 2 is smallest among real frameworks because it ships no WebAssembly runtim
 
 ### Bite host and example WASM sizes (default `bite build`)
 
-The default `bite build` compiles faster than `bite build --full`, and its files are slightly larger.
+Default `bite build` compiles faster than `bite build --full`, with slightly larger binaries.
 
 | Artifact | Raw | Brotli (`-q 11`) |
 |---|---:|---:|
@@ -147,7 +141,9 @@ The default `bite build` compiles faster than `bite build --full`, and its files
 
 ## 4. Server performance (Linux ARM64, single core)
 
-All server runs execute on one **Hetzner Cloud CAX21** (Linux ARM64, 4-vCPU Ampere Neoverse-N1, 8 GB RAM) with a single-core server process and a native C `epoll` load generator on the other cores. Both engines run identical routes, payloads, and SQLite schemas (`WAL` journal mode, `synchronous = NORMAL`). The test uses its own Slack-style API without sign-in or private messages, which the Snack example has since gained.
+All server runs execute on one **Hetzner Cloud CAX21** (Linux ARM64, 4-vCPU Ampere Neoverse-N1, 8 GB RAM) with a single-core server process and a native C `epoll` load generator on the other cores. Both engines run identical routes, payloads, and SQLite schemas (`WAL` journal mode, `synchronous = NORMAL`).
+
+This is a synthetic benchmark: it omits TLS termination, authentication, rate limiting, file uploads, and complex queries found in production API servers. Only Bun `1.4.4` was measured; native servers in Rust, Zig, or Go are expected to perform in a comparable range.
 
 ### 4.1 Idle HTTP server memory
 
@@ -158,9 +154,9 @@ Measured from `/proc/<pid>/smaps_rollup` after warming one request to `/api/slac
 | Resident set size (RSS) | **Bite (-84.6%)** | **2.8 MB** (2,904 KB) | 18.4 MB (18,832 KB) |
 | Proportional set size (PSS) | **Bite (-50.7%)** | **1.7 MB** (1,783 KB) | 3.5 MB (3,616 KB) |
 
-### 4.2 Slack-style chat workload (SQLite + multi-channel SSE)
+### 4.2 Synthetic chat workload (SQLite + multi-channel SSE)
 
-Each simulated user holds 2 persistent TCP sockets (one API socket + one live SSE stream) and belongs to 50 channels out of 500 total (~9,800 seeded messages). Operations mix 70% new messages and thread replies, 20% reaction toggles, and 10% edits (recent and up to 24 hours old), each committed to SQLite and fanned out over SSE to every online member of that channel. Each run measures 10 seconds after ramp-up.
+Each simulated user holds 2 persistent TCP sockets (one API socket + one live SSE stream) and belongs to 50 channels out of 500 total (~9,800 seeded messages). Operations mix 70% new messages and thread replies, 20% reaction toggles, and 10% edits, each committed to SQLite and fanned out over SSE to online channel members. Each run measures 10 seconds after ramp-up.
 
 | Users (sockets) | Engine | p99 vs Bun | Ops/s | SSE msgs/s | p50 | p95 | p99 | Max | Peak RSS | Avg CPU | Drops |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -171,7 +167,7 @@ Each simulated user holds 2 persistent TCP sockets (one API socket + one live SS
 | 2,000 (4,000) | **Bite (Blood `0.0.30`)** | **-72.7%** | 193.8 | 106,235 | 441.2 ms | 1,427.3 ms | 1,725.6 ms | 1,820.1 ms | 79.2 MB | 98.5% | 0 |
 | 2,000 (4,000) | Bun `1.4.4` (baseline) | baseline | 96.4 | 60,891 | 3,790.6 ms | 6,166.7 ms | 6,321.5 ms | 6,331.5 ms | 72.5 MB | 100.3% | 0 |
 
-At 2,000 users, Bite delivers 74.5% more live SSE messages (`106.2k` vs `60.9k` msgs/s) and 2.0x the write ops/s, with 72.7% lower p99 latency (+9.3% peak RAM). Both servers are at the limit of one core there.
+At 1,500 users, Bite still holds 86 ms p99 (70% CPU) while Bun is saturated at 2.3 s p99 (100% CPU). At 2,000 users, both servers saturate one core; Bite delivers 74.5% more SSE events/s (`106.2k` vs `60.9k`) and 2.0x the write ops/s.
 
 ### 4.3 High-concurrency HTTP keep-alive scaling
 
@@ -196,4 +192,4 @@ Persistent HTTP/1.1 keep-alive connections, each sending 1 `GET /api/slack/chann
 | Low-latency (`50 ms` pacing) | Bun `1.4.4` (baseline) | 20,006 | 2.07 ms | 7.21 ms | 11.71 ms | 22.20 ms | 38.8 MB | 97.2% | 0 |
 | Peak (`40 ms` pacing) | Bun `1.4.4` (baseline) | 21,488 | 22.73 ms | 48.22 ms | 50.97 ms | 53.65 ms | 38.6 MB | 102.5% | 0 |
 
-Bite completed every request at the highest load tested (39,998 req/s) at 94.1% CPU, so its limit is above that figure. Bun reached its limit at 21,488 req/s.
+Bite completed every request at the highest load tested (39,998 req/s) at 94.1% CPU; Bun reached its limit at 21,488 req/s.

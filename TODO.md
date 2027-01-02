@@ -37,3 +37,7 @@ Today `bite dev` watches only the `.blood` files inside the current package's ow
 
 - [ ] Read local path and workspace dependencies from `package.blood` and `workspace.blood` in Bite's file watcher, and include their reachable source files in the watch set.
 - [ ] Remove the main site server's manual `shared_watch_dirs` workaround for `pkg/bite` in `server/main.blood` once automatic watching covers it.
+
+## Real-world app benchmarks
+
+- [ ] Build matching React and Solid 2 ports of Snack (`examples/snack`) and compare real-world transfer size, browser tab RAM, startup/interaction speed, and developer/agent ergonomics against Bite.
