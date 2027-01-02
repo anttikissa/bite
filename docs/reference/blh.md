@@ -42,7 +42,15 @@ You can mix `.blh` and plain `.blood` files freely in the same package.
 
 Use `on:click={reset}` for a function marked with `@derive(bite.EventHandler)`. Use `on:click={remove.with(item.id)}` to save the current ID when Bite renders the button. The click runs `remove` with that ID. If the handler declares `ev: bite.Event`, Bite also passes the event. Omit `ev` and `ctx` from the handler when you do not use them.
 
-The function that renders the button needs one `bite.Cx` parameter. Its name can vary. To use a different context, write `on:click={other.on(reset.with())}`. If you already have a `bite.Handler`, pass it directly. Ordinary function calls still run during rendering.
+The function that renders the button needs one `bite.Cx` parameter. Its name can vary. If you already have a `bite.Handler`, pass it directly. Ordinary function calls still run during rendering.
+
+> **Watch out for nested callbacks.** If the enclosing function takes `ctx` and a callback receives `rctx`, `on:click={retry}` still uses `ctx`. To bind the button to the callback's context, name it explicitly:
+
+```html
+{errored.show(mut ctx, body, { msg, mut rctx =>
+    <div>{msg}<button type="button" on:click={rctx.on(retry.with())}>Retry</button></div>
+})}
+```
 
 ## Control-flow tags
 
