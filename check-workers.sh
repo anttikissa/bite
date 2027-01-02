@@ -22,6 +22,13 @@ alive() { # PIDS...
   done
 }
 
+bite=
+cleanup() {
+  [ -z "$bite" ] || kill -KILL "$bite" $(descendants "$bite") 2>/dev/null || true
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM HUP
+
 echo "==> Building $APP" >&2
 (cd "$APP" && "$BITE" build) >"$LOG" 2>&1 || { cat "$LOG" >&2; exit 1; }
 
@@ -48,6 +55,7 @@ for mode in serve dev; do
       sleep 0.1
     done
     wait "$bite" 2>/dev/null || true
+    bite=
     if [ -n "$left" ]; then
       ps -o pid,ppid,args -p $left >&2 || true
       kill -KILL $left 2>/dev/null || true
