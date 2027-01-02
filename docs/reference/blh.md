@@ -130,6 +130,25 @@ Keyed `<for ... key k>` requires a `u64` key expression. Its direct body is one 
 </for>
 ```
 
+### Local variables inside a body
+
+To name a value inside `<for>`, `<if>`, `<else>`, or `<case>`, write a Blood block in double braces. Put the `let` lines first and the markup last:
+
+```html
+<for photo in photos> {{
+  let url = "/thumb/${photo.id}"
+  let caption = if photo.alt.is_empty() { photo.name } else { photo.alt }
+  <figure>
+    <img src={url} alt={caption}>
+    <figcaption>{caption}</figcaption>
+  </figure>
+}} </for>
+```
+
+The outer braces insert a Blood expression. The inner braces make that expression a block. Each variable exists only inside its block, and each loop item gets its own copy. Double braces work the same way in `bite.View` and `bite.HtmlOut` functions.
+
+A keyed `<for ... key k>` accepts only one component, so put its local variables inside that component.
+
 ## Component tags and `children`
 
 Any `@derive(bite.Component)` function with a PascalCase name can be invoked as a tag. Bite's deriver automatically generates `{Name}Props` and `{Name}.tag(...)` so Blood checks prop names, types, and missing required props at compile time.

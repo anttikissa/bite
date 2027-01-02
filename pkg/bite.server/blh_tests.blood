@@ -265,6 +265,52 @@ test "write_package_blh rejects two files with the same generated name" {
     }
 }
 
+test "blh keeps local variables in double braces inside for, if, else and case bodies" {
+    let src = """
+namespace demo
+
+@blh_stream(write_gallery)
+pub fn gallery(photos: [str], n: u64, on: bool) -> bite.View {
+    <div>
+      <for photo in photos> {{
+        let url = thumb(photo)
+        <figure>{url}</figure>
+      }} </for>
+      <if on> {{
+        let yes = n + 1u64
+        <b>{yes}</b>
+      }} </if>
+      <else> {{
+        let no = n + 2u64
+        <i>{no}</i>
+      }} </else>
+      <match n>
+        <case 0>none</case>
+        <case k> {{
+          let twice = k * 2u64
+          <p>{twice}</p>
+        }} </case>
+      </match>
+    </div>
+}
+"""
+    match compile_blh_parts(src, "Gallery.blh") {
+        .Err { .. } => assert false
+        .Ok { value } => {
+            let ssr = value.ssr ?? ""
+            for local in ["let url = thumb(photo)", "let yes = n + 1u64", "let no = n + 2u64", "let twice = k * 2u64"] {
+                assert value.main.contains(local)
+                assert ssr.contains(local)
+            }
+            for name in ["url", "yes", "no", "twice"] {
+                assert value.main.contains("_b0.val(${name})")
+                assert ssr.contains("bite.HtmlOut.text(mut _blh_out, ${name})")
+            }
+            assert count_nls(value.main) == count_nls(src)
+        }
+    }
+}
+
 test "blh lowers raw html directive" {
     let out = ok_blh("fn v(s: str) -> bite.View { <div>{@html s}</div> }")
     assert out.contains("bite.raw_html(s)")
