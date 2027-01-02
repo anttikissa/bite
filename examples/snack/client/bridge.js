@@ -389,8 +389,22 @@ function emojiPick() {
   });
 }
 
+// Takes a pasted image from anywhere on the page while the Emoji tab is open.
+function emojiPaste({ emit }) {
+  const onPaste = (ev) => {
+    const file = [...(ev.clipboardData?.files || [])].find((f) => f.type.startsWith("image/"));
+    if (!file) return;
+    ev.preventDefault();
+    // A rejected bridge call would end the listener, so send the error as data.
+    uploadEmojiImage(file).then(emit, (err) => emit("error\t" + err.message));
+  };
+  document.addEventListener("paste", onPaste);
+  return () => document.removeEventListener("paste", onPaste);
+}
+
 export const bridge = {
   "snack.emoji.pick": emojiPick,
+  "snack.emoji.paste": emojiPaste,
   "snack.feed.watch": feedWatch,
   "snack.feed.call": feedCall,
   "snack.clipboard.copy": clipboardCopy,
