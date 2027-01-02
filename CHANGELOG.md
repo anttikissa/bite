@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.30.9 — 2027-01-02
+
+- In `.blh`, read signal fields with `get()` and change them with `set(value)`. Bite tracks reads in components and memos automatically.
+- Use event handlers directly in `.blh`, for example `on:click={reset}`.
+- `bite check` checks your app without building it. Error messages point to the original `.blh` lines.
+- Templates display all integer types correctly, including large `u64` values.
+
 ## 0.0.30.8 — 2027-01-02
 
 - Blood HTML (`.blh`) templates with standard HTML5 tags, `<if>`, `<else>`, `<match>`, `<case>`, `<for>`, conditional opening-tag attributes and directives, `{@html expr}`, and PascalCase component tags with live `children` support.
