@@ -72,9 +72,9 @@ Bite lets you write heavy browser compute, reactive UI, and a real-time server i
 Browser runs measured on Apple M5 macOS Chrome 159 (with Linux ARM64 Chromium 158 as a cross-check); server runs measured on one Linux ARM64 core (Hetzner Cloud CAX21), all with full optimizations (`bite build --full`):
 
 - **Server memory & headroom (synthetic vs Bun `1.4.4`):** 2.8 MB idle RAM (`18.4 MB` in Bun), 19.3 MB RAM for 1,000 live SQLite+SSE users at 1.5 ms p99 (`50.7 MB` / `15.7 ms` in Bun), ~50% more concurrent chat users before saturation, and 35,000 live HTTP connections in 9.6 MB RAM. Native servers in Rust, Zig, or Go are expected to be comparable.
-- **Browser DOM performance:** On Apple M5 macOS Chrome (6 targets interleaved), Bite (`0.957x` baseline) finishes first overall: **4.9% faster** than Solid 2 (`1.006x`), **6.5% faster** than Leptos (`1.023x`), **7.9% faster** than Dioxus (`1.039x`), and **21.3% faster** than React 19 (`1.217x`).
-- **Browser memory:** Real OS tab RAM on macOS (`Physical footprint`: `40.2 MB` at 1,000 rows, `183.1 MB` at 10,000 rows) beats every real framework at both 1,000 rows (`-0.2%` vs Solid 2) and 10,000 rows (`-3.7%` vs Solid 2's `190.1 MB`, `-13.6%` to `-16.5%` less than React 19, Leptos, and Dioxus).
-- **Minimum download size:** ~44 KB Brotli floor (Hello World is 44.3 KB for the WebAssembly runtime and JS host), so tiny apps cannot beat VanillaJS (1.0 KB) or Solid 2 (20.0 KB). The keyed table app transfers 49.8 KB (`-13.8%` vs React 19, `-57.2%` vs Dioxus, right beside Leptos at 49.3 KB). Real-world app comparisons against React and Solid ports of Snack are planned.
+- **Browser DOM performance:** On Apple M5 macOS Chrome (11 targets interleaved), Bite (`1.046x` baseline) sits in the top tier alongside Solid 2 (`1.030x`, `+1.5%`), `blood-web-slots` (`1.032x`), Leptos (`1.039x`), Silkenweb (`1.048x`), Svelte 5 (`1.051x`), and Dioxus (`1.053x`), while running **2.7% faster** than Vue 3.5 (`1.074x`), **9.1% faster** than `blood-web` VDOM (`1.151x`), and **17.6% faster** than React 19 (`1.270x`). Bite is fastest overall on 10,000-row creation (`203.2 ms`).
+- **Browser memory:** Real OS tab RAM on macOS (`Physical footprint`: `40.2 MB` at 1,000 rows, `182.7 MB` at 10,000 rows) is the **lowest among all 10 real frameworks at 10,000 rows** (`-3.8%` vs Svelte 5, `-3.9%` vs Solid 2, `-12.9%` vs Vue 3.5, `-13.5%` vs React 19, `-13.9%` vs Leptos, `-16.9%` vs Dioxus, and `-17.0%` vs `blood-web` VDOM).
+- **Minimum download size:** ~44 KB Brotli floor (Hello World is 44.3 KB for the WebAssembly runtime and JS host), so tiny apps cannot beat VanillaJS (1.0 KB), Svelte 5 (9.7 KB), Solid 2 (20.0 KB), `blood-web-slots` (23.3 KB), or Vue 3.5 (23.4 KB). The keyed table app transfers 49.8 KB (`-13.8%` vs React 19, `-57.2%` vs Dioxus, right beside Leptos at 49.3 KB). Real-world app comparisons against React and Solid ports of Snack are planned.
 
 See [BENCHMARKS.md](BENCHMARKS.md) for descriptions of every tested framework, full tables, and methodology.
 
@@ -91,7 +91,7 @@ Bite was born on 2026-12-28. Because version numbers track Blood compiler releas
 | Phase | Goal | Progress | Status |
 |---|---|---|---|
 | **Phase 1: Feature parity** | Match modern React / Solid 2 app capabilities | Done | Core reactive UI, `Memo<T>`, routing with View Transitions, portals, HMR, `Loading`/`Errored`, DOM ref lifecycle, and zero-bundler JS interop all ship |
-| **Phase 2: Performance & footprint** | Within 10% of Solid 2 on DOM speed; less RAM than JS frameworks on real apps; < 50 KB Brotli hello-world transfer | Targets hit | Benchmarks on Blood `0.0.30` beat Solid 2 on DOM speed (`0.957x` vs `1.006x`) and 10k-row tab RAM (`183.1 MB` vs `190.1 MB`), with 44.3 KB Brotli hello world |
+| **Phase 2: Performance & footprint** | Within 10% of Solid 2 on DOM speed; less RAM than JS frameworks on real apps; < 50 KB Brotli hello-world transfer | Targets hit | Benchmarks on Blood `0.0.30` sit within 1.5% of Solid 2 on DOM speed (`1.046x` vs `1.030x`), beat Vue 3.5, `blood-web`, and React 19, and rank #1 on 10k-row tab RAM (`182.7 MB` vs `190.1 MB`), with 44.3 KB Brotli hello world |
 | **Phase 3: Ideal Blood DX** | Find the best way to express DOM UI in Blood | ~85% | Blood HTML (`.blh`) ships across all examples with HTML5 tags, `<if>` / `<match>` / `<for>`, PascalCase component tags, live `children: bite.View`, conditional opening-tag attributes, and compile-time static templates. Event handler shorthand and further DX polish remain |
 
 ### Phase 1 checklist
@@ -115,7 +115,7 @@ Bite combines **component-owner reactivity** (like [Vue 3](https://vuejs.org/gui
 - **Component-owner reactive state:** `Signal<T>`, `Collection<T>`, `Projection`, `Local<T>`, `Memo<T>`, and `Query<K, T>` record which component owners read which handles, rerunning only affected owners and patching only changed holes in the real DOM.
 - **Code-first routing:** `ctx.url()` subscribes to the browser URL, `url.match_path("/channels/:id")` parses typed params/queries, normal `<a href="/channels/2">` links navigate via History API, and `data-transition` or `ctx.navigate_transition` runs View Transitions.
 - **Keyed lists and portals:** `<for id in ids key id><Row {id} /></for>` reorders with LIS minimal moves and adopts owners across containers while keeping their DOM nodes and local state intact; portals render overlays (menus, dialogs) into `document.body`.
-- **Standalone WASM and thin JS host:** Apps compile to freestanding WebAssembly modules driven by `host/bite.js` in dev and pre-minified `host/bite.min.js` (`12.2 KB` Brotli) in prod, with zero JS runtime needed for users.
+- **Standalone WASM and thin JS host:** Apps compile to freestanding WebAssembly modules driven by `host/bite.js` in dev and pre-minified `host/bite.min.js` (`12.5 KB` Brotli) in prod, with zero JS runtime needed for users.
 - **Blood `pkg/http` dev/prod server:** `bite` runs on Blood's first-party `http` package with HMR, Brotli, `--proxy`, and SSE via `http.SseHub`.
 
 ## Native SSR without hydration

@@ -5,25 +5,29 @@ Browser and server measurements for Bite `v0.0.30.8` on Blood `0.0.30` (measured
 ## Summary
 
 1. **Server memory footprint and headroom:** 2.8 MB idle RAM and 19.3 MB for 1,000 live SQLite+SSE users at 1.5 ms p99 on one Linux ARM core, compared to Bun `1.4.4` at 18.4 MB idle and 50.7 MB / 15.7 ms p99. On the same synthetic workload, Bite serves roughly 50% more concurrent chat users before saturation than Bun (1,500 users at 86 ms p99 vs Bun saturating at 2.3 s p99). Direct-to-bytes `.blh` SSR renders 1,000 rows 73.9% faster than `blood-web` (`76.2 us` vs `292.2 us`). Only Bun and `blood-web` were measured; native servers in Rust, Zig, or Go are expected to be comparable.
-2. **Browser DOM performance:** On Apple M5 macOS Chrome (6 targets interleaved), Bite (`0.957x` baseline) finishes first overall: **4.9% faster** than Solid 2 (`1.006x`), **6.5% faster** than Leptos (`1.023x`), **7.9% faster** than Dioxus (`1.039x`), and **21.3% faster** than React 19 (`1.217x`), winning 1,000-row creation (`40.2 ms`) and 1,000-row clear (`30.2 ms`).
-3. **Browser memory footprint:** On Apple M5 macOS Chrome (OS `Physical footprint`), Bite uses **40.2 MB** at 1,000 rows (`-0.2%` vs Solid 2's `40.3 MB`) and **183.1 MB** at 10,000 rows -- **3.7% less** than Solid 2 (`190.1 MB`), **13.6% less** than React 19 (`211.8 MB`), **14.8% less** than Leptos (`214.9 MB`), and **16.5% less** than Dioxus (`219.3 MB`).
-4. **Minimum download size:** Every Bite app has a ~44 KB Brotli floor (Hello World is **44.3 KB** for Blood's WebAssembly runtime and Bite's 12.5 KB JS host). Tiny apps cannot beat hand-written VanillaJS (1.0 KB) or Solid 2 (20.0 KB). On the keyed table app, Bite transfers **49.8 KB** -- right beside Leptos (49.3 KB), **13.8% smaller** than React 19 (57.8 KB), and **57.2% smaller** than Dioxus (116.5 KB). Comparisons on larger apps against React and Solid ports of Snack are planned.
+2. **Browser DOM performance:** On Apple M5 macOS Chrome (11 targets interleaved), Bite (`1.046x` baseline) finishes in the top tier alongside Solid 2 (`1.030x`, `+1.5%`), `blood-web-slots` (`1.032x`), Leptos (`1.039x`), Silkenweb (`1.048x`), Svelte 5 (`1.051x`), and Dioxus (`1.053x`), while running **2.7% faster** than Vue 3.5 (`1.074x`), **9.1% faster** than `blood-web` VDOM (`1.151x`), and **17.6% faster** than React 19 (`1.270x`). Bite is fastest overall on 10,000-row creation (`203.2 ms`).
+3. **Browser memory footprint:** On Apple M5 macOS Chrome (OS `Physical footprint`), Bite uses the **least RAM among all 10 real frameworks at 10,000 rows** (**182.7 MB**): **3.8% less** than Svelte 5 (`190.0 MB`), **3.9% less** than Solid 2 (`190.1 MB`), **12.9% less** than Vue 3.5 (`209.7 MB`), **13.5% less** than React 19 (`211.2 MB`), **13.9% less** than Leptos (`212.2 MB`), **16.9% less** than Dioxus (`219.9 MB`), and **17.0% less** than `blood-web` VDOM (`220.1 MB`), just ahead of `blood-web-slots` (`183.0 MB`).
+4. **Minimum download size:** Every Bite app has a ~44 KB Brotli floor (Hello World is **44.3 KB** for Blood's WebAssembly runtime and Bite's 12.5 KB JS host). Tiny apps cannot beat hand-written VanillaJS (1.0 KB), Svelte 5 (9.7 KB), Solid 2 (20.0 KB), `blood-web-slots` (23.3 KB), or Vue 3.5 (23.4 KB). On the keyed table app, Bite transfers **49.8 KB** -- right beside Leptos (49.3 KB), **13.8% smaller** than React 19 (57.8 KB), and **57.2% smaller** than Dioxus (116.5 KB). Comparisons on larger apps against React and Solid ports of Snack are planned.
 
 ## What was tested
 
 - **Bite (`v0.0.30.8`, Blood):** Blood HTML (`.blh`) UI compiled to WebAssembly with a small JS host, plus a native Blood HTTP and SQLite server.
 - **Solid 2 (`2.0.6`, JavaScript):** Fine-grained reactive JS framework with no virtual DOM.
+- **Svelte (`5.42`, JavaScript):** Compiled fine-grained reactive JS framework with runes.
+- **Vue (`3.5.39`, JavaScript):** Reactive component framework with compiled templates and VDOM patching.
 - **React (`19.3.1`, JavaScript):** Virtual-DOM JS UI framework (`react-hooks`).
 - **`vanillajs-lite` (JavaScript, baseline only):** Minimal hand-written DOM code written solely for this benchmark. Not a viable framework for real apps; included only as the `1.000x` lower-bound reference.
-- **Dioxus (`0.7.2`, Rust -> WebAssembly):** Full-stack Rust UI framework with React-like components.
+- **`blood-web` & `blood-web-slots` (Blood -> WebAssembly):** Another Blood 0.0.30 web framework (`0ceb45c`), tested in both its default flat-arena VDOM mode (`blood-web`) and its low-level VDOM-free slot-template mode (`blood-web-slots`).
+- **Silkenweb (Rust -> WebAssembly):** Fine-grained reactive Rust UI framework with no virtual DOM.
 - **Leptos (`0.7`, Rust -> WebAssembly):** Full-stack Rust UI framework with fine-grained reactive signals.
+- **Dioxus (`0.7.2`, Rust -> WebAssembly):** Full-stack Rust UI framework with React-like components.
 - **Bun (`1.4.4`, JavaScript/TypeScript):** JS runtime with a built-in HTTP server and SQLite driver, used as the server baseline.
 
 ## Methodology and hardware
 
-- **Browser machine (primary): macOS ARM64 (Apple M5, 24 GB RAM, macOS 27.2.1), Google Chrome `159.0.8154.113`.** All 6 browser targets ran interleaved in one session: 5 CPU runs per test and 3 fresh-tab OS memory runs per workload (`vmmap --summary` `Physical footprint`, matching Activity Monitor's Memory column), medians reported.
-- **Server machine: Linux ARM64 (Hetzner Cloud CAX21, 4-vCPU Ampere Neoverse-N1, 8 GB RAM).** Ran all single-core server tests (Blood `0.0.30` vs Bun `1.4.4`), plus a secondary Linux ARM64 Chromium `158.0.8127.36` browser cross-check noted in footnotes below.
-- **Build settings:** Bite apps and servers used full optimizations (`bite build --full`, plus a `wasm-opt` size pass matching the Rust WebAssembly builds). Competing browser builds are the official keyed builds from `krausest/js-framework-benchmark`. All targets passed keyed DOM identity checks before timing.
+- **Browser machine (primary): macOS ARM64 (Apple M5, 24 GB RAM, macOS 27.2.1), Google Chrome `159.0.8154.113`.** All 11 browser targets ran interleaved in one session: 5 CPU runs per test and 3 fresh-tab OS memory runs per workload (`vmmap --summary` `Physical footprint`, matching Activity Monitor's Memory column), medians reported.
+- **Server machine: Linux ARM64 (Hetzner Cloud CAX21, 4-vCPU Ampere Neoverse-N1, 8 GB RAM).** Ran all single-core server tests (Blood `0.0.30` vs Bun `1.4.4` and `blood-web` SSR), plus a secondary Linux ARM64 Chromium `158.0.8127.36` browser cross-check noted in footnotes below.
+- **Build settings:** Bite apps and servers used full optimizations (`bite build --full`, plus a `wasm-opt` size pass matching the Rust WebAssembly builds). Competing JS and Rust browser builds are the official keyed builds from `krausest/js-framework-benchmark`; `blood-web` builds are its own keyed table benchmarks. All 11 targets passed keyed DOM identity checks before timing.
 
 ---
 
@@ -31,34 +35,41 @@ Browser and server measurements for Bite `v0.0.30.8` on Blood `0.0.30` (measured
 
 Measured in **macOS ARM64 (Apple M5) Google Chrome 159**, 5 runs per test (click to paint). Lower is better. Ratios use `vanillajs-lite` (`1.000x`, hand-written JS baseline, not a framework) as the reference.
 
-### Apple M5 macOS Chrome 159 summary (6 targets)
+### Apple M5 macOS Chrome 159 summary (11 targets)
 
-**Bite (`v0.0.30.8`)** finishes first overall at **`0.957x`** (`-4.3%` vs `vanillajs-lite`), ahead of Solid 2 (`1.006x`, `-4.9%`), Leptos (`1.023x`, `-6.5%`), Dioxus (`1.039x`, `-7.9%`), and React 19 (`1.217x`, `-21.3%`). All 6 targets ran interleaved in the same session.
+**Solid 2 (`2.0.6`)** finishes first among real frameworks at **`1.030x`** (`+3.0%` vs `vanillajs-lite`), with seven frameworks clustered inside a 2.2% band because browser layout and paint dominate click-to-paint time on Apple M5: Solid 2 (`1.030x`), `blood-web-slots` (`1.032x`), Leptos (`1.039x`), **Bite (`1.046x`)**, Silkenweb (`1.048x`), Svelte 5 (`1.051x`), and Dioxus (`1.053x`). **Bite** finishes ahead of Vue 3.5 (`1.074x`, `-2.7%`), `blood-web` VDOM (`1.151x`, `-9.1%`), and React 19 (`1.270x`, `-17.6%`).
 
-| Framework | Language | vs `vanillajs-lite` (baseline) | Bite vs framework |
-|---|---|---:|---:|
-| **Bite** (`v0.0.30.8`) *(winner)* | Blood -> WASM | **-4.3% (0.957x)** | -- |
-| `vanillajs-lite` *(reference, not a framework)* | JS | baseline (1.000x) | -4.3% |
-| Solid 2 (`2.0.6`) | JS | +0.6% (1.006x) | **-4.9%** |
-| Leptos (`0.7`) | Rust -> WASM | +2.3% (1.023x) | **-6.5%** |
-| Dioxus (`0.7.2`) | Rust -> WASM | +3.9% (1.039x) | **-7.9%** |
-| React `19.3.1` | JS | +21.7% (1.217x) | **-21.3%** |
+Across pure script execution time (sum of `medianScriptMs` across all 9 tests, excluding browser paint), Bite uses **`44.9 ms`** -- behind `blood-web-slots` (`36.3 ms`), Solid 2 (`37.7 ms`), and Svelte 5 (`39.4 ms`), and ahead of Silkenweb (`55.9 ms`), Vue 3.5 (`63.2 ms`), Dioxus (`72.4 ms`), `blood-web` VDOM (`77.2 ms`), Leptos (`81.7 ms`), and React 19 (`184.1 ms`).
+
+| Framework | Language | vs `vanillajs-lite` (baseline) | Bite vs framework | Total script CPU (9 tests) |
+|---|---|---:|---:|---:|
+| `vanillajs-lite` *(reference, not a framework)* | JS | baseline (1.000x) | +4.6% | 22.8 ms |
+| **Solid 2** (`2.0.6`) *(winner)* | JS | **+3.0% (1.030x)** | +1.5% | 37.7 ms |
+| `blood-web-slots` | Blood -> WASM | +3.2% (1.032x) | +1.3% | **36.3 ms** |
+| Leptos (`0.7`) | Rust -> WASM | +3.9% (1.039x) | +0.6% | 81.7 ms |
+| **Bite** (`v0.0.30.8`) | Blood -> WASM | +4.6% (1.046x) | -- | 44.9 ms |
+| Silkenweb | Rust -> WASM | +4.8% (1.048x) | **-0.2%** | 55.9 ms |
+| Svelte (`5.42`) | JS | +5.1% (1.051x) | **-0.5%** | 39.4 ms |
+| Dioxus (`0.7.2`) | Rust -> WASM | +5.3% (1.053x) | **-0.7%** | 72.4 ms |
+| Vue (`3.5.39`) | JS | +7.4% (1.074x) | **-2.7%** | 63.2 ms |
+| `blood-web` (VDOM) | Blood -> WASM | +15.1% (1.151x) | **-9.1%** | 77.2 ms |
+| React `19.3.1` | JS | +27.0% (1.270x) | **-17.6%** | 184.1 ms |
 
 ### Apple M5 macOS Chrome 159 per-test medians (`runs=5`, click to paint)
 
 Bold marks the fastest real framework on each test (excluding the hand-written `vanillajs-lite` reference).
 
-| Test | `vanilla` | Bite | Solid 2 | Leptos | Dioxus | React 19 |
-|---|---:|---:|---:|---:|---:|---:|
-| Create 1,000 rows | 44.0 ms | **40.2 ms** | 49.1 ms | 51.5 ms | 51.1 ms | 49.4 ms |
-| Replace 1,000 rows | 40.2 ms | 41.3 ms | 45.8 ms | **35.6 ms** | 48.3 ms | 47.0 ms |
-| Update every 10th | 40.1 ms | 37.5 ms | 40.7 ms | **36.6 ms** | 40.1 ms | 41.3 ms |
-| Select row | 28.0 ms | 24.4 ms | 26.6 ms | 25.2 ms | **23.1 ms** | 24.7 ms |
-| Swap two rows | 38.7 ms | 36.7 ms | 38.0 ms | 37.5 ms | **35.6 ms** | 111.8 ms |
-| Remove one row | 29.3 ms | 33.9 ms | **29.5 ms** | 34.2 ms | 33.8 ms | 34.8 ms |
-| Create 10,000 rows | 207.4 ms | 223.9 ms | **213.4 ms** | 252.3 ms | 241.3 ms | 310.5 ms |
-| Append 1,000 rows | 48.8 ms | 46.0 ms | 48.0 ms | 48.3 ms | 45.6 ms | **44.7 ms** |
-| Clear 1,000 rows | 38.4 ms | **30.2 ms** | 33.1 ms | 40.7 ms | 40.8 ms | 39.9 ms |
+| Test | `vanilla` | Bite | Solid 2 | Svelte 5 | Vue 3.5 | `bw-slots` | `blood-web` | Silkenweb | Leptos | Dioxus | React 19 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Create 1,000 rows | 41.8 ms | 46.6 ms | **38.1 ms** | 39.1 ms | 49.2 ms | 42.8 ms | 44.2 ms | 48.5 ms | 42.0 ms | 44.2 ms | 39.9 ms |
+| Replace 1,000 rows | 38.3 ms | 43.8 ms | 40.7 ms | 40.3 ms | 38.2 ms | 41.2 ms | 47.8 ms | **35.8 ms** | 40.1 ms | 46.6 ms | 44.8 ms |
+| Update every 10th | 34.4 ms | 30.9 ms | 37.0 ms | 37.6 ms | 35.4 ms | 36.1 ms | 42.1 ms | **29.8 ms** | 36.2 ms | 37.1 ms | 41.9 ms |
+| Select row | 23.7 ms | 27.1 ms | 24.3 ms | **24.1 ms** | 27.8 ms | 24.2 ms | 29.7 ms | 27.9 ms | 28.5 ms | 30.5 ms | 28.5 ms |
+| Swap two rows | 35.2 ms | 29.3 ms | 36.6 ms | 37.1 ms | 40.1 ms | 35.2 ms | 43.3 ms | 38.4 ms | **26.2 ms** | 29.2 ms | 96.6 ms |
+| Remove one row | 34.8 ms | 29.9 ms | 35.6 ms | 35.6 ms | 28.2 ms | 32.2 ms | 38.2 ms | 29.5 ms | 27.7 ms | **27.1 ms** | 28.2 ms |
+| Create 10,000 rows | 209.6 ms | **203.2 ms** | 214.5 ms | 214.8 ms | 231.7 ms | 208.0 ms | 243.6 ms | 226.3 ms | 255.0 ms | 231.4 ms | 324.4 ms |
+| Append 1,000 rows | 44.2 ms | 53.1 ms | 42.5 ms | 47.6 ms | 51.1 ms | 43.9 ms | **39.3 ms** | 48.4 ms | 53.6 ms | 45.4 ms | 47.9 ms |
+| Clear 1,000 rows | 28.2 ms | 38.8 ms | 33.1 ms | 33.9 ms | **32.3 ms** | 34.9 ms | 35.3 ms | 35.8 ms | 34.3 ms | 34.2 ms | 39.7 ms |
 
 *Linux ARM64 footnote (Chromium 158, `v0.0.30.7`, 5 runs):* On the slower Linux ARM server CPU, script time is a larger share of each frame and Bite finished first among real frameworks at `1.026x`, ahead of Solid 2 (`1.066x`, `-3.8%`), Dioxus (`1.122x`, `-8.6%`), Leptos (`1.212x`, `-15.4%`), and React 19 (`1.620x`, `-36.7%`).
 
@@ -66,20 +77,25 @@ Bold marks the fastest real framework on each test (excluding the hand-written `
 
 ## 2. Browser tab memory (real OS process RAM)
 
-Values are the renderer process **Physical footprint** on **Apple M5 macOS Chrome 159** (`vmmap --summary`, matching Activity Monitor's Memory column) after garbage collection (median of 3 fresh tabs per workload). Lower is better. Percentages compare against **Solid 2**; `vanillajs-lite` is listed as a non-framework reference.
+Values are the renderer process **Physical footprint** on **Apple M5 macOS Chrome 159** (`vmmap --summary`, matching Activity Monitor's Memory column) after garbage collection (median of 3 fresh tabs per workload). Lower is better. Percentages compare against **Solid 2** (`190.1 MB` at 10,000 rows); `vanillajs-lite` is listed as a non-framework reference.
 
-**Bite (`v0.0.30.8`)** uses the least RAM among real frameworks at both 1,000 rows (**40.2 MB**, `-0.2%` vs Solid 2) and 10,000 rows (**183.1 MB**, `-3.7%` vs Solid 2's `190.1 MB`, `-13.6%` vs React 19, `-14.8%` vs Leptos, and `-16.5%` vs Dioxus). **Solid 2** uses less RAM when idle (`17.4 MB` vs Bite's `19.1 MB`) and after 5x clear (`29.5 MB` vs `32.6 MB`).
+**Bite (`v0.0.30.8`)** uses the **least RAM among all 10 real frameworks at 10,000 rows** (**182.7 MB**, `-3.9%` vs Solid 2, `-3.8%` vs Svelte 5, `-12.9%` vs Vue 3.5, `-13.5%` vs React 19, `-13.9%` vs Leptos, `-16.9%` vs Dioxus, and `-17.0%` vs `blood-web` VDOM). **Svelte 5** uses the least RAM when idle (`17.0 MB`) and at 1,000 rows (`38.3 MB`), and **Solid 2** uses the least after 5x clear (`28.1 MB`).
 
 | Framework | Language | Idle | 1,000 rows | 10,000 rows | After 5x clear |
 |---|---|---:|---:|---:|---:|
-| `vanillajs-lite` *(reference, not a framework)* | JS | -2.9% (16.9 MB) | -12.9% (35.1 MB) | -10.1% (170.9 MB) | -11.9% (26.0 MB) |
-| **Bite** (`v0.0.30.8`) | Blood -> WASM | +9.8% (19.1 MB) | **-0.2% (40.2 MB)** | **-3.7% (183.1 MB)** | +10.5% (32.6 MB) |
-| **Solid 2** (`2.0.6`) *(baseline)* | JS | **17.4 MB** | 40.3 MB | 190.1 MB | **29.5 MB** |
-| React `19.3.1` | JS | +11.5% (19.4 MB) | +7.9% (43.5 MB) | +11.4% (211.8 MB) | +12.5% (33.2 MB) |
-| Leptos (`0.7`) | Rust -> WASM | +8.0% (18.8 MB) | +9.9% (44.3 MB) | +13.0% (214.9 MB) | +18.3% (34.9 MB) |
-| Dioxus (`0.7.2`) | Rust -> WASM | +11.5% (19.4 MB) | +8.7% (43.8 MB) | +15.4% (219.3 MB) | +26.8% (37.4 MB) |
+| `vanillajs-lite` *(reference, not a framework)* | JS | -2.9% (16.8 MB) | -12.9% (35.1 MB) | -10.2% (170.7 MB) | -8.5% (25.7 MB) |
+| **Bite** (`v0.0.30.8`) *(10k winner)* | Blood -> WASM | +9.2% (18.9 MB) | -0.2% (40.2 MB) | **-3.9% (182.7 MB)** | +14.9% (32.3 MB) |
+| `blood-web-slots` | Blood -> WASM | +4.0% (18.0 MB) | -1.5% (39.7 MB) | -3.7% (183.0 MB) | +10.0% (30.9 MB) |
+| Svelte (`5.42`) | JS | **-1.7% (17.0 MB)** | **-5.0% (38.3 MB)** | -0.1% (190.0 MB) | +5.3% (29.6 MB) |
+| **Solid 2** (`2.0.6`) *(baseline)* | JS | 17.3 MB | 40.3 MB | 190.1 MB | **28.1 MB** |
+| Silkenweb | Rust -> WASM | +6.4% (18.4 MB) | 0.0% (40.3 MB) | +2.1% (194.1 MB) | +11.4% (31.3 MB) |
+| Vue (`3.5.39`) | JS | +2.3% (17.7 MB) | +1.2% (40.8 MB) | +10.3% (209.7 MB) | +7.8% (30.3 MB) |
+| React `19.3.1` | JS | +11.0% (19.2 MB) | +8.4% (43.7 MB) | +11.1% (211.2 MB) | +17.1% (32.9 MB) |
+| Leptos (`0.7`) | Rust -> WASM | +8.1% (18.7 MB) | +9.2% (44.0 MB) | +11.6% (212.2 MB) | +20.6% (33.9 MB) |
+| Dioxus (`0.7.2`) | Rust -> WASM | +11.6% (19.3 MB) | +8.9% (43.9 MB) | +15.7% (219.9 MB) | +35.9% (38.2 MB) |
+| `blood-web` (VDOM) | Blood -> WASM | +6.4% (18.4 MB) | +4.2% (42.0 MB) | +15.8% (220.1 MB) | +19.6% (33.6 MB) |
 
-**Measurement note:** The standard `js-framework-benchmark` memory test calls `performance.measureUserAgentSpecificMemory()`. In Chromium, that API omits `WebAssembly.Memory` (filling a 16 MB WebAssembly heap changed its reading by 0.0003 MB, whereas a 16 MB JS `ArrayBuffer` added 16.00 MB). Reading OS process memory (`Physical footprint` on macOS, `Private_Dirty` on Linux) counts DOM nodes, JS heap, WebAssembly linear memory, and compiled code together. At 10,000 rows, Bite's WebAssembly linear memory is `11.1 MB` (down from `17.8 MB` in `v0.0.30.7`, compared to `16.8 MB` in Leptos and `31.5 MB` in Dioxus).
+**Measurement note:** The standard `js-framework-benchmark` memory test calls `performance.measureUserAgentSpecificMemory()`. In Chromium, that API omits `WebAssembly.Memory` (filling a 16 MB WebAssembly heap changed its reading by 0.0003 MB, whereas a 16 MB JS `ArrayBuffer` added 16.00 MB). Reading OS process memory (`Physical footprint` on macOS, `Private_Dirty` on Linux) counts DOM nodes, JS heap, WebAssembly linear memory, and compiled code together. At 10,000 rows, WebAssembly linear memory is `5.1 MB` in `blood-web-slots`, `6.7 MB` in Silkenweb, `11.1 MB` in Bite (down from `17.8 MB` in `v0.0.30.7`), `16.8 MB` in Leptos, `30.1 MB` in `blood-web` VDOM, and `31.5 MB` in Dioxus.
 
 *Linux ARM64 footnote (Chromium 158, `v0.0.30.7`, `Private_Dirty`):* Same framework ranking at 10,000 rows: Solid 2 `160.7 MB`, Bite `163.5 MB` (`+1.7%`), Leptos `180.9 MB` (`+12.6%`), React 19 `183.6 MB` (`+14.2%`), Dioxus `187.9 MB` (`+16.9%`).
 
@@ -91,13 +107,18 @@ All Brotli sizes use `brotli -q 11`. Every WebAssembly row sums the `.wasm` modu
 
 ### Framework comparison (keyed table app, plus Bite Hello World)
 
-Bite's Hello World floor is **44.3 KB** Brotli (31.8 KB WASM + 12.5 KB JS host), so tiny apps cannot beat VanillaJS or Solid 2. On the keyed table app, Bite's `.wasm` binary (37.3 KB) is smaller than Leptos (46.1 KB) and Dioxus (106.8 KB); total transfer with the JS host is **49.8 KB** (`-13.8%` vs React 19, `-57.2%` vs Dioxus, and within `0.5 KB` of Leptos).
+Bite's Hello World floor is **44.3 KB** Brotli (31.8 KB WASM + 12.5 KB JS host), so tiny apps cannot beat VanillaJS, Svelte 5, Solid 2, `blood-web-slots`, or Vue 3.5. On the keyed table app, Bite's `.wasm` binary (37.3 KB) is smaller than Silkenweb (41.2 KB), Leptos (46.1 KB), and Dioxus (106.8 KB); total transfer with the JS host is **49.8 KB** (`-13.8%` vs React 19, `-57.2%` vs Dioxus, and within `0.5 KB` of Leptos).
 
 | App | Language | Raw | Brotli (`-q 11`) | Breakdown |
 |---|---|---:|---:|---|
-| `vanillajs-lite` *(reference, not a framework)* | JS | 2.3 KB | **1.0 KB** | `Main.js` (993 B) |
-| **Solid 2** (`2.0.6`) | JS | 56.9 KB | **20.0 KB** | `main.js` (20,015 B) |
+| `vanillajs-lite` *(reference, not a framework)* | JS | 2.3 KB | **1.0 KB** | `Main.js` (992 B) |
+| **Svelte** (`5.42`) | JS | 27.0 KB | **9.7 KB** | `main.js` (9,716 B) |
+| Solid 2 (`2.0.6`) | JS | 56.9 KB | **20.0 KB** | `main.js` (20,015 B) |
+| `blood-web-slots` | Blood -> WASM | 56.5 KB | **23.3 KB** | 16.7 KB WASM + 6.6 KB JS |
+| Vue (`3.5.39`) | JS | 65.5 KB | **23.4 KB** | `index.js` (23,427 B) |
+| `blood-web` (VDOM) | Blood -> WASM | 105.9 KB | **40.6 KB** | 28.2 KB WASM + 12.4 KB JS |
 | **Bite Hello World** (`v0.0.30.8`) | Blood -> WASM | 117.0 KB | **44.3 KB** | 31.8 KB WASM + 12.5 KB host JS |
+| Silkenweb | Rust -> WASM | 176.8 KB | **44.9 KB** | 41.2 KB WASM + 3.7 KB JS |
 | Leptos (`0.7`) | Rust -> WASM | 193.5 KB | **49.3 KB** | 46.1 KB WASM + 3.2 KB JS |
 | **Bite Benchmark** (`v0.0.30.8`) | Blood -> WASM | 131.7 KB | **49.8 KB** | 37.3 KB WASM + 12.5 KB host JS |
 | React `19.3.1` (`react-hooks`) | JS | 214.8 KB | **57.8 KB** | `main.js` (57,790 B) |
