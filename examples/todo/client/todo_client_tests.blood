@@ -1,12 +1,28 @@
 /// Client-side reactivity tests for TodoApp.
 namespace todo
 
-test "typing a draft does not revisit the list" {
+priv fn draft_handler(rt: bite.Runtime) -> Option<bite.Handler> {
+    let msg = bite.pack(edit_draft.with())
+    for inst in rt.insts {
+        for hole in inst.holes {
+            if hole is .On { h } && h.msg == msg { return .Some(h.clone()) }
+        }
+    }
+    .None
+}
+
+test "typing a draft redraws only the form" {
     let app = TodoApp.new()
     let rt = bite.Runtime.new()
-    let root_id = rt.mount_root<TodoApp>(app)
-    rt.flush<TodoApp>(app)
-    let cx = bite.Cx.new(0u32, 0u32, bite.LocalStore.new())
-    let _ = app.draft.get(mut cx)
-    assert !rt.owners[root_id.to_u64()].deps.contains(cx.reads[0u64])
+    let root = rt.mount_root<TodoApp>(app)
+    let .Some(handler) = draft_handler(rt) else { assert false; return }
+    assert handler.owner != root
+    let form = rt.owners[handler.owner.to_u64()].root_inst.to_u64()
+    let before = rt.stat_renders
+    rt.dispatch_handler<TodoApp>(mut app, handler, bite.Event.Input {
+        text: "a", sel_start_u16: 1u32, sel_end_u16: 1u32, input_type: "insertText", composing: false
+    })
+    assert app.draft.untrack() == "a"
+    assert rt.stat_renders == before + 1u64
+    assert rt.insts[form].holes.any({ hole => hole is .Text { s } && s == "a" })
 }
