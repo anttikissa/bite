@@ -7,6 +7,7 @@
 - Describe what Bite does for the app author in plain words. Never advertise internal build details in docs, the website, or example content. Mention that WASM files declare no imports only in the `check_wasm_bytes` reference.
 - Choose names that clearly describe what Bite does. Use Solid 2 as a reference where the behavior matches. Choose Bite-specific names independently.
 - Never require Node.js, Bun, npm, or any JS runtime for users building or running Bite. Dev serves unminified `host/bite.js`; prod ships pre-minified `host/bite.min.js` (regenerate with `bun build host/bite.js --minify --outfile=host/bite.min.js` whenever `host/bite.js` changes).
+- For local variables in BLH loops, put the double braces beside the loop tags: `<for d in drafts> {{` and `}} </for>`. Indent the body one level. [94-leo/u222]
 - Component & CSS methodology: every UI piece is a component (`<Name>.blood` + colocated `<Name>.css`) whose root element has class `.Name` (e.g. `.Message`, `.Avatar`, `.Sidebar`, `.Composer`). Use PascalCase ONLY for components, and lowercase for parts and modifiers (`.active`, `.grouped`, `.compact`). Use component-scoped names instead of app/BEM/Tailwind-style prefixes (`sl-msg`, `Message-head`, `av-indigo`, `mob-home`) or utility classes. Scope all component rules with native CSS nesting and direct-child combinators (`>`) inside `.Name { > .part { ... } > h2 { ... } }` so rules never leak into child components.
 
 ## UI checks
