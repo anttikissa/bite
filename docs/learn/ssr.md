@@ -1,62 +1,104 @@
 # Rendering & SSR (No Hydration)
 
-Bite supports full native server-side rendering (SSR) — and deliberately **forbids hydration**.
+Bite supports native server-side rendering (SSR) and forbids hydration.
 
 Every route in a Bite site uses one of two clean modes:
 
-1. **Pure SSR (zero JS, zero WASM):** The server renders your Bite components natively to complete HTML with `bite.render_html` or `bite.render_app`. Browsers, Googlebot, and link previews receive the entire document on the first byte.
-2. **Interactive WebAssembly (wholesale mount, zero hydration):** The server renders a complete Bite SSR page first (never an empty shell). When activated — either on tap (for example, an "Open interactive app" button) or on a direct interactive deep link — Bite downloads the `.wasm` module and mounts a fresh interactive DOM tree into `#root`, replacing the static HTML wholesale.
+1. **Pure SSR (zero JS, zero WASM):** The server renders HTML directly to bytes with `.blh` (`bite.HtmlOut`), renders a stateless `bite.View` with `bite.render_html`, or renders a mounted stateful app with `bite.render_app`. Browsers, search engines, and link previews receive the complete document on the first byte.
+2. **Interactive WebAssembly (wholesale mount, zero hydration):** The server renders a complete Bite SSR page first (never an empty shell). When activated — either on a click (for example, an "Open interactive app" button) or on a direct interactive route — Bite downloads the `.wasm` module and mounts a fresh interactive DOM tree into `#root`, replacing the static HTML wholesale.
 
 > **Why no hydration?**
-> Hybrid SSR + hydration frameworks (such as Next.js, Nuxt, or SolidStart) must serialize state, embed hydration markers, download the entire app bundle just to attach listeners, and reconcile server HTML with client code — creating hydration mismatch bugs and extra bundle size. Bite follows an **either-or** model closer to [Astro](https://docs.astro.build) static HTML plus independent interactive roots, except both sides are written in Blood using the same `bite.html` templates.
+> Hybrid SSR + hydration frameworks (such as Next.js, Nuxt, or SolidStart) must serialize state, embed hydration markers, download the entire app bundle just to attach listeners, and reconcile server HTML with client code — creating hydration mismatch bugs and extra bundle size. Bite follows an **either-or** model closer to [Astro](https://docs.astro.build) static HTML plus independent interactive roots, except both sides are written in Blood using the same `.blh` templates.
 
-## Streaming HTML directly to bytes
+## Direct-to-bytes `.blh` SSR (`bite.HtmlOut`)
 
-For high-throughput server routes and large tables, stream HTML directly into a single byte buffer with `bite.render_page_bytes` or `bite.render_stream`. You can emit elements through `HtmlWriter` or write HTML template strings with `bite.ssr"..."`:
+For high-throughput server pages and large tables, write a `.blh` function that takes `mut out: bite.HtmlOut`:
 
 ```blood
-let body = bite.render_page_bytes("Orders") { w =>
-    w.el("table", "orders") { w =>
-        w.el("tbody") { w =>
-            for o in rows {
-                w.el("tr", if o.paid { "" } else { "is-open" }) { w =>
-                    w.text_el("td", o.id)
-                    w.text_el("td", o.customer)
-                    w.text_el("td", o.cents)
-                }
-            }
-        }
-    }
+// Orders.blh
+namespace shop
+
+pub fn write_orders(mut out: bite.HtmlOut, rows: [Order], notice_html: str) {
+    out.doctype()
+    <html lang="en">
+    <head><title>Orders</title></head>
+    <body>
+      <table class="orders">
+        <tbody>
+          <for o in rows>
+            <tr class:is-open={!o.paid}>
+              <td>{o.id}</td>
+              <td>{o.customer}</td>
+              <td>{o.cents}</td>
+            </tr>
+          </for>
+        </tbody>
+      </table>
+      <div class="notice">{@html notice_html}</div>
+    </body>
+    </html>
+}
+
+pub fn render_orders_page(rows: [Order], notice_html: str) -> str {
+    let out = bite.HtmlOut.with_capacity(4096u64)
+    write_orders(mut out, rows, notice_html)
+    bite.HtmlOut.into_str(move out)
 }
 ```
 
-Both `HtmlWriter` and `bite.ssr"..."` escape text and attributes, block unsafe `on*` and `srcdoc` attributes, sanitize URLs, and emit zero hydration markers.
+At build time, Bite compiles every `.blh` function with a `mut <name>: bite.HtmlOut` parameter straight into coalesced byte-buffer writes and native Blood `for`/`if`/`match` loops — with zero `View` or `Hole` allocations, zero hydration markers, and the exact same HTML5 escaping, URL validation, ARIA boolean handling, and form-control rules as `bite.render_html`.
+
+Inside a `mut out: bite.HtmlOut` function, call helper writers directly inside braces:
+
+```html
+<div class="Page">
+  {write_header(mut out, title)}
+  <main>{write_rows(mut out, rows)}</main>
+</div>
+```
+
+Because the difference is explicit in Blood function types — app components return `bite.View`, while HTML writers take `mut out: bite.HtmlOut` — there are no hidden file directives and no viral client/server import boundaries. Pure WebAssembly apps never pay for `HtmlOut` (`+0 B` WASM).
+
+## Sharing one `.blh` template across client and server (`@blh_stream`)
+
+When you want to render the same stateless `.blh` template both as a `bite.View` (in the browser or in `bite.render_html`) and directly to bytes on the server, add `@blh_stream(stream_name)`:
+
+```blood
+@blh_stream(write_order_row)
+pub fn order_row(id: u64, customer: str, paid: bool) -> bite.View {
+    <tr class:is-open={!paid}>
+      <td>{id}</td>
+      <td>{customer}</td>
+    </tr>
+}
+```
+
+Bite keeps `order_row(...) -> bite.View` untouched for client builds (zero extra WASM bytes) and generates a line-aligned companion `write_order_row(mut _blh_out: bite.HtmlOut, id: u64, customer: str, paid: bool)` for fast server streaming. Same-file calls to other `@blh_stream` helpers rewrite automatically to direct `HtmlOut` calls.
+
+In paired benchmarks against [`blood-web`](https://github.com/anomalyco/blood-web) rendering identical HTML, direct `.blh` SSR (`bite.HtmlOut` and `@blh_stream`) runs **73.9% faster** on a 1,000-row table (`76.2 us` vs `292.2 us`) and **76.7% faster** on a 100-row table (`7.1 us` vs `30.5 us`), while producing byte-for-byte identical output to `bite.render_html`.
 
 ## Rendering views with `bite.render_html`
 
-Use `bite.render_html` for stateless views, layouts, landing pages, documentation, and lists built with `bite.for_each_view`:
+Use `bite.render_html` when you already have a stateless `bite.View` value (from `.blh` or `bite.html`):
 
 ```blood
-let view = bite.html"""
-<!doctype html>
-<html lang="en">
-<head><title>${title}</title></head>
-<body>
-  <main class="Article" class:featured=${is_featured}>
-    <h1>${title}</h1>
-    ${bite.for_each_view(items, { item => bite.html"<p>${item}</p>" })}
-  </main>
-</body>
-</html>
-"""
-let html = bite.render_html(view)?
+fn article_view(title: str, is_featured: bool, items: [str]) -> bite.View {
+    <main class="Article" class:featured={is_featured}>
+      <h1>{title}</h1>
+      <for item in items>
+        <p>{item}</p>
+      </for>
+    </main>
+}
+
+let html = bite.render_html(article_view(title, featured, items))?
 ```
 
-`bite.render_html` runs the exact same directive semantics as `host/bite.js` (`class:`, `style:`, `prop:checked`, `prop:disabled`, `prop:value` on `<input>`, `<textarea>`, and `<select>`), escapes all text and attributes, omits `on:*` / `DomRef`, and emits zero hydration markers.
+`bite.render_html` runs the exact same directive rules as `host/bite.js` (`class:`, `style:`, `prop:checked`, `prop:disabled`, `prop:value` on `<input>`, `<textarea>`, and `<select>`), escapes all text and attributes, omits `on:*` and `DomRef`, and emits zero hydration markers.
 
 ## Rendering stateful apps with `bite.render_app`
 
-When you want to server-render a full application (with `Signal<T>`, `Collection<T>`, `Memo<T>`, `bite.for_each`, and settled `Loading` and `Errored` fallbacks), call `bite.render_app`:
+When you want to server-render a full stateful application (with `Signal<T>`, `Collection<T>`, `Memo<T>`, keyed `<for>` loops, and settled `Loading` and `Errored` fallbacks), call `bite.render_app`:
 
 ```blood
 let app = MyApp.with_server_data(rows)
@@ -77,11 +119,11 @@ let cfg = bite.server.Config {
             path: "/",
             title: "My Site",
             description: "Fast native Blood SSR.",
-            html: bite.render_html(view_home())?,
+            html: render_home_page(),
             markdown: home_md,
         },
     ],
-    missing_html: bite.render_html(view_not_found())?,
+    missing_html: render_not_found_page(),
 }
 ```
 
@@ -101,16 +143,16 @@ Use `bite.Head` when your outer layout renders `<html>` and individual routes de
 
 ```blood
 let head = bite.Head.new()
-head.use_head(bite.html"<meta property=\"og:site_name\" content=\"My Site\">")
-head.use_head(bite.html"""
-  <title>Guide — My Site</title>
+head.use_head(<meta property="og:site_name" content="My Site">)
+head.use_head(<>
+  <title>Guide - My Site</title>
   <meta name="description" content="How to build with Bite.">
   <meta property="og:title" content="Guide">
   <link rel="canonical" href="https://example.com/guide">
-""")
+</>)
 ```
 
-Render `${head.view()}` inside `<head>`. Later `use_head` calls replace earlier tags with the same identity (such as `<title>`, `<meta name="description">`, or `<link rel="canonical">`).
+Write `{out.head(head)}` inside a `mut out: bite.HtmlOut` layout, or `{head.view()}` inside a `bite.View` layout. Later `use_head` calls replace earlier tags with the same identity (such as `<title>`, `<meta name="description">`, or `<link rel="canonical">`).
 
 - **Stateful SSR apps:** Call `bite.render_app_with_head(app, url, mut head)` to collect any `ctx.use_head(...)` calls from mounted components.
 - **Running WASM apps:** Call `ctx.use_head(...)` inside a component to update the browser tab title when views change.

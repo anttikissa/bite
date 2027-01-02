@@ -1,5 +1,6 @@
 /// Pure-SSR example overview pages (`/examples` and `/examples/<slug>`, zero JS)
-/// and direct live interactive WASM app pages (`/<slug>`, noindex, immediate WASM boot).
+/// and direct live interactive WASM app pages (`/<slug>`, noindex, immediate WASM boot),
+/// streamed directly to bytes by `.blh` SSR.
 namespace bite_server
 
 pub fn example_slug(path: str) -> str {
@@ -24,61 +25,42 @@ priv fn example_card_image(app: AppMeta) -> (str, str) {
     }
 }
 
-priv fn example_pwa_head(app: AppMeta) -> bite.View {
+priv fn example_pwa_head_html(app: AppMeta) -> str {
     if app.key == "bite-106" {
-        bite.html"""
-          <link rel="manifest" href="/bite-106/app.webmanifest">
-          <link rel="icon" type="image/png" sizes="192x192" href="/bite-106/icon-192.png">
-          <link rel="apple-touch-icon" sizes="180x180" href="/bite-106/icon-180.png">
-        """
+        "<link rel=\"manifest\" href=\"/bite-106/app.webmanifest\"><link rel=\"icon\" type=\"image/png\" sizes=\"192x192\" href=\"/bite-106/icon-192.png\"><link rel=\"apple-touch-icon\" sizes=\"180x180\" href=\"/bite-106/icon-180.png\">"
     } else {
-        bite.none()
+        ""
     }
 }
 
-/// Pure-SSR introduction page at `/examples/<slug>` with zero JavaScript and zero WASM.
-pub fn render_example_intro_page(app: AppMeta, asset_base: str) -> str {
-    let intro_path = example_intro_path(app.path)
-    let src_url = "${REPO_URL}/blob/main/${app.src}"
-    let highlights = bite.for_each_view(app.highlights, { line =>
-        bite.html"<li>${line}</li>"
-    })
-    let api_pills = bite.for_each_view(app.apis, { api =>
+priv fn write_api_pills(mut out: bite.HtmlOut, apis: [str]) {
+    for api in apis {
         let href = resolve_ref_link(api, "")
-        if href.is_empty() {
-            bite.html"<span class=\"api-pill\"><code>${api}</code></span>"
-        } else {
-            bite.html"<a class=\"api-pill\" href=${href}><code>${api}</code></a>"
-        }
-    })
-    let agent_note = if app.key == "snack" {
-        bite.html"<a class=\"Button ghost\" href=\"/snack/llms.txt\">Agent HTTP guide</a>"
-    } else {
-        bite.none()
+        <if (href.is_empty())>
+          <span class="api-pill"><code>{api}</code></span>
+        </if>
+        <else>
+          <a class="api-pill" href={href}><code>{api}</code></a>
+        </else>
     }
+}
 
-    let credit = if app.key == "conduit" {
-        bite.html"<p class=\"credit\">Adapted from <a href=\"https://github.com/solidjs/solid-realworld\">Conduit for Solid</a>.</p>"
-    } else {
-        bite.none()
-    }
-
-    let body = bite.html"""
+priv fn write_example_intro_body(mut out: bite.HtmlOut, app: AppMeta, asset_base: str, src_url: str) {
     <header class="Header" id="app-header">
       <nav class="nav" aria-label="Bite app bar">
         <div class="row">
           <a class="back-apps" href="/">
-            <img class="brand-logo" src=${"${asset_base}/logo.png"} alt="" width="20" height="20">
+            <img class="brand-logo" src="${asset_base}/logo.png" alt="" width="20" height="20">
             <span>Bite</span>
           </a>
           <span class="crumb-sep" aria-hidden="true">/</span>
           <a class="crumb-link" href="/examples">Examples</a>
           <span class="crumb-sep" aria-hidden="true">/</span>
-          <span class="crumb-current">${app.name}</span>
+          <span class="crumb-current">{app.name}</span>
           <div class="row-spacer"></div>
           <span class="stat">SSR ready</span>
           <div class="actions">
-            <a class="bar-link src-link" href=${src_url} target="_blank" rel="noopener">Source</a>
+            <a class="bar-link src-link" href={src_url} target="_blank" rel="noopener">Source</a>
             <a class="bar-link gh-link" href="/docs/reference">Reference</a>
           </div>
         </div>
@@ -89,23 +71,31 @@ pub fn render_example_intro_page(app: AppMeta, asset_base: str) -> str {
       <section class="AppPage">
         <div class="card">
           <div class="head">
-            <span class="icon" aria-hidden="true">${bite.raw_html(app.icon_svg)}</span>
+            <span class="icon" aria-hidden="true">{@html app.icon_svg}</span>
             <div class="titles">
               <span class="eyebrow">Bite WebAssembly Showcase · No Hydration</span>
-              <h1>${app.name}</h1>
+              <h1>{app.name}</h1>
             </div>
           </div>
-          <p class="lead">${app.description}</p>
-          <ul class="highlights">${highlights}</ul>
-          ${credit}
+          <p class="lead">{app.description}</p>
+          <ul class="highlights">
+            <for line in app.highlights>
+              <li>{line}</li>
+            </for>
+          </ul>
+          <if (app.key == "conduit")>
+            <p class="credit">Adapted from <a href="https://github.com/solidjs/solid-realworld">Conduit for Solid</a>.</p>
+          </if>
           <div class="apis" aria-label="Bite APIs used">
             <span class="apis-label">Bite APIs used:</span>
-            <div class="apis-list">${api_pills}</div>
+            <div class="apis-list">{write_api_pills(mut out, app.apis.view_of())}</div>
           </div>
           <div class="actions">
-            <a class="Button" href=${app.path}>Open interactive app</a>
-            <a class="Button ghost" href=${src_url} target="_blank" rel="noopener">View Blood source</a>
-            ${agent_note}
+            <a class="Button" href={app.path}>Open interactive app</a>
+            <a class="Button ghost" href={src_url} target="_blank" rel="noopener">View Blood source</a>
+            <if (app.key == "snack")>
+              <a class="Button ghost" href="/snack/llms.txt">Agent HTTP guide</a>
+            </if>
           </div>
         </div>
         <nav class="subnav" aria-label="More Bite pages">
@@ -118,8 +108,12 @@ pub fn render_example_intro_page(app: AppMeta, asset_base: str) -> str {
         </nav>
       </section>
     </main>
-    """
+}
 
+/// Pure-SSR introduction page at `/examples/<slug>` with zero JavaScript and zero WASM.
+pub fn render_example_intro_page(app: AppMeta, asset_base: str) -> str {
+    let intro_path = example_intro_path(app.path)
+    let src_url = "${REPO_URL}/blob/main/${app.src}"
     let (card_url, card_alt) = example_card_image(app)
     render_document(DocMeta {
         title: "${app.name} — Bite Example",
@@ -139,53 +133,53 @@ pub fn render_example_intro_page(app: AppMeta, asset_base: str) -> str {
         extra_styles: ["/styles/Header.css", "/styles/AppPage.css"],
         module_script: "",
         asset_base: asset_base.clone(),
-    }, body)
+    }, { mut out => write_example_intro_body(mut out, app, asset_base, src_url) })
 }
 
-/// Pure-SSR examples directory at `/examples` with zero JavaScript and zero WASM.
-pub fn render_examples_index_page(all_apps: [AppMeta], version: str, asset_base: str) -> str {
-    let cards = bite.for_each_view(all_apps, { app =>
+priv fn write_examples_cards(mut out: bite.HtmlOut, all_apps: [AppMeta]) {
+    for app in all_apps {
         let intro_path = example_intro_path(app.path)
         let route_label = if app.path.ends_with("/") && app.path.len() > 1u64 {
             app.path[0u64..(app.path.len() - 1u64)].clone()
         } else {
             app.path.clone()
         }
-        bite.html"""
         <article class="card">
           <div class="top">
             <span class="title">
-              <span class="icon" aria-hidden="true">${bite.raw_html(app.icon_svg)}</span>
-              <h2><a href=${intro_path}>${app.name}</a></h2>
+              <span class="icon" aria-hidden="true">{@html app.icon_svg}</span>
+              <h2><a href={intro_path}>{app.name}</a></h2>
             </span>
-            <span class="route">${route_label}</span>
+            <span class="route">{route_label}</span>
           </div>
-          <p class="desc">${app.description}</p>
+          <p class="desc">{app.description}</p>
           <div class="links">
-            <a class="Button small" href=${app.path}>Open app</a>
-            <a class="Button ghost small" href=${intro_path}>Overview</a>
+            <a class="Button small" href={app.path}>Open app</a>
+            <a class="Button ghost small" href={intro_path}>Overview</a>
           </div>
         </article>
-        """
-    })
+    }
+}
 
-    let body = bite.html"""
+priv fn write_examples_index_body(mut out: bite.HtmlOut, all_apps: [AppMeta], version: str, asset_base: str) {
     <main class="Landing">
       <div class="container">
-        ${view_site_topbar(version, "examples", asset_base)}
+        {write_site_topbar(mut out, version, "examples", asset_base)}
         <section class="ExamplesIndex">
           <div class="head">
             <h1>Bite Examples</h1>
             <p class="lead">Every showcase app has a server-rendered overview page with zero JavaScript and a direct live WebAssembly route.</p>
           </div>
           <div class="grid">
-            ${cards}
+            {write_examples_cards(mut out, all_apps)}
           </div>
         </section>
       </div>
     </main>
-    """
+}
 
+/// Pure-SSR examples directory at `/examples` with zero JavaScript and zero WASM.
+pub fn render_examples_index_page(all_apps: [AppMeta], version: str, asset_base: str) -> str {
     render_document(DocMeta {
         title: "Examples — Bite",
         og_title: "Bite Examples",
@@ -202,7 +196,59 @@ pub fn render_examples_index_page(all_apps: [AppMeta], version: str, asset_base:
         extra_styles: ["/styles/SiteTopbar.css", "/styles/Landing.css", "/styles/AppPage.css"],
         module_script: "",
         asset_base: asset_base.clone(),
-    }, body)
+    }, { mut out => write_examples_index_body(mut out, all_apps, version, asset_base) })
+}
+
+priv fn write_live_app_body(
+    mut out: bite.HtmlOut,
+    app: AppMeta,
+    part: AppPart,
+    all_apps: [AppMeta],
+    asset_base: str,
+    wasm_url: str,
+    nested_urls: str,
+    src_url: str,
+    intro_path: str,
+    fullbleed_flag: str,
+) {
+    <div class="status-strip" aria-hidden="true"></div>
+    <header class="Header live-app-header" id="app-header">
+      <nav class="nav" aria-label="Bite app bar">
+        <div class="row">
+          <a class="back-apps" href="/">
+            <img class="brand-logo" src="${asset_base}/logo.png" alt="" width="20" height="20">
+            <span>Bite</span>
+          </a>
+          <span class="crumb-sep" aria-hidden="true">/</span>
+          <select class="app-select" id="app-select" value={app.path} aria-label="Switch app">
+            <for item in all_apps>
+              <option value={item.path}>{item.name}</option>
+            </for>
+          </select>
+          <div class="row-spacer"></div>
+          <span class="stat" id="stat">Loading WASM...</span>
+          <div class="actions">
+            <a class="bar-link" href={intro_path}>About</a>
+            <a class="bar-link src-link" href={src_url} target="_blank" rel="noopener">Source</a>
+            <button type="button" class="bar-link hmr-btn" id="hmr-btn" hidden>HMR</button>
+            <a class="bar-link gh-link" href="/docs/reference">Reference</a>
+          </div>
+        </div>
+      </nav>
+    </header>
+
+    <main id="root"
+      data-app={app.key}
+      data-title={app.name}
+      data-wasm={wasm_url}
+      data-base={part.path}
+      data-nested={nested_urls}
+      data-style={part.style}
+      data-fullbleed={fullbleed_flag}
+      data-src={src_url}>
+      <div class="launch-err" id="launch-err" hidden></div>
+    </main>
+    <div id="err-overlay" hidden></div>
 }
 
 /// Live interactive WASM app page at `/<slug>` (immediate WASM boot, noindex, no intro card).
@@ -216,48 +262,6 @@ pub fn render_live_app_page(app: AppMeta, part: AppPart, nested: [AppPart], all_
     let src_url = "${REPO_URL}/blob/main/${app.src}"
     let intro_path = example_intro_path(app.path)
     let fullbleed_flag = if app.fullbleed { "1" } else { "0" }
-    let options = bite.for_each_view(all_apps, { item =>
-        bite.html"<option value=${item.path}>${item.name}</option>"
-    })
-
-    let body = bite.html"""
-    <div class="status-strip" aria-hidden="true"></div>
-    <header class="Header live-app-header" id="app-header">
-      <nav class="nav" aria-label="Bite app bar">
-        <div class="row">
-          <a class="back-apps" href="/">
-            <img class="brand-logo" src=${"${asset_base}/logo.png"} alt="" width="20" height="20">
-            <span>Bite</span>
-          </a>
-          <span class="crumb-sep" aria-hidden="true">/</span>
-          <select class="app-select" id="app-select" prop:value=${app.path} aria-label="Switch app">
-            ${options}
-          </select>
-          <div class="row-spacer"></div>
-          <span class="stat" id="stat">Loading WASM...</span>
-          <div class="actions">
-            <a class="bar-link" href=${intro_path}>About</a>
-            <a class="bar-link src-link" href=${src_url} target="_blank" rel="noopener">Source</a>
-            <button type="button" class="bar-link hmr-btn" id="hmr-btn" hidden>HMR</button>
-            <a class="bar-link gh-link" href="/docs/reference">Reference</a>
-          </div>
-        </div>
-      </nav>
-    </header>
-
-    <main id="root"
-      data-app=${app.key}
-      data-title=${app.name}
-      data-wasm=${wasm_url}
-      data-base=${part.path}
-      data-nested=${nested_urls}
-      data-style=${part.style}
-      data-fullbleed=${fullbleed_flag}
-      data-src=${src_url}>
-      <div class="launch-err" id="launch-err" hidden></div>
-    </main>
-    <div id="err-overlay" hidden></div>
-    """
 
     let (card_url, card_alt) = example_card_image(app)
     render_document(DocMeta {
@@ -277,7 +281,7 @@ pub fn render_live_app_page(app: AppMeta, part: AppPart, nested: [AppPart], all_
         app_attr: app.key.clone(),
         extra_styles: ["/styles/Header.css", "/styles/AppPage.css"],
         module_script: "/showcase.js?v=${build_id}",
-        extra_head: example_pwa_head(app),
+        extra_head_html: example_pwa_head_html(app),
         asset_base: asset_base.clone(),
-    }, body)
+    }, { mut out => write_live_app_body(mut out, app, part, all_apps, asset_base, wasm_url, nested_urls, src_url, intro_path, fullbleed_flag) })
 }

@@ -1,0 +1,88 @@
+/// Shared HTML document wrapper streamed directly to bytes by `.blh` SSR (`bite.HtmlOut`).
+namespace bite_server
+
+pub struct DocMeta {
+    pub title: str
+    pub og_title: str = ""
+    pub description: str
+    pub og_type: str = "website"
+    pub canonical_url: str = ""
+    pub image_url: str = ""
+    pub image_alt: str = ""
+    pub image_width: u32 = 0u32
+    pub image_height: u32 = 0u32
+    pub twitter_card: str = "summary_large_image"
+    pub robots: str = "index,follow"
+    /// The defaults are the website theme. An app page passes its own colors.
+    pub surface: str = "light"
+    pub theme: str = "#fcfbf8"
+    pub app_attr: str = ""
+    pub extra_styles: Vec<str> = []
+    pub module_script: str = ""
+    pub extra_head_html: str = ""
+    /// Prefix of every asset address, empty in development and `/r/<release>` in production.
+    pub asset_base: str = ""
+}
+
+priv fn write_document(mut out: bite.HtmlOut, meta: DocMeta, body: (mut bite.HtmlOut) -> ()) {
+    let base = meta.asset_base
+    let preview_title = if meta.og_title.is_empty() { meta.title } else { meta.og_title }
+    out.doctype()
+    <html lang="en" <if (!meta.app_attr.is_empty())>data-app={meta.app_attr}</if> data-surface={meta.surface}>
+    <head>
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+      <meta name="theme-color" content={meta.theme}>
+      <title>{meta.title}</title>
+      <meta name="description" content={meta.description}>
+      <meta name="robots" content={meta.robots}>
+      <meta name="google-site-verification" content="RQHDDAgdTIqRLnlJ9moTmRizmbkgeBCjet5aDccGHoQ">
+      <link rel="service-doc" href="/llms.txt">
+      <link rel="icon" type="image/png" href="${base}/logo.png">
+      <if (!meta.canonical_url.is_empty())>
+        <link rel="canonical" href={meta.canonical_url}>
+        <meta property="og:site_name" content="Bite">
+        <meta property="og:type" content={meta.og_type}>
+        <meta property="og:title" content={preview_title}>
+        <meta property="og:description" content={meta.description}>
+        <meta property="og:url" content={meta.canonical_url}>
+        <meta name="twitter:card" content={meta.twitter_card}>
+        <meta name="twitter:title" content={preview_title}>
+        <meta name="twitter:description" content={meta.description}>
+      </if>
+      <if (!meta.image_url.is_empty())>
+        <meta property="og:image" content={meta.image_url}>
+        <if (meta.image_width > 0u32 && meta.image_height > 0u32)>
+          <meta property="og:image:width" content="${meta.image_width}">
+          <meta property="og:image:height" content="${meta.image_height}">
+        </if>
+        <meta name="twitter:image" content={meta.image_url}>
+        <if (!meta.image_alt.is_empty())>
+          <meta property="og:image:alt" content={meta.image_alt}>
+          <meta name="twitter:image:alt" content={meta.image_alt}>
+        </if>
+      </if>
+      <if (!meta.extra_head_html.is_empty())>
+        {@html meta.extra_head_html}
+      </if>
+      <link rel="stylesheet" href="${base}/styles/tokens.css">
+      <link rel="stylesheet" href="${base}/styles/base.css">
+      <link rel="stylesheet" href="${base}/styles/Button.css">
+      <for href in meta.extra_styles>
+        <link rel="stylesheet" href="${base}${href}">
+      </for>
+    </head>
+    <body>
+      {body(mut out)}
+      <if (!meta.module_script.is_empty())>
+        <script type="module" src="${base}${meta.module_script}"></script>
+      </if>
+    </body>
+    </html>
+}
+
+pub fn render_document(meta: DocMeta, body: (mut bite.HtmlOut) -> ()) -> str {
+    let out = bite.HtmlOut.with_capacity(4096u64)
+    write_document(mut out, meta, body)
+    bite.HtmlOut.into_str(move out)
+}

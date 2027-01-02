@@ -122,7 +122,7 @@ Bite combines **component-owner reactivity** (like [Vue 3](https://vuejs.org/gui
 
 Bite separates server-side HTML rendering from interactive WebAssembly mounting. You choose one mode per page, with no hydration layer and no mismatch bugs.
 
-- **Pure SSR (`bite.render_stream`, `bite.render_page`, `bite.ssr`, `bite.render_html`, `bite.render_app`, and `bite.Head`):** Stream escaped HTML directly to bytes or render Bite views and whole apps on the server at native Blood speed, with `use_head` tag deduplication across layouts, nested routes, and live WebAssembly views (`ctx.use_head`). Content and documentation pages ship complete HTML with zero JavaScript and zero WebAssembly.
+- **Pure SSR (`bite.HtmlOut`, `@blh_stream`, `bite.render_html`, `bite.render_app`, and `bite.Head`):** Compile `.blh` templates directly to coalesced byte-buffer writes on the server (73.9% faster than `blood-web` on 1,000-row tables, `+0 B` client WASM) or render Bite views and whole apps with `use_head` tag deduplication across layouts, nested routes, and live WebAssembly views (`ctx.use_head`). Content and documentation pages ship complete HTML with zero JavaScript and zero WebAssembly.
 - **Interactive WebAssembly & Home Screen (PWA):** Interactive pages can show a complete Bite SSR page first and mount a fresh WebAssembly app on tap (or directly on deep routes), replacing `#root` wholesale with zero hydration markers. Serverless apps can set `head = "head.html"` in `bite.toml` to add titles, Open Graph previews, and web app manifests while keeping automatic CSS bundling, WASM boot, and dev HMR.
 
 Attach rendered documents to `bite.server.Config` using `PublicPage.html` and `Config.missing_html`:

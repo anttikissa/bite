@@ -9,15 +9,23 @@ Server-side HTML rendering in `pkg/bite`, compiled natively on the server with z
 ```blood
 pub struct RenderError { pub message: str }
 
-// Direct-to-bytes streaming SSR
-pub struct HtmlWriter
-pub struct SsrHtml
+// Direct-to-bytes .blh SSR buffer
+pub struct HtmlOut
+pub trait HtmlText
+pub trait HtmlAttr
 
-pub fn render_stream(body: (mut HtmlWriter) -> ()) -> str
-pub fn render_stream_bytes(body: (mut HtmlWriter) -> ()) -> Vec<u8>
-pub fn render_page(title: str, head: Head = Head.new(), body: (mut HtmlWriter) -> ()) -> str
-pub fn render_page_bytes(title: str, head: Head = Head.new(), body: (mut HtmlWriter) -> ()) -> Vec<u8>
-pub fn each_ssr<T>(items: [T], render: T -> SsrHtml) -> SsrHtml
+pub fn HtmlOut.new() -> HtmlOut
+pub fn HtmlOut.with_capacity(cap: u64) -> HtmlOut
+pub fn HtmlOut.reserve(mut out: HtmlOut, spare: u64)
+pub fn HtmlOut.len(out: HtmlOut) -> u64
+pub fn HtmlOut.is_empty(out: HtmlOut) -> bool
+pub fn HtmlOut.view_bytes(out: HtmlOut) -> [u8]
+pub fn HtmlOut.into_str(move out: HtmlOut) -> str
+pub fn HtmlOut.into_bytes(move out: HtmlOut) -> Vec<u8>
+pub fn HtmlOut.doctype(mut out: HtmlOut)
+pub fn HtmlOut.head(mut out: HtmlOut, head: Head)
+pub fn HtmlOut.raw(mut out: HtmlOut, html: str)
+pub fn HtmlOut.raw_bytes(mut out: HtmlOut, html: [u8])
 
 // View and mounted app SSR
 pub fn render_html(view: View) -> str fails { RenderError }
@@ -25,78 +33,84 @@ pub fn render_app<S: Ui>(app: S, url: str) -> str fails { RenderError }
 pub fn render_app_with_head<S: Ui>(app: S, url: str, mut head: Head) -> str fails { RenderError }
 ```
 
-## Functions
+## Functions and `.blh` SSR modes
 
-- `bite.render_stream(body)` and `bite.render_stream_bytes(body)` — stream escaped HTML straight into one byte buffer through `HtmlWriter` with no intermediate `View` allocations.
-- `bite.render_page(title, head, body)` and `bite.render_page_bytes(title, head, body)` — stream a complete HTML5 document (`<!doctype html>`, charset, viewport, `<title>`, resolved `head` tags, and `<body>`) directly into a `str` or `Vec<u8>`.
-- `HtmlWriter` — writes elements (`el`, `leaf`, `text_el`), text (`text`), attributes and directives (`attr`, `bool_attr`, `class`, `class_if`, `style`, `prop_value`, `prop_bool`), `bite.ssr"..."` chunks (`write`), trusted HTML (`raw`, `raw_bytes`), and stateless `View` values (`view`). `text` and `text_el` accept `str`, `u64`, `u32`, `i64`, `i32`, and `bool` directly.
-- `bite.ssr"..."` and `bite.each_ssr(items, render)` — write escaped HTML templates directly to `SsrHtml` bytes (`into_str`, `into_bytes`, `as_bytes`) without creating `View` or `Hole` values.
-- `bite.render_html(view)` — renders a stateless `View` (including nested `View`s and `bite.for_each_view` lists) straight to escaped HTML. Fails with `RenderError` if `view` contains stateful child owners (`bite.for_each`, `bite.child`), `bite.portal`, `Loading`, or `Errored` (use `bite.render_app` for those).
-- `bite.render_app(app, url)` — mounts an initialized application synchronously inside a native `Runtime` with `ctx.url()` set to `url`, resolves all child owners, `Memo<T>`, `Loading`, and `Errored` states, and serializes the rendered tree to clean HTML. Never runs the `boot` event handler, timers, or network commands.
-- `bite.render_app_with_head(app, url, mut head)` — same as `bite.render_app`, and merges any `ctx.use_head(...)` tags registered by mounted components into `head`.
+- **Direct `.blh` SSR (`mut out: bite.HtmlOut`):** Any `.blh` function with a `mut <name>: bite.HtmlOut` parameter compiles HTML5 markup directly to coalesced `HtmlOut` byte appends and native Blood loops/conditionals, with zero intermediate `View` or `Hole` allocations.
+- **Shared `.blh` templates (`@blh_stream(stream_name)`):** Place `@blh_stream(stream_name)` above a stateless `-> bite.View` function in a `.blh` file to keep the `View` function intact for browser builds (`+0 B` WASM) while generating a companion `stream_name(mut _blh_out: bite.HtmlOut, ...)` function in `dist/blh/<file>__ssr.blood` with 1-to-1 line alignment.
+- **`HtmlOut` methods:**
+  - `HtmlOut.new()` / `HtmlOut.with_capacity(cap)` — create a byte output buffer.
+  - `out.doctype()` — write `<!doctype html>`.
+  - `out.head(head)` — write all deduplicated tags from a `bite.Head`.
+  - `out.raw(html)` / `out.raw_bytes(bytes)` — write trusted pre-rendered HTML verbatim (also emitted by `{@html expr}` in `.blh`).
+  - `HtmlOut.into_str(move out)` / `HtmlOut.into_bytes(move out)` — finish and return the rendered HTML as `str` or `Vec<u8>`.
+  - `HtmlText` and `HtmlAttr` — traits implemented for `str`, `u64`, `u32`, `i64`, `i32`, `bool`, `Hole`, and `Option<T>` for zero-allocation text and attribute emission.
+- **`bite.render_html(view)`** — renders a stateless `View` (including nested `View`s and `bite.for_each_view` lists) straight to escaped HTML. Fails with `RenderError` if `view` contains stateful child owners (`bite.for_each`, `bite.child`), `bite.portal`, `Loading`, or `Errored` (use `bite.render_app` for those).
+- **`bite.render_app(app, url)`** — mounts an initialized application synchronously inside a native `Runtime` with `ctx.url()` set to `url`, resolves all child owners, `Memo<T>`, `Loading`, and `Errored` states, and serializes the rendered tree to clean HTML. Never runs the `boot` event handler, timers, or network commands.
+- **`bite.render_app_with_head(app, url, mut head)`** — same as `bite.render_app`, and merges any `ctx.use_head(...)` tags registered by mounted components into `head`.
 
 ## Security and HTML rules
 
+Both direct `.blh` `HtmlOut` SSR and `bite.render_html` / `bite.render_app` produce byte-for-byte identical HTML:
+
 - Text escapes `&`, `<`, and `>`. Attribute values escape `&`, `<`, `>`, `"`, and `'`.
-- Dynamic `on*` handlers and `srcdoc` attributes are blocked. URL attributes (`href`, `src`, `action`, `formaction`, `data`, `poster`, `cite`, `xlink:href`) allow only `https`, `http`, `mailto`, `tel`, `blob`, and relative paths.
+- Dynamic `on*` handlers and `srcdoc` attributes are blocked (at compile time in `.blh` `HtmlOut` SSR, and with `RenderError` in `render_html` / `render_app`).
+- URL attributes (`href`, `src`, `action`, `formaction`, `data`, `poster`, `cite`, `xlink:href`) allow only `https`, `http`, `mailto`, `tel`, `blob`, and relative paths.
 - `class:` toggles merge cleanly with static and dynamic `class` attributes, and `style:` declarations merge cleanly with static and dynamic `style` attributes.
+- Boolean HTML attributes toggle presence; ARIA and enumerated boolean attributes serialize as `"true"` or `"false"`.
 - `prop:checked`, `prop:disabled`, `prop:selected`, `prop:readonly`, `prop:required`, and other standard boolean properties map to HTML attributes.
-- `prop:value` maps to `<input value="...">`, `<textarea>...</textarea>` (preserving leading newlines), and `<option selected>` inside `<select>` (including text-only options and options rendered by child components).
-- `on:*`, `DomRef`, and `DomRef.attach` are omitted cleanly.
-- In `render_html` and `render_app`, partial attribute interpolations, dynamic `<script>` or `<style>` holes, unsupported `prop:*` names, `suspend()` outside `Loading`, `errored()` outside `Errored`, and visible `bite.portal` targets return explicit `RenderError` values.
+- `prop:value` (and `.blh` auto-promoted `value={...}`) maps to `<input value="...">`, `<textarea>...</textarea>` (preserving leading newlines), and `<option selected>` inside `<select>` (including text-only options).
+- Interactive constructs (`on:*`, `ref`, `attach`, keyed `<for ... key ...>`, stateful `<Component />`) are rejected at compile time inside `mut out: bite.HtmlOut` and `@blh_stream` functions, and omitted cleanly by `render_html` / `render_app`.
 
 ## Examples
 
-### Streaming pages directly to bytes
+### Direct-to-bytes `.blh` page
 
 ```blood
-let body = bite.render_page_bytes("Orders") { w =>
-    w.el("table", "orders") { w =>
-        w.el("tbody") { w =>
-            for o in rows {
-                w.el("tr", if o.paid { "" } else { "is-open" }) { w =>
-                    w.text_el("td", o.id)
-                    w.text_el("td", o.customer)
-                    w.text_el("td", o.cents)
-                }
-            }
-        }
-    }
+// Orders.blh
+namespace shop
+
+pub fn write_orders(mut out: bite.HtmlOut, rows: [Order], head: bite.Head) {
+    out.doctype()
+    <html lang="en">
+    <head>{out.head(head)}</head>
+    <body>
+      <table class="orders">
+        <tbody>
+          <for o in rows>
+            <tr class:is-open={!o.paid}>
+              <td>{o.id}</td>
+              <td>{o.customer}</td>
+              <td>{o.cents}</td>
+            </tr>
+          </for>
+        </tbody>
+      </table>
+    </body>
+    </html>
+}
+
+pub fn render_orders(rows: [Order], head: bite.Head) -> Vec<u8> {
+    let out = bite.HtmlOut.with_capacity(8192u64)
+    write_orders(mut out, rows, head)
+    bite.HtmlOut.into_bytes(move out)
 }
 ```
 
-You can also write HTML template strings straight into the same stream with `bite.ssr"..."`:
+### Shared client/server template with `@blh_stream`
 
 ```blood
-let body = bite.render_page_bytes("Orders") { w =>
-    w.el("table", "orders") { w =>
-        w.el("tbody") { w =>
-            for o in rows {
-                let cls = if o.paid { "" } else { "is-open" }
-                w.write(bite.ssr"<tr class=${cls}><td>${o.id}</td><td>${o.customer}</td><td>${o.cents}</td></tr>")
-            }
-        }
-    }
+@blh_stream(write_badge)
+pub fn badge(label: str, active: bool) -> bite.View {
+    <span class="Badge" class:active={active}>{label}</span>
 }
 ```
 
-### Rendering `bite.html` views
+### Rendering a stateless `View`
 
 ```blood
-let html = bite.render_html(bite.html"""
-<!doctype html>
-<html lang="en">
-<head><title>${title}</title></head>
-<body>
-  <main class="Page" class:dark=${dark}>
-    <h1>${title}</h1>
-    ${bite.for_each_view(items, { item => bite.html"<p>${item}</p>" })}
-  </main>
-</body>
-</html>
-""")?
+let html = bite.render_html(view_article(title, dark, items))?
 ```
 
 ## Related
 
-- `Head`, `PublicPage`, `bite.html`, `Program<S>`, `Loading`, `Errored`, `bite.for_each_view`
+- `.blh` (Blood HTML), `Head`, `PublicPage`, `bite.html`, `Program<S>`, `Loading`, `Errored`, `bite.for_each_view`

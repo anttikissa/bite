@@ -1,4 +1,4 @@
-/// Pure-SSR 3-column documentation and API reference shell (Solid-2-style, zero JS).
+/// Pure-SSR 3-column documentation and API reference shell streamed directly to bytes by `.blh` SSR.
 namespace bite_server
 
 pub struct DocPageSpec {
@@ -46,76 +46,67 @@ priv fn group_nav_entries(entries: [DocEntry]) -> Vec<NavGroup> {
     groups
 }
 
-priv fn view_nav_tree(tab: str, current_path: str, entries: [DocEntry]) -> bite.View {
-    let groups = group_nav_entries(entries)
-    let group_views = bite.for_each_view(groups, { g =>
-        let item_views = bite.for_each_view(g.items, { item =>
-            let is_cur = item.path == current_path
-            let cur_attr = if is_cur { bite.Hole.Text { s: "page" } } else { bite.empty() }
-            bite.html"""
-            <li>
-              <a class="side-link" class:active=${is_cur} aria-current=${cur_attr} href=${item.path}>${item.title}</a>
-            </li>
-            """
-        })
-        if g.name.is_empty() {
-            bite.html"<ul class=\"side-list top-list\">${item_views}</ul>"
-        } else {
-            bite.html"""
-            <div class="side-group">
-              <div class="side-group-title">${g.name}</div>
-              <ul class="side-list">${item_views}</ul>
-            </div>
-            """
-        }
-    })
-    bite.html"""
-    <div class="side-tabs" role="tablist" aria-label="Documentation sections">
-      <a class="side-tab" class:active=${tab == "learn"} href="/docs">Learn</a>
-      <a class="side-tab" class:active=${tab == "reference"} href="/docs/reference">Reference</a>
-    </div>
-    <nav class="side-nav" aria-label="Documentation navigation">
-      ${group_views}
-    </nav>
-    """
+priv fn write_nav_items(mut out: bite.HtmlOut, items: [DocEntry], current_path: str) {
+    <for item in items>
+      <li>
+        <a class="side-link" class:active={item.path == current_path} <if (item.path == current_path)>aria-current="page"</if> href={item.path}>{item.title}</a>
+      </li>
+    </for>
 }
 
-priv fn view_prev_next(current_path: str, entries: [DocEntry]) -> bite.View {
+priv fn write_nav_tree(mut out: bite.HtmlOut, tab: str, current_path: str, entries: [DocEntry]) {
+    let groups = group_nav_entries(entries)
+    <div class="side-tabs" role="tablist" aria-label="Documentation sections">
+      <a class="side-tab" class:active={tab == "learn"} href="/docs">Learn</a>
+      <a class="side-tab" class:active={tab == "reference"} href="/docs/reference">Reference</a>
+    </div>
+    <nav class="side-nav" aria-label="Documentation navigation">
+      <for g in groups>
+        <if (g.name.is_empty())>
+          <ul class="side-list top-list">
+            {write_nav_items(mut out, g.items.view_of(), current_path)}
+          </ul>
+        </if>
+        <else>
+          <div class="side-group">
+            <div class="side-group-title">{g.name}</div>
+            <ul class="side-list">
+              {write_nav_items(mut out, g.items.view_of(), current_path)}
+            </ul>
+          </div>
+        </else>
+      </for>
+    </nav>
+}
+
+priv fn write_prev_next(mut out: bite.HtmlOut, current_path: str, entries: [DocEntry]) {
     let idx = 0u64
     let found = for i in 0..entries.len() {
         if entries[i].path == current_path { idx = i; break true }
     } else {
         false
     }
-    if !found { return bite.none() }
-    let prev_v = if idx > 0u64 {
-        let p = entries[idx - 1u64]
-        bite.html"""
-        <a class="pager-link prev" href=${p.path}>
-          <span class="pager-dir">Previous</span>
-          <span class="pager-title">${p.title}</span>
-        </a>
-        """
-    } else {
-        bite.html"<span></span>"
-    }
-    let next_v = if idx + 1u64 < entries.len() {
-        let n = entries[idx + 1u64]
-        bite.html"""
-        <a class="pager-link next" href=${n.path}>
-          <span class="pager-dir">Next</span>
-          <span class="pager-title">${n.title}</span>
-        </a>
-        """
-    } else {
-        bite.html"<span></span>"
-    }
-    bite.html"""
+    if !found { return }
     <nav class="pager" aria-label="Page navigation">
-      ${prev_v}
-      ${next_v}
+      <if (idx > 0u64)>
+        <a class="pager-link prev" href={entries[idx - 1u64].path}>
+          <span class="pager-dir">Previous</span>
+          <span class="pager-title">{entries[idx - 1u64].title}</span>
+        </a>
+      </if>
+      <else>
+        <span></span>
+      </else>
+      <if (idx + 1u64 < entries.len())>
+        <a class="pager-link next" href={entries[idx + 1u64].path}>
+          <span class="pager-dir">Next</span>
+          <span class="pager-title">{entries[idx + 1u64].title}</span>
+        </a>
+      </if>
+      <else>
+        <span></span>
+      </else>
     </nav>
-    """
 }
 
 /// Canonical browser `<title>` shared by HTML pages, Markdown negotiation, and sitemap.
@@ -144,6 +135,53 @@ pub fn doc_preview_title(entry: DocEntry) -> str {
     }
 }
 
+priv fn write_doc_page_body(
+    mut out: bite.HtmlOut,
+    spec: DocPageSpec,
+    topbar_active: str,
+    eyebrow: str,
+    src_url: str,
+    doc_html: str,
+    toc: [MarkdownHeading],
+) {
+    <div class="DocPage">
+      {write_site_topbar(mut out, spec.version, topbar_active, spec.asset_base)}
+      <details class="nav-drawer">
+        <summary>Browse {if spec.entry.tab == "reference" { "Reference" } else { "Learn" }} docs ({spec.entry.title})</summary>
+        <div class="drawer-body">{write_nav_tree(mut out, spec.entry.tab, spec.entry.path, spec.nav_entries.view_of())}</div>
+      </details>
+      <div class="layout">
+        <aside class="sidebar" aria-label="Documentation sidebar">
+          {write_nav_tree(mut out, spec.entry.tab, spec.entry.path, spec.nav_entries.view_of())}
+        </aside>
+        <main class="content">
+          <article class="prose">
+            <div class="doc-kicker">{eyebrow}</div>
+            {@html doc_html}
+          </article>
+          {write_prev_next(mut out, spec.entry.path, spec.nav_entries.view_of())}
+        </main>
+        <aside class="toc" aria-label="Page outline">
+          <if (!toc.is_empty())>
+            <div class="toc-block">
+              <div class="toc-title">On this page</div>
+              <nav aria-label="On this page">
+                <for h in toc>
+                  <a class="toc-link" class:sub={h.level == 3u8} href="#${h.id}">{h.text}</a>
+                </for>
+              </nav>
+            </div>
+          </if>
+          <div class="contribute">
+            <div class="toc-title">Contribute</div>
+            <a href={src_url} target="_blank" rel="noopener">Edit this page on GitHub ↗</a>
+            <a href="https://blood-lang.org" target="_blank" rel="noopener">Blood language docs ↗</a>
+          </div>
+        </aside>
+      </div>
+    </div>
+}
+
 pub fn render_doc_page(spec: DocPageSpec) -> str {
     let cur_path = spec.entry.path.clone()
     let doc = render_markdown_doc_linked(
@@ -158,60 +196,12 @@ pub fn render_doc_page(spec: DocPageSpec) -> str {
     let topbar_active = if spec.entry.path == "/benchmarks" { "benchmarks" }
         else if spec.entry.tab == "reference" { "reference" }
         else { "learn" }
-    let topbar = view_site_topbar(spec.version, topbar_active, spec.asset_base)
-    let side_tree = view_nav_tree(spec.entry.tab, spec.entry.path, spec.nav_entries)
-    let mobile_tree = view_nav_tree(spec.entry.tab, spec.entry.path, spec.nav_entries)
-    let pager = view_prev_next(spec.entry.path, spec.nav_entries)
     let eyebrow = if spec.entry.group.is_empty() {
         if spec.entry.tab == "reference" { "Reference" } else { "Learn" }
     } else {
         spec.entry.group.clone()
     }
     let src_url = "${REPO_URL}/blob/main/${spec.entry.file}"
-    let toc_links = bite.for_each_view(toc, { h =>
-        let href = "#${h.id}"
-        bite.html"<a class=\"toc-link\" class:sub=${h.level == 3u8} href=${href}>${h.text}</a>"
-    })
-    let toc_section = if toc.is_empty() {
-        bite.none()
-    } else {
-        bite.html"""
-        <div class="toc-block">
-          <div class="toc-title">On this page</div>
-          <nav aria-label="On this page">${toc_links}</nav>
-        </div>
-        """
-    }
-
-    let body = bite.html"""
-    <div class="DocPage">
-      ${topbar}
-      <details class="nav-drawer">
-        <summary>Browse ${if spec.entry.tab == "reference" { "Reference" } else { "Learn" }} docs (${spec.entry.title})</summary>
-        <div class="drawer-body">${mobile_tree}</div>
-      </details>
-      <div class="layout">
-        <aside class="sidebar" aria-label="Documentation sidebar">
-          ${side_tree}
-        </aside>
-        <main class="content">
-          <article class="prose">
-            <div class="doc-kicker">${eyebrow}</div>
-            ${bite.raw_html(doc.html)}
-          </article>
-          ${pager}
-        </main>
-        <aside class="toc" aria-label="Page outline">
-          ${toc_section}
-          <div class="contribute">
-            <div class="toc-title">Contribute</div>
-            <a href=${src_url} target="_blank" rel="noopener">Edit this page on GitHub ↗</a>
-            <a href="https://blood-lang.org" target="_blank" rel="noopener">Blood language docs ↗</a>
-          </div>
-        </aside>
-      </div>
-    </div>
-    """
 
     let page_title = doc_page_title(spec.entry)
     let preview_title = doc_preview_title(spec.entry)
@@ -235,5 +225,5 @@ pub fn render_doc_page(spec: DocPageSpec) -> str {
         extra_styles: ["/styles/SiteTopbar.css", "/styles/DocPage.css"],
         module_script: "",
         asset_base: spec.asset_base.clone(),
-    }, body)
+    }, { mut out => write_doc_page_body(mut out, spec, topbar_active, eyebrow, src_url, doc.html, toc.view_of()) })
 }

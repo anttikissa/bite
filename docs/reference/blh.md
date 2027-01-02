@@ -148,8 +148,56 @@ fn Dialog(app: App, mut ctx: bite.Cx, title: str, children: bite.View) -> bite.V
 - `<for>` is rejected inside opening tags because attribute slots must be statically bounded.
 - On PascalCase component tags, conditional prop branches must assign the same prop names on every branch (use `Option<T>` for optional props).
 
+## Direct-to-bytes SSR (`bite.HtmlOut`) and `@blh_stream`
+
+`.blh` templates also compile directly to server-side HTML byte writers with zero `View` or `Hole` allocations:
+
+### Signature-driven `HtmlOut` functions
+
+Any `.blh` function with a `mut <name>: bite.HtmlOut` parameter compiles markup straight into coalesced `bite.HtmlOut` byte writes and native Blood `for`/`if`/`match` loops:
+
+```blood
+pub fn write_page(mut out: bite.HtmlOut, title: str, items: [str], body_html: str) {
+    out.doctype()
+    <html lang="en">
+    <head><title>{title}</title></head>
+    <body>
+      <h1>{title}</h1>
+      <ul>
+        <for item in items>
+          <li>{item}</li>
+        </for>
+      </ul>
+      <article>{@html body_html}</article>
+    </body>
+    </html>
+}
+```
+
+- Call helper writers directly inside braces: `{write_header(mut out, title)}` or `{out.head(head)}`.
+- Interactive constructs (`on:*`, `ref`, `attach`, keyed `<for ... key ...>`, stateful `<Component />`) are rejected at compile time in `HtmlOut` mode.
+- Output is byte-for-byte identical to `bite.render_html` (escaping, URL validation, ARIA booleans, class/style merging, and `<select>`/`<textarea>`/`<input>` values).
+
+### Shared client/server templates (`@blh_stream`)
+
+Add `@blh_stream(stream_name)` above a stateless `-> bite.View` function to emit both:
+- the original `-> bite.View` function for browser WASM (`+0 B` WASM overhead), and
+- a 1-to-1 line-aligned `stream_name(mut _blh_out: bite.HtmlOut, ...)` companion in `dist/blh/<file>__ssr.blood`.
+
+```blood
+@blh_stream(write_row)
+pub fn row_view(id: u64, name: str, active: bool) -> bite.View {
+    <tr class:active={active}>
+      <td>{id}</td>
+      <td>{name}</td>
+    </tr>
+}
+```
+
+Same-file calls to other `@blh_stream` functions (`{row_view(r.id, r.name, r.active)}`) automatically rewrite to direct `write_row(mut _blh_out, ...)` calls in SSR mode. See [Native SSR](/docs/reference/ssr).
+
 ## Compilation and diagnostics
 
-- `bite dev`, `bite build`, and `bite --write-dispatch` compile `.blh` files into `<package>/dist/blh/*.blood` (gitignored automatically) and rewrite compiler errors back to the original `.blh` file and line number.
-- Each `.blh` template precomputes its static HTML string and FNV-1a template hash at compile time via `bite.static_builder(html, tid, holes)`.
+- `bite dev`, `bite build`, and `bite --write-dispatch` compile `.blh` files into `<package>/dist/blh/*.blood` (and `*__ssr.blood` for `@blh_stream` files, gitignored automatically) and rewrite compiler errors back to the original `.blh` file and line number.
+- Each client `.blh` template precomputes its static HTML string and FNV-1a template hash at compile time via `bite.static_builder(html, tid, holes)`.
 - For the complete formal grammar and lowering rules, see `docs/BLH_SPEC.md`.

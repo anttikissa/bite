@@ -1,3 +1,4 @@
+/// Pure-SSR homepage renderer streamed directly to bytes by `.blh` SSR.
 namespace bite_server
 
 priv fn blood_version_short(version: str) -> str {
@@ -9,26 +10,24 @@ priv fn blood_version_short(version: str) -> str {
     }
 }
 
-priv fn view_code_example(asset_base: str, source: str) -> bite.View {
+priv fn write_code_example(mut out: bite.HtmlOut, asset_base: str, source: str) {
     let host = "${asset_base}/bite.js"
     let wasm = "${asset_base}/wasm/examples/apples.wasm"
-    bite.html"""
     <div class="code" aria-label="Bite component example in Blood HTML">
       <div class="code-head">
         <span>Apples.blh</span>
         <div class="Switch" role="group" aria-label="Apple counter example">
-          <label><input type="radio" name="example" checked />Code</label>
-          <label><input type="radio" name="example" id="live" />Live</label>
+          <label><input type="radio" name="example" checked>Code</label>
+          <label><input type="radio" name="example" id="live">Live</label>
         </div>
       </div>
-      <pre tabindex="0" aria-label="Apples.blh"><code>${source}</code></pre>
-      <div class="live" data-host=${host} data-wasm=${wasm}>Loading example...</div>
+      <pre tabindex="0" aria-label="Apples.blh"><code>{source}</code></pre>
+      <div class="live" data-host={host} data-wasm={wasm}>Loading example...</div>
       <div class="code-foot">
         <span>Blood HTML (.blh) compiles pattern matching and HTML5 tags straight to static templates.</span>
         <span>Updates to the heading: <output>0</output></span>
       </div>
     </div>
-    """
 }
 
 priv fn featured_preview_url(app: AppMeta, asset_base: str) -> str {
@@ -36,47 +35,47 @@ priv fn featured_preview_url(app: AppMeta, asset_base: str) -> str {
     else { "${asset_base}/cards/${app.key}.png" }
 }
 
-priv fn view_featured_card(app: AppMeta, asset_base: str) -> bite.View {
-    let cls = "app-card featured-${app.key}"
-    let route_label = if app.path.ends_with("/") && app.path.len() > 1u64 {
-        app.path[0u64..(app.path.len() - 1u64)].clone()
-    } else {
-        app.path.clone()
+priv fn write_featured_cards(mut out: bite.HtmlOut, featured: [AppMeta], asset_base: str) {
+    for app in featured {
+        let cls = "app-card featured-${app.key}"
+        let route_label = if app.path.ends_with("/") && app.path.len() > 1u64 {
+            app.path[0u64..(app.path.len() - 1u64)].clone()
+        } else {
+            app.path.clone()
+        }
+        let preview = featured_preview_url(app, asset_base)
+        let alt = "${app.name} preview"
+        <a class={cls} href={app.path}>
+          <div class="card-preview">
+            <img src={preview} alt={alt} width="1200" height="630" loading="lazy" decoding="async">
+          </div>
+          <div class="card-body">
+            <div class="card-top">
+              <span class="app-title">
+                <span class="app-icon" aria-hidden="true">{@html app.icon_svg}</span>
+                <h3>{app.name}</h3>
+              </span>
+              <span class="app-route">{route_label} <span class="arrow">↗</span></span>
+            </div>
+            <p>{app.description}</p>
+          </div>
+        </a>
     }
-    let preview = featured_preview_url(app, asset_base)
-    let alt = "${app.name} preview"
-    bite.html"""
-    <a class=${cls} href=${app.path}>
-      <div class="card-preview">
-        <img src=${preview} alt=${alt} width="1200" height="630" loading="lazy" decoding="async">
-      </div>
-      <div class="card-body">
-        <div class="card-top">
-          <span class="app-title">
-            <span class="app-icon" aria-hidden="true">${bite.raw_html(app.icon_svg)}</span>
-            <h3>${app.name}</h3>
-          </span>
-          <span class="app-route">${route_label} <span class="arrow">↗</span></span>
-        </div>
-        <p>${app.description}</p>
-      </div>
-    </a>
-    """
 }
 
-priv fn view_bento_card(app: AppMeta) -> bite.View {
-    bite.html"""
-    <a class="bento-item" href=${app.path}>
-      <div class="item-head">
-        <span class="item-title">
-          <span class="mini-icon" aria-hidden="true">${bite.raw_html(app.icon_svg)}</span>
-          <h3>${app.name}</h3>
-        </span>
-        <span class="item-route">${app.path}</span>
-      </div>
-      <p>${app.description}</p>
-    </a>
-    """
+priv fn write_bento_cards(mut out: bite.HtmlOut, others: [AppMeta]) {
+    <for app in others>
+      <a class="bento-item" href={app.path}>
+        <div class="item-head">
+          <span class="item-title">
+            <span class="mini-icon" aria-hidden="true">{@html app.icon_svg}</span>
+            <h3>{app.name}</h3>
+          </span>
+          <span class="item-route">{app.path}</span>
+        </div>
+        <p>{app.description}</p>
+      </a>
+    </for>
 }
 
 pub fn render_landing_page(template: str, version: str, apps: [AppMeta], asset_base: str, example_source: str) -> str {
@@ -87,10 +86,22 @@ pub fn render_landing_page(template: str, version: str, apps: [AppMeta], asset_b
         if app.featured { featured.push(app.clone()) }
         else { others.push(app.clone()) }
     }
-    let topbar = view_site_topbar(version, "home", asset_base)
-    let code_box = view_code_example(asset_base, example_source)
-    let featured_cards = bite.for_each_view(featured, { app => view_featured_card(app, asset_base) })
-    let bento_cards = bite.for_each_view(others, { app => view_bento_card(app) })
+    let topbar_out = bite.HtmlOut.with_capacity(512u64)
+    write_site_topbar(mut topbar_out, version, "home", asset_base)
+    let topbar_html = bite.HtmlOut.into_str(move topbar_out)
+
+    let code_out = bite.HtmlOut.with_capacity(1024u64)
+    write_code_example(mut code_out, asset_base, example_source)
+    let code_html = bite.HtmlOut.into_str(move code_out)
+
+    let featured_out = bite.HtmlOut.with_capacity(2048u64)
+    write_featured_cards(mut featured_out, featured.view_of(), asset_base)
+    let featured_html = bite.HtmlOut.into_str(move featured_out)
+
+    let bento_out = bite.HtmlOut.with_capacity(4096u64)
+    write_bento_cards(mut bento_out, others.view_of())
+    let bento_html = bite.HtmlOut.into_str(move bento_out)
+
     let total = apps.len()
     let other_count = others.len()
 
@@ -99,10 +110,10 @@ pub fn render_landing_page(template: str, version: str, apps: [AppMeta], asset_b
         ("{{blood_ver}}", blood_ver.clone()),
         ("{{total}}", "${total}"),
         ("{{other_count}}", "${other_count}"),
-        ("{{topbar}}", bite.render_html(topbar) ?? ""),
-        ("{{code_box}}", bite.render_html(code_box) ?? ""),
-        ("{{featured_cards}}", bite.render_html(bite.html"${featured_cards}") ?? ""),
-        ("{{bento_cards}}", bite.render_html(bite.html"${bento_cards}") ?? ""),
+        ("{{topbar}}", topbar_html),
+        ("{{code_box}}", code_html),
+        ("{{featured_cards}}", featured_html),
+        ("{{bento_cards}}", bento_html),
     ] {
         body = std.text.join(body.split(name), value)
     }
@@ -123,15 +134,15 @@ pub fn render_landing_page(template: str, version: str, apps: [AppMeta], asset_b
         app_attr: "",
         extra_styles: ["/styles/SiteTopbar.css", "/styles/Landing.css", "/styles/Apples.css"],
         module_script: "",
-        extra_head: bite.html"${bite.raw_html("<script type=\"application/ld+json\">${site_ld}</script>")}",
+        extra_head_html: "<script type=\"application/ld+json\">${site_ld}</script>",
         asset_base: asset_base.clone(),
-    }, bite.html"${bite.raw_html(body)}")
+    }, { mut out => out.raw(body) })
 }
 
 test "Landing page renders all featured app cards and preview images" {
     let apps = showcase_apps()
     let tpl = "<main>{{topbar}}{{code_box}}<div class=\"featured-grid\">{{featured_cards}}</div><div class=\"bento-grid\">{{bento_cards}}</div></main>"
-    let html = render_landing_page(tpl, "0.0.30.7", apps.view_of(), "/r/test", "fn Cart.new() {}")
+    let html = render_landing_page(tpl, "0.0.30.7", apps.view_of(), "/r/test", "fn App.new() {}")
     assert html.contains("featured-snack")
     assert html.contains("featured-bite-106")
     assert html.contains("featured-sigma")

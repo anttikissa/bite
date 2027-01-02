@@ -48,7 +48,7 @@ Looking for `createContext` / `useContext`? Read [Context considered harmful](/d
 | DOM & layout | `DomRef`, `DomRef.attach`, `Rect`, `compute_popover_pos` |
 | Browser Web APIs | `storage_get`, `idb_get`, `observe_resize`, `observe_intersect`, `CanvasCmds` |
 | Editing & OT | `utf16_to_utf8`, `diff_utf16_edit`, `apply_utf16_splice`, `OtOp`, `ot_diff`, `ot_transform` |
-| Native SSR | `bite.render_stream`, `bite.render_page`, `HtmlWriter`, `bite.ssr`, `bite.render_html`, `bite.render_app`, `bite.render_app_with_head`, `RenderError` |
+| Native SSR | `HtmlOut`, `HtmlText`, `HtmlAttr`, `@blh_stream`, `bite.render_html`, `bite.render_app`, `bite.render_app_with_head`, `RenderError` |
 | Head & Metadata | `Head`, `HeadTag`, `head.use_head`, `ctx.use_head` |
 | HMR & Snapshots | `bite.Schema`, `bind.Pack` |
 | Server (`bite.server`) | `bite.toml`, `Settings`, `Config`, `serve`, `serve_static`, `render_app_shell`, `PublicPage`, `html_page_response`, `AppRoutes`, `AppAccess`, `ProxyRule`, `ProcessSpec`, `check_same_origin`, `check_wasm_bytes` |

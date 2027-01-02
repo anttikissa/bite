@@ -131,8 +131,16 @@ Any `@derive(bite.Component)` function gets a generated `<Name>Props` struct and
 - Props support `name={expr}`, `{name}` shorthand, `name="str"`, `name="hi ${x}"`, bare boolean `active` (`true`), and conditional `<if>`/`<match>` props (setting the same prop names on every branch).
 - **Flat view invariant:** `children: bite.View` is kept out of packed `ComponentCall` bytes and stored contiguously inside the enclosing flat `View` buffer until mounted onto the child owner. Parent event handlers, reactive reads, and `Loading`/`Errored` boundaries inside `children` retain their originating parent owner while the wrapper component keeps its own `Local<T>` state.
 
-## 7. Build Integration
+## 7. Direct-to-Bytes SSR (`bite.HtmlOut`) and `@blh_stream`
 
-- Bite compiles `<pkg>/.../*.blh` into `<pkg>/dist/blh/<encoded>.blood` (gitignored) before dispatch generation and Blood builds.
+- **Signature-driven SSR:** Any `.blh` function declaring a `mut <name>: bite.HtmlOut` parameter compiles markup directly to coalesced `bite.HtmlOut.lit`, `HtmlOut.text`, `HtmlOut.attr`, `HtmlOut.url_attr`, `HtmlOut.enum_attr`, `HtmlOut.raw`, and native Blood `for`/`if`/`match` control flow, with zero `View` or `Hole` allocations.
+- **Helper calls:** Child `{expr}` expressions that pass `mut <out>` or call `<out>.<method>(...)` emit directly as statements rather than `HtmlOut.text`.
+- **Shared templates:** `@blh_stream(stream_name)` above a stateless `-> bite.View` function keeps the `View` function unchanged in `dist/blh/<stem>.blood` (`+0 B` client WASM) and emits a 1-to-1 line-aligned `stream_name(mut _blh_out: bite.HtmlOut, ...)` companion in `dist/blh/<stem>__ssr.blood`. Same-file calls to other `@blh_stream` helpers rewrite to direct `HtmlOut` calls, and `bite.none()` lowers to `{}` in SSR mode.
+- **Compile-time parity & safety:** Direct SSR enforces the exact same escaping, URL validation, blocked dynamic attributes (`on*`, `srcdoc`), ARIA boolean rules, class/style merging, and form-control rules as `bite.render_html`, while rejecting interactive constructs (`on:*`, `ref`, `attach`, keyed `<for>`, stateful `<Component />`) at compile time.
+
+## 8. Build Integration
+
+- Bite compiles `<pkg>/.../*.blh` into `<pkg>/dist/blh/<encoded>.blood` (and `<encoded>__ssr.blood` when `@blh_stream` is present, both gitignored) before dispatch generation and Blood builds.
+- Diagnostics from generated `dist/blh/*.blood` and `dist/blh/*__ssr.blood` files rewrite back to the original `.blh` file and line number.
 - Entry tracing discovers `.blh` files and pairs `<Name>.blh` with `<Name>.css` automatically.
 - Dev mode watches `.blh` files and sibling `.css` files for hot reload.
