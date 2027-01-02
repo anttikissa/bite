@@ -1,12 +1,17 @@
 # Bite
 
+Begin with the requested work. Avoid unnecessary delays and CPU use. Share results as they become usable. [94-idk/u94]
+
+Send a direct link to each playable example as soon as it goes online. Run relevant tests afterward. Other examples and releases can wait. [94-idk/u35]
+
 - No magic. App authors must be able to wire their app as they choose and specify all directories explicitly, in code or a config file. Bite must not depend on implicit folder or file conventions (such as `client/`, `server/`, or `bridge.js`).
 - Always use the latest published release of `anomalyco/blood`. Check `gh release list -R anomalyco/blood --limit 1` before starting work and upgrade immediately when a newer release exists.
 - Keep `VERSION` in `<blood-version>.<bite-release>` format, starting at `.1` for each new Blood release (e.g. `0.0.26.1`).
 - The current build checks reject WASM files that declare imports.
 - Describe what Bite does for the app author in plain words. Never advertise internal build details in docs, the website, or example content. Mention that WASM files declare no imports only in the `check_wasm_bytes` reference.
-- Choose names that clearly describe what Bite does. Use Solid 2 as a reference where the behavior matches. Choose Bite-specific names independently.
+- Choose names that clearly describe what Bite does. Use Solid 2 as a reference where the behavior matches. Choose Bite-specific names independently. [94-led/u187, u210]
 - Never require Node.js, Bun, npm, or any JS runtime for users building or running Bite. Dev serves unminified `host/bite.js`; prod ships pre-minified `host/bite.min.js` (regenerate with `bun build host/bite.js --minify --outfile=host/bite.min.js` whenever `host/bite.js` changes).
+- For local variables in BLH loops, put the double braces beside the loop tags: `<for d in drafts> {{` and `}} </for>`. Indent the body one level. [94-leo/u222]
 - Component & CSS methodology: every UI piece is a component (`<Name>.blood` + colocated `<Name>.css`) whose root element has class `.Name` (e.g. `.Message`, `.Avatar`, `.Sidebar`, `.Composer`). Use PascalCase ONLY for components, and lowercase for parts and modifiers (`.active`, `.grouped`, `.compact`). Use component-scoped names instead of app/BEM/Tailwind-style prefixes (`sl-msg`, `Message-head`, `av-indigo`, `mob-home`) or utility classes. Scope all component rules with native CSS nesting and direct-child combinators (`>`) inside `.Name { > .part { ... } > h2 { ... } }` so rules never leak into child components.
 
 ## UI checks
