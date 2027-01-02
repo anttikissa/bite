@@ -18,9 +18,9 @@ The text below was AI-written, and you can probably ignore most of it. It contai
 
 A reactive web framework for [Blood](https://github.com/anomalyco/blood) WebAssembly and native SSR without hydration. Live showcase: [bite.kissa.dev](https://bite.kissa.dev).
 
-**Blood + HTML > JS + XML**
+Write the browser UI, heavy browser compute, and the native server in one compiled language. There is no virtual DOM and no JavaScript toolchain.
 
-Blood HTML (`.blh`) is the version of JSX we always wanted: real HTML markup directly inside ordinary Blood code, with PascalCase component tags (`<TodoRow {id} />`, `<Dialog title="Hi">...</Dialog>`) and native `<if>` / `<match>` / `<for>` control flow. There is nothing to register, no virtual DOM, and no JavaScript toolchain.
+Components use signals and Blood HTML (`.blh`), our take on JSX with real HTML: PascalCase component tags (`<TodoRow {id} />`, `<Dialog title="Hi">...</Dialog>`) and native `<if>` / `<match>` / `<for>` control flow. There is nothing to register.
 
 ```html
 @derive(bite.EventHandler)

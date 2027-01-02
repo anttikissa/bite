@@ -1,6 +1,6 @@
-Bite is a web framework for [Blood](https://github.com/anomalyco/blood). **Blood + HTML > JS + XML**
+Bite is a web framework for [Blood](https://github.com/anomalyco/blood). You write the browser UI, the HTTP server, and background workers in Blood, with no JavaScript toolchain. The UI runs as WebAssembly and updates only the parts of the page that changed. Every app is wired explicitly in `bite.toml` with no implicit folder rules.
 
-Blood HTML (`.blh`) is the version of JSX we always wanted: real HTML markup, component tags, and native control flow directly inside ordinary Blood code. You write the browser UI, the HTTP server, and background workers in Blood, with no JavaScript toolchain, no virtual DOM, and no hydration. Every app is wired explicitly in `bite.toml` with no implicit folder rules.
+Components use signals and Blood HTML (`.blh`), our take on JSX with real HTML.
 
 ## Start an app
 
