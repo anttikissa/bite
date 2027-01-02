@@ -1,0 +1,97 @@
+/// Unit tests for `bite.HtmlOut` direct-to-bytes primitives and HTML5 edge cases.
+namespace bite
+
+test "HtmlOut escapes text, scalars, options, raw HTML, URLs, and enum attrs" {
+    let out = HtmlOut.new()
+    out.doctype()
+    out.lit("<div")
+    out.attr("data-x", "1\"2'3&<>")
+    out.attr("disabled", true)
+    out.attr("hidden", false)
+    out.url_attr("href", "https://bite.kissa.dev")
+    out.url_attr("src", "javascript:alert(1)")
+    out.enum_attr("aria-expanded", true)
+    out.enum_attr("aria-hidden", false)
+    out.class_attr("  dup   one   dup  ")
+    out.style_attr(" color : red ; margin : 0 ; ")
+    out.lit(">")
+    out.text("A & <B>")
+    out.lit("|")
+    out.text(42u64)
+    out.lit("|")
+    out.text(-7i64)
+    out.lit("|")
+    out.text(true)
+    out.lit("|")
+    let none_s: Option<str> = .None
+    let some_s: Option<str> = .Some("ok")
+    out.text(none_s)
+    out.text(some_s)
+    out.lit("|")
+    out.raw("<em>raw</em>")
+    out.lit("</div>")
+
+    let html = HtmlOut.into_str(move out)
+    assert html == "<!doctype html><div data-x=\"1&quot;2&#39;3&amp;&lt;&gt;\" disabled href=\"https://bite.kissa.dev\" aria-expanded=\"true\" aria-hidden=\"false\" class=\"dup one\" style=\"color:red;margin:0\">A &amp; &lt;B&gt;|42|-7|true|ok|<em>raw</em></div>"
+}
+
+test "HtmlOut handles pre, textarea suppression, and select/option text capture" {
+    let out = HtmlOut.new()
+    out.lit("<pre>")
+    out.enter_pre()
+    out.text("\nfirst\nsecond")
+    out.leave_pre()
+    out.lit("</pre>")
+
+    out.lit("<textarea>")
+    out.enter_textarea_val("\nline1\n<tag>")
+    out.lit("should be suppressed")
+    out.text("also suppressed")
+    out.leave_textarea_val()
+    out.lit("</textarea>")
+
+    out.lit("<select>")
+    out.push_select_val("A & B")
+    out.lit("<option value=\"x\"")
+    out.maybe_option_selected("x")
+    out.lit(">X</option>")
+    let m1 = out.option_start()
+    out.lit("<option")
+    out.option_open_done(m1)
+    out.text("Alpha")
+    out.option_end()
+    out.lit("</option>")
+    let m2 = out.option_start()
+    out.lit("<option")
+    out.option_open_done(m2)
+    out.lit("<span>")
+    out.text("A & B")
+    out.lit("</span>")
+    out.option_end()
+    out.lit("</option>")
+    out.pop_select()
+    out.lit("</select>")
+
+    let html = HtmlOut.into_str(move out)
+    assert html.contains("<pre>\n\nfirst\nsecond</pre>")
+    assert html.contains("<textarea>\n\nline1\n&lt;tag&gt;</textarea>")
+    assert !html.contains("suppressed")
+    assert html.contains("<option value=\"x\">X</option>")
+    assert html.contains("<option>Alpha</option>")
+    assert html.contains("<option selected><span>A &amp; B</span></option>")
+}
+
+test "HtmlOut class and style accumulators match render_html semantics" {
+    let out = HtmlOut.new()
+    out.lit("<div")
+    let cls: Vec<str> = ["Box", "base"]
+    HtmlOut.set_class(mut cls, "active", true)
+    HtmlOut.set_class(mut cls, "base", false)
+    out.emit_classes(cls)
+    let sty: Vec<(str, str)> = [("color", "red"), ("margin", "0")]
+    HtmlOut.set_style(mut sty, "color", "blue")
+    HtmlOut.set_style(mut sty, "margin", "")
+    out.emit_styles(sty)
+    out.lit("></div>")
+    assert HtmlOut.into_str(move out) == "<div class=\"Box active\" style=\"color:blue\"></div>"
+}

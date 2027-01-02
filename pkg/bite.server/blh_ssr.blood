@@ -1,0 +1,1559 @@
+/// Direct-to-bytes SSR emitter for `.blh` (Blood HTML).
+/// Consumes the shared `BlhNode` / `TagItem` AST produced by `blh.blood` and
+/// lowers HTML5 markup, `<if>`/`<match>`/`<for>`, conditional attributes, and
+/// `@blh_stream(name)` dual-emitted templates into straight-line `bite.HtmlOut`
+/// calls while preserving 1-to-1 source line numbers.
+namespace bite.server
+
+priv struct StreamBinding {
+    view_fn: str
+    stream_fn: str
+}
+
+priv struct HeaderLine {
+    line: u64
+    text: str
+}
+
+priv struct SsrFnChunk {
+    start_line: u64
+    header: str
+    body: str
+}
+
+/// Output of compiling one `.blh` file. When the file contains `@blh_stream`
+/// functions, `ssr` holds the companion `.blood` file with 1-to-1 line numbers.
+pub struct BlhCompiled {
+    pub main: str
+    pub ssr: Option<str>
+}
+
+// ---------------------------------------------------------------------------
+// Shared Markup AST (produced once by `blh.blood`, consumed by View & SSR)
+// ---------------------------------------------------------------------------
+
+priv struct BlhIfBranch {
+    cond: Option<str>
+    nls_before: u64
+    nls_after: u64
+    children: Vec<BlhNode>
+    close_nls: u64
+}
+
+priv struct BlhMatchArm {
+    pat: str
+    nls_before: u64
+    children: Vec<BlhNode>
+    close_nls: u64
+}
+
+priv enum BlhNode {
+    Text { text: str }
+    Comment { nls: u64 }
+    Expr { expr: str, is_ssr_stmt: bool, line: u64, col: u64 }
+    RawHtml { expr: str, lead_nls: u64, line: u64, col: u64 }
+    Element {
+        raw_name: str
+        lower: str
+        emit_name: str
+        foreign: bool
+        is_void: bool
+        self_closing: bool
+        items: Vec<TagItem>
+        close_nls: u64
+        raw_body: Option<str>
+        children: Vec<BlhNode>
+        close_tag_nls: u64
+        line: u64
+        col: u64
+    }
+    IfTag { branches: Vec<BlhIfBranch>, line: u64, col: u64 }
+    MatchTag {
+        scrutinee: str
+        nls_before: u64
+        nls_after: u64
+        arms: Vec<BlhMatchArm>
+        close_nls: u64
+        line: u64
+        col: u64
+    }
+    ForTag {
+        pat: str
+        iter_code: str
+        iter_nls_before: u64
+        iter_nls_after: u64
+        is_keyed: bool
+        key_code: str
+        key_nls_before: u64
+        key_nls_after: u64
+        keyed_item_code: str
+        keyed_lead_nls: u64
+        keyed_trail_nls: u64
+        keyed_close_nls: u64
+        children: Vec<BlhNode>
+        close_nls: u64
+        line: u64
+        col: u64
+    }
+    Component { name: str, view_code: str, line: u64, col: u64 }
+}
+
+// ---------------------------------------------------------------------------
+// Compile-time HTML5 normalization helpers (matching `pkg/bite/ssr.blood`)
+// ---------------------------------------------------------------------------
+
+priv fn ssr_is_blocked_attr(lower: str) -> bool {
+    (lower.len() >= 2u64 && lower.starts_with("on")) || lower == "srcdoc"
+}
+
+priv fn ssr_is_url_attr(lower: str) -> bool {
+    match lower {
+        "href" | "src" | "action" | "formaction" | "data" | "poster" | "cite" | "xlink:href" => true
+        _ => false
+    }
+}
+
+priv fn ssr_reflected_bool_prop(name: str) -> Option<str> {
+    match name {
+        "checked" => .Some("checked")
+        "selected" => .Some("selected")
+        "disabled" => .Some("disabled")
+        "readOnly" | "readonly" => .Some("readonly")
+        "multiple" => .Some("multiple")
+        "hidden" => .Some("hidden")
+        "open" => .Some("open")
+        "autofocus" => .Some("autofocus")
+        "required" => .Some("required")
+        "noValidate" | "novalidate" => .Some("novalidate")
+        "playsInline" | "playsinline" => .Some("playsinline")
+        "muted" => .Some("muted")
+        "loop" => .Some("loop")
+        "controls" => .Some("controls")
+        "autoplay" => .Some("autoplay")
+        _ => .None
+    }
+}
+
+priv fn ssr_decode_entities(s: str) -> str {
+    if !s.contains("&") { return s.clone() }
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i = 0u64
+    let n = s.len()
+    while i < n {
+        if s.byte(i) == 38u8 {
+            let rest = slice_str_b(s, i, n)
+            if rest.starts_with("&amp;") { out.push_byte(38u8); i += 5u64; continue }
+            if rest.starts_with("&lt;") { out.push_byte(60u8); i += 4u64; continue }
+            if rest.starts_with("&gt;") { out.push_byte(62u8); i += 4u64; continue }
+            if rest.starts_with("&quot;") { out.push_byte(34u8); i += 6u64; continue }
+            if rest.starts_with("&#39;") { out.push_byte(39u8); i += 5u64; continue }
+        }
+        out.push_byte(s.byte(i))
+        i += 1u64
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn ssr_escape_attr_into(mut out: std.bytes.Bytes, s: str) {
+    for i in 0u64..s.len() {
+        let c = s.byte(i)
+        if c == 38u8 { out.push_str("&amp;") }
+        else if c == 60u8 { out.push_str("&lt;") }
+        else if c == 62u8 { out.push_str("&gt;") }
+        else if c == 34u8 { out.push_str("&quot;") }
+        else if c == 39u8 { out.push_str("&#39;") }
+        else { out.push_byte(c) }
+    }
+}
+
+priv fn ssr_escape_attr(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 8u64)
+    ssr_escape_attr_into(mut out, s)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn ssr_push_class_tokens(mut classes: Vec<str>, raw: str) {
+    let i = 0u64
+    let n = raw.len()
+    while i < n {
+        while i < n && (is_ws(raw.byte(i)) || raw.byte(i) == 12u8) { i += 1u64 }
+        let start = i
+        while i < n && !(is_ws(raw.byte(i)) || raw.byte(i) == 12u8) { i += 1u64 }
+        if i > start {
+            let tok = slice_str_b(raw, start, i)
+            if !classes.contains(tok) { classes.push(tok) }
+        }
+    }
+}
+
+priv fn ssr_set_style_prop(mut styles: Vec<(str, str)>, prop: str, val: str) {
+    let k = prop.trim().clone()
+    if k.is_empty() { return }
+    let v = val.trim().clone()
+    if v.is_empty() {
+        if styles.find_index({ p => p.0 == k }) is .Some(idx) {
+            let _ = styles.try_remove(idx)
+        }
+        return
+    }
+    if styles.find_index({ p => p.0 == k }) is .Some(idx) {
+        styles[idx] = (k, v)
+    } else {
+        styles.push((k, v))
+    }
+}
+
+priv fn ssr_parse_style_string(mut styles: Vec<(str, str)>, raw: str) {
+    for part in raw.split(";") {
+        let trimmed = part.trim()
+        if trimmed.is_empty() { continue }
+        let kv = try { trimmed.split_once(":")? } catch { std.NotFound {} => continue }
+        ssr_set_style_prop(mut styles, kv.before, kv.after)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Direct-to-bytes SSR code emitter
+// ---------------------------------------------------------------------------
+
+priv struct SsrEmitter {
+    out_name: str
+    code: std.bytes.Bytes
+    lit_buf: std.bytes.Bytes
+    lit_nls: u64
+    stream_fns: Vec<StreamBinding>
+}
+
+priv fn ssr_em_new(out_name: str, stream_fns: [StreamBinding]) -> SsrEmitter {
+    SsrEmitter {
+        out_name: out_name.clone()
+        code: std.bytes.Bytes.with_capacity(256u64)
+        lit_buf: std.bytes.Bytes.with_capacity(128u64)
+        lit_nls: 0u64
+        stream_fns: stream_fns.to_vec()
+    }
+}
+
+priv fn ssr_push_lit(mut em: SsrEmitter, s: str) {
+    em.lit_buf.push_str(s)
+    em.lit_nls += count_nls(s)
+}
+
+priv fn ssr_push_lit_raw_no_nls(mut em: SsrEmitter, s: str) {
+    em.lit_buf.push_str(s)
+}
+
+priv fn ssr_push_nls(mut em: SsrEmitter, n: u64) {
+    em.lit_nls += n
+}
+
+priv fn ssr_flush_lit(mut em: SsrEmitter) {
+    if !em.lit_buf.is_empty() {
+        let lit = std.text.from_utf8_lossy(em.lit_buf.view_of())
+        em.lit_buf.clear()
+        em.code.push_str("bite.HtmlOut.lit(mut ")
+        em.code.push_str(em.out_name)
+        em.code.push_str(", \"")
+        push_blood_str_escaped(mut em.code, lit)
+        em.code.push_str("\"); ")
+    }
+    if em.lit_nls > 0u64 {
+        push_nls(mut em.code, em.lit_nls)
+        em.lit_nls = 0u64
+    }
+}
+
+/// Emits a top-level markup expression in SSR mode as a `{ ... }` block of type `()`.
+priv fn emit_ssr_root(mut p: BlhParser, out_name: str, nodes: [BlhNode]) -> Result<str, str> {
+    let em = ssr_em_new(out_name, p.stream_fns)
+    em.code.push_str("{ ")
+    if emit_ssr_nodes(mut p, mut em, nodes) is .Err { error } { return .Err { error } }
+    ssr_flush_lit(mut em)
+    em.code.push_str("}")
+    .Ok { value: std.text.from_utf8_lossy(em.code.view_of()) }
+}
+
+priv fn emit_ssr_nodes(mut p: BlhParser, mut em: SsrEmitter, nodes: [BlhNode]) -> Result<(), str> {
+    for node in nodes {
+        match node {
+            .Text { text } => {
+                ssr_push_lit(mut em, text)
+            }
+            .Comment { nls } => {
+                ssr_push_nls(mut em, nls)
+            }
+            .Expr { expr, is_ssr_stmt, line, col } => {
+                let _ = line
+                let _ = col
+                ssr_flush_lit(mut em)
+                emit_ssr_child_expr(mut em, expr, is_ssr_stmt)
+            }
+            .RawHtml { expr, lead_nls, .. } => {
+                ssr_push_nls(mut em, lead_nls)
+                ssr_flush_lit(mut em)
+                em.code.push_str("bite.HtmlOut.raw(mut ")
+                em.code.push_str(em.out_name)
+                em.code.push_str(", ")
+                em.code.push_str(expr)
+                em.code.push_str("); ")
+            }
+            .Element { raw_name, lower, emit_name, foreign, is_void, self_closing, items, close_nls, raw_body, children, close_tag_nls, line, col } => {
+                if emit_ssr_element(mut p, mut em, raw_name, lower, emit_name, foreign, is_void, self_closing, items, close_nls, raw_body, children, close_tag_nls, line, col) is .Err { error } {
+                    return .Err { error }
+                }
+            }
+            .IfTag { branches, .. } => {
+                ssr_flush_lit(mut em)
+                for bi in 0u64..branches.len() {
+                    let br = branches[bi]
+                    push_nls(mut em.code, br.nls_before)
+                    if bi == 0u64 {
+                        em.code.push_str("if ")
+                        if br.cond is .Some(c) { em.code.push_str(c) }
+                    } else if br.cond is .Some(c) {
+                        em.code.push_str(" else if ")
+                        em.code.push_str(c)
+                    } else {
+                        em.code.push_str(" else")
+                    }
+                    push_nls(mut em.code, br.nls_after)
+                    em.code.push_str(" { ")
+                    if emit_ssr_nodes(mut p, mut em, br.children) is .Err { error } { return .Err { error } }
+                    ssr_flush_lit(mut em)
+                    push_nls(mut em.code, br.close_nls)
+                    em.code.push_str("}")
+                }
+                em.code.push_str("; ")
+            }
+            .MatchTag { scrutinee, nls_before, nls_after, arms, close_nls, .. } => {
+                ssr_flush_lit(mut em)
+                push_nls(mut em.code, nls_before)
+                em.code.push_str("match ")
+                em.code.push_str(scrutinee)
+                push_nls(mut em.code, nls_after)
+                em.code.push_str(" { ")
+                for ai in 0u64..arms.len() {
+                    let arm = arms[ai]
+                    if ai > 0u64 { em.code.push_str(", ") }
+                    push_nls(mut em.code, arm.nls_before)
+                    em.code.push_str(arm.pat)
+                    em.code.push_str(" => { ")
+                    if emit_ssr_nodes(mut p, mut em, arm.children) is .Err { error } { return .Err { error } }
+                    ssr_flush_lit(mut em)
+                    push_nls(mut em.code, arm.close_nls)
+                    em.code.push_str("}")
+                }
+                push_nls(mut em.code, close_nls)
+                em.code.push_str(" }; ")
+            }
+            .ForTag { pat, iter_code, iter_nls_before, iter_nls_after, is_keyed, children, close_nls, line, col, .. } => {
+                if is_keyed {
+                    return .Err { error: p_err(p, line, col, "keyed `<for ... key ...>` mounts component owners and is not supported in fast SSR (`bite.HtmlOut`); drop `key` for an inline loop or use `bite.render_app`") }
+                }
+                ssr_flush_lit(mut em)
+                em.code.push_str("for ")
+                em.code.push_str(pat.trim())
+                push_nls(mut em.code, count_nls(pat))
+                em.code.push_str(" in ")
+                push_nls(mut em.code, iter_nls_before)
+                em.code.push_str(iter_code)
+                push_nls(mut em.code, iter_nls_after)
+                em.code.push_str(" { ")
+                if emit_ssr_nodes(mut p, mut em, children) is .Err { error } { return .Err { error } }
+                ssr_flush_lit(mut em)
+                push_nls(mut em.code, close_nls)
+                em.code.push_str("}; ")
+            }
+            .Component { name, line, col, .. } => {
+                return .Err { error: p_err(p, line, col, "component tag `<${name}>` produces a `bite.View` and is not supported in fast SSR (`bite.HtmlOut`); call a streaming helper function or use `bite.render_app`") }
+            }
+        }
+    }
+    .Ok { value: () }
+}
+
+/// Emits a `{expr}` interpolation inside SSR markup.
+/// - Braced SSR markup statements (`{if cond { <p>hi</p> }}`) emit directly.
+/// - Explicit writes into `mut <out>` or `<out>.doctype()/head()/raw()/lit()/text()` emit as statements.
+/// - Direct calls to same-file `@blh_stream` functions (`{row_view(r)}`) rewrite to `write_row(mut out, r)`.
+/// - All other scalar expressions emit `bite.HtmlOut.text(mut out, expr)`.
+priv fn emit_ssr_child_expr(mut em: SsrEmitter, expr: str, is_ssr_stmt: bool) {
+    if is_ssr_stmt {
+        em.code.push_str("{ ")
+        em.code.push_str(expr)
+        em.code.push_str(" }; ")
+        return
+    }
+    if expr_writes_to_out(expr, em.out_name) {
+        em.code.push_str("{ ")
+        em.code.push_str(expr)
+        let tr = expr.trim()
+        if !tr.ends_with(";") { em.code.push_byte(59u8) }
+        em.code.push_str(" }; ")
+        return
+    }
+    if rewrite_local_stream_call(expr, em.out_name, em.stream_fns) is .Some(call_code) {
+        em.code.push_str(call_code)
+        em.code.push_str("; ")
+        return
+    }
+    em.code.push_str("bite.HtmlOut.text(mut ")
+    em.code.push_str(em.out_name)
+    em.code.push_str(", ")
+    em.code.push_str(expr)
+    em.code.push_str("); ")
+}
+
+/// True when `expr` contains `mut <out_name>` or a mutating `<out_name>.<method>(...)` call
+/// outside string/char literals.
+priv fn expr_writes_to_out(expr: str, out_name: str) -> bool {
+    let n = expr.len()
+    let i = 0u64
+    let prev_word = ""
+    while i < n {
+        let b = expr.byte(i)
+        if b == 34u8 {
+            i += 1u64
+            while i < n {
+                if expr.byte(i) == 92u8 { i += 2u64; continue }
+                if expr.byte(i) == 34u8 { i += 1u64; break }
+                i += 1u64
+            }
+            prev_word = ""
+            continue
+        }
+        if b == 39u8 {
+            i += 1u64
+            while i < n {
+                if expr.byte(i) == 92u8 { i += 2u64; continue }
+                if expr.byte(i) == 39u8 { i += 1u64; break }
+                i += 1u64
+            }
+            prev_word = ""
+            continue
+        }
+        if is_ws(b) { i += 1u64; continue }
+        if is_ident_start(b) {
+            let ws = i
+            while i < n && is_ident_char(expr.byte(i)) { i += 1u64 }
+            let word = slice_str_b(expr, ws, i)
+            if prev_word == "mut" && word == out_name { return true }
+            if word == out_name && i < n && expr.byte(i) == 46u8 {
+                let ms = i + 1u64
+                let me = ms
+                while me < n && is_ident_char(expr.byte(me)) { me += 1u64 }
+                let mname = slice_str_b(expr, ms, me)
+                if mname != "len" && mname != "is_empty" && mname != "view_bytes" {
+                    return true
+                }
+            }
+            prev_word = word
+            continue
+        }
+        prev_word = ""
+        i += 1u64
+    }
+    false
+}
+
+/// If `expr` is a direct call `view_fn(args...)` where `view_fn` has `@blh_stream(stream_fn)`
+/// in the current file, rewrites it to `stream_fn(mut <out_name>[, args...])`.
+priv fn rewrite_local_stream_call(expr: str, out_name: str, stream_fns: [StreamBinding]) -> Option<str> {
+    if stream_fns.is_empty() { return .None }
+    let trimmed = expr.trim()
+    if trimmed.is_empty() || !is_ident_start(trimmed.byte(0u64)) { return .None }
+    let i = 0u64
+    let n = trimmed.len()
+    while i < n && is_ident_char(trimmed.byte(i)) { i += 1u64 }
+    let fname = slice_str_b(trimmed, 0u64, i)
+    let target = ""
+    for sb in stream_fns {
+        if sb.view_fn == fname { target = sb.stream_fn.clone(); break }
+    }
+    if target.is_empty() { return .None }
+    while i < n && is_ws(trimmed.byte(i)) { i += 1u64 }
+    if i >= n || trimmed.byte(i) != 40u8 { return .None }
+    // Verify matching `)` is at the very end (optionally followed by `?`)
+    let depth = 0u64
+    let j = i
+    let close_pos = 0u64
+    while j < n {
+        let b = trimmed.byte(j)
+        if b == 34u8 {
+            j += 1u64
+            while j < n {
+                if trimmed.byte(j) == 92u8 { j += 2u64; continue }
+                if trimmed.byte(j) == 34u8 { j += 1u64; break }
+                j += 1u64
+            }
+            continue
+        }
+        if b == 40u8 { depth += 1u64 }
+        else if b == 41u8 {
+            depth -= 1u64
+            if depth == 0u64 { close_pos = j; break }
+        }
+        j += 1u64
+    }
+    if close_pos == 0u64 { return .None }
+    let tail = slice_str_b(trimmed, close_pos + 1u64, n).trim()
+    if !tail.is_empty() && tail != "?" { return .None }
+    let args = slice_str_b(trimmed, i + 1u64, close_pos).trim()
+    let lead_nls = count_nls(slice_str_b(expr, 0u64, expr.len() - trimmed.len()))
+    let out = std.bytes.Bytes.with_capacity(target.len() + args.len() + out_name.len() + 24u64)
+    push_nls(mut out, lead_nls)
+    out.push_str(target)
+    out.push_str("(mut ")
+    out.push_str(out_name)
+    if !args.is_empty() {
+        out.push_str(", ")
+        out.push_str(args)
+    }
+    out.push_byte(41u8)
+    out.push_str(tail)
+    .Some(std.text.from_utf8_lossy(out.view_of()))
+}
+
+// ---------------------------------------------------------------------------
+// Element & opening-tag lowering for direct-to-bytes SSR
+// ---------------------------------------------------------------------------
+
+priv fn validate_ssr_tag_items(p: BlhParser, raw_name: str, tag_lower: str, items: [TagItem]) -> Result<(), str> {
+    for it in items {
+        match it {
+            .Attr { a } => {
+                if a.is_event {
+                    return .Err { error: p_err(p, a.line, a.col, "event directive `${a.raw_attr}` is not supported in fast SSR (`bite.HtmlOut`); use `bite.render_app` for interactive components") }
+                }
+                if a.is_ref {
+                    return .Err { error: p_err(p, a.line, a.col, "DOM ref/attach is not supported in fast SSR (`bite.HtmlOut`); use `bite.render_app` for interactive components") }
+                }
+                if a.is_prop {
+                    let pname = slice_str_b(a.emit_name, 5u64, a.emit_name.len())
+                    if pname == "value" {
+                        if tag_lower != "input" && tag_lower != "option" && tag_lower != "textarea" && tag_lower != "select" {
+                            return .Err { error: p_err(p, a.line, a.col, "`prop:value` is not supported on `<${raw_name}>` in SSR") }
+                        }
+                    } else if ssr_reflected_bool_prop(pname) is .None {
+                        return .Err { error: p_err(p, a.line, a.col, "unsupported property directive `prop:${pname}` in SSR") }
+                    }
+                } else if !a.is_class_toggle && !a.is_style_prop && a.is_dynamic {
+                    if ssr_is_blocked_attr(a.attr_lower) {
+                        return .Err { error: p_err(p, a.line, a.col, "blocked dynamic attribute `${a.raw_attr}` is not allowed in SSR") }
+                    }
+                }
+            }
+            .IfGroup { branches, .. } => {
+                for br in branches {
+                    if validate_ssr_tag_items(p, raw_name, tag_lower, br.items) is .Err { error } { return .Err { error } }
+                }
+            }
+            .MatchGroup { branches, .. } => {
+                for br in branches {
+                    if validate_ssr_tag_items(p, raw_name, tag_lower, br.items) is .Err { error } { return .Err { error } }
+                }
+            }
+        }
+    }
+    .Ok { value: () }
+}
+
+@derive(Copy)
+priv struct SsrTagScan {
+    has_cond: bool
+    has_dyn_class: bool
+    class_toggles: u64
+    has_cond_class: bool
+    has_dyn_style: bool
+    style_props: u64
+    has_cond_style: bool
+    has_prop_val: bool
+    has_static_val: bool
+    has_cond_val: bool
+    has_explicit_selected: bool
+    has_cond_selected: bool
+}
+
+priv fn scan_ssr_tag_items(items: [TagItem], in_cond: bool, mut s: SsrTagScan) {
+    for it in items {
+        match it {
+            .Attr { a } => {
+                if a.target_key == "attr:class" {
+                    if a.is_dynamic { s.has_dyn_class = true }
+                    if in_cond { s.has_cond_class = true }
+                } else if a.is_class_toggle {
+                    s.class_toggles += 1u64
+                    if in_cond { s.has_cond_class = true }
+                } else if a.target_key == "attr:style" {
+                    if a.is_dynamic { s.has_dyn_style = true }
+                    if in_cond { s.has_cond_style = true }
+                } else if a.is_style_prop {
+                    s.style_props += 1u64
+                    if in_cond { s.has_cond_style = true }
+                } else if a.is_prop {
+                    let pname = slice_str_b(a.emit_name, 5u64, a.emit_name.len())
+                    if pname == "value" {
+                        s.has_prop_val = true
+                        if in_cond { s.has_cond_val = true }
+                    } else if ssr_reflected_bool_prop(pname) is .Some(ha) {
+                        if ha == "selected" {
+                            if in_cond { s.has_cond_selected = true } else { s.has_explicit_selected = true }
+                        }
+                    }
+                } else {
+                    if a.attr_lower == "value" {
+                        if in_cond { s.has_cond_val = true }
+                        else if a.is_dynamic { s.has_prop_val = true }
+                        else { s.has_static_val = true }
+                    }
+                    if a.attr_lower == "selected" {
+                        if in_cond { s.has_cond_selected = true } else { s.has_explicit_selected = true }
+                    }
+                }
+            }
+            .IfGroup { branches, .. } => {
+                s.has_cond = true
+                for br in branches { scan_ssr_tag_items(br.items, true, mut s) }
+            }
+            .MatchGroup { branches, .. } => {
+                s.has_cond = true
+                for br in branches { scan_ssr_tag_items(br.items, true, mut s) }
+            }
+        }
+    }
+}
+
+priv fn emit_ssr_element(
+    mut p: BlhParser,
+    mut em: SsrEmitter,
+    raw_name: str,
+    lower: str,
+    emit_name: str,
+    foreign: bool,
+    is_void: bool,
+    self_closing: bool,
+    items: [TagItem],
+    close_nls: u64,
+    raw_body: Option<str>,
+    children: [BlhNode],
+    close_tag_nls: u64,
+    line: u64,
+    col: u64,
+) -> Result<(), str> {
+    let _ = line
+    let _ = col
+    if validate_ssr_tag_items(p, raw_name, lower, items) is .Err { error } { return .Err { error } }
+
+    let scan = SsrTagScan {
+        has_cond: false, has_dyn_class: false, class_toggles: 0u64, has_cond_class: false
+        has_dyn_style: false, style_props: 0u64, has_cond_style: false
+        has_prop_val: false, has_static_val: false, has_cond_val: false
+        has_explicit_selected: false, has_cond_selected: false
+    }
+    scan_ssr_tag_items(items, false, mut scan)
+
+    let is_select = !foreign && lower == "select"
+    let is_option = !foreign && lower == "option"
+    let is_textarea = !foreign && lower == "textarea"
+    let is_pre = !foreign && lower == "pre"
+
+    // Pre-declare form value vars if needed (for <select>, <textarea>, <option>)
+    let sel_var = ""
+    let ta_var = ""
+    let opt_val_var = ""
+    let opt_sel_var = ""
+    let opt_mark_var = ""
+    let need_opt_capture = is_option && !scan.has_explicit_selected && !scan.has_cond_selected && !scan.has_prop_val && !scan.has_static_val && !scan.has_cond_val && !self_closing
+
+    if is_select && (scan.has_prop_val || scan.has_cond_val) {
+        sel_var = "_sv${next_temp(mut p)}"
+        ssr_flush_lit(mut em)
+        em.code.push_str("let ${sel_var}: Option<str> = .None; ")
+    }
+    if is_textarea && (scan.has_prop_val || scan.has_cond_val) {
+        ta_var = "_tv${next_temp(mut p)}"
+        ssr_flush_lit(mut em)
+        em.code.push_str("let ${ta_var}: Option<str> = .None; ")
+    }
+    if is_option && (scan.has_prop_val || scan.has_static_val || scan.has_cond_val) && !scan.has_explicit_selected {
+        opt_val_var = "_ov${next_temp(mut p)}"
+        ssr_flush_lit(mut em)
+        em.code.push_str("let ${opt_val_var}: Option<str> = .None; ")
+    }
+    if is_option && scan.has_cond_selected {
+        opt_sel_var = "_os${next_temp(mut p)}"
+        ssr_flush_lit(mut em)
+        em.code.push_str("let ${opt_sel_var} = false; ")
+    }
+    if need_opt_capture {
+        opt_mark_var = "_om${next_temp(mut p)}"
+        ssr_flush_lit(mut em)
+        em.code.push_str("let ${opt_mark_var} = bite.HtmlOut.option_start(mut ${em.out_name}); ")
+    }
+
+    // Collect static class tokens and static style pairs from unconditional items
+    let static_classes: Vec<str> = []
+    let static_styles: Vec<(str, str)> = []
+    let dyn_class_attr: Option<TagAttr> = .None
+    let dyn_style_attr: Option<TagAttr> = .None
+    let single_toggle: Option<TagAttr> = .None
+    for it in items {
+        if it is .Attr { a } {
+            if a.target_key == "attr:class" {
+                match a.val {
+                    .StaticQuoted { value, .. } | .StaticUnquoted { value } => {
+                        static_classes.clear()
+                        ssr_push_class_tokens(mut static_classes, ssr_decode_entities(value))
+                    }
+                    .Dynamic { .. } => { dyn_class_attr = .Some(a.clone()) }
+                    _ => {}
+                }
+            } else if a.is_class_toggle {
+                let tok = slice_str_b(a.raw_attr, 6u64, a.raw_attr.len())
+                if a.val is .Bare {
+                    if !static_classes.contains(tok) { static_classes.push(tok) }
+                } else if scan.class_toggles == 1u64 && !scan.has_cond_class && !scan.has_dyn_class {
+                    single_toggle = .Some(a.clone())
+                }
+            } else if a.target_key == "attr:style" {
+                match a.val {
+                    .StaticQuoted { value, .. } | .StaticUnquoted { value } => {
+                        static_styles.clear()
+                        ssr_parse_style_string(mut static_styles, ssr_decode_entities(value))
+                    }
+                    .Dynamic { .. } => { dyn_style_attr = .Some(a.clone()) }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    // Determine whether we need runtime class/style accumulators
+    let fast_single_toggle = false
+    if single_toggle is .Some(st) {
+        let tok = slice_str_b(st.raw_attr, 6u64, st.raw_attr.len())
+        if !static_classes.contains(tok) {
+            fast_single_toggle = true
+        }
+    }
+    let need_cls_vec = scan.has_cond_class || (scan.class_toggles > 0u64 && !fast_single_toggle && !items.all({ it =>
+        match it {
+            .Attr { a } => !a.is_class_toggle || a.val is .Bare
+            _ => true
+        }
+    }))
+    let need_sty_vec = scan.has_cond_style || scan.style_props > 0u64
+
+    let cls_var = ""
+    if need_cls_vec {
+        cls_var = "_cls${next_temp(mut p)}"
+        ssr_flush_lit(mut em)
+        em.code.push_str("let ${cls_var}: Vec<str> = [")
+        for ci in 0u64..static_classes.len() {
+            if ci > 0u64 { em.code.push_str(", ") }
+            em.code.push_byte(34u8)
+            push_blood_str_escaped(mut em.code, static_classes[ci])
+            em.code.push_byte(34u8)
+        }
+        em.code.push_str("]; ")
+    }
+    let sty_var = ""
+    if need_sty_vec {
+        sty_var = "_sty${next_temp(mut p)}"
+        ssr_flush_lit(mut em)
+        em.code.push_str("let ${sty_var}: Vec<(str, str)> = [")
+        for si in 0u64..static_styles.len() {
+            if si > 0u64 { em.code.push_str(", ") }
+            em.code.push_str("(\"")
+            push_blood_str_escaped(mut em.code, static_styles[si].0)
+            em.code.push_str("\", \"")
+            push_blood_str_escaped(mut em.code, static_styles[si].1)
+            em.code.push_str("\")")
+        }
+        em.code.push_str("]; ")
+    }
+
+    // Emit `<tag`
+    ssr_push_lit_raw_no_nls(mut em, "<")
+    ssr_push_lit_raw_no_nls(mut em, emit_name)
+
+    // 1. Emit regular attributes & conditional groups (in source order; class/style deferred to match ssr.blood)
+    let tag_ctx = SsrTagCtx {
+        tag_lower: lower.clone(), is_select, is_option, is_textarea
+        sel_var: sel_var.clone(), ta_var: ta_var.clone()
+        opt_val_var: opt_val_var.clone(), opt_sel_var: opt_sel_var.clone()
+        cls_var: cls_var.clone(), sty_var: sty_var.clone()
+    }
+    emit_ssr_tag_items(mut em, items, tag_ctx, false)
+
+    // 2. Emit `class` attribute (matching ssr.blood order: regular attrs, then class, then style)
+    if need_cls_vec {
+        ssr_flush_lit(mut em)
+        em.code.push_str("bite.HtmlOut.emit_classes(mut ${em.out_name}, ${cls_var}); ")
+    } else if dyn_class_attr is .Some(da) {
+        if da.val is .Dynamic { expr, .. } {
+            ssr_push_nls(mut em, count_nls(da.ws_text) + da.eq_nls)
+            ssr_flush_lit(mut em)
+            em.code.push_str("bite.HtmlOut.class_attr(mut ${em.out_name}, ${expr}); ")
+        }
+    } else if fast_single_toggle {
+        if single_toggle is .Some(st) {
+            let tok = slice_str_b(st.raw_attr, 6u64, st.raw_attr.len())
+            let tok_esc = ssr_escape_attr(tok)
+            if st.val is .Dynamic { expr, .. } {
+                if !static_classes.is_empty() {
+                    ssr_push_lit_raw_no_nls(mut em, " class=\"")
+                    for ci in 0u64..static_classes.len() {
+                        if ci > 0u64 { ssr_push_lit_raw_no_nls(mut em, " ") }
+                        ssr_push_lit_raw_no_nls(mut em, ssr_escape_attr(static_classes[ci]))
+                    }
+                    ssr_push_nls(mut em, count_nls(st.ws_text) + st.eq_nls)
+                    ssr_flush_lit(mut em)
+                    em.code.push_str("if ${expr} { bite.HtmlOut.lit(mut ${em.out_name}, \" ")
+                    push_blood_str_escaped(mut em.code, tok_esc)
+                    em.code.push_str("\"); }; ")
+                    ssr_push_lit_raw_no_nls(mut em, "\"")
+                } else {
+                    ssr_push_nls(mut em, count_nls(st.ws_text) + st.eq_nls)
+                    ssr_flush_lit(mut em)
+                    em.code.push_str("if ${expr} { bite.HtmlOut.lit(mut ${em.out_name}, \" class=\\\"")
+                    push_blood_str_escaped(mut em.code, tok_esc)
+                    em.code.push_str("\\\"\"); }; ")
+                }
+            }
+        }
+    } else if !static_classes.is_empty() {
+        ssr_push_lit_raw_no_nls(mut em, " class=\"")
+        for ci in 0u64..static_classes.len() {
+            if ci > 0u64 { ssr_push_lit_raw_no_nls(mut em, " ") }
+            ssr_push_lit_raw_no_nls(mut em, ssr_escape_attr(static_classes[ci]))
+        }
+        ssr_push_lit_raw_no_nls(mut em, "\"")
+    }
+
+    // 3. Emit `style` attribute
+    if need_sty_vec {
+        ssr_flush_lit(mut em)
+        em.code.push_str("bite.HtmlOut.emit_styles(mut ${em.out_name}, ${sty_var}); ")
+    } else if dyn_style_attr is .Some(ds) {
+        if ds.val is .Dynamic { expr, .. } {
+            ssr_push_nls(mut em, count_nls(ds.ws_text) + ds.eq_nls)
+            ssr_flush_lit(mut em)
+            em.code.push_str("bite.HtmlOut.style_attr(mut ${em.out_name}, ${expr}); ")
+        }
+    } else if !static_styles.is_empty() {
+        ssr_push_lit_raw_no_nls(mut em, " style=\"")
+        for si in 0u64..static_styles.len() {
+            if si > 0u64 { ssr_push_lit_raw_no_nls(mut em, ";") }
+            ssr_push_lit_raw_no_nls(mut em, ssr_escape_attr(static_styles[si].0))
+            ssr_push_lit_raw_no_nls(mut em, ":")
+            ssr_push_lit_raw_no_nls(mut em, ssr_escape_attr(static_styles[si].1))
+        }
+        ssr_push_lit_raw_no_nls(mut em, "\"")
+    }
+
+    // Preserve newlines from static class/style attributes whose ws_text wasn't emitted directly
+    for it in items {
+        if it is .Attr { a } {
+            if a.target_key == "attr:class" && !a.is_dynamic {
+                ssr_push_nls(mut em, count_nls(a.ws_text) + a.eq_nls)
+            } else if a.is_class_toggle && a.val is .Bare {
+                ssr_push_nls(mut em, count_nls(a.ws_text) + a.eq_nls)
+            } else if a.target_key == "attr:style" && !a.is_dynamic {
+                ssr_push_nls(mut em, count_nls(a.ws_text) + a.eq_nls)
+            }
+        }
+    }
+
+    // 4. `<option>` auto-selected check before `>`
+    if !opt_val_var.is_empty() {
+        ssr_flush_lit(mut em)
+        if !opt_sel_var.is_empty() {
+            em.code.push_str("if !${opt_sel_var} { if ${opt_val_var} is .Some(_ovt) { bite.HtmlOut.maybe_option_selected(mut ${em.out_name}, _ovt); } }; ")
+        } else {
+            em.code.push_str("if ${opt_val_var} is .Some(_ovt) { bite.HtmlOut.maybe_option_selected(mut ${em.out_name}, _ovt); }; ")
+        }
+    }
+
+    // 5. Close opening tag `>` or `/>`
+    ssr_push_nls(mut em, close_nls)
+    if self_closing {
+        if foreign {
+            ssr_push_lit_raw_no_nls(mut em, "/>")
+        } else {
+            ssr_push_lit_raw_no_nls(mut em, ">")
+        }
+        return .Ok { value: () }
+    }
+    if need_opt_capture {
+        ssr_flush_lit(mut em)
+        em.code.push_str("bite.HtmlOut.option_open_done(mut ${em.out_name}, ${opt_mark_var}); ")
+    } else {
+        ssr_push_lit_raw_no_nls(mut em, ">")
+    }
+    if is_void {
+        return .Ok { value: () }
+    }
+
+    // 6. Special element entry hooks
+    if is_select {
+        ssr_flush_lit(mut em)
+        if !sel_var.is_empty() {
+            em.code.push_str("match ${sel_var} { .Some(_sv) => bite.HtmlOut.push_select_val(mut ${em.out_name}, _sv), .None => bite.HtmlOut.push_select_none(mut ${em.out_name}) }; ")
+        } else {
+            em.code.push_str("bite.HtmlOut.push_select_none(mut ${em.out_name}); ")
+        }
+    } else if is_textarea {
+        ssr_flush_lit(mut em)
+        if !ta_var.is_empty() {
+            em.code.push_str("if ${ta_var} is .Some(_tv) { bite.HtmlOut.enter_textarea_val(mut ${em.out_name}, _tv); } else { bite.HtmlOut.enter_pre(mut ${em.out_name}); }; ")
+        } else {
+            em.code.push_str("bite.HtmlOut.enter_pre(mut ${em.out_name}); ")
+        }
+    } else if is_pre {
+        ssr_flush_lit(mut em)
+        em.code.push_str("bite.HtmlOut.enter_pre(mut ${em.out_name}); ")
+    }
+
+    // 7. Body (raw `<script>`/`<style>` or normal children)
+    if raw_body is .Some(rb) {
+        ssr_push_lit(mut em, rb)
+        return .Ok { value: () }
+    }
+
+    if emit_ssr_nodes(mut p, mut em, children) is .Err { error } { return .Err { error } }
+
+    // 8. Special element exit hooks before `</tag>`
+    if need_opt_capture {
+        ssr_flush_lit(mut em)
+        em.code.push_str("bite.HtmlOut.option_end(mut ${em.out_name}); ")
+    } else if is_select {
+        ssr_flush_lit(mut em)
+        em.code.push_str("bite.HtmlOut.pop_select(mut ${em.out_name}); ")
+    } else if is_textarea {
+        ssr_flush_lit(mut em)
+        if !ta_var.is_empty() {
+            em.code.push_str("if ${ta_var} is .Some(_) { bite.HtmlOut.leave_textarea_val(mut ${em.out_name}); } else { bite.HtmlOut.leave_pre(mut ${em.out_name}); }; ")
+        } else {
+            em.code.push_str("bite.HtmlOut.leave_pre(mut ${em.out_name}); ")
+        }
+    } else if is_pre {
+        ssr_flush_lit(mut em)
+        em.code.push_str("bite.HtmlOut.leave_pre(mut ${em.out_name}); ")
+    }
+
+    ssr_push_nls(mut em, close_tag_nls)
+    ssr_push_lit_raw_no_nls(mut em, "</")
+    ssr_push_lit_raw_no_nls(mut em, emit_name)
+    ssr_push_lit_raw_no_nls(mut em, ">")
+    .Ok { value: () }
+}
+
+priv struct SsrTagCtx {
+    tag_lower: str
+    is_select: bool
+    is_option: bool
+    is_textarea: bool
+    sel_var: str
+    ta_var: str
+    opt_val_var: str
+    opt_sel_var: str
+    cls_var: str
+    sty_var: str
+}
+
+priv fn emit_ssr_tag_items(
+    mut em: SsrEmitter,
+    items: [TagItem],
+    ctx: SsrTagCtx,
+    in_cond: bool,
+) {
+    let tag_lower = ctx.tag_lower
+    let is_select = ctx.is_select
+    let is_option = ctx.is_option
+    let is_textarea = ctx.is_textarea
+    let sel_var = ctx.sel_var
+    let ta_var = ctx.ta_var
+    let opt_val_var = ctx.opt_val_var
+    let opt_sel_var = ctx.opt_sel_var
+    let cls_var = ctx.cls_var
+    let sty_var = ctx.sty_var
+    for it in items {
+        match it {
+            .Attr { a } => {
+                // Class handling
+                if a.target_key == "attr:class" {
+                    if !cls_var.is_empty() && in_cond {
+                        ssr_push_nls(mut em, count_nls(a.ws_text) + a.eq_nls)
+                        ssr_flush_lit(mut em)
+                        match a.val {
+                            .StaticQuoted { value, .. } | .StaticUnquoted { value } => {
+                                let dec = ssr_decode_entities(value)
+                                em.code.push_str("${cls_var}.clear(); bite.HtmlOut.push_classes(mut ${cls_var}, \"")
+                                push_blood_str_escaped(mut em.code, dec)
+                                em.code.push_str("\"); ")
+                            }
+                            .Dynamic { expr, .. } => {
+                                em.code.push_str("${cls_var}.clear(); bite.HtmlOut.push_classes(mut ${cls_var}, bite.HtmlOut.prop_str(${expr})); ")
+                            }
+                            _ => {}
+                        }
+                    }
+                    continue
+                }
+                if a.is_class_toggle {
+                    if !cls_var.is_empty() {
+                        let tok = slice_str_b(a.raw_attr, 6u64, a.raw_attr.len())
+                        ssr_push_nls(mut em, count_nls(a.ws_text) + a.eq_nls)
+                        ssr_flush_lit(mut em)
+                        match a.val {
+                            .Bare => {
+                                em.code.push_str("bite.HtmlOut.set_class(mut ${cls_var}, \"")
+                                push_blood_str_escaped(mut em.code, tok)
+                                em.code.push_str("\", true); ")
+                            }
+                            .Dynamic { expr, .. } => {
+                                em.code.push_str("bite.HtmlOut.set_class(mut ${cls_var}, \"")
+                                push_blood_str_escaped(mut em.code, tok)
+                                em.code.push_str("\", ${expr}); ")
+                            }
+                            _ => {}
+                        }
+                    }
+                    continue
+                }
+                // Style handling
+                if a.target_key == "attr:style" {
+                    if !sty_var.is_empty() && in_cond {
+                        ssr_push_nls(mut em, count_nls(a.ws_text) + a.eq_nls)
+                        ssr_flush_lit(mut em)
+                        match a.val {
+                            .StaticQuoted { value, .. } | .StaticUnquoted { value } => {
+                                let dec = ssr_decode_entities(value)
+                                em.code.push_str("${sty_var}.clear(); bite.HtmlOut.push_styles(mut ${sty_var}, \"")
+                                push_blood_str_escaped(mut em.code, dec)
+                                em.code.push_str("\"); ")
+                            }
+                            .Dynamic { expr, .. } => {
+                                em.code.push_str("${sty_var}.clear(); bite.HtmlOut.push_styles(mut ${sty_var}, bite.HtmlOut.prop_str(${expr})); ")
+                            }
+                            _ => {}
+                        }
+                    }
+                    continue
+                }
+                if a.is_style_prop {
+                    if !sty_var.is_empty() {
+                        let prop = slice_str_b(a.raw_attr, 6u64, a.raw_attr.len())
+                        ssr_push_nls(mut em, count_nls(a.ws_text) + a.eq_nls)
+                        ssr_flush_lit(mut em)
+                        match a.val {
+                            .StaticQuoted { value, .. } | .StaticUnquoted { value } => {
+                                let dec = ssr_decode_entities(value)
+                                em.code.push_str("bite.HtmlOut.set_style(mut ${sty_var}, \"")
+                                push_blood_str_escaped(mut em.code, prop)
+                                em.code.push_str("\", \"")
+                                push_blood_str_escaped(mut em.code, dec)
+                                em.code.push_str("\"); ")
+                            }
+                            .Dynamic { expr, .. } => {
+                                em.code.push_str("bite.HtmlOut.set_style(mut ${sty_var}, \"")
+                                push_blood_str_escaped(mut em.code, prop)
+                                em.code.push_str("\", ${expr}); ")
+                            }
+                            _ => {}
+                        }
+                    }
+                    continue
+                }
+
+                // Reflected property directives (`prop:value`, `prop:checked`, etc.)
+                ssr_push_nls(mut em, count_nls(a.ws_text) + a.eq_nls)
+                if a.is_prop {
+                    let pname = slice_str_b(a.emit_name, 5u64, a.emit_name.len())
+                    if pname == "value" {
+                        ssr_flush_lit(mut em)
+                        let val_expr = match a.val {
+                            .Dynamic { expr, .. } => "bite.HtmlOut.prop_str(${expr})"
+                            .StaticQuoted { value, .. } | .StaticUnquoted { value } => {
+                                let b = std.bytes.Bytes.with_capacity(value.len() + 4u64)
+                                b.push_byte(34u8)
+                                push_blood_str_escaped(mut b, ssr_decode_entities(value))
+                                b.push_byte(34u8)
+                                std.text.from_utf8_lossy(b.view_of())
+                            }
+                            _ => "\"\""
+                        }
+                        if is_select && !sel_var.is_empty() {
+                            em.code.push_str("${sel_var} = .Some(${val_expr}); ")
+                        } else if is_textarea && !ta_var.is_empty() {
+                            em.code.push_str("${ta_var} = .Some(${val_expr}); ")
+                        } else if is_option {
+                            if !opt_val_var.is_empty() {
+                                em.code.push_str("let _ov_tmp = ${val_expr}; bite.HtmlOut.prop_val_attr(mut ${em.out_name}, \"value\", _ov_tmp); ${opt_val_var} = .Some(_ov_tmp); ")
+                            } else {
+                                em.code.push_str("bite.HtmlOut.prop_val_attr(mut ${em.out_name}, \"value\", ${val_expr}); ")
+                            }
+                        } else if tag_lower == "input" {
+                            match a.val {
+                                .Dynamic { expr, .. } => em.code.push_str("bite.HtmlOut.prop_val_attr(mut ${em.out_name}, \"value\", ${expr}); ")
+                                _ => em.code.push_str("bite.HtmlOut.prop_val_attr(mut ${em.out_name}, \"value\", ${val_expr}); ")
+                            }
+                        }
+                        continue
+                    }
+                    if ssr_reflected_bool_prop(pname) is .Some(html_attr) {
+                        ssr_flush_lit(mut em)
+                        if html_attr == "selected" && !opt_sel_var.is_empty() {
+                            em.code.push_str("${opt_sel_var} = true; ")
+                        }
+                        match a.val {
+                            .Bare => em.code.push_str("bite.HtmlOut.bool_attr(mut ${em.out_name}, \"${html_attr}\", true); ")
+                            .Dynamic { expr, .. } => em.code.push_str("bite.HtmlOut.bool_attr(mut ${em.out_name}, \"${html_attr}\", ${expr}); ")
+                            _ => em.code.push_str("bite.HtmlOut.bool_attr(mut ${em.out_name}, \"${html_attr}\", true); ")
+                        }
+                    }
+                    continue
+                }
+
+                // Ordinary static / dynamic attribute
+                if a.attr_lower == "selected" && !opt_sel_var.is_empty() {
+                    ssr_flush_lit(mut em)
+                    em.code.push_str("${opt_sel_var} = true; ")
+                }
+                match a.val {
+                    .Bare => {
+                        if a.is_enum {
+                            ssr_push_lit_raw_no_nls(mut em, " ")
+                            ssr_push_lit_raw_no_nls(mut em, a.emit_name)
+                            ssr_push_lit_raw_no_nls(mut em, "=\"true\"")
+                        } else {
+                            ssr_push_lit_raw_no_nls(mut em, " ")
+                            ssr_push_lit_raw_no_nls(mut em, a.emit_name)
+                        }
+                    }
+                    .StaticQuoted { value, .. } | .StaticUnquoted { value } => {
+                        let dec = ssr_decode_entities(value)
+                        if is_option && a.attr_lower == "value" && !opt_val_var.is_empty() {
+                            ssr_flush_lit(mut em)
+                            em.code.push_str("${opt_val_var} = .Some(\"")
+                            push_blood_str_escaped(mut em.code, dec)
+                            em.code.push_str("\"); ")
+                        }
+                        ssr_push_lit_raw_no_nls(mut em, " ")
+                        ssr_push_lit_raw_no_nls(mut em, a.emit_name)
+                        ssr_push_lit_raw_no_nls(mut em, "=\"")
+                        ssr_push_lit_raw_no_nls(mut em, ssr_escape_attr(dec))
+                        ssr_push_lit_raw_no_nls(mut em, "\"")
+                    }
+                    .Dynamic { expr, from_quoted_str } => {
+                        ssr_flush_lit(mut em)
+                        if is_option && a.attr_lower == "value" && !opt_val_var.is_empty() {
+                            em.code.push_str("let _ov_tmp = bite.HtmlOut.prop_str(${expr}); bite.HtmlOut.attr(mut ${em.out_name}, \"value\", _ov_tmp); ${opt_val_var} = .Some(_ov_tmp); ")
+                        } else if ssr_is_url_attr(a.attr_lower) {
+                            em.code.push_str("bite.HtmlOut.url_attr(mut ${em.out_name}, \"${a.emit_name}\", ${expr}); ")
+                        } else if a.is_enum && !from_quoted_str {
+                            em.code.push_str("bite.HtmlOut.enum_attr(mut ${em.out_name}, \"${a.emit_name}\", ${expr}); ")
+                        } else {
+                            em.code.push_str("bite.HtmlOut.attr(mut ${em.out_name}, \"${a.emit_name}\", ${expr}); ")
+                        }
+                    }
+                    .BareHole { .. } => {}
+                }
+            }
+            .IfGroup { branches, nls_before, .. } => {
+                ssr_push_nls(mut em, nls_before)
+                ssr_flush_lit(mut em)
+                for bi in 0u64..branches.len() {
+                    let br = branches[bi]
+                    push_nls(mut em.code, br.nls_before)
+                    if bi == 0u64 {
+                        em.code.push_str("if ")
+                        if br.cond is .Some(c) { em.code.push_str(c) }
+                    } else if br.cond is .Some(c) {
+                        em.code.push_str(" else if ")
+                        em.code.push_str(c)
+                    } else {
+                        em.code.push_str(" else")
+                    }
+                    push_nls(mut em.code, br.nls_after)
+                    em.code.push_str(" { ")
+                    emit_ssr_tag_items(mut em, br.items, ctx, true)
+                    ssr_flush_lit(mut em)
+                    push_nls(mut em.code, br.close_nls)
+                    em.code.push_str("}")
+                }
+                em.code.push_str("; ")
+            }
+            .MatchGroup { scrutinee, branches, nls_before, nls_scrut_after, close_nls, .. } => {
+                ssr_push_nls(mut em, nls_before)
+                ssr_flush_lit(mut em)
+                em.code.push_str("match ")
+                em.code.push_str(scrutinee)
+                push_nls(mut em.code, nls_scrut_after)
+                em.code.push_str(" { ")
+                for bi in 0u64..branches.len() {
+                    let br = branches[bi]
+                    if bi > 0u64 { em.code.push_str(", ") }
+                    push_nls(mut em.code, br.nls_before)
+                    em.code.push_str(br.pat)
+                    em.code.push_str(" => { ")
+                    emit_ssr_tag_items(mut em, br.items, ctx, true)
+                    ssr_flush_lit(mut em)
+                    push_nls(mut em.code, br.close_nls)
+                    em.code.push_str("}")
+                }
+                push_nls(mut em.code, close_nls)
+                em.code.push_str(" }; ")
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Function signature inspection & `@blh_stream(name)` dual-emit helpers
+// ---------------------------------------------------------------------------
+
+priv struct FnSigInfo {
+    vis_prefix: str
+    fn_name: str
+    generics: str
+    params_raw: str
+    ret_type: str
+    clauses_after_ret: str
+    html_out_param: Option<str>
+    has_cx_param: bool
+}
+
+/// Splits top-level comma-separated parameter strings cleanly (ignoring commas in `<...>`, `(...)`, `[...]`).
+priv fn split_top_level_commas(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let n = s.len()
+    let start = 0u64
+    let p_d = 0u64
+    let b_d = 0u64
+    let a_d = 0u64
+    let c_d = 0u64
+    let i = 0u64
+    while i < n {
+        let ch = s.byte(i)
+        if ch == 40u8 { p_d += 1u64 }
+        else if ch == 41u8 && p_d > 0u64 { p_d -= 1u64 }
+        else if ch == 91u8 { b_d += 1u64 }
+        else if ch == 93u8 && b_d > 0u64 { b_d -= 1u64 }
+        else if ch == 60u8 { a_d += 1u64 }
+        else if ch == 62u8 && a_d > 0u64 { a_d -= 1u64 }
+        else if ch == 123u8 { c_d += 1u64 }
+        else if ch == 125u8 && c_d > 0u64 { c_d -= 1u64 }
+        else if ch == 44u8 && p_d == 0u64 && b_d == 0u64 && a_d == 0u64 && c_d == 0u64 {
+            out.push(slice_str_b(s, start, i))
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    if start < n { out.push(slice_str_b(s, start, n)) }
+    out
+}
+
+/// Inspects a raw parameter list string (between `(` and `)`) for `mut <name>: [bite.]HtmlOut`
+/// and `[mut] <name>: [bite.]Cx`.
+priv fn inspect_fn_params(params_raw: str) -> (Option<str>, bool) {
+    let html_out: Option<str> = .None
+    let has_cx = false
+    for part in split_top_level_commas(params_raw) {
+        let tr = part.trim()
+        if tr.is_empty() { continue }
+        let kv = try { tr.split_once(":")? } catch { std.NotFound {} => continue }
+        let lhs = kv.before.trim()
+        let rhs_raw = kv.after.trim()
+        // Strip optional default value `= ...`
+        let rhs = match try { rhs_raw.split_once("=")? } {
+            .Ok { value: eq_split } => eq_split.before.trim()
+            .Err { .. } => rhs_raw
+        }
+        if rhs == "bite.Cx" || rhs == "Cx" {
+            has_cx = true
+        }
+        if rhs == "bite.HtmlOut" || rhs == "HtmlOut" {
+            if lhs.starts_with("mut ") || lhs.starts_with("mut\t") || lhs.starts_with("mut\n") {
+                let pname = slice_str_b(lhs, 3u64, lhs.len()).trim()
+                if !pname.is_empty() && is_ident_start(pname.byte(0u64)) {
+                    html_out = .Some(pname.clone())
+                }
+            }
+        }
+    }
+    (html_out, has_cx)
+}
+
+/// Scans a Blood function header starting right after `fn` (having already consumed `fn`)
+/// up to (not including) the body `{`, returning the parsed signature info and the exact
+/// raw header bytes (to emit verbatim into the main file).
+priv fn scan_fn_header_after_fn(mut p: BlhParser, vis_prefix: str) -> Result<(FnSigInfo, str), str> {
+    let sl = p.line
+    let sc = p.col
+    let raw = std.bytes.Bytes.with_capacity(96u64)
+
+    while !p_eof(p) && is_ws(p_peek(p)) { raw.push_byte(p_adv(mut p)) }
+    let ns = p.pos
+    while !p_eof(p) && (is_ident_char(p_peek(p)) || p_peek(p) == 46u8) { raw.push_byte(p_adv(mut p)) }
+    let fn_name = slice_str_b(p.src, ns, p.pos)
+
+    // Optional generics `<...>`
+    let generics = ""
+    while !p_eof(p) && is_ws(p_peek(p)) { raw.push_byte(p_adv(mut p)) }
+    if p_peek(p) == 60u8 {
+        let gs = p.pos
+        let gd = 0u64
+        while !p_eof(p) {
+            let b = p_adv(mut p)
+            raw.push_byte(b)
+            if b == 60u8 { gd += 1u64 }
+            else if b == 62u8 {
+                gd -= 1u64
+                if gd == 0u64 { break }
+            }
+        }
+        generics = slice_str_b(p.src, gs, p.pos)
+    }
+
+    // Parameter list `(...)`
+    while !p_eof(p) && is_ws(p_peek(p)) { raw.push_byte(p_adv(mut p)) }
+    let params_raw = ""
+    if p_peek(p) == 40u8 {
+        raw.push_byte(p_adv(mut p))
+        let ps = p.pos
+        let pd = 1u64
+        while !p_eof(p) && pd > 0u64 {
+            let b = p_peek(p)
+            if b == 34u8 {
+                if scan_blood_string(mut p, mut raw) is .Err { error } { return .Err { error } }
+                continue
+            }
+            if b == 39u8 {
+                if scan_blood_char(mut p, mut raw) is .Err { error } { return .Err { error } }
+                continue
+            }
+            let ch = p_adv(mut p)
+            raw.push_byte(ch)
+            if ch == 40u8 { pd += 1u64 }
+            else if ch == 41u8 { pd -= 1u64 }
+        }
+        if pd > 0u64 { return .Err { error: p_err(p, sl, sc, "unclosed `(` in function signature") } }
+        params_raw = slice_str_b(p.src, ps, p.pos - 1u64)
+    }
+
+    // Optional `-> RetType` and `fails { ... }` / `needs { ... }` up to `{`
+    let ret_type = ""
+    let clauses = std.bytes.Bytes.with_capacity(32u64)
+    let after_ret = false
+    loop {
+        let save_pos = p.pos
+        let save_line = p.line
+        let save_col = p.col
+        let ws_buf = std.bytes.Bytes.with_capacity(8u64)
+        while !p_eof(p) && is_ws(p_peek(p)) { ws_buf.push_byte(p_adv(mut p)) }
+        if p_eof(p) {
+            p.pos = save_pos; p.line = save_line; p.col = save_col
+            break
+        }
+        if p_peek(p) == 123u8 {
+            raw.push_bytes(ws_buf.view_of())
+            if after_ret { clauses.push_bytes(ws_buf.view_of()) }
+            break
+        }
+        if !after_ret && p_peek(p) == 45u8 && p_peek_at(p, 1u64) == 62u8 {
+            raw.push_bytes(ws_buf.view_of())
+            raw.push_byte(p_adv(mut p))
+            raw.push_byte(p_adv(mut p))
+            while !p_eof(p) && is_ws(p_peek(p)) { raw.push_byte(p_adv(mut p)) }
+            let rs = p.pos
+            let ad = 0u64
+            let pd = 0u64
+            let bd = 0u64
+            while !p_eof(p) {
+                let b = p_peek(p)
+                if ad == 0u64 && pd == 0u64 && bd == 0u64 {
+                    if b == 123u8 || b == 59u8 || b == 10u8 || b == 13u8 || b == 125u8 { break }
+                    if is_ws(b) {
+                        let (nw, _) = peek_first_word_after_ws(p.src, p.pos)
+                        if nw == "fails" || nw == "needs" || nw == "where" || nw == "fn" || nw == "pub" || nw == "priv" { break }
+                        let nidx = skip_ws_and_comments_idx(p.src, p.pos)
+                        if nidx < p.src.len() && (p.src.byte(nidx) == 123u8 || p.src.byte(nidx) == 59u8 || p.src.byte(nidx) == 125u8) { break }
+                    }
+                }
+                let ch = p_adv(mut p)
+                raw.push_byte(ch)
+                if ch == 60u8 { ad += 1u64 }
+                else if ch == 62u8 && ad > 0u64 { ad -= 1u64 }
+                else if ch == 40u8 { pd += 1u64 }
+                else if ch == 41u8 && pd > 0u64 { pd -= 1u64 }
+                else if ch == 91u8 { bd += 1u64 }
+                else if ch == 93u8 && bd > 0u64 { bd -= 1u64 }
+            }
+            ret_type = slice_str_b(p.src, rs, p.pos).trim().clone()
+            after_ret = true
+            continue
+        }
+        let (kw, _) = peek_first_word_after_ws(p.src, p.pos)
+        if kw == "fails" || kw == "needs" || kw == "where" {
+            raw.push_bytes(ws_buf.view_of())
+            clauses.push_bytes(ws_buf.view_of())
+            after_ret = true
+            while !p_eof(p) && is_ident_char(p_peek(p)) {
+                let ch = p_adv(mut p); raw.push_byte(ch); clauses.push_byte(ch)
+            }
+            while !p_eof(p) && is_ws(p_peek(p)) {
+                let ch = p_adv(mut p); raw.push_byte(ch); clauses.push_byte(ch)
+            }
+            if p_peek(p) == 123u8 {
+                let bd = 0u64
+                while !p_eof(p) {
+                    let ch = p_adv(mut p); raw.push_byte(ch); clauses.push_byte(ch)
+                    if ch == 123u8 { bd += 1u64 }
+                    else if ch == 125u8 {
+                        bd -= 1u64
+                        if bd == 0u64 { break }
+                    }
+                }
+            }
+            continue
+        }
+        // Not `{`, `->`, or a `fails`/`needs`/`where` clause (e.g. trait method signature): stop without consuming trailing ws.
+        p.pos = save_pos; p.line = save_line; p.col = save_col
+        break
+    }
+
+    let (html_out_param, has_cx_param) = inspect_fn_params(params_raw)
+    let info = FnSigInfo {
+        vis_prefix: vis_prefix.clone()
+        fn_name
+        generics
+        params_raw
+        ret_type
+        clauses_after_ret: std.text.from_utf8_lossy(clauses.view_of())
+        html_out_param
+        has_cx_param
+    }
+    .Ok { value: (info, std.text.from_utf8_lossy(raw.view_of())) }
+}
+
+/// Pre-scans top-level `@blh_stream(stream_name)` annotations so forward calls
+/// between shared functions in the same `.blh` file resolve regardless of order.
+priv fn prescan_stream_fns(src: str) -> Vec<StreamBinding> {
+    let out: Vec<StreamBinding> = []
+    let n = src.len()
+    let i = 0u64
+    let brace_d = 0u64
+    while i < n {
+        let b = src.byte(i)
+        if b == 47u8 && i + 1u64 < n && src.byte(i + 1u64) == 47u8 {
+            while i < n && src.byte(i) != 10u8 { i += 1u64 }
+            continue
+        }
+        if b == 47u8 && i + 1u64 < n && src.byte(i + 1u64) == 42u8 {
+            let d = 1u64
+            i += 2u64
+            while i < n && d > 0u64 {
+                if src.byte(i) == 47u8 && i + 1u64 < n && src.byte(i + 1u64) == 42u8 { d += 1u64; i += 2u64 }
+                else if src.byte(i) == 42u8 && i + 1u64 < n && src.byte(i + 1u64) == 47u8 { d -= 1u64; i += 2u64 }
+                else { i += 1u64 }
+            }
+            continue
+        }
+        if b == 34u8 {
+            i += 1u64
+            while i < n {
+                if src.byte(i) == 92u8 { i += 2u64; continue }
+                if src.byte(i) == 34u8 { i += 1u64; break }
+                i += 1u64
+            }
+            continue
+        }
+        if b == 123u8 { brace_d += 1u64; i += 1u64; continue }
+        if b == 125u8 { if brace_d > 0u64 { brace_d -= 1u64 }; i += 1u64; continue }
+        if brace_d == 0u64 && b == 64u8 && slice_str_b(src, i, n).starts_with("@blh_stream") {
+            let j = i + 11u64
+            while j < n && is_ws(src.byte(j)) { j += 1u64 }
+            if j < n && src.byte(j) == 40u8 {
+                j += 1u64
+                while j < n && is_ws(src.byte(j)) { j += 1u64 }
+                let ss = j
+                while j < n && is_ident_char(src.byte(j)) { j += 1u64 }
+                let sname = slice_str_b(src, ss, j)
+                while j < n && src.byte(j) != 41u8 { j += 1u64 }
+                if j < n { j += 1u64 }
+                // Scan forward to `fn <view_name>`
+                let k = skip_ws_and_comments_idx(src, j)
+                let (w1, _) = peek_first_word_after_ws(src, k)
+                if w1 == "pub" || w1 == "priv" {
+                    k = skip_ws_and_comments_idx(src, k + w1.len())
+                }
+                let (w2, _) = peek_first_word_after_ws(src, k)
+                if w2 == "fn" {
+                    k = skip_ws_and_comments_idx(src, k + 2u64)
+                    let vs = k
+                    while k < n && is_ident_char(src.byte(k)) { k += 1u64 }
+                    let vname = slice_str_b(src, vs, k)
+                    if !sname.is_empty() && !vname.is_empty() {
+                        out.push(StreamBinding { view_fn: vname, stream_fn: sname })
+                    }
+                }
+                i = j
+                continue
+            }
+        }
+        i += 1u64
+    }
+    out
+}
+
+/// Builds the companion `dist/blh/<stem>__ssr.blood` source with exact 1-to-1
+/// line numbers matching the original `.blh` file.
+priv fn build_ssr_companion_file(headers: [HeaderLine], chunks: [SsrFnChunk]) -> str {
+    let out = std.bytes.Bytes.with_capacity(512u64)
+    let cur_line = 1u64
+    for h in headers {
+        while cur_line < h.line {
+            out.push_byte(10u8)
+            cur_line += 1u64
+        }
+        out.push_str(h.text)
+        cur_line += count_nls(h.text)
+    }
+    for ch in chunks {
+        while cur_line < ch.start_line {
+            out.push_byte(10u8)
+            cur_line += 1u64
+        }
+        out.push_str(ch.header)
+        out.push_str(ch.body)
+        cur_line += count_nls(ch.header) + count_nls(ch.body)
+    }
+    out.push_byte(10u8)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Builds just the SSR function definitions (without duplicate `namespace`/`use`
+/// headers) for single-string `compile_blh` callers.
+priv fn build_ssr_inline_tail(chunks: [SsrFnChunk]) -> str {
+    let out = std.bytes.Bytes.with_capacity(512u64)
+    for ch in chunks {
+        out.push_byte(10u8)
+        out.push_str(ch.header)
+        out.push_str(ch.body)
+        out.push_byte(10u8)
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn blh_ssr_gen_filename(rel: str) -> str {
+    let stem = if rel.ends_with(".blh") { slice_str_b(rel, 0u64, rel.len() - 4u64) } else { rel.clone() }
+    let out = std.bytes.Bytes.with_capacity(stem.len() + 12u64)
+    for i in 0u64..stem.len() {
+        let b = stem.byte(i)
+        if b == 47u8 || b == 92u8 { out.push_str("__") } else { out.push_byte(b) }
+    }
+    out.push_str("__ssr.blood")
+    std.text.from_utf8_lossy(out.view_of())
+}

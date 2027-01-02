@@ -1,0 +1,849 @@
+/// Direct-to-bytes HTML output buffer (`HtmlOut`) for compile-time `.blh` SSR.
+/// Reuses the escaping, URL safety, class/style normalization, and HTML5 form
+/// rules from `ssr.blood` while keeping the hot path to direct `Bytes` appends.
+namespace bite
+
+priv const OUT_NONE: u8 = 0u8
+priv const OUT_SUPPRESS: u8 = 1u8
+priv const OUT_OPT_BUF: u8 = 2u8
+priv const OUT_PRE_START: u8 = 4u8
+
+// ── Typed text and attribute traits for zero-allocation emission ─────────────
+
+/// Values that `.blh` SSR templates can interpolate directly into element text
+/// without constructing intermediate `str` or `Hole` values.
+pub trait HtmlText {
+    fn write_html_text(x: Self, mut out: std.bytes.Bytes)
+    fn is_non_empty(x: Self) -> bool
+    fn starts_with_newline(x: Self) -> bool
+}
+
+impl HtmlText for str {
+    fn write_html_text(x: Self, mut out: std.bytes.Bytes) {
+        escape_html_text_into(mut out, x)
+    }
+    fn is_non_empty(_x: Self) -> bool { true }
+    fn starts_with_newline(x: Self) -> bool {
+        !x.is_empty() && x.byte(0u64) == 10u8
+    }
+}
+
+impl HtmlText for u64 {
+    fn write_html_text(x: Self, mut out: std.bytes.Bytes) { out.push_u64(x) }
+    fn is_non_empty(_x: Self) -> bool { true }
+    fn starts_with_newline(_x: Self) -> bool { false }
+}
+
+impl HtmlText for u32 {
+    fn write_html_text(x: Self, mut out: std.bytes.Bytes) { out.push_u64(x.to_u64()) }
+    fn is_non_empty(_x: Self) -> bool { true }
+    fn starts_with_newline(_x: Self) -> bool { false }
+}
+
+impl HtmlText for i64 {
+    fn write_html_text(x: Self, mut out: std.bytes.Bytes) { out.push_i64(x) }
+    fn is_non_empty(_x: Self) -> bool { true }
+    fn starts_with_newline(_x: Self) -> bool { false }
+}
+
+impl HtmlText for i32 {
+    fn write_html_text(x: Self, mut out: std.bytes.Bytes) { out.push_i64(x.to_i64()) }
+    fn is_non_empty(_x: Self) -> bool { true }
+    fn starts_with_newline(_x: Self) -> bool { false }
+}
+
+impl HtmlText for bool {
+    fn write_html_text(x: Self, mut out: std.bytes.Bytes) {
+        out.push_str(if x { "true" } else { "false" })
+    }
+    fn is_non_empty(_x: Self) -> bool { true }
+    fn starts_with_newline(_x: Self) -> bool { false }
+}
+
+impl HtmlText for Hole {
+    fn write_html_text(x: Self, mut out: std.bytes.Bytes) {
+        match x {
+            .Empty => {}
+            .Text { s } => escape_html_text_into(mut out, s)
+            .Int { n } => out.push_i64(n)
+            .Flag { on } => out.push_str(if on { "true" } else { "false" })
+            .RawHtml { html } => out.push_str(html)
+            _ => {}
+        }
+    }
+    fn is_non_empty(x: Self) -> bool {
+        match x {
+            .Empty => false
+            _ => true
+        }
+    }
+    fn starts_with_newline(x: Self) -> bool {
+        match x {
+            .Text { s } => !s.is_empty() && s.byte(0u64) == 10u8
+            _ => false
+        }
+    }
+}
+
+impl<T: HtmlText> HtmlText for Option<T> {
+    fn write_html_text(x: Self, mut out: std.bytes.Bytes) {
+        if x is .Some(v) { T.write_html_text(v, mut out) }
+    }
+    fn is_non_empty(x: Self) -> bool {
+        match x {
+            .Some(v) => T.is_non_empty(v)
+            .None => false
+        }
+    }
+    fn starts_with_newline(x: Self) -> bool {
+        match x {
+            .Some(v) => T.starts_with_newline(v)
+            .None => false
+        }
+    }
+}
+
+priv fn emit_normalized_style_attr(mut dst: std.bytes.Bytes, raw: str) {
+    let styles: Vec<(str, str)> = []
+    parse_style_string(mut styles, raw)
+    if styles.is_empty() { return }
+    dst.push_str(" style=\"")
+    for i in 0..styles.len() {
+        if i > 0u64 { dst.push_byte(59u8) }
+        escape_html_attr_into(mut dst, styles[i].0)
+        dst.push_byte(58u8)
+        escape_html_attr_into(mut dst, styles[i].1)
+    }
+    dst.push_byte(34u8)
+}
+
+/// Scalar values that `.blh` SSR templates can bind to dynamic attributes and
+/// reflected form properties.
+pub trait HtmlAttr {
+    fn write_attr(x: Self, name: str, mut dst: std.bytes.Bytes)
+    fn write_url_attr(x: Self, name: str, mut dst: std.bytes.Bytes)
+    fn write_enum_attr(x: Self, name: str, mut dst: std.bytes.Bytes)
+    fn write_class_attr(x: Self, mut dst: std.bytes.Bytes)
+    fn write_style_attr(x: Self, mut dst: std.bytes.Bytes)
+    fn write_prop_val_attr(x: Self, name: str, mut dst: std.bytes.Bytes)
+    fn into_prop_str(x: Self) -> str
+    fn as_bool_flag(x: Self) -> bool
+}
+
+impl HtmlAttr for str {
+    fn write_attr(x: Self, name: str, mut dst: std.bytes.Bytes) {
+        dst.push_byte(32u8)
+        dst.push_str(name)
+        dst.push_str("=\"")
+        escape_html_attr_into(mut dst, x)
+        dst.push_byte(34u8)
+    }
+    fn write_url_attr(x: Self, name: str, mut dst: std.bytes.Bytes) {
+        if !is_safe_url(x) { return }
+        dst.push_byte(32u8)
+        dst.push_str(name)
+        dst.push_str("=\"")
+        escape_html_attr_into(mut dst, x)
+        dst.push_byte(34u8)
+    }
+    fn write_enum_attr(x: Self, name: str, mut dst: std.bytes.Bytes) {
+        dst.push_byte(32u8)
+        dst.push_str(name)
+        dst.push_str("=\"")
+        escape_html_attr_into(mut dst, x)
+        dst.push_byte(34u8)
+    }
+    fn write_class_attr(x: Self, mut dst: std.bytes.Bytes) {
+        emit_normalized_class_attr(mut dst, x)
+    }
+    fn write_style_attr(x: Self, mut dst: std.bytes.Bytes) {
+        emit_normalized_style_attr(mut dst, x)
+    }
+    fn write_prop_val_attr(x: Self, name: str, mut dst: std.bytes.Bytes) {
+        dst.push_byte(32u8)
+        dst.push_str(name)
+        dst.push_str("=\"")
+        escape_html_attr_into(mut dst, x)
+        dst.push_byte(34u8)
+    }
+    fn into_prop_str(x: Self) -> str { x.clone() }
+    fn as_bool_flag(x: Self) -> bool { !x.is_empty() }
+}
+
+impl HtmlAttr for u64 {
+    fn write_attr(x: Self, name: str, mut dst: std.bytes.Bytes) {
+        dst.push_byte(32u8); dst.push_str(name); dst.push_str("=\""); dst.push_u64(x); dst.push_byte(34u8)
+    }
+    fn write_url_attr(x: Self, name: str, mut dst: std.bytes.Bytes) {
+        dst.push_byte(32u8); dst.push_str(name); dst.push_str("=\""); dst.push_u64(x); dst.push_byte(34u8)
+    }
+    fn write_enum_attr(x: Self, name: str, mut dst: std.bytes.Bytes) {
+        dst.push_byte(32u8); dst.push_str(name); dst.push_str("=\""); dst.push_u64(x); dst.push_byte(34u8)
+    }
+    fn write_class_attr(x: Self, mut dst: std.bytes.Bytes) {
+        dst.push_str(" class=\""); dst.push_u64(x); dst.push_byte(34u8)
+    }
+    fn write_style_attr(_x: Self, mut _dst: std.bytes.Bytes) {}
+    fn write_prop_val_attr(x: Self, name: str, mut dst: std.bytes.Bytes) {
+        dst.push_byte(32u8); dst.push_str(name); dst.push_str("=\""); dst.push_u64(x); dst.push_byte(34u8)
+    }
+    fn into_prop_str(x: Self) -> str { "${x}" }
+    fn as_bool_flag(x: Self) -> bool { x != 0u64 }
+}
+
+impl HtmlAttr for u32 {
+    fn write_attr(x: Self, name: str, mut dst: std.bytes.Bytes) {
+        dst.push_byte(32u8); dst.push_str(name); dst.push_str("=\""); dst.push_u64(x.to_u64()); dst.push_byte(34u8)
+    }
+    fn write_url_attr(x: Self, name: str, mut dst: std.bytes.Bytes) {
+        dst.push_byte(32u8); dst.push_str(name); dst.push_str("=\""); dst.push_u64(x.to_u64()); dst.push_byte(34u8)
+    }
+    fn write_enum_attr(x: Self, name: str, mut dst: std.bytes.Bytes) {
+        dst.push_byte(32u8); dst.push_str(name); dst.push_str("=\""); dst.push_u64(x.to_u64()); dst.push_byte(34u8)
+    }
+    fn write_class_attr(x: Self, mut dst: std.bytes.Bytes) {
+        dst.push_str(" class=\""); dst.push_u64(x.to_u64()); dst.push_byte(34u8)
+    }
+    fn write_style_attr(_x: Self, mut _dst: std.bytes.Bytes) {}
+    fn write_prop_val_attr(x: Self, name: str, mut dst: std.bytes.Bytes) {
+        dst.push_byte(32u8); dst.push_str(name); dst.push_str("=\""); dst.push_u64(x.to_u64()); dst.push_byte(34u8)
+    }
+    fn into_prop_str(x: Self) -> str { "${x}" }
+    fn as_bool_flag(x: Self) -> bool { x != 0u32 }
+}
+
+impl HtmlAttr for i64 {
+    fn write_attr(x: Self, name: str, mut dst: std.bytes.Bytes) {
+        dst.push_byte(32u8); dst.push_str(name); dst.push_str("=\""); dst.push_i64(x); dst.push_byte(34u8)
+    }
+    fn write_url_attr(x: Self, name: str, mut dst: std.bytes.Bytes) {
+        dst.push_byte(32u8); dst.push_str(name); dst.push_str("=\""); dst.push_i64(x); dst.push_byte(34u8)
+    }
+    fn write_enum_attr(x: Self, name: str, mut dst: std.bytes.Bytes) {
+        dst.push_byte(32u8); dst.push_str(name); dst.push_str("=\""); dst.push_i64(x); dst.push_byte(34u8)
+    }
+    fn write_class_attr(x: Self, mut dst: std.bytes.Bytes) {
+        dst.push_str(" class=\""); dst.push_i64(x); dst.push_byte(34u8)
+    }
+    fn write_style_attr(_x: Self, mut _dst: std.bytes.Bytes) {}
+    fn write_prop_val_attr(x: Self, name: str, mut dst: std.bytes.Bytes) {
+        dst.push_byte(32u8); dst.push_str(name); dst.push_str("=\""); dst.push_i64(x); dst.push_byte(34u8)
+    }
+    fn into_prop_str(x: Self) -> str { "${x}" }
+    fn as_bool_flag(x: Self) -> bool { x != 0i64 }
+}
+
+impl HtmlAttr for i32 {
+    fn write_attr(x: Self, name: str, mut dst: std.bytes.Bytes) {
+        dst.push_byte(32u8); dst.push_str(name); dst.push_str("=\""); dst.push_i64(x.to_i64()); dst.push_byte(34u8)
+    }
+    fn write_url_attr(x: Self, name: str, mut dst: std.bytes.Bytes) {
+        dst.push_byte(32u8); dst.push_str(name); dst.push_str("=\""); dst.push_i64(x.to_i64()); dst.push_byte(34u8)
+    }
+    fn write_enum_attr(x: Self, name: str, mut dst: std.bytes.Bytes) {
+        dst.push_byte(32u8); dst.push_str(name); dst.push_str("=\""); dst.push_i64(x.to_i64()); dst.push_byte(34u8)
+    }
+    fn write_class_attr(x: Self, mut dst: std.bytes.Bytes) {
+        dst.push_str(" class=\""); dst.push_i64(x.to_i64()); dst.push_byte(34u8)
+    }
+    fn write_style_attr(_x: Self, mut _dst: std.bytes.Bytes) {}
+    fn write_prop_val_attr(x: Self, name: str, mut dst: std.bytes.Bytes) {
+        dst.push_byte(32u8); dst.push_str(name); dst.push_str("=\""); dst.push_i64(x.to_i64()); dst.push_byte(34u8)
+    }
+    fn into_prop_str(x: Self) -> str { "${x}" }
+    fn as_bool_flag(x: Self) -> bool { x != 0i32 }
+}
+
+impl HtmlAttr for bool {
+    fn write_attr(x: Self, name: str, mut dst: std.bytes.Bytes) {
+        if x { dst.push_byte(32u8); dst.push_str(name) }
+    }
+    fn write_url_attr(x: Self, name: str, mut dst: std.bytes.Bytes) {
+        if x { dst.push_byte(32u8); dst.push_str(name) }
+    }
+    fn write_enum_attr(x: Self, name: str, mut dst: std.bytes.Bytes) {
+        dst.push_byte(32u8)
+        dst.push_str(name)
+        dst.push_str(if x { "=\"true\"" } else { "=\"false\"" })
+    }
+    fn write_class_attr(_x: Self, mut _dst: std.bytes.Bytes) {}
+    fn write_style_attr(_x: Self, mut _dst: std.bytes.Bytes) {}
+    fn write_prop_val_attr(x: Self, name: str, mut dst: std.bytes.Bytes) {
+        dst.push_byte(32u8)
+        dst.push_str(name)
+        dst.push_str(if x { "=\"true\"" } else { "=\"false\"" })
+    }
+    fn into_prop_str(x: Self) -> str { if x { "true" } else { "false" } }
+    fn as_bool_flag(x: Self) -> bool { x }
+}
+
+impl HtmlAttr for Hole {
+    fn write_attr(x: Self, name: str, mut dst: std.bytes.Bytes) {
+        match x {
+            .Empty => {}
+            .Flag { on } => { if on { dst.push_byte(32u8); dst.push_str(name) } }
+            .Text { s } => {
+                dst.push_byte(32u8); dst.push_str(name); dst.push_str("=\"")
+                escape_html_attr_into(mut dst, s); dst.push_byte(34u8)
+            }
+            .Int { n } => {
+                dst.push_byte(32u8); dst.push_str(name); dst.push_str("=\"")
+                dst.push_i64(n); dst.push_byte(34u8)
+            }
+            _ => {}
+        }
+    }
+    fn write_url_attr(x: Self, name: str, mut dst: std.bytes.Bytes) {
+        match x {
+            .Empty => {}
+            .Flag { on } => { if on { dst.push_byte(32u8); dst.push_str(name) } }
+            .Text { s } => {
+                if !is_safe_url(s) { return }
+                dst.push_byte(32u8); dst.push_str(name); dst.push_str("=\"")
+                escape_html_attr_into(mut dst, s); dst.push_byte(34u8)
+            }
+            .Int { n } => {
+                dst.push_byte(32u8); dst.push_str(name); dst.push_str("=\"")
+                dst.push_i64(n); dst.push_byte(34u8)
+            }
+            _ => {}
+        }
+    }
+    fn write_enum_attr(x: Self, name: str, mut dst: std.bytes.Bytes) {
+        match x {
+            .Empty => {}
+            .Flag { on } => {
+                dst.push_byte(32u8); dst.push_str(name)
+                dst.push_str(if on { "=\"true\"" } else { "=\"false\"" })
+            }
+            .Text { s } => {
+                dst.push_byte(32u8); dst.push_str(name); dst.push_str("=\"")
+                escape_html_attr_into(mut dst, s); dst.push_byte(34u8)
+            }
+            .Int { n } => {
+                dst.push_byte(32u8); dst.push_str(name); dst.push_str("=\"")
+                dst.push_i64(n); dst.push_byte(34u8)
+            }
+            _ => {}
+        }
+    }
+    fn write_class_attr(x: Self, mut dst: std.bytes.Bytes) {
+        match x {
+            .Text { s } => emit_normalized_class_attr(mut dst, s)
+            .Int { n } => { dst.push_str(" class=\""); dst.push_i64(n); dst.push_byte(34u8) }
+            _ => {}
+        }
+    }
+    fn write_style_attr(x: Self, mut dst: std.bytes.Bytes) {
+        if x is .Text { s } { emit_normalized_style_attr(mut dst, s) }
+    }
+    fn write_prop_val_attr(x: Self, name: str, mut dst: std.bytes.Bytes) {
+        let s = Hole.into_prop_str(x)
+        dst.push_byte(32u8); dst.push_str(name); dst.push_str("=\"")
+        escape_html_attr_into(mut dst, s); dst.push_byte(34u8)
+    }
+    fn into_prop_str(x: Self) -> str {
+        match x {
+            .Text { s } => s.clone()
+            .Int { n } => "${n}"
+            _ => ""
+        }
+    }
+    fn as_bool_flag(x: Self) -> bool {
+        match x {
+            .Flag { on } => on
+            _ => false
+        }
+    }
+}
+
+impl<T: HtmlAttr> HtmlAttr for Option<T> {
+    fn write_attr(x: Self, name: str, mut dst: std.bytes.Bytes) {
+        if x is .Some(v) { T.write_attr(v, name, mut dst) }
+    }
+    fn write_url_attr(x: Self, name: str, mut dst: std.bytes.Bytes) {
+        if x is .Some(v) { T.write_url_attr(v, name, mut dst) }
+    }
+    fn write_enum_attr(x: Self, name: str, mut dst: std.bytes.Bytes) {
+        if x is .Some(v) { T.write_enum_attr(v, name, mut dst) }
+    }
+    fn write_class_attr(x: Self, mut dst: std.bytes.Bytes) {
+        if x is .Some(v) { T.write_class_attr(v, mut dst) }
+    }
+    fn write_style_attr(x: Self, mut dst: std.bytes.Bytes) {
+        if x is .Some(v) { T.write_style_attr(v, mut dst) }
+    }
+    fn write_prop_val_attr(x: Self, name: str, mut dst: std.bytes.Bytes) {
+        match x {
+            .Some(v) => T.write_prop_val_attr(v, name, mut dst)
+            .None => { dst.push_byte(32u8); dst.push_str(name); dst.push_str("=\"\"") }
+        }
+    }
+    fn into_prop_str(x: Self) -> str {
+        match x {
+            .Some(v) => T.into_prop_str(v)
+            .None => ""
+        }
+    }
+    fn as_bool_flag(x: Self) -> bool {
+        match x {
+            .Some(v) => T.as_bool_flag(v)
+            .None => false
+        }
+    }
+}
+
+// ── Direct-to-bytes HTML output buffer (`HtmlOut`) ───────────────────────────
+
+/// Direct-to-bytes HTML output buffer used by `.blh` SSR functions.
+/// Ordinary elements append straight to `bytes`; special form/preformatted
+/// states stay off the hot path behind a single `flags` check.
+pub struct HtmlOut {
+    pub bytes: std.bytes.Bytes
+    priv flags: u8
+    priv suppress_depth: u32
+    priv select_vals: Vec<Option<str>>
+    priv opt_prefix: std.bytes.Bytes
+    priv opt_target: str
+    priv opt_inner: std.bytes.Bytes
+}
+
+pub fn HtmlOut.new() -> HtmlOut {
+    HtmlOut.with_capacity(4096u64)
+}
+
+pub fn HtmlOut.with_capacity(cap: u64) -> HtmlOut {
+    HtmlOut {
+        bytes: std.bytes.Bytes.with_capacity(cap)
+        flags: OUT_NONE
+        suppress_depth: 0u32
+        select_vals: []
+        opt_prefix: std.bytes.Bytes.new()
+        opt_target: ""
+        opt_inner: std.bytes.Bytes.new()
+    }
+}
+
+pub fn HtmlOut.reserve(mut out: HtmlOut, spare: u64) { out.bytes.reserve(spare) }
+pub fn HtmlOut.len(out: HtmlOut) -> u64 { out.bytes.len() }
+pub fn HtmlOut.is_empty(out: HtmlOut) -> bool { out.bytes.is_empty() }
+pub fn HtmlOut.view_bytes(out: HtmlOut) -> [u8] { out.bytes.view_of() }
+
+pub fn HtmlOut.into_str(move out: HtmlOut) -> str {
+    std.bytes.Bytes.into_str_lossy(move out.bytes)
+}
+
+pub fn HtmlOut.into_bytes(move out: HtmlOut) -> Vec<u8> {
+    std.bytes.Bytes.into_vec(move out.bytes)
+}
+
+/// Writes `<!doctype html>`.
+pub fn HtmlOut.doctype(mut out: HtmlOut) {
+    out.lit("<!doctype html>")
+}
+
+/// Writes all resolved tags of `head`.
+pub fn HtmlOut.head(mut out: HtmlOut, head: Head) {
+    let html = head.render_html()
+    if !html.is_empty() { out.lit(html) }
+}
+
+/// Writes trusted raw HTML verbatim.
+pub fn HtmlOut.raw(mut out: HtmlOut, html: str) {
+    if !html.is_empty() { out.lit(html) }
+}
+
+/// Writes trusted raw HTML bytes verbatim.
+pub fn HtmlOut.raw_bytes(mut out: HtmlOut, html: [u8]) {
+    if html.is_empty() { return }
+    if out.flags == OUT_NONE {
+        out.bytes.push_bytes(html)
+        return
+    }
+    out.raw_bytes_slow(html)
+}
+
+@inline(never)
+priv fn HtmlOut.raw_bytes_slow(mut out: HtmlOut, html: [u8]) {
+    if (out.flags & OUT_SUPPRESS) != 0u8 { return }
+    out.flags &= 255u8 - OUT_PRE_START
+    if (out.flags & OUT_OPT_BUF) != 0u8 {
+        out.opt_inner.push_bytes(html)
+        return
+    }
+    out.bytes.push_bytes(html)
+}
+
+/// Compiler-emitted literal write for pre-validated static HTML.
+pub fn HtmlOut.lit(mut out: HtmlOut, s: str) {
+    if out.flags == OUT_NONE {
+        out.bytes.push_str(s)
+        return
+    }
+    out.lit_slow(s)
+}
+
+@inline(never)
+priv fn HtmlOut.lit_slow(mut out: HtmlOut, s: str) {
+    if (out.flags & OUT_SUPPRESS) != 0u8 { return }
+    if !s.is_empty() { out.flags &= 255u8 - OUT_PRE_START }
+    if (out.flags & OUT_OPT_BUF) != 0u8 {
+        out.opt_inner.push_str(s)
+        return
+    }
+    out.bytes.push_str(s)
+}
+
+/// Writes escaped text content (or raw digits for numeric types).
+pub fn HtmlOut.text<T: HtmlText>(mut out: HtmlOut, val: T) {
+    if out.flags == OUT_NONE {
+        T.write_html_text(val, mut out.bytes)
+        return
+    }
+    out.text_slow<T>(val)
+}
+
+@inline(never)
+priv fn HtmlOut.text_slow<T: HtmlText>(mut out: HtmlOut, val: T) {
+    if (out.flags & OUT_SUPPRESS) != 0u8 { return }
+    let pre = (out.flags & OUT_PRE_START) != 0u8
+    if pre && T.is_non_empty(val) {
+        out.flags &= 255u8 - OUT_PRE_START
+        if T.starts_with_newline(val) {
+            if (out.flags & OUT_OPT_BUF) != 0u8 {
+                out.opt_inner.push_byte(10u8)
+            } else {
+                out.bytes.push_byte(10u8)
+            }
+        }
+    }
+    if (out.flags & OUT_OPT_BUF) != 0u8 {
+        T.write_html_text(val, mut out.opt_inner)
+        return
+    }
+    T.write_html_text(val, mut out.bytes)
+}
+
+/// Writes a dynamic attribute inside an opening tag.
+pub fn HtmlOut.attr<T: HtmlAttr>(mut out: HtmlOut, name: str, val: T) {
+    if out.flags == OUT_NONE {
+        T.write_attr(val, name, mut out.bytes)
+        return
+    }
+    out.attr_slow<T>(name, val)
+}
+
+@inline(never)
+priv fn HtmlOut.attr_slow<T: HtmlAttr>(mut out: HtmlOut, name: str, val: T) {
+    if (out.flags & OUT_SUPPRESS) != 0u8 { return }
+    if (out.flags & OUT_OPT_BUF) != 0u8 {
+        T.write_attr(val, name, mut out.opt_inner)
+        return
+    }
+    T.write_attr(val, name, mut out.bytes)
+}
+
+/// Writes a dynamic URL attribute, omitting unsafe schemes.
+pub fn HtmlOut.url_attr<T: HtmlAttr>(mut out: HtmlOut, name: str, val: T) {
+    if out.flags == OUT_NONE {
+        T.write_url_attr(val, name, mut out.bytes)
+        return
+    }
+    out.url_attr_slow<T>(name, val)
+}
+
+@inline(never)
+priv fn HtmlOut.url_attr_slow<T: HtmlAttr>(mut out: HtmlOut, name: str, val: T) {
+    if (out.flags & OUT_SUPPRESS) != 0u8 { return }
+    if (out.flags & OUT_OPT_BUF) != 0u8 {
+        T.write_url_attr(val, name, mut out.opt_inner)
+        return
+    }
+    T.write_url_attr(val, name, mut out.bytes)
+}
+
+/// Writes a dynamic ARIA or enumerated boolean attribute (`"true"` / `"false"`).
+pub fn HtmlOut.enum_attr<T: HtmlAttr>(mut out: HtmlOut, name: str, val: T) {
+    if out.flags == OUT_NONE {
+        T.write_enum_attr(val, name, mut out.bytes)
+        return
+    }
+    out.enum_attr_slow<T>(name, val)
+}
+
+@inline(never)
+priv fn HtmlOut.enum_attr_slow<T: HtmlAttr>(mut out: HtmlOut, name: str, val: T) {
+    if (out.flags & OUT_SUPPRESS) != 0u8 { return }
+    if (out.flags & OUT_OPT_BUF) != 0u8 {
+        T.write_enum_attr(val, name, mut out.opt_inner)
+        return
+    }
+    T.write_enum_attr(val, name, mut out.bytes)
+}
+
+/// Writes a dynamic `class` attribute with whitespace normalization and deduplication.
+pub fn HtmlOut.class_attr<T: HtmlAttr>(mut out: HtmlOut, val: T) {
+    if out.flags == OUT_NONE {
+        T.write_class_attr(val, mut out.bytes)
+        return
+    }
+    out.class_attr_slow<T>(val)
+}
+
+@inline(never)
+priv fn HtmlOut.class_attr_slow<T: HtmlAttr>(mut out: HtmlOut, val: T) {
+    if (out.flags & OUT_SUPPRESS) != 0u8 { return }
+    if (out.flags & OUT_OPT_BUF) != 0u8 {
+        T.write_class_attr(val, mut out.opt_inner)
+        return
+    }
+    T.write_class_attr(val, mut out.bytes)
+}
+
+/// Writes a dynamic `style` attribute with declaration normalization.
+pub fn HtmlOut.style_attr<T: HtmlAttr>(mut out: HtmlOut, val: T) {
+    if out.flags == OUT_NONE {
+        T.write_style_attr(val, mut out.bytes)
+        return
+    }
+    out.style_attr_slow<T>(val)
+}
+
+@inline(never)
+priv fn HtmlOut.style_attr_slow<T: HtmlAttr>(mut out: HtmlOut, val: T) {
+    if (out.flags & OUT_SUPPRESS) != 0u8 { return }
+    if (out.flags & OUT_OPT_BUF) != 0u8 {
+        T.write_style_attr(val, mut out.opt_inner)
+        return
+    }
+    T.write_style_attr(val, mut out.bytes)
+}
+
+/// Writes a reflected `prop:value` attribute on `<input>` or `<option>`.
+pub fn HtmlOut.prop_val_attr<T: HtmlAttr>(mut out: HtmlOut, name: str, val: T) {
+    if out.flags == OUT_NONE {
+        T.write_prop_val_attr(val, name, mut out.bytes)
+        return
+    }
+    out.prop_val_attr_slow<T>(name, val)
+}
+
+@inline(never)
+priv fn HtmlOut.prop_val_attr_slow<T: HtmlAttr>(mut out: HtmlOut, name: str, val: T) {
+    if (out.flags & OUT_SUPPRESS) != 0u8 { return }
+    if (out.flags & OUT_OPT_BUF) != 0u8 {
+        T.write_prop_val_attr(val, name, mut out.opt_inner)
+        return
+    }
+    T.write_prop_val_attr(val, name, mut out.bytes)
+}
+
+/// Writes a reflected boolean attribute (`checked`, `disabled`, `selected`, etc.).
+pub fn HtmlOut.bool_attr<T: HtmlAttr>(mut out: HtmlOut, name: str, val: T) {
+    if !T.as_bool_flag(val) { return }
+    if out.flags == OUT_NONE {
+        out.bytes.push_byte(32u8)
+        out.bytes.push_str(name)
+        return
+    }
+    out.bool_attr_slow(name)
+}
+
+@inline(never)
+priv fn HtmlOut.bool_attr_slow(mut out: HtmlOut, name: str) {
+    if (out.flags & OUT_SUPPRESS) != 0u8 { return }
+    if (out.flags & OUT_OPT_BUF) != 0u8 {
+        out.opt_inner.push_byte(32u8)
+        out.opt_inner.push_str(name)
+        return
+    }
+    out.bytes.push_byte(32u8)
+    out.bytes.push_str(name)
+}
+
+/// Converts a reflected property value to `str` for `<select>`, `<option>`, `<textarea>`.
+pub fn HtmlOut.prop_str<T: HtmlAttr>(val: T) -> str {
+    T.into_prop_str(val)
+}
+
+// ── Class / style accumulator helpers (only emitted for multi-directive tags) ─
+
+pub fn HtmlOut.push_classes(mut classes: Vec<str>, raw: str) {
+    push_class_tokens(mut classes, raw)
+}
+
+pub fn HtmlOut.set_class<T: HtmlAttr>(mut classes: Vec<str>, name: str, val: T) {
+    set_class_flag(mut classes, name, T.as_bool_flag(val))
+}
+
+pub fn HtmlOut.emit_classes(mut out: HtmlOut, classes: [str]) {
+    if classes.is_empty() || (out.flags & OUT_SUPPRESS) != 0u8 { return }
+    if (out.flags & OUT_OPT_BUF) != 0u8 {
+        out.opt_inner.push_str(" class=\"")
+        for i in 0..classes.len() {
+            if i > 0u64 { out.opt_inner.push_byte(32u8) }
+            escape_html_attr_into(mut out.opt_inner, classes[i])
+        }
+        out.opt_inner.push_byte(34u8)
+        return
+    }
+    out.bytes.push_str(" class=\"")
+    for i in 0..classes.len() {
+        if i > 0u64 { out.bytes.push_byte(32u8) }
+        escape_html_attr_into(mut out.bytes, classes[i])
+    }
+    out.bytes.push_byte(34u8)
+}
+
+pub fn HtmlOut.push_styles(mut styles: Vec<(str, str)>, raw: str) {
+    parse_style_string(mut styles, raw)
+}
+
+pub fn HtmlOut.set_style<T: HtmlAttr>(mut styles: Vec<(str, str)>, prop: str, val: T) {
+    set_style_prop(mut styles, prop, T.into_prop_str(val))
+}
+
+pub fn HtmlOut.emit_styles(mut out: HtmlOut, styles: [(str, str)]) {
+    if styles.is_empty() || (out.flags & OUT_SUPPRESS) != 0u8 { return }
+    if (out.flags & OUT_OPT_BUF) != 0u8 {
+        out.opt_inner.push_str(" style=\"")
+        for i in 0..styles.len() {
+            if i > 0u64 { out.opt_inner.push_byte(59u8) }
+            escape_html_attr_into(mut out.opt_inner, styles[i].0)
+            out.opt_inner.push_byte(58u8)
+            escape_html_attr_into(mut out.opt_inner, styles[i].1)
+        }
+        out.opt_inner.push_byte(34u8)
+        return
+    }
+    out.bytes.push_str(" style=\"")
+    for i in 0..styles.len() {
+        if i > 0u64 { out.bytes.push_byte(59u8) }
+        escape_html_attr_into(mut out.bytes, styles[i].0)
+        out.bytes.push_byte(58u8)
+        escape_html_attr_into(mut out.bytes, styles[i].1)
+    }
+    out.bytes.push_byte(34u8)
+}
+
+// ── HTML5 special element helpers (`<pre>`, `<textarea>`, `<select>`, `<option>`) ─
+
+@inline(never)
+pub fn HtmlOut.enter_pre(mut out: HtmlOut) {
+    if (out.flags & OUT_SUPPRESS) == 0u8 {
+        out.flags |= OUT_PRE_START
+    }
+}
+
+@inline(never)
+pub fn HtmlOut.leave_pre(mut out: HtmlOut) {
+    out.flags &= 255u8 - OUT_PRE_START
+}
+
+@inline(never)
+pub fn HtmlOut.enter_textarea_val(mut out: HtmlOut, val: str) {
+    if (out.flags & OUT_SUPPRESS) == 0u8 {
+        if (out.flags & OUT_OPT_BUF) != 0u8 {
+            if val.starts_with("\n") { out.opt_inner.push_byte(10u8) }
+            escape_html_text_into(mut out.opt_inner, val)
+        } else {
+            if val.starts_with("\n") { out.bytes.push_byte(10u8) }
+            escape_html_text_into(mut out.bytes, val)
+        }
+    }
+    out.suppress_depth += 1u32
+    out.flags |= OUT_SUPPRESS
+}
+
+@inline(never)
+pub fn HtmlOut.leave_textarea_val(mut out: HtmlOut) {
+    if out.suppress_depth > 0u32 { out.suppress_depth -= 1u32 }
+    if out.suppress_depth == 0u32 {
+        out.flags &= 255u8 - OUT_SUPPRESS
+    }
+}
+
+@inline(never)
+pub fn HtmlOut.push_select_val(mut out: HtmlOut, val: str) {
+    out.select_vals.push(.Some(val.clone()))
+}
+
+@inline(never)
+pub fn HtmlOut.push_select_none(mut out: HtmlOut) {
+    out.select_vals.push(.None)
+}
+
+@inline(never)
+pub fn HtmlOut.pop_select(mut out: HtmlOut) {
+    if !out.select_vals.is_empty() {
+        let _ = out.select_vals.try_pop()
+    }
+}
+
+@inline(never)
+pub fn HtmlOut.maybe_option_selected(mut out: HtmlOut, val: str) {
+    if (out.flags & OUT_SUPPRESS) != 0u8 { return }
+    if out.select_vals.is_empty() { return }
+    if out.select_vals[out.select_vals.len() - 1u64] is .Some(target) {
+        if val == target {
+            if (out.flags & OUT_OPT_BUF) != 0u8 {
+                out.opt_inner.push_str(" selected")
+            } else {
+                out.bytes.push_str(" selected")
+            }
+        }
+    }
+}
+
+/// Marks the start of an `<option>` opening tag that has no explicit `value`
+/// or `selected` attribute so its inner text can match the enclosing `<select>`.
+@inline(never)
+pub fn HtmlOut.option_start(mut out: HtmlOut) -> u64 {
+    if (out.flags & OUT_OPT_BUF) != 0u8 {
+        out.flush_option_capture()
+    }
+    out.bytes.len()
+}
+
+/// Finishes the `<option ...` opening tag; defers `>` into `opt_prefix` when
+/// inside a `<select prop:value=...>`, otherwise emits `>` immediately.
+@inline(never)
+pub fn HtmlOut.option_open_done(mut out: HtmlOut, mark: u64) {
+    if (out.flags & OUT_SUPPRESS) != 0u8 { return }
+    if !out.select_vals.is_empty() {
+        if out.select_vals[out.select_vals.len() - 1u64] is .Some(target) {
+            out.opt_prefix.clear()
+            out.opt_prefix.push_bytes(out.bytes.view_of()[mark..out.bytes.len()])
+            out.bytes.truncate(mark)
+            out.opt_target = target.clone()
+            out.opt_inner.clear()
+            out.flags |= OUT_OPT_BUF
+            return
+        }
+    }
+    out.bytes.push_byte(62u8)
+}
+
+/// Flushes a deferred `<option>` opening tag before `</option>`, appending
+/// ` selected` when its trimmed inner text matches the enclosing `<select>`.
+@inline(never)
+pub fn HtmlOut.option_end(mut out: HtmlOut) {
+    if (out.flags & OUT_OPT_BUF) != 0u8 {
+        out.flush_option_capture()
+    }
+}
+
+priv fn HtmlOut.flush_option_capture(mut out: HtmlOut) {
+    out.flags &= 255u8 - OUT_OPT_BUF
+    let inner_html = std.text.from_utf8_lossy(out.opt_inner.view_of())
+    let inner_text = decode_basic_entities(strip_tags(inner_html)).trim()
+    out.bytes.push_bytes(out.opt_prefix.view_of())
+    if inner_text == out.opt_target {
+        out.bytes.push_str(" selected")
+    }
+    out.bytes.push_byte(62u8)
+    out.bytes.push_str(inner_html)
+    out.opt_prefix.clear()
+    out.opt_target = ""
+    out.opt_inner.clear()
+}
