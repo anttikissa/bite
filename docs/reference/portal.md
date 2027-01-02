@@ -20,7 +20,7 @@ pub fn portal<A: bind.Pack>(target: str, call: ComponentCall<A>) -> Hole
 
 ```html
 <article class="Card">
-  <button type="button" on:click={ctx.on(toggle_menu.with())}>Options</button>
+  <button type="button" on:click={toggle_menu}>Options</button>
   <if menu_open>
     {bite.portal("body", PopoverMenu.with(card_id))}
   </if>

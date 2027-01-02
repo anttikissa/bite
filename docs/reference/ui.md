@@ -31,7 +31,7 @@ pub struct Program<S> {
 - All other parameters are typed props (and their types need `bind.Pack`, except an optional `children: bite.View` parameter). `@derive(bite.Component)` generates `{Name}.with(..)`, `{Name}Props`, and `{Name}.tag(..)` so PascalCase components work directly as tags in `.blh` (`<TodoRow {id} />`, `<Dialog title="Hi">...</Dialog>`).
 - Keep components free of side effects. Change state in event handlers.
 
-Mount components with `<Row {id} />` in `.blh` (or `bite.child(Row.with(id))`, `bite.for_each`, or `bite.portal` in `.blood`). Pass `remove.with(id)` to `ctx.on`.
+Mount components with `<Row {id} />` in `.blh` (or `bite.child(Row.with(id))`, `bite.for_each`, or `bite.portal` in `.blood`). In `.blh`, write `on:click={reset}` or `on:click={remove.with(id)}`. In `bite.html`, pass `remove.with(id)` to `ctx.on`.
 
 ## Example
 

@@ -28,7 +28,8 @@ Ordinary Blood generics and comparisons stay untouched: `Vec<u64>`, `a < b`, `a 
 - **HTML comments:** `<!-- ... -->` is stripped at compile time while preserving newlines.
 - **Auto-properties:** Dynamic `value` on `<input>`, `<textarea>`, and `<select>`, and dynamic `checked` / `indeterminate` on `<input>`, automatically bind the live DOM property (`prop:*`). Use `attr:value={...}` to force an HTML attribute, and `prop:name={...}` for any other property.
 - **Enumerated booleans:** Dynamic `aria-*`, `draggable`, `spellcheck`, and `contenteditable` use `bite.enum_attr(...)`, serializing `bool` as `"true"` / `"false"` instead of toggling attribute presence.
-- **Directives and refs:** Keep `class:name={cond}`, `style:prop={val}`, `on:event={ctx.on(...)}`, `ref={dom_ref}`, and `attach={dom_ref.attach(...)}`.
+- **Directives and refs:** Keep `class:name={cond}`, `style:prop={val}`, `on:event={handler}`, `ref={dom_ref}`, and `attach={dom_ref.attach(...)}`.
+- **Events:** In a function with one `bite.Cx` parameter, `on:click={save}` and `on:click={remove.with(id)}` bind marked event handlers to that context. Explicit bindings and expressions that return a handler keep their meaning.
 - **Fragments:** Use `<>...</>` when returning multiple root siblings from a value expression. Adjacent root elements in a block tail merge automatically.
 
 ## 4. Control-Flow Tags
@@ -39,7 +40,7 @@ Inside control tags, you are already writing Blood. Single unspaced expressions 
 
 ```html
 <if editing>
-  <form class="edit" on:submit={ctx.on(save_title.with(id))}>
+  <form class="edit" on:submit={save_title.with(id)}>
     <input type="text" value={draft}>
   </form>
 </if>
@@ -93,7 +94,7 @@ Inside control tags, you are already writing Blood. Single unspaced expressions 
     disabled aria-busy="true" class:loading
   </if>
   <else if active>
-    aria-busy="false" class:active on:click={ctx.on(run.with())}
+    aria-busy="false" class:active on:click={run}
   </else>
   <else>
     aria-busy="false" class:inactive

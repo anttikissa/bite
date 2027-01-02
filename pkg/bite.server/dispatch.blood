@@ -234,11 +234,15 @@ priv fn app_source(app: str, marks: [MarkedFn]) -> Result<str, str> {
 /// Turns a package's source files into connecting files for each app in it:
 /// `<space>.blood` (Ui impl + dev/HMR entry) and `<space>.prod.blood` (prod entry without HMR).
 pub fn dispatch_files(files: [BloodFile]) -> Result<Vec<DispatchFile>, str> {
-    let apps = find_apps(files)
     let marks = match find_marks(files) {
         .Ok { value } => value
         .Err { error } => return .Err { error }
     }
+    dispatch_with_marks(files, marks)
+}
+
+priv fn dispatch_with_marks(files: [BloodFile], marks: [MarkedFn]) -> Result<Vec<DispatchFile>, str> {
+    let apps = find_apps(files)
     if marks.len() > MOST_MARKS { return .Err { error: "one package can have at most ${MOST_MARKS} marked functions" } }
     for m in marks {
         if !apps.contains(m.app) {
@@ -375,12 +379,16 @@ pub fn write_dispatch(dir: str) -> Result<(), str> needs { std.sys.Fs } {
 /// Writes one package, which has these names. Removes files of apps that are gone.
 /// Files that did not change stay untouched, and so do files that Bite did not write.
 priv fn write_package_dispatch(dir: str, names: [str]) -> Result<(), str> needs { std.sys.Fs } {
-    if write_package_blh(dir) is .Err { error } { return .Err { error } }
     let files = match read_package_blood_files(dir, "") {
         .Ok { value } => value
         .Err { error } => return .Err { error }
     }
-    let wanted = match dispatch_files(files) {
+    let marks = match find_marks(files) {
+        .Ok { value } => value
+        .Err { error } => return .Err { error }
+    }
+    if write_blh_with_marks(dir, marks) is .Err { error } { return .Err { error } }
+    let wanted = match dispatch_with_marks(files, marks) {
         .Ok { value } => value
         .Err { error } => return .Err { error }
     }

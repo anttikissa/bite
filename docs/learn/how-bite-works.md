@@ -61,7 +61,7 @@ For example, a row template:
 ```html
 <tr class="BenchRow" class:selected={selected}>
   <td class="id">{id}</td>
-  <td class="label"><a class="link" on:click={ctx.on(select.with(id))}>{label}</a></td>
+  <td class="label"><a class="link" on:click={select.with(id)}>{label}</a></td>
 </tr>
 ```
 

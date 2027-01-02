@@ -99,10 +99,10 @@ fn view(app: App, mut ctx: bite.Cx) -> bite.View {
         </match>
       </h1>
       <div class="actions">
-        <button type="button" on:click={ctx.on(add.with(1))}>Add one</button>
-        <button type="button" on:click={ctx.on(add.with(50))}>Add 50</button>
+        <button type="button" on:click={add.with(1)}>Add one</button>
+        <button type="button" on:click={add.with(50)}>Add 50</button>
         <if (count > 0)>
-          <button type="button" on:click={ctx.on(reset.with())}>Eat them all</button>
+          <button type="button" on:click={reset}>Eat them all</button>
         </if>
       </div>
     </main>

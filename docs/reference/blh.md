@@ -35,8 +35,14 @@ You can mix `.blh` and plain `.blood` files freely in the same package.
 | `prop:name={expr}` | Explicitly sets a live DOM property. |
 | `class:name={bool}` | Toggles one CSS class without clobbering static `class="..."`. |
 | `style:prop={val}` | Sets or removes one CSS style property. |
-| `on:event={ctx.on(...)}` | Attaches a delegated browser event handler. |
+| `on:event={handler}` | Attaches a delegated browser event handler. |
 | `ref={dom_ref}` / `attach={dom_ref.attach(...)}` | Binds a `DomRef` or JS attachment. |
+
+## Event handlers
+
+Use `on:click={reset}` for a function marked with `@derive(bite.EventHandler)`. Use `on:click={remove.with(item.id)}` to save the current ID when Bite renders the button. The click runs `remove` with that ID. If the handler declares `ev: bite.Event`, Bite also passes the event. Omit `ev` and `ctx` from the handler when you do not use them.
+
+The function that renders the button needs one `bite.Cx` parameter. Its name can vary. To use a different context, write `on:click={other.on(reset.with())}`. If you already have a `bite.Handler`, pass it directly. Ordinary function calls still run during rendering.
 
 ## Control-flow tags
 
@@ -132,7 +138,7 @@ fn Dialog(app: App, mut ctx: bite.Cx, title: str, children: bite.View) -> bite.V
   type="button"
   class="Action"
   <if busy>disabled aria-busy={true}</if>
-  <if active>on:click={ctx.on(run.with())}</if>
+  <if active>on:click={run}</if>
   <match tone>
     <case .Calm>data-tone="calm"</case>
     <case .Alert>data-tone="alert" class:urgent={true}</case>

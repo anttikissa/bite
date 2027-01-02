@@ -40,7 +40,7 @@ pub enum Event {
 - `ctx.use_head(view)` / `ctx.use_head_tags(tags)` — registers `<title>`, `<meta>`, `<link>`, `<style>`, or `<script>` tags for the component that calls it. Updates reactively and restores previous tags on unmount or HMR. See [Head & use_head](/docs/reference/head).
 
 ### Events & modifiers
-- `ctx.on(save.with(id))` — makes a `Handler` from an event handler, for `on:*=${...}`, network replies, timers and measurements. It accepts only marked event handlers. You cannot save a `Handler` in the app's state.
+- `ctx.on(save.with(id))` — makes a `Handler` from an event handler, for `on:*=${...}`, network replies, timers and measurements. It accepts only marked event handlers. In `.blh`, `on:click={save.with(id)}` uses the enclosing function's context. You cannot save a `Handler` in the app's state.
 - `ctx.prevent_default()` / `ctx.stop_propagation()` — controls browser event propagation.
 - Keyboard modifier bitflags on `Event.Key.mods`: `MOD_CTRL`, `MOD_META`, `MOD_SHIFT`, `MOD_ALT`, `MOD_EDITING`.
 

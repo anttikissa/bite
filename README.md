@@ -43,10 +43,10 @@ fn view(app: App, mut ctx: bite.Cx) -> bite.View {
         </match>
       </h2>
       <div class="actions">
-        <button type="button" on:click={ctx.on(add.with(1))}>Add one</button>
-        <button type="button" on:click={ctx.on(add.with(50))}>Add 50</button>
+        <button type="button" on:click={add.with(1)}>Add one</button>
+        <button type="button" on:click={add.with(50)}>Add 50</button>
         <if (count > 0)>
-          <button type="button" on:click={ctx.on(reset.with())}>Eat them all</button>
+          <button type="button" on:click={reset}>Eat them all</button>
         </if>
       </div>
     </section>
@@ -236,7 +236,7 @@ With `bite dev`, you can edit a form and see the result without reloading the pa
 Try typing a task in [Todo](examples/todo/client/main.blood) without submitting it. Change the button label in [TodoForm](examples/todo/client/components/TodoForm.blh) and save. The draft survives because `TodoApp` stores it in a `bite.Signal<str>`. The binding works in both directions:
 
 ```html
-<input type="text" value={draft} on:input={ctx.on(edit_draft.with())}>
+<input type="text" value={draft} on:input={edit_draft}>
 ```
 
 `value={draft}` on `<input>` compiles to `prop:value` and displays the value read from `app.draft.get(mut ctx)`. On each edit, `on:input` runs the `edit_draft` event handler, which copies the new text into the signal:

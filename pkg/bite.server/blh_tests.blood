@@ -137,6 +137,44 @@ fn v(open: bool, title: str) -> bite.View {
     assert count_nls(out) == count_nls(src)
 }
 
+test "blh binds marked handlers to the function context only in event attributes" {
+    let src = """
+namespace demo
+@derive(bite.EventHandler)
+fn save(mut app: App, ev: bite.Event) {}
+@derive(bite.EventHandler)
+fn remove(mut app: App, id: u64) {}
+fn row(mut ui: bite.Cx, id: u64, active: bool) -> bite.View {
+    <button on:click={save} <if active>on:keydown={remove.with(id)}</if>>x</button>
+}
+fn nested(mut ui: bite.Cx, save: bite.Handler) -> bite.View {
+    <button on:click={save} on:input={make_handler()} on:blur={other.on(save.with())}>x</button>
+}
+"""
+    let out = ok_blh(src)
+    let explicit = src.replace("on:click={save} <if", "on:click={ui.on(save.with())} <if").replace("on:keydown={remove.with(id)}", "on:keydown={ui.on(remove.with(id))}")
+    assert out == ok_blh(explicit)
+    assert out.contains("ui.on(save.with())")
+    assert out.contains("bite.event_hole(ui.on(remove.with(id)))")
+    assert !out.contains("ui.on(other.on")
+    assert !out.contains("ui.on(make_handler")
+    assert count_nls(out) == count_nls(src)
+}
+
+test "blh finds event handlers in sibling files" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bite-blh-events-")?
+        defer std.r#test.TempDir.close(move tmp) ?? ()
+        let dir = tmp.path()
+        std.sys.Fs.write(join_path(dir, "actions.blood"), std.bytes.of_str("namespace demo\n@derive(bite.EventHandler)\nfn save(mut app: App) {}\n"))?
+        std.sys.Fs.write(join_path(dir, "Row.blh"), std.bytes.of_str("namespace demo\nfn row(cx: bite.Cx) -> bite.View { <button on:click={save} on:blur={demo.save}>x</button> }\n"))?
+        assert write_package_blh(dir) is .Ok { .. }
+        let out = std.sys.Fs.read_text(join_path(dir, "dist/blh/Row.blood"))?
+        assert out.contains("cx.on(save.with())")
+        assert out.contains("cx.on(demo.save.with())")
+    }
+}
+
 test "blh compiles conditional attributes and directives inside opening tags" {
     let src = """
 fn v(busy: bool, ok: bool, h: bite.Handler) -> bite.View {

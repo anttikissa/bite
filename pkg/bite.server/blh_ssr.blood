@@ -1222,7 +1222,7 @@ priv struct FnSigInfo {
     ret_type: str
     clauses_after_ret: str
     html_out_param: Option<str>
-    has_cx_param: bool
+    cx_param: Option<str>
 }
 
 /// Splits top-level comma-separated parameter strings cleanly (ignoring commas in `<...>`, `(...)`, `[...]`).
@@ -1257,9 +1257,9 @@ priv fn split_top_level_commas(s: str) -> Vec<str> {
 
 /// Inspects a raw parameter list string (between `(` and `)`) for `mut <name>: [bite.]HtmlOut`
 /// and `[mut] <name>: [bite.]Cx`.
-priv fn inspect_fn_params(params_raw: str) -> (Option<str>, bool) {
+priv fn inspect_fn_params(params_raw: str) -> (Option<str>, Option<str>) {
     let html_out: Option<str> = .None
-    let has_cx = false
+    let cx: Option<str> = .None
     for part in split_top_level_commas(params_raw) {
         let tr = part.trim()
         if tr.is_empty() { continue }
@@ -1271,19 +1271,16 @@ priv fn inspect_fn_params(params_raw: str) -> (Option<str>, bool) {
             .Ok { value: eq_split } => eq_split.before.trim()
             .Err { .. } => rhs_raw
         }
+        let mutable = lhs.starts_with("mut ") || lhs.starts_with("mut\t") || lhs.starts_with("mut\n")
+        let name = if mutable { slice_str_b(lhs, 3u64, lhs.len()).trim() } else { lhs.clone() }
         if rhs == "bite.Cx" || rhs == "Cx" {
-            has_cx = true
+            cx = .Some(if cx is .Some(_) { "" } else { name.clone() })
         }
-        if rhs == "bite.HtmlOut" || rhs == "HtmlOut" {
-            if lhs.starts_with("mut ") || lhs.starts_with("mut\t") || lhs.starts_with("mut\n") {
-                let pname = slice_str_b(lhs, 3u64, lhs.len()).trim()
-                if !pname.is_empty() && is_ident_start(pname.byte(0u64)) {
-                    html_out = .Some(pname.clone())
-                }
-            }
+        if mutable && (rhs == "bite.HtmlOut" || rhs == "HtmlOut") && !name.is_empty() && is_ident_start(name.byte(0u64)) {
+            html_out = .Some(name.clone())
         }
     }
-    (html_out, has_cx)
+    (html_out, cx)
 }
 
 /// Scans a Blood function header starting right after `fn` (having already consumed `fn`)
@@ -1424,7 +1421,7 @@ priv fn scan_fn_header_after_fn(mut p: BlhParser, vis_prefix: str) -> Result<(Fn
         break
     }
 
-    let (html_out_param, has_cx_param) = inspect_fn_params(params_raw)
+    let (html_out_param, cx_param) = inspect_fn_params(params_raw)
     let info = FnSigInfo {
         vis_prefix: vis_prefix.clone()
         fn_name
@@ -1433,7 +1430,7 @@ priv fn scan_fn_header_after_fn(mut p: BlhParser, vis_prefix: str) -> Result<(Fn
         ret_type
         clauses_after_ret: std.text.from_utf8_lossy(clauses.view_of())
         html_out_param
-        has_cx_param
+        cx_param
     }
     .Ok { value: (info, std.text.from_utf8_lossy(raw.view_of())) }
 }

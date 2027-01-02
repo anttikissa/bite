@@ -22,7 +22,6 @@ Loose ideas and experiments for the future. Not a roadmap or commitment. Concret
   - **Zero-copy `static_builder` literal:** Accept `move html: str` or a borrowed static slice in `bite.static_builder` to skip cloning the precomputed static HTML string per render.
   - **Isolate hot container reads in `examples/bench`:** Split the `Bench` table owner from toolbar/stats reads so selecting a row does not scan all 10,000 row IDs.
   - **Selective sub-region memoization:** Isolate expensive independent template regions (such as Markdown rendering in `Message.blh` or static `<option>` lists in `KanbanCard.blh`) without changing ordinary Blood semantics.
-  - **Concise event handler syntax:** Reduce `on:click={ctx.on(add.with(1))}` boilerplate once a clean explicit Blood design is settled (no hidden `ctx` invention).
   - **Editor support:** TextMate grammar, formatter, and LSP bridge for `.blh` files.
 - **Embedded interactive widgets in SSR pages (islands).** Allow small live Bite apps inside mostly static SSR pages, such as interactive examples inside docs articles or landing pages.
   - What we learned from `blood-web` and Astro:

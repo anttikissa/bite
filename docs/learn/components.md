@@ -26,9 +26,9 @@ fn TodoRow(app: TodoApp, mut ctx: bite.Cx, id: u64) -> bite.View {
     let .Some(it) = app.items.get(mut ctx, id) else { return bite.none() }
 
     <li class="TodoRow" class:done={it.done}>
-      <input type="checkbox" checked={it.done} on:change={ctx.on(toggle.with(id))}>
-      <span on:click={ctx.on(toggle.with(id))}>{it.text.clone()}</span>
-      <button type="button" on:click={ctx.on(remove.with(id))}>x</button>
+      <input type="checkbox" checked={it.done} on:change={toggle.with(id)}>
+      <span on:click={toggle.with(id)}>{it.text.clone()}</span>
+      <button type="button" on:click={remove.with(id)}>x</button>
     </li>
 }
 ```
@@ -37,7 +37,7 @@ fn TodoRow(app: TodoApp, mut ctx: bite.Cx, id: u64) -> bite.View {
 - Add `mut ctx: bite.Cx` when the function reads state, changes state, or asks the browser for something.
 - Add `ev: bite.Event` to an event handler that needs typed text, keys, pointer coordinates, or server replies.
 - Every other parameter is a typed prop. Mount a PascalCase component with `<TodoRow {id} />` (shorthand for `<TodoRow id={id} />`).
-- Connect an event handler with `on:click={ctx.on(remove.with(id))}`. Blood checks every prop and argument type at compile time.
+- Use `on:click={reset}` or pass arguments with `on:click={remove.with(id)}`. Bite uses the component's `bite.Cx` parameter. The handler can omit `ctx` and `ev` if it does not use them.
 
 A small piece of markup that does not need its own reactive owner can be a plain Blood function returning `bite.View`. Call it explicitly inside braces: `{view_header(rem, total)}`.
 
@@ -81,7 +81,7 @@ Use HTML control-flow tags directly inside `.blh` markup:
 </h1>
 
 <if (count > 0)>
-  <button type="button" on:click={ctx.on(reset.with())}>Eat them all</button>
+  <button type="button" on:click={reset}>Eat them all</button>
 </if>
 ```
 
@@ -98,7 +98,7 @@ Use `<if>` and `<match>` inside opening tags to toggle attributes, classes, and 
   type="button"
   class="Action"
   <if busy>disabled aria-busy={true}</if>
-  <if active>on:click={ctx.on(run.with())}</if>
+  <if active>on:click={run}</if>
   <match tone>
     <case .Calm>data-tone="calm"</case>
     <case .Alert>data-tone="alert" class:urgent={true}</case>
@@ -132,7 +132,7 @@ Bite supports both keyed and inline loops:
 | `class:name={bool}` | Toggle one CSS class | `class:active={selected}` |
 | `style:prop={val}` | Set or remove one CSS property | `style:width="${pct}%"` |
 | `prop:name={val}` | Explicitly set any live DOM property | `prop:indeterminate={mixed}` |
-| `on:event={handler}` | Delegated browser event listener | `on:click={ctx.on(save.with())}` |
+| `on:event={handler}` | Delegated browser event listener | `on:click={save}` |
 | `ref={dom_ref}` | Bind a `DomRef` (or `attach={r.attach(...)}`) | `<input ref={app.input_ref}>` |
 
 Plain `.blood` files can still use `bite.html"""..."""` whenever you prefer an inline Blood string interpolator without `.blh`. See [bite.html & Directives](/docs/reference/html).

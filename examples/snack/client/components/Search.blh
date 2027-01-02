@@ -14,10 +14,10 @@ pub fn view_search_chips(app: SnackApp, q: str, mut ctx: bite.Cx) -> bite.View {
     let has_th = search_has_token(q, "is:thread")
 
     <div class="chips" role="group" aria-label="Search filters">
-      <button type="button" class="chip" class:active={has_in} on:click={ctx.on(toggle_search_chip.with(in_tok))}># In #{cur_name}</button>
-      <button type="button" class="chip" class:active={has_from} on:click={ctx.on(toggle_search_chip.with(from_tok))}>From me</button>
-      <button type="button" class="chip" class:active={has_img} on:click={ctx.on(toggle_search_chip.with("has:image"))}>Has image</button>
-      <button type="button" class="chip" class:active={has_th} on:click={ctx.on(toggle_search_chip.with("is:thread"))}>Threads only</button>
+      <button type="button" class="chip" class:active={has_in} on:click={toggle_search_chip.with(in_tok)}># In #{cur_name}</button>
+      <button type="button" class="chip" class:active={has_from} on:click={toggle_search_chip.with(from_tok)}>From me</button>
+      <button type="button" class="chip" class:active={has_img} on:click={toggle_search_chip.with("has:image")}>Has image</button>
+      <button type="button" class="chip" class:active={has_th} on:click={toggle_search_chip.with("is:thread")}>Threads only</button>
     </div>
 }
 
@@ -28,7 +28,7 @@ priv fn search_preview_row(app: SnackApp, h: SearchHit, q: str, is_sel: bool, mu
       class="row"
       class:selected={is_sel}
       href={href}
-      on:click={ctx.on(close_modals.with())}
+      on:click={close_modals}
     >
       {view_avatar(h.author, "xs", "", false, mut ctx)}
       <div class="copy">
@@ -54,8 +54,8 @@ pub fn view_search(app: SnackApp, mut ctx: bite.Cx) -> bite.View {
     let sel_idx = app.search_idx.get(mut ctx)
     let max_preview = if hits.len() > 8u64 { 8u64 } else { hits.len() }
 
-    <div class="SearchOverlay" on:click={ctx.on(close_modals.with())}>
-      <div class="Search" role="dialog" aria-label="Search messages" on:click={ctx.on(stop_prop.with())}>
+    <div class="SearchOverlay" on:click={close_modals}>
+      <div class="Search" role="dialog" aria-label="Search messages" on:click={stop_prop}>
         <div class="field">
           <span class="icon" aria-hidden="true">🔍</span>
           <input
@@ -64,14 +64,14 @@ pub fn view_search(app: SnackApp, mut ctx: bite.Cx) -> bite.View {
             placeholder="Search messages, from:BiteBot, in:#general..."
             value={q}
             ref={app.search_ref}
-            on:input={ctx.on(search_input.with())}
-            on:compositionend={ctx.on(search_input.with())}
-            on:keydown={ctx.on(search_key_down.with())}
+            on:input={search_input}
+            on:compositionend={search_input}
+            on:keydown={search_key_down}
           >
           <if !q.is_empty()>
-            <button type="button" class="clear" on:click={ctx.on(clear_search.with())}>Clear</button>
+            <button type="button" class="clear" on:click={clear_search}>Clear</button>
           </if>
-          <button type="button" class="close" aria-label="Close search" on:click={ctx.on(close_modals.with())}>×</button>
+          <button type="button" class="close" aria-label="Close search" on:click={close_modals}>×</button>
         </div>
 
         {view_search_chips(app, q.clone(), mut ctx)}
@@ -81,10 +81,10 @@ pub fn view_search(app: SnackApp, mut ctx: bite.Cx) -> bite.View {
             <div class="empty">
               <p>Filter by person, channel, or keyword.</p>
               <div class="examples">
-                <button type="button" class="ex" on:click={ctx.on(apply_search_preset.with("from:BiteBot"))}>from:BiteBot</button>
-                <button type="button" class="ex" on:click={ctx.on(apply_search_preset.with("in:#engineering"))}>in:#engineering</button>
-                <button type="button" class="ex" on:click={ctx.on(apply_search_preset.with("has:image"))}>has:image</button>
-                <button type="button" class="ex" on:click={ctx.on(apply_search_preset.with("WASM"))}>WASM</button>
+                <button type="button" class="ex" on:click={apply_search_preset.with("from:BiteBot")}>from:BiteBot</button>
+                <button type="button" class="ex" on:click={apply_search_preset.with("in:#engineering")}>in:#engineering</button>
+                <button type="button" class="ex" on:click={apply_search_preset.with("has:image")}>has:image</button>
+                <button type="button" class="ex" on:click={apply_search_preset.with("WASM")}>WASM</button>
               </div>
             </div>
           </if>
@@ -94,7 +94,7 @@ pub fn view_search(app: SnackApp, mut ctx: bite.Cx) -> bite.View {
                 type="button"
                 class="all"
                 class:selected={sel_idx == 0u32}
-                on:click={ctx.on(open_search_page.with())}
+                on:click={open_search_page}
               >
                 <span class="lbl">Show all results for <strong>{trimmed}</strong></span>
                 <span class="right">
@@ -159,22 +159,22 @@ priv fn search_result(app: SnackApp, h: SearchHit, q: str, mut ctx: bite.Cx) -> 
               <if (h.reply_count > 0u32)>
                 <span
                   class="pill"
-                  on:pointerover={ctx.on(tip_enter.with(move rep_tip, ""))}
-                  on:pointerout={ctx.on(tip_leave.with())}
+                  on:pointerover={tip_enter.with(move rep_tip, "")}
+                  on:pointerout={tip_leave}
                 >💬 {h.reply_count}</span>
               </if>
               <if (h.react_total > 0u32)>
                 <span
                   class="pill"
-                  on:pointerover={ctx.on(tip_enter.with(move react_tip, ""))}
-                  on:pointerout={ctx.on(tip_leave.with())}
+                  on:pointerover={tip_enter.with(move react_tip, "")}
+                  on:pointerout={tip_leave}
                 >☺ {h.react_total}</span>
               </if>
               <if (h.att_count > 0u32)>
                 <span
                   class="pill"
-                  on:pointerover={ctx.on(tip_enter.with(move att_tip, ""))}
-                  on:pointerout={ctx.on(tip_leave.with())}
+                  on:pointerover={tip_enter.with(move att_tip, "")}
+                  on:pointerout={tip_leave}
                 >📎 {h.att_count}</span>
               </if>
             </div>
@@ -209,12 +209,12 @@ pub fn view_search_page(app: SnackApp, mut ctx: bite.Cx) -> bite.View {
             placeholder="Search messages, from:BiteBot, in:#general..."
             value={q}
             ref={app.search_page_ref}
-            on:input={ctx.on(search_input.with())}
-            on:compositionend={ctx.on(search_input.with())}
-            on:keydown={ctx.on(search_page_key_down.with())}
+            on:input={search_input}
+            on:compositionend={search_input}
+            on:keydown={search_page_key_down}
           >
           <if !q.is_empty()>
-            <button type="button" class="clear" on:click={ctx.on(clear_search.with())}>Clear</button>
+            <button type="button" class="clear" on:click={clear_search}>Clear</button>
           </if>
         </div>
       </header>
