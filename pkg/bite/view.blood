@@ -196,9 +196,10 @@ pub fn str_eq(a: str, b: str) -> bool {
 
 /// Fast 64-bit FNV-1a hash for template strings (interner confirms exact equality on match).
 pub fn hash_str(s: str) -> u64 {
+    let b: [u8] = s
     let h = 0xcbf29ce484222325u64
-    for i in 0..s.len() {
-        h = (h ^ s.byte(i).to_u64()).wrapping_mul(0x100000001b3u64)
+    for i in 0..b.len() {
+        h = (h ^ b[i].to_u64()).wrapping_mul(0x100000001b3u64)
     }
     h
 }
@@ -255,8 +256,11 @@ pub struct ViewList {
 pub struct Builder {
     html: str
     chunks: Vec<ViewChunk>
-    parent_holes: Vec<Hole>
-    sub_holes: Vec<Hole>
+    holes: Vec<Hole>
+    expected_holes: u64
+    parent_count: u64
+    has_subs: bool
+    overflow_parent: Vec<Hole>
     n: u64
 }
 
@@ -264,8 +268,11 @@ pub fn builder(holes: u64, static_bytes: u64) -> Builder {
     Builder {
         html: str.with_capacity(static_bytes + holes)
         chunks: []
-        parent_holes: Vec.with_capacity(holes)
-        sub_holes: []
+        holes: Vec.with_capacity(holes)
+        expected_holes: holes
+        parent_count: 0u64
+        has_subs: false
+        overflow_parent: []
         n: 0u64
     }
 }
@@ -279,88 +286,156 @@ pub fn Builder.lit(mut b: Builder, chunk: str) {
     b.n += 1u64
 }
 
+priv fn Builder.push_parent_hole(mut b: Builder, move h: Hole) {
+    if !b.has_subs {
+        b.holes.push(move h)
+        b.parent_count += 1u64
+    } else if b.parent_count < b.expected_holes {
+        b.holes[b.parent_count] = move h
+        b.parent_count += 1u64
+    } else {
+        b.overflow_parent.push(move h)
+        b.parent_count += 1u64
+    }
+}
+
+priv fn Builder.prepare_subs(mut b: Builder, add_chunks: u64, add_holes: u64) {
+    if !b.has_subs {
+        b.has_subs = true
+        b.chunks.reserve(1u64 + add_chunks)
+        b.chunks.push(ViewChunk { html: "", tid: 0u64, hole_start: 0u32, hole_len: 0u32 })
+        if b.parent_count > b.expected_holes {
+            b.expected_holes = b.parent_count
+        }
+        let pad = b.expected_holes - b.holes.len()
+        b.holes.reserve(pad + add_holes)
+        for _ in 0..pad { b.holes.push(Hole.Empty) }
+    } else {
+        b.chunks.reserve(add_chunks)
+        b.holes.reserve(add_holes)
+    }
+}
+
 /// A subview's chunk and hole indices start at zero. Shift both as it joins the
-/// parent buffer, reserving chunk zero for the parent itself. The final number
-/// of parent holes is still unknown here, so finish adds that offset later.
+/// parent buffer, writing directly into the final chunk and hole vectors after
+/// slot zero and the reserved parent hole prefix.
 priv fn Builder.append_sub_view(mut b: Builder, v: View) -> Option<u32> {
     if v.chunks.is_empty() { return .None }
-    let base_chunk = (b.chunks.len() + 1u64).to_u32()
-    let base_sub = b.sub_holes.len().to_u32()
-    for c in v.chunks {
+    let base_chunk = b.chunks.len().to_u32()
+    let base_hole = b.holes.len().to_u32()
+    for i in 0..v.chunks.len() {
+        let c = v.chunks[i]
         b.chunks.push(ViewChunk {
             html: c.html.clone()
             tid: c.tid
-            hole_start: c.hole_start + base_sub
+            hole_start: c.hole_start + base_hole
             hole_len: c.hole_len
         })
     }
-    for h in v.holes {
-        match h {
-            .Sub { chunk } => b.sub_holes.push(Hole.Sub { chunk: chunk + base_chunk })
+    for i in 0..v.holes.len() {
+        match v.holes[i] {
+            .Sub { chunk } => b.holes.push(Hole.Sub { chunk: chunk + base_chunk })
             .Subs { chunks } => {
                 let shifted: Vec<u32> = Vec.with_capacity(chunks.len())
-                for c in chunks { shifted.push(c + base_chunk) }
-                b.sub_holes.push(Hole.Subs { chunks: move shifted })
+                for ci in 0..chunks.len() { shifted.push(chunks[ci] + base_chunk) }
+                b.holes.push(Hole.Subs { chunks: move shifted })
             }
-            _ => b.sub_holes.push(h.clone())
+            _ => b.holes.push(v.holes[i].clone())
         }
     }
     .Some(base_chunk)
 }
 
 pub fn Builder.push_view(mut b: Builder, v: View) {
+    if v.chunks.is_empty() {
+        b.push_parent_hole(Hole.Empty)
+        return
+    }
+    b.prepare_subs(v.chunks.len(), v.holes.len())
     match b.append_sub_view(v) {
-        .Some(base_chunk) => b.parent_holes.push(Hole.Sub { chunk: base_chunk })
-        .None => b.parent_holes.push(Hole.Empty)
+        .Some(base_chunk) => b.push_parent_hole(Hole.Sub { chunk: base_chunk })
+        .None => b.push_parent_hole(Hole.Empty)
     }
 }
 
 pub fn Builder.push_view_list(mut b: Builder, vl: ViewList) {
-    let subs: Vec<u32> = Vec.with_capacity(vl.items.len())
-    for v in vl.items {
-        if b.append_sub_view(v) is .Some(base_chunk) {
+    let add_chunks = 0u64
+    let add_holes = 0u64
+    let non_empty = 0u64
+    for i in 0..vl.items.len() {
+        let vc = vl.items[i].chunks.len()
+        if vc > 0u64 {
+            add_chunks += vc
+            add_holes += vl.items[i].holes.len()
+            non_empty += 1u64
+        }
+    }
+    if non_empty == 0u64 {
+        b.push_parent_hole(Hole.Empty)
+        return
+    }
+    b.prepare_subs(add_chunks, add_holes)
+    let subs: Vec<u32> = Vec.with_capacity(non_empty)
+    for i in 0..vl.items.len() {
+        if b.append_sub_view(vl.items[i]) is .Some(base_chunk) {
             subs.push(base_chunk)
         }
     }
-    if subs.is_empty() {
-        b.parent_holes.push(Hole.Empty)
-    } else {
-        b.parent_holes.push(Hole.Subs { chunks: move subs })
-    }
+    b.push_parent_hole(Hole.Subs { chunks: move subs })
 }
 
 pub trait IntoHole { fn push(x: Self, mut b: Builder) }
-impl IntoHole for str { fn push(x: Self, mut b: Builder) { b.parent_holes.push(Hole.Text { s: x.clone() }) } }
-impl IntoHole for u64 { fn push(x: Self, mut b: Builder) { b.parent_holes.push(Hole.Int { n: x.to_i64() }) } }
-impl IntoHole for u32 { fn push(x: Self, mut b: Builder) { b.parent_holes.push(Hole.Int { n: x.to_i64() }) } }
-impl IntoHole for i64 { fn push(x: Self, mut b: Builder) { b.parent_holes.push(Hole.Int { n: x }) } }
-impl IntoHole for bool { fn push(x: Self, mut b: Builder) { b.parent_holes.push(Hole.Flag { on: x }) } }
-impl IntoHole for Handler { fn push(x: Self, mut b: Builder) { b.parent_holes.push(Hole.On { h: x.clone() }) } }
-impl IntoHole for DomRef { fn push(x: Self, mut b: Builder) { b.parent_holes.push(Hole.Ref { r: x }) } }
+impl IntoHole for str { fn push(x: Self, mut b: Builder) { b.push_parent_hole(Hole.Text { s: x.clone() }) } }
+impl IntoHole for u64 { fn push(x: Self, mut b: Builder) { b.push_parent_hole(Hole.Int { n: x.to_i64() }) } }
+impl IntoHole for u32 { fn push(x: Self, mut b: Builder) { b.push_parent_hole(Hole.Int { n: x.to_i64() }) } }
+impl IntoHole for i64 { fn push(x: Self, mut b: Builder) { b.push_parent_hole(Hole.Int { n: x }) } }
+impl IntoHole for bool { fn push(x: Self, mut b: Builder) { b.push_parent_hole(Hole.Flag { on: x }) } }
+impl IntoHole for Handler { fn push(x: Self, mut b: Builder) { b.push_parent_hole(Hole.On { h: x.clone() }) } }
+impl IntoHole for DomRef { fn push(x: Self, mut b: Builder) { b.push_parent_hole(Hole.Ref { r: x }) } }
 impl IntoHole for View { fn push(x: Self, mut b: Builder) { b.push_view(x) } }
 impl IntoHole for ViewList { fn push(x: Self, mut b: Builder) { b.push_view_list(x) } }
-impl IntoHole for Hole { fn push(x: Self, mut b: Builder) { b.parent_holes.push(x.clone()) } }
+impl IntoHole for Hole { fn push(x: Self, mut b: Builder) { b.push_parent_hole(x.clone()) } }
 
 pub fn Builder.val<T: IntoHole>(mut b: Builder, x: T) {
     IntoHole.push(x, mut b)
 }
 
-/// Lay out the parent before its subviews. Move each chunk and hole once so
-/// nested strings and child buffers stay owned by the finished view. The common
-/// single-chunk case already has its holes in the right order.
+/// Lay out the parent before its subviews. When the interpolator's hole count
+/// matches (the standard path), both `chunks` and `holes` are already in final
+/// layout with zero extra copies.
 pub fn Builder.finish(move b: Builder) -> View {
-    let Builder { html, chunks, parent_holes, sub_holes, .. } = move b
+    let Builder { html, chunks, holes, expected_holes, parent_count, has_subs, overflow_parent, .. } = move b
     let tid = hash_str(html)
-    let p_len = parent_holes.len().to_u32()
-    let out_chunks: Vec<ViewChunk> = Vec.with_capacity(chunks.len() + 1u64)
-    out_chunks.push(ViewChunk { html, tid, hole_start: 0u32, hole_len: p_len })
-    for c in move chunks {
-        c.hole_start += p_len
-        out_chunks.push(move c)
+    let p_len = parent_count.to_u32()
+    if !has_subs {
+        let out_chunks: Vec<ViewChunk> = Vec.with_capacity(1u64)
+        out_chunks.push(ViewChunk { html, tid, hole_start: 0u32, hole_len: p_len })
+        return View { chunks: out_chunks, holes }
     }
-    parent_holes.reserve(sub_holes.len())
-    for h in move sub_holes { parent_holes.push(move h) }
-    View { chunks: out_chunks, holes: move parent_holes }
+    chunks[0u64] = ViewChunk { html, tid, hole_start: 0u32, hole_len: p_len }
+    if parent_count == expected_holes && overflow_parent.is_empty() {
+        return View { chunks, holes }
+    }
+    // Fallback for manual builders where pushed parent holes != expected_holes.
+    let kept_parent = if parent_count < expected_holes { parent_count } else { expected_holes }
+    let sub_count = holes.len() - expected_holes
+    let out_holes: Vec<Hole> = Vec.with_capacity(parent_count + sub_count)
+    let sub_tail: Vec<Hole> = Vec.with_capacity(sub_count)
+    let idx = 0u64
+    for h in move holes {
+        if idx < kept_parent {
+            out_holes.push(move h)
+        } else if idx >= expected_holes {
+            sub_tail.push(move h)
+        }
+        idx += 1u64
+    }
+    for oh in move overflow_parent { out_holes.push(move oh) }
+    for sh in move sub_tail { out_holes.push(move sh) }
+    for i in 1..chunks.len() {
+        chunks[i].hole_start = (chunks[i].hole_start.to_u64() - expected_holes + parent_count).to_u32()
+    }
+    View { chunks, holes: out_holes }
 }
 
 pub fn empty() -> Hole { Hole.Empty }

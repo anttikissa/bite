@@ -12,6 +12,41 @@ priv struct TagAttr {
     val: str
 }
 
+// Bitmask of ASCII bytes `&`, `<`, `>` (38, 60, 62).
+priv const TEXT_ESC_MASK: u64 = 0x5000_0040_0000_0000u64
+// Bitmask of ASCII bytes `"`, `&`, `'`, `<`, `>` (34, 38, 39, 60, 62).
+priv const ATTR_ESC_MASK: u64 = 0x5000_00c4_0000_0000u64
+
+@derive(Copy)
+priv enum PlanOp {
+    Lit { start: u32, len: u32 }
+    Content { slot: u32 }
+    ClassAttr { slot: u32 }
+    DynAttr { slot: u32, name_start: u32, name_len: u32, is_url: bool }
+    SkipHole { slot: u32, kind: u8 }
+}
+
+priv const SKIP_EVENT: u8 = 1u8
+priv const SKIP_ELEM: u8 = 2u8
+
+priv struct CachedPlan {
+    valid: bool
+    eligible: bool
+    tid: u64
+    key_idx: u32
+    ops: Vec<PlanOp>
+}
+
+priv fn CachedPlan.empty() -> CachedPlan {
+    CachedPlan {
+        valid: false
+        eligible: false
+        tid: 0u64
+        key_idx: 0u32
+        ops: []
+    }
+}
+
 priv struct SsrState {
     select_vals: Vec<Option<str>>
     raw_tag: str
@@ -20,9 +55,11 @@ priv struct SsrState {
     pre_at_start: bool
     svg_depth: u32
     opt_active: bool
-    opt_prefix: str
+    opt_prefix: std.bytes.Bytes
     opt_target: str
     opt_inner: std.bytes.Bytes
+    plan_cache: CachedPlan
+    use_plan_cache: bool
 }
 
 priv fn SsrState.new() -> SsrState {
@@ -34,27 +71,40 @@ priv fn SsrState.new() -> SsrState {
         pre_at_start: false
         svg_depth: 0u32
         opt_active: false
-        opt_prefix: ""
+        opt_prefix: std.bytes.Bytes.new()
         opt_target: ""
         opt_inner: std.bytes.Bytes.new()
+        plan_cache: CachedPlan.empty()
+        use_plan_cache: true
     }
 }
 
-priv enum RenderMode {
-    Plain { view: View }
-    Mounted { rt: Runtime }
+@derive(Copy)
+priv enum RenderSrc {
+    Plain { view: view View }
+    Mounted { rt: view Runtime }
 }
 
 /// Renders a stateless `View` directly to HTML. Fails if the view contains child
 /// component lists, portals, or unsettled boundaries that require `render_app`.
 pub fn render_html(view: View) -> str fails { RenderError } {
+    render_html_opts(view, true)?
+}
+
+priv fn render_html_opts(view: View, use_cache: bool) -> str fails { RenderError } {
     if view.chunks.is_empty() { return "" }
-    let out = std.bytes.Bytes.with_capacity(256u64)
+    let est = 64u64
+    for i in 0..view.chunks.len() {
+        est += view.chunks[i].html.len()
+    }
+    est += view.holes.len() * 6u64
+    let out = std.bytes.Bytes.with_capacity(est)
     let st = SsrState.new()
-    let mode = RenderMode.Plain { view: view.clone() }
-    render_plain_chunk(mode, 0u32, mut st, mut out)?
+    st.use_plan_cache = use_cache
+    let src = RenderSrc.Plain { view }
+    render_plain_chunk(src, 0u32, mut st, mut out)?
     finish_state(mut st, mut out)?
-    std.text.from_utf8_lossy(out.view_of())
+    std.bytes.Bytes.into_str_lossy(move out)
 }
 
 /// Mounts an initialized Bite application synchronously and renders its HTML.
@@ -84,12 +134,12 @@ pub fn render_app_with_head<S: Ui>(
     if !app_head.is_empty() { head.merge(app_head) }
     let root_inst = rt.owners[root_id.to_u64()].root_inst
     if root_inst == 0u32 { return "" }
-    let out = std.bytes.Bytes.with_capacity(512u64)
+    let out = std.bytes.Bytes.with_capacity(512u64 + rt.insts.len() * 64u64)
     let st = SsrState.new()
-    let mode = RenderMode.Mounted { rt }
-    render_mounted_inst(mode, root_inst, mut st, mut out)?
+    let src = RenderSrc.Mounted { rt }
+    render_mounted_inst(src, root_inst, mut st, mut out)?
     finish_state(mut st, mut out)?
-    std.text.from_utf8_lossy(out.view_of())
+    std.bytes.Bytes.into_str_lossy(move out)
 }
 
 priv fn finish_state(mut st: SsrState, mut out: std.bytes.Bytes) fails { RenderError } {
@@ -99,6 +149,10 @@ priv fn finish_state(mut st: SsrState, mut out: std.bytes.Bytes) fails { RenderE
     if !st.raw_tag.is_empty() {
         fail RenderError { message: "unclosed <${st.raw_tag}> element" }
     }
+}
+
+priv fn to_lower_ascii(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
 }
 
 priv fn is_ascii_space(b: u8) -> bool {
@@ -117,39 +171,101 @@ priv fn is_attr_name_char(b: u8) -> bool {
     is_ascii_alpha(b) || (b >= 48u8 && b <= 57u8) || b == 45u8 || b == 95u8 || b == 58u8 || b == 46u8
 }
 
-priv fn is_void_tag(lower: str) -> bool {
-    lower == "area" || lower == "base" || lower == "br" || lower == "col" ||
-    lower == "embed" || lower == "hr" || lower == "img" || lower == "input" ||
-    lower == "link" || lower == "meta" || lower == "param" || lower == "source" ||
-    lower == "track" || lower == "wbr"
+priv fn slice_eq_ci(bytes: [u8], start: u64, end: u64, lower: str) -> bool {
+    let n = end - start
+    if n != lower.len() { return false }
+    let lb: [u8] = lower
+    for i in 0..n {
+        if to_lower_ascii(bytes[start + i]) != lb[i] { return false }
+    }
+    true
 }
 
-priv fn is_raw_tag(lower: str) -> bool {
-    lower == "textarea" || lower == "title" || lower == "script" || lower == "style"
+priv fn str_eq_ci(s: str, lower: str) -> bool {
+    let b: [u8] = s
+    slice_eq_ci(b, 0u64, b.len(), lower)
 }
 
-priv fn is_blocked_attr(lower: str) -> bool {
-    lower.starts_with("on") || lower == "srcdoc"
+priv fn str_eq_ci_any(a: str, b: str) -> bool {
+    let ab: [u8] = a
+    let bb: [u8] = b
+    let n = ab.len()
+    if n != bb.len() { return false }
+    for i in 0..n {
+        if to_lower_ascii(ab[i]) != to_lower_ascii(bb[i]) { return false }
+    }
+    true
 }
 
-priv fn is_url_attr(lower: str) -> bool {
-    lower == "href" || lower == "xlink:href" || lower == "src" ||
-    lower == "action" || lower == "formaction" || lower == "data" ||
-    lower == "poster" || lower == "cite"
+priv fn is_void_tag_slice(bytes: [u8], start: u64, end: u64) -> bool {
+    let n = end - start
+    if n < 2u64 || n > 6u64 { return false }
+    let b0 = to_lower_ascii(bytes[start])
+    if b0 == 97u8 { slice_eq_ci(bytes, start, end, "area") }
+    else if b0 == 98u8 { slice_eq_ci(bytes, start, end, "br") || slice_eq_ci(bytes, start, end, "base") }
+    else if b0 == 99u8 { slice_eq_ci(bytes, start, end, "col") }
+    else if b0 == 101u8 { slice_eq_ci(bytes, start, end, "embed") }
+    else if b0 == 104u8 { slice_eq_ci(bytes, start, end, "hr") }
+    else if b0 == 105u8 { slice_eq_ci(bytes, start, end, "img") || slice_eq_ci(bytes, start, end, "input") }
+    else if b0 == 108u8 { slice_eq_ci(bytes, start, end, "link") }
+    else if b0 == 109u8 { slice_eq_ci(bytes, start, end, "meta") }
+    else if b0 == 112u8 { slice_eq_ci(bytes, start, end, "param") }
+    else if b0 == 115u8 { slice_eq_ci(bytes, start, end, "source") }
+    else if b0 == 116u8 { slice_eq_ci(bytes, start, end, "track") }
+    else if b0 == 119u8 { slice_eq_ci(bytes, start, end, "wbr") }
+    else { false }
+}
+
+priv fn is_raw_tag_slice(bytes: [u8], start: u64, end: u64) -> bool {
+    let n = end - start
+    if n != 5u64 && n != 6u64 && n != 8u64 { return false }
+    slice_eq_ci(bytes, start, end, "textarea") ||
+    slice_eq_ci(bytes, start, end, "title") ||
+    slice_eq_ci(bytes, start, end, "script") ||
+    slice_eq_ci(bytes, start, end, "style")
+}
+
+priv fn is_blocked_attr_slice(bytes: [u8], start: u64, end: u64) -> bool {
+    let n = end - start
+    if n >= 2u64 && to_lower_ascii(bytes[start]) == 111u8 && to_lower_ascii(bytes[start + 1u64]) == 110u8 {
+        return true
+    }
+    slice_eq_ci(bytes, start, end, "srcdoc")
+}
+
+priv fn is_url_attr_slice(bytes: [u8], start: u64, end: u64) -> bool {
+    let n = end - start
+    if n < 3u64 || n > 10u64 { return false }
+    let b0 = to_lower_ascii(bytes[start])
+    if b0 == 104u8 { slice_eq_ci(bytes, start, end, "href") }
+    else if b0 == 115u8 { slice_eq_ci(bytes, start, end, "src") }
+    else if b0 == 97u8 { slice_eq_ci(bytes, start, end, "action") }
+    else if b0 == 102u8 { slice_eq_ci(bytes, start, end, "formaction") }
+    else if b0 == 100u8 { slice_eq_ci(bytes, start, end, "data") }
+    else if b0 == 112u8 { slice_eq_ci(bytes, start, end, "poster") }
+    else if b0 == 99u8 { slice_eq_ci(bytes, start, end, "cite") }
+    else if b0 == 120u8 { slice_eq_ci(bytes, start, end, "xlink:href") }
+    else { false }
 }
 
 priv fn is_safe_url(raw: str) -> bool {
+    let bytes: [u8] = raw
+    let n = bytes.len()
     let scheme = std.bytes.Bytes.new()
-    for i in 0..raw.len() {
-        let b = raw.byte(i)
+    for i in 0..n {
+        let b = bytes[i]
         if b <= 32u8 || b == 127u8 { continue }
         if b == 47u8 || b == 63u8 || b == 35u8 { return true }
         if b == 58u8 {
-            let sc = std.text.from_utf8_lossy(scheme.view_of())
-            return sc == "https" || sc == "http" || sc == "mailto" || sc == "tel" || sc == "blob"
+            let sv = scheme.view_of()
+            let sn = sv.len()
+            return slice_eq_ci(sv, 0u64, sn, "https") ||
+                slice_eq_ci(sv, 0u64, sn, "http") ||
+                slice_eq_ci(sv, 0u64, sn, "mailto") ||
+                slice_eq_ci(sv, 0u64, sn, "tel") ||
+                slice_eq_ci(sv, 0u64, sn, "blob")
         }
-        let lo = if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
-        scheme.push_byte(lo)
+        scheme.push_byte(to_lower_ascii(b))
     }
     true
 }
@@ -174,24 +290,46 @@ priv fn reflected_bool_prop(name: str) -> Option<str> {
 }
 
 priv fn escape_html_text_into(mut out: std.bytes.Bytes, s: str) {
-    for i in 0..s.len() {
-        let c = s.byte(i)
-        if c == 38u8 { out.push_str("&amp;") }
-        else if c == 60u8 { out.push_str("&lt;") }
-        else if c == 62u8 { out.push_str("&gt;") }
-        else { out.push_byte(c) }
+    let bytes: [u8] = s
+    let n = bytes.len()
+    let start = 0u64
+    for i in 0..n {
+        let c = bytes[i]
+        if c <= 62u8 && ((TEXT_ESC_MASK >> c.to_u64()) & 1u64) != 0u64 {
+            if i > start { out.push_bytes(bytes[start..i]) }
+            if c == 38u8 { out.push_str("&amp;") }
+            else if c == 60u8 { out.push_str("&lt;") }
+            else { out.push_str("&gt;") }
+            start = i + 1u64
+        }
+    }
+    if start == 0u64 {
+        out.push_bytes(bytes)
+    } else if start < n {
+        out.push_bytes(bytes[start..n])
     }
 }
 
 priv fn escape_html_attr_into(mut out: std.bytes.Bytes, s: str) {
-    for i in 0..s.len() {
-        let c = s.byte(i)
-        if c == 38u8 { out.push_str("&amp;") }
-        else if c == 60u8 { out.push_str("&lt;") }
-        else if c == 62u8 { out.push_str("&gt;") }
-        else if c == 34u8 { out.push_str("&quot;") }
-        else if c == 39u8 { out.push_str("&#39;") }
-        else { out.push_byte(c) }
+    let bytes: [u8] = s
+    let n = bytes.len()
+    let start = 0u64
+    for i in 0..n {
+        let c = bytes[i]
+        if c <= 62u8 && ((ATTR_ESC_MASK >> c.to_u64()) & 1u64) != 0u64 {
+            if i > start { out.push_bytes(bytes[start..i]) }
+            if c == 38u8 { out.push_str("&amp;") }
+            else if c == 60u8 { out.push_str("&lt;") }
+            else if c == 62u8 { out.push_str("&gt;") }
+            else if c == 34u8 { out.push_str("&quot;") }
+            else { out.push_str("&#39;") }
+            start = i + 1u64
+        }
+    }
+    if start == 0u64 {
+        out.push_bytes(bytes)
+    } else if start < n {
+        out.push_bytes(bytes[start..n])
     }
 }
 
@@ -203,11 +341,27 @@ priv fn emit_str(mut st: SsrState, mut out: std.bytes.Bytes, s: str) {
     }
 }
 
+priv fn emit_bytes(mut st: SsrState, mut out: std.bytes.Bytes, bs: [u8]) {
+    if st.opt_active {
+        st.opt_inner.push_bytes(bs)
+    } else {
+        out.push_bytes(bs)
+    }
+}
+
 priv fn emit_byte(mut st: SsrState, mut out: std.bytes.Bytes, b: u8) {
     if st.opt_active {
         st.opt_inner.push_byte(b)
     } else {
         out.push_byte(b)
+    }
+}
+
+priv fn emit_i64(mut st: SsrState, mut out: std.bytes.Bytes, n: i64) {
+    if st.opt_active {
+        st.opt_inner.push_i64(n)
+    } else {
+        out.push_i64(n)
     }
 }
 
@@ -219,41 +373,51 @@ priv fn emit_escaped_text(mut st: SsrState, mut out: std.bytes.Bytes, s: str) {
     }
 }
 
+priv fn emit_escaped_attr(mut st: SsrState, mut out: std.bytes.Bytes, s: str) {
+    if st.opt_active {
+        escape_html_attr_into(mut st.opt_inner, s)
+    } else {
+        escape_html_attr_into(mut out, s)
+    }
+}
+
 priv fn flush_option_capture(mut st: SsrState, mut out: std.bytes.Bytes) {
     if !st.opt_active { return }
     st.opt_active = false
     let inner_html = std.text.from_utf8_lossy(st.opt_inner.view_of())
     let inner_text = decode_basic_entities(strip_tags(inner_html)).trim()
-    out.push_str(st.opt_prefix)
+    out.push_bytes(st.opt_prefix.view_of())
     if inner_text == st.opt_target {
         out.push_str(" selected")
     }
     out.push_byte(62u8)
     out.push_str(inner_html)
-    st.opt_prefix = ""
+    st.opt_prefix.clear()
     st.opt_target = ""
     st.opt_inner.clear()
 }
 
 priv fn strip_tags(s: str) -> str {
-    let out = std.bytes.Bytes.with_capacity(s.len())
+    let bytes: [u8] = s
+    let out = std.bytes.Bytes.with_capacity(bytes.len())
     let in_tag = false
-    for i in 0..s.len() {
-        let b = s.byte(i)
+    for i in 0..bytes.len() {
+        let b = bytes[i]
         if b == 60u8 { in_tag = true }
         else if b == 62u8 { in_tag = false }
         else if !in_tag { out.push_byte(b) }
     }
-    std.text.from_utf8_lossy(out.view_of())
+    std.bytes.Bytes.into_str_lossy(move out)
 }
 
 priv fn decode_basic_entities(s: str) -> str {
     if !s.contains("&") { return s.clone() }
-    let out = std.bytes.Bytes.with_capacity(s.len())
+    let bytes: [u8] = s
+    let out = std.bytes.Bytes.with_capacity(bytes.len())
     let i = 0u64
-    let n = s.len()
+    let n = bytes.len()
     while i < n {
-        if s.byte(i) == 38u8 {
+        if bytes[i] == 38u8 {
             let rest = s[i..n]
             if rest.starts_with("&amp;") { out.push_byte(38u8); i += 5u64; continue }
             if rest.starts_with("&lt;") { out.push_byte(60u8); i += 4u64; continue }
@@ -261,24 +425,52 @@ priv fn decode_basic_entities(s: str) -> str {
             if rest.starts_with("&quot;") { out.push_byte(34u8); i += 6u64; continue }
             if rest.starts_with("&#39;") { out.push_byte(39u8); i += 5u64; continue }
         }
-        out.push_byte(s.byte(i))
+        out.push_byte(bytes[i])
         i += 1u64
     }
-    std.text.from_utf8_lossy(out.view_of())
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+priv fn has_ascii_space(s: str) -> bool {
+    let bytes: [u8] = s
+    for i in 0..bytes.len() {
+        if is_ascii_space(bytes[i]) { return true }
+    }
+    false
 }
 
 priv fn push_class_tokens(mut classes: Vec<str>, raw: str) {
+    let bytes: [u8] = raw
     let i = 0u64
-    let n = raw.len()
+    let n = bytes.len()
     while i < n {
-        while i < n && is_ascii_space(raw.byte(i)) { i += 1u64 }
+        while i < n && is_ascii_space(bytes[i]) { i += 1u64 }
         let start = i
-        while i < n && !is_ascii_space(raw.byte(i)) { i += 1u64 }
+        while i < n && !is_ascii_space(bytes[i]) { i += 1u64 }
         if i > start {
             let tok = raw[start..i].clone()
             if !classes.contains(tok) { classes.push(tok) }
         }
     }
+}
+
+priv fn emit_normalized_class_attr(mut out: std.bytes.Bytes, raw: str) {
+    if raw.is_empty() { return }
+    if !has_ascii_space(raw) {
+        out.push_str(" class=\"")
+        escape_html_attr_into(mut out, raw)
+        out.push_byte(34u8)
+        return
+    }
+    let classes: Vec<str> = []
+    push_class_tokens(mut classes, raw)
+    if classes.is_empty() { return }
+    out.push_str(" class=\"")
+    for ci in 0..classes.len() {
+        if ci > 0u64 { out.push_byte(32u8) }
+        escape_html_attr_into(mut out, classes[ci])
+    }
+    out.push_byte(34u8)
 }
 
 priv fn set_class_flag(mut classes: Vec<str>, name: str, on: bool) {
@@ -316,8 +508,7 @@ priv fn parse_style_string(mut styles: Vec<(str, str)>, raw: str) {
 }
 
 priv fn set_attr_val(mut attrs: Vec<TagAttr>, name: str, is_bool: bool, val: str) {
-    let lower = name.lower()
-    if attrs.find_index({ a => a.name.lower() == lower }) is .Some(idx) {
+    if attrs.find_index({ a => str_eq_ci_any(a.name, name) }) is .Some(idx) {
         attrs[idx] = TagAttr { name: name.clone(), is_bool, val: val.clone() }
     } else {
         attrs.push(TagAttr { name: name.clone(), is_bool, val: val.clone() })
@@ -325,50 +516,396 @@ priv fn set_attr_val(mut attrs: Vec<TagAttr>, name: str, is_bool: bool, val: str
 }
 
 priv fn remove_attr(mut attrs: Vec<TagAttr>, name: str) {
-    let lower = name.lower()
-    if attrs.find_index({ a => a.name.lower() == lower }) is .Some(idx) {
+    if attrs.find_index({ a => str_eq_ci_any(a.name, name) }) is .Some(idx) {
         let _ = attrs.try_remove(idx)
     }
 }
 
 priv fn find_attr_val(attrs: [TagAttr], lower_name: str) -> Option<str> {
     for a in attrs {
-        if a.name.lower() == lower_name {
+        if str_eq_ci(a.name, lower_name) {
             return .Some(if a.is_bool { "" } else { a.val.clone() })
         }
     }
     .None
 }
 
-priv fn has_attr(attrs: [TagAttr], lower_name: str) -> bool {
-    for a in attrs {
-        if a.name.lower() == lower_name { return true }
-    }
-    false
-}
-
-priv fn rt_tpl_html(rt: Runtime, dense_tid: u32) -> str fails { RenderError } {
+priv fn rt_tpl_html(rt: Runtime, dense_tid: u32) -> view str fails { RenderError } {
     if dense_tid > 0u32 {
         let idx = (dense_tid - 1u32).to_u64()
         if idx < rt.tpl_list.len() && rt.tpl_list[idx].2 == dense_tid {
-            return rt.tpl_list[idx].1.clone()
+            return rt.tpl_list[idx].1
         }
     }
-    for entry in rt.tpl_list {
-        if entry.2 == dense_tid { return entry.1.clone() }
+    for i in 0..rt.tpl_list.len() {
+        if rt.tpl_list[i].2 == dense_tid { return rt.tpl_list[i].1 }
     }
     fail RenderError { message: "unknown template id ${dense_tid}" }
 }
 
-priv fn lookup_slot_list(lists: [(u32, Vec<u32>)], slot: u32) -> Vec<u32> {
-    for entry in lists {
-        if entry.0 == slot { return entry.1.clone() }
+priv fn lookup_slot_list_idx(lists: [(u32, Vec<u32>)], slot: u32) -> Option<u64> {
+    for i in 0..lists.len() {
+        if lists[i].0 == slot { return .Some(i) }
     }
-    []
+    .None
 }
 
-priv fn render_plain_chunk(mode: RenderMode, chunk_idx: u32, mut st: SsrState, mut out: std.bytes.Bytes) fails { RenderError } {
-    let RenderMode.Plain { view } = mode else {
+priv fn can_use_simple_plan(st: SsrState) -> bool {
+    st.use_plan_cache &&
+    st.raw_tag.is_empty() &&
+    !st.opt_active &&
+    st.svg_depth == 0u32 &&
+    st.select_vals.is_empty() &&
+    !st.pre_at_start
+}
+
+priv fn is_special_plan_tag(bytes: [u8], start: u64, end: u64) -> bool {
+    slice_eq_ci(bytes, start, end, "select") ||
+    slice_eq_ci(bytes, start, end, "option") ||
+    slice_eq_ci(bytes, start, end, "textarea") ||
+    slice_eq_ci(bytes, start, end, "title") ||
+    slice_eq_ci(bytes, start, end, "script") ||
+    slice_eq_ci(bytes, start, end, "style") ||
+    slice_eq_ci(bytes, start, end, "pre") ||
+    slice_eq_ci(bytes, start, end, "svg") ||
+    slice_eq_ci(bytes, start, end, "math")
+}
+
+/// Attempts to compile a simple template into flat byte-slice + hole ops.
+/// Returns `false` if the template contains any stateful/special tag, comment,
+/// declaration, directive (`class:`, `style:`, `prop:`), malformed markup, or
+/// multi-attribute dynamic tag that needs the full normalizer.
+priv fn compile_simple_plan(tpl: str, mut ops: Vec<PlanOp>) -> bool {
+    ops.clear()
+    let bytes: [u8] = tpl
+    let n = bytes.len()
+    let i = 0u64
+    let lit_start = 0u64
+    let hole_idx = 0u32
+
+    while i < n {
+        let b = bytes[i]
+        if b == 1u8 {
+            if i > lit_start {
+                ops.push(PlanOp.Lit { start: lit_start.to_u32(), len: (i - lit_start).to_u32() })
+            }
+            ops.push(PlanOp.Content { slot: hole_idx })
+            hole_idx += 1u32
+            i += 1u64
+            lit_start = i
+            continue
+        }
+        if b == 60u8 {
+            if i + 1u64 >= n { return false }
+            let b1 = bytes[i + 1u64]
+            if b1 == 33u8 || b1 == 63u8 { return false }
+            if b1 == 47u8 {
+                let ns = i + 2u64
+                let p = ns
+                while p < n && is_tag_char(bytes[p]) { p += 1u64 }
+                if is_special_plan_tag(bytes, ns, p) { return false }
+                while p < n && bytes[p] != 62u8 {
+                    if bytes[p] == 1u8 { return false }
+                    p += 1u64
+                }
+                if p >= n { return false }
+                i = p + 1u64
+                continue
+            }
+            if is_ascii_alpha(b1) {
+                let tag_start = i
+                let p = i + 1u64
+                let ns = p
+                while p < n && is_tag_char(bytes[p]) { p += 1u64 }
+                if is_special_plan_tag(bytes, ns, p) { return false }
+                let tag_name_end = p
+
+                // Fast path: bare tag `<td...>` with no attributes.
+                if p < n && bytes[p] == 62u8 {
+                    i = p + 1u64
+                    continue
+                }
+
+                // Check if the tag contains any holes or complex syntax.
+                // Scan until `>` to see if it's purely static or has simple dynamic attrs.
+                let scan = p
+                let has_hole = false
+                let has_attr = false
+                let has_self_close = false
+                let has_class_or_style = false
+                while scan < n {
+                    let sb = bytes[scan]
+                    if sb == 1u8 { has_hole = true; break }
+                    if sb == 62u8 { break }
+                    if sb == 47u8 && scan + 1u64 < n && bytes[scan + 1u64] == 62u8 {
+                        has_self_close = true
+                        break
+                    }
+                    if sb == 34u8 || sb == 39u8 {
+                        let q = sb
+                        scan += 1u64
+                        while scan < n && bytes[scan] != q {
+                            if bytes[scan] == 1u8 { has_hole = true; break }
+                            scan += 1u64
+                        }
+                        if has_hole || scan >= n { break }
+                    } else if !is_ascii_space(sb) {
+                        has_attr = true
+                    }
+                    scan += 1u64
+                }
+
+                if !has_hole {
+                    // Static tag with attributes: keep only simple tags that don't need
+                    // attribute rewriting (no self-closing slash, no entities, no unquoted/single-quoted
+                    // attrs that normalization would rewrite). Easiest safe rule: fall back on
+                    // any static tag with attributes, EXCEPT bare `<tag>` already handled above.
+                    // Wait: handle static tags with double-quoted simple attrs? Check if needed:
+                    let _ = has_attr
+                    let _ = has_self_close
+                    let _ = has_class_or_style
+                    return false
+                }
+
+                // Tag has at least one hole: accept the common pattern of `<tag attr=${hole} ...>`
+                // with zero static attributes (so attribute order/dedup is trivial and exact).
+                // Flush literal up to end of tag name (`<tr`).
+                if tag_name_end > lit_start {
+                    ops.push(PlanOp.Lit { start: lit_start.to_u32(), len: (tag_name_end - lit_start).to_u32() })
+                }
+
+                let seen_attrs: Vec<(u32, u32)> = []
+                let has_class = false
+                let ok_tag = true
+                while p < n {
+                    while p < n && is_ascii_space(bytes[p]) { p += 1u64 }
+                    if p >= n { return false }
+                    let tb = bytes[p]
+                    if tb == 62u8 {
+                        p += 1u64
+                        break
+                    }
+                    if tb == 47u8 && p + 1u64 < n && bytes[p + 1u64] == 62u8 {
+                        if !is_void_tag_slice(bytes, ns, tag_name_end) { return false }
+                        p += 2u64
+                        break
+                    }
+                    if tb == 1u8 {
+                        ops.push(PlanOp.SkipHole { slot: hole_idx, kind: SKIP_ELEM })
+                        hole_idx += 1u32
+                        p += 1u64
+                        continue
+                    }
+
+                    let an_start = p
+                    while p < n && is_attr_name_char(bytes[p]) { p += 1u64 }
+                    if p == an_start || (p < n && bytes[p] == 1u8) { return false }
+                    let an_end = p
+
+                    while p < n && is_ascii_space(bytes[p]) { p += 1u64 }
+                    if p >= n || bytes[p] != 61u8 { return false }
+                    p += 1u64
+                    while p < n && is_ascii_space(bytes[p]) { p += 1u64 }
+                    if p >= n { return false }
+
+                    let vb = bytes[p]
+                    let is_dyn = false
+                    let dyn_slot = 0u32
+                    if vb == 1u8 {
+                        is_dyn = true
+                        dyn_slot = hole_idx
+                        hole_idx += 1u32
+                        p += 1u64
+                    } else if vb == 34u8 || vb == 39u8 {
+                        let q = vb
+                        p += 1u64
+                        if p < n && bytes[p] == 1u8 {
+                            if p + 1u64 >= n || bytes[p + 1u64] != q { return false }
+                            is_dyn = true
+                            dyn_slot = hole_idx
+                            hole_idx += 1u32
+                            p += 2u64
+                        } else {
+                            return false
+                        }
+                    } else {
+                        return false
+                    }
+
+                    if !is_dyn { return false }
+
+                    // Directives
+                    if an_end - an_start >= 3u64 && bytes[an_start] == 111u8 && bytes[an_start + 1u64] == 110u8 && bytes[an_start + 2u64] == 58u8 {
+                        ops.push(PlanOp.SkipHole { slot: dyn_slot, kind: SKIP_EVENT })
+                        continue
+                    }
+                    if an_end - an_start >= 6u64 && slice_eq_ci(bytes, an_start, an_start + 6u64, "class:") { return false }
+                    if an_end - an_start >= 6u64 && slice_eq_ci(bytes, an_start, an_start + 6u64, "style:") { return false }
+                    if an_end - an_start >= 5u64 && slice_eq_ci(bytes, an_start, an_start + 5u64, "prop:") { return false }
+
+                    if is_blocked_attr_slice(bytes, an_start, an_end) { return false }
+                    if slice_eq_ci(bytes, an_start, an_end, "style") { return false }
+                    if slice_eq_ci(bytes, an_start, an_end, "class") {
+                        if has_class { return false }
+                        has_class = true
+                        ops.push(PlanOp.ClassAttr { slot: dyn_slot })
+                        continue
+                    }
+
+                    // Reject duplicate attr names on the same tag so normalizer dedup is preserved.
+                    for prev in seen_attrs {
+                        let ps = prev.0.to_u64()
+                        let pe = ps + prev.1.to_u64()
+                        if pe - ps == an_end - an_start {
+                            let same = for k in 0..(an_end - an_start) {
+                                if to_lower_ascii(bytes[ps + k]) != to_lower_ascii(bytes[an_start + k]) {
+                                    break false
+                                }
+                            } else { true }
+                            if same { ok_tag = false; break }
+                        }
+                    }
+                    if !ok_tag { return false }
+                    seen_attrs.push((an_start.to_u32(), (an_end - an_start).to_u32()))
+                    ops.push(PlanOp.DynAttr {
+                        slot: dyn_slot
+                        name_start: an_start.to_u32()
+                        name_len: (an_end - an_start).to_u32()
+                        is_url: is_url_attr_slice(bytes, an_start, an_end)
+                    })
+                }
+
+                // Class attributes are always serialized after ordinary attrs in normalizer.
+                // If an ordinary attr appeared after `class=...`, bail so output order matches exactly!
+                if has_class && !seen_attrs.is_empty() {
+                    // Check if ClassAttr is not last among attr ops in this tag.
+                    if ops.len() > 0u64 && !(ops[ops.len() - 1u64] is .ClassAttr { .. }) {
+                        return false
+                    }
+                }
+
+                // Emit the closing `>` from the template bytes (`p - 1` is `>`).
+                // Note: if the tag was void self-closing `/>`, emit `>` via Lit at `p - 1`.
+                let _ = tag_start
+                lit_start = p - 1u64
+                i = p
+                continue
+            }
+        }
+        i += 1u64
+    }
+
+    if n > lit_start {
+        ops.push(PlanOp.Lit { start: lit_start.to_u32(), len: (n - lit_start).to_u32() })
+    }
+    true
+}
+
+priv fn run_simple_plan(
+    src: RenderSrc,
+    inst_id: u32,
+    tpl: str,
+    holes: [Hole],
+    parked: bool,
+    ops: [PlanOp],
+    mut st: SsrState,
+    mut out: std.bytes.Bytes
+) fails { RenderError } {
+    let bytes: [u8] = tpl
+    for oi in 0..ops.len() {
+        match ops[oi] {
+            .Lit { start, len } => {
+                let s = start.to_u64()
+                out.push_bytes(bytes[s..(s + len.to_u64())])
+            }
+            .Content { slot } => {
+                let su = slot.to_u64()
+                if su >= holes.len() {
+                    fail RenderError { message: "template hole index ${slot} out of range" }
+                }
+                if parked && slot == 1u32 { continue }
+                match holes[su] {
+                    .Empty => {}
+                    .Text { s } => escape_html_text_into(mut out, s)
+                    .Int { n } => out.push_i64(n)
+                    .Flag { on } => out.push_str(if on { "true" } else { "false" })
+                    .RawHtml { html } => out.push_str(html)
+                    _ => emit_content_hole(src, inst_id, slot, holes[su], mut st, mut out)?
+                }
+            }
+            .ClassAttr { slot } => {
+                let su = slot.to_u64()
+                if su >= holes.len() {
+                    fail RenderError { message: "template hole index ${slot} out of range" }
+                }
+                match holes[su] {
+                    .Empty => {}
+                    .Text { s } => emit_normalized_class_attr(mut out, s)
+                    .Int { n } => {
+                        out.push_str(" class=\"")
+                        out.push_i64(n)
+                        out.push_byte(34u8)
+                    }
+                    _ => fail RenderError { message: "dynamic 'class' attribute expects text" }
+                }
+            }
+            .DynAttr { slot, name_start, name_len, is_url } => {
+                let su = slot.to_u64()
+                if su >= holes.len() {
+                    fail RenderError { message: "template hole index ${slot} out of range" }
+                }
+                let ns = name_start.to_u64()
+                let ne = ns + name_len.to_u64()
+                match holes[su] {
+                    .Empty => {}
+                    .Flag { on } => {
+                        if on {
+                            out.push_byte(32u8)
+                            out.push_bytes(bytes[ns..ne])
+                        }
+                    }
+                    .Text { s } => {
+                        if !is_url || is_safe_url(s) {
+                            out.push_byte(32u8)
+                            out.push_bytes(bytes[ns..ne])
+                            out.push_str("=\"")
+                            escape_html_attr_into(mut out, s)
+                            out.push_byte(34u8)
+                        }
+                    }
+                    .Int { n } => {
+                        out.push_byte(32u8)
+                        out.push_bytes(bytes[ns..ne])
+                        out.push_str("=\"")
+                        out.push_i64(n)
+                        out.push_byte(34u8)
+                    }
+                    _ => fail RenderError { message: "unsupported hole value for attribute '${tpl[ns..ne]}'" }
+                }
+            }
+            .SkipHole { slot, kind } => {
+                let su = slot.to_u64()
+                if su >= holes.len() {
+                    fail RenderError { message: "template hole index ${slot} out of range" }
+                }
+                if kind == SKIP_EVENT {
+                    match holes[su] {
+                        .On { .. } | .Empty => {}
+                        _ => fail RenderError { message: "directive expects an event handler" }
+                    }
+                } else {
+                    match holes[su] {
+                        .Empty | .Ref { .. } | .Attach { .. } => {}
+                        _ => fail RenderError { message: "unsupported standalone hole in tag" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn render_plain_chunk(src: RenderSrc, chunk_idx: u32, mut st: SsrState, mut out: std.bytes.Bytes) fails { RenderError } {
+    let RenderSrc.Plain { view } = src else {
         fail RenderError { message: "internal SSR mode mismatch" }
     }
     let cu = chunk_idx.to_u64()
@@ -378,13 +915,45 @@ priv fn render_plain_chunk(mode: RenderMode, chunk_idx: u32, mut st: SsrState, m
     let chunk = view.chunks[cu]
     let start = chunk.hole_start.to_u64()
     let end = start + chunk.hole_len.to_u64()
-    let holes: Vec<Hole> = Vec.with_capacity(chunk.hole_len.to_u64())
-    for i in start..end { holes.push(view.holes[i].clone()) }
-    render_template(mode, 0u32, chunk.html, holes, false, mut st, mut out)?
+    let holes = view.holes.view_of()[start..end]
+
+    if can_use_simple_plan(st) {
+        let hit = st.plan_cache.valid &&
+            st.plan_cache.tid == chunk.tid &&
+            chunk.html == view.chunks[st.plan_cache.key_idx.to_u64()].html
+        if !hit {
+            let ops = std.mem.take(mut st.plan_cache.ops)
+            let ok = compile_simple_plan(chunk.html, mut ops)
+            st.plan_cache = CachedPlan {
+                valid: true
+                eligible: ok
+                tid: chunk.tid
+                key_idx: chunk_idx
+                ops: move ops
+            }
+        }
+        if st.plan_cache.eligible {
+            let ops = std.mem.take(mut st.plan_cache.ops)
+            st.plan_cache.valid = false
+            let res = try {
+                run_simple_plan(src, 0u32, chunk.html, holes, false, ops.view_of(), mut st, mut out)?
+            }
+            if !st.plan_cache.valid {
+                st.plan_cache.valid = true
+                st.plan_cache.eligible = true
+                st.plan_cache.tid = chunk.tid
+                st.plan_cache.key_idx = chunk_idx
+                st.plan_cache.ops = move ops
+            }
+            return res?
+        }
+    }
+
+    render_template(src, 0u32, chunk.html, holes, false, mut st, mut out)?
 }
 
-priv fn render_mounted_inst(mode: RenderMode, inst_id: u32, mut st: SsrState, mut out: std.bytes.Bytes) fails { RenderError } {
-    let RenderMode.Mounted { rt } = mode else {
+priv fn render_mounted_inst(src: RenderSrc, inst_id: u32, mut st: SsrState, mut out: std.bytes.Bytes) fails { RenderError } {
+    let RenderSrc.Mounted { rt } = src else {
         fail RenderError { message: "internal SSR mode mismatch" }
     }
     let iu = inst_id.to_u64()
@@ -392,27 +961,58 @@ priv fn render_mounted_inst(mode: RenderMode, inst_id: u32, mut st: SsrState, mu
     let inst = rt.insts[iu]
     if !inst.live { return }
     let html = rt_tpl_html(rt, inst.dense_tid)?
-    render_template(mode, inst_id, html, inst.holes.clone(), inst.parked, mut st, mut out)?
+    let holes = inst.holes.view_of()
+
+    if can_use_simple_plan(st) {
+        let hit = st.plan_cache.valid && st.plan_cache.key_idx == inst.dense_tid
+        if !hit {
+            let ops = std.mem.take(mut st.plan_cache.ops)
+            let ok = compile_simple_plan(html, mut ops)
+            st.plan_cache = CachedPlan {
+                valid: true
+                eligible: ok
+                tid: 0u64
+                key_idx: inst.dense_tid
+                ops: move ops
+            }
+        }
+        if st.plan_cache.eligible {
+            let ops = std.mem.take(mut st.plan_cache.ops)
+            st.plan_cache.valid = false
+            let res = try {
+                run_simple_plan(src, inst_id, html, holes, inst.parked, ops.view_of(), mut st, mut out)?
+            }
+            if !st.plan_cache.valid {
+                st.plan_cache.valid = true
+                st.plan_cache.eligible = true
+                st.plan_cache.tid = 0u64
+                st.plan_cache.key_idx = inst.dense_tid
+                st.plan_cache.ops = move ops
+            }
+            return res?
+        }
+    }
+
+    render_template(src, inst_id, html, holes, inst.parked, mut st, mut out)?
 }
 
-priv fn match_close_raw(s: str, at: u64, raw_tag: str) -> Option<u64> {
-    let n = s.len()
-    let m = raw_tag.len()
+priv fn match_close_raw(bytes: [u8], at: u64, raw_tag: str) -> Option<u64> {
+    let n = bytes.len()
+    let rb: [u8] = raw_tag
+    let m = rb.len()
     if at + 2u64 + m >= n { return .None }
-    if s.byte(at) != 60u8 || s.byte(at + 1u64) != 47u8 { return .None }
+    if bytes[at] != 60u8 || bytes[at + 1u64] != 47u8 { return .None }
     let p = at + 2u64
     for k in 0..m {
-        let b = s.byte(p + k)
-        let lo = if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
-        if lo != raw_tag.byte(k) { return .None }
+        if to_lower_ascii(bytes[p + k]) != rb[k] { return .None }
     }
     let q = p + m
-    while q < n && is_ascii_space(s.byte(q)) { q += 1u64 }
-    if q < n && s.byte(q) == 62u8 { .Some(q + 1u64) } else { .None }
+    while q < n && is_ascii_space(bytes[q]) { q += 1u64 }
+    if q < n && bytes[q] == 62u8 { .Some(q + 1u64) } else { .None }
 }
 
 priv fn render_template(
-    mode: RenderMode,
+    src: RenderSrc,
     inst_id: u32,
     tpl: str,
     holes: [Hole],
@@ -420,13 +1020,14 @@ priv fn render_template(
     mut st: SsrState,
     mut out: std.bytes.Bytes
 ) fails { RenderError } {
+    let bytes: [u8] = tpl
     let i = 0u64
-    let n = tpl.len()
+    let n = bytes.len()
     let hole_idx = 0u32
 
     while i < n {
         if !st.raw_tag.is_empty() {
-            let b = tpl.byte(i)
+            let b = bytes[i]
             if b == 1u8 {
                 let slot = hole_idx
                 hole_idx += 1u32
@@ -443,7 +1044,7 @@ priv fn render_template(
                 continue
             }
             if b == 60u8 {
-                if match_close_raw(tpl, i, st.raw_tag) is .Some(end_pos) {
+                if match_close_raw(bytes, i, st.raw_tag) is .Some(end_pos) {
                     if st.raw_tag == "textarea" {
                         let tv = std.mem.replace(mut st.textarea_val, .None)
                         if tv is .Some(v) {
@@ -451,7 +1052,7 @@ priv fn render_template(
                             emit_escaped_text(mut st, mut out, v)
                         }
                     }
-                    emit_str(mut st, mut out, tpl[i..end_pos])
+                    emit_bytes(mut st, mut out, bytes[i..end_pos])
                     st.raw_tag = ""
                     st.raw_at_start = false
                     i = end_pos
@@ -466,7 +1067,7 @@ priv fn render_template(
             continue
         }
 
-        let b = tpl.byte(i)
+        let b = bytes[i]
         if b == 1u8 {
             let slot = hole_idx
             hole_idx += 1u32
@@ -475,22 +1076,22 @@ priv fn render_template(
                 fail RenderError { message: "template hole index ${slot} out of range" }
             }
             if parked && slot == 1u32 { continue }
-            emit_content_hole(mode, inst_id, slot, holes[slot.to_u64()], mut st, mut out)?
+            emit_content_hole(src, inst_id, slot, holes[slot.to_u64()], mut st, mut out)?
             continue
         }
 
         if b == 60u8 {
             // HTML comment <!-- ... -->
-            if i + 3u64 < n && tpl.byte(i + 1u64) == 33u8 && tpl.byte(i + 2u64) == 45u8 && tpl.byte(i + 3u64) == 45u8 {
+            if i + 3u64 < n && bytes[i + 1u64] == 33u8 && bytes[i + 2u64] == 45u8 && bytes[i + 3u64] == 45u8 {
                 st.pre_at_start = false
                 let p = i + 4u64
                 let found = false
                 while p + 2u64 < n {
-                    if tpl.byte(p) == 1u8 {
+                    if bytes[p] == 1u8 {
                         fail RenderError { message: "interpolation inside HTML comment is not supported" }
                     }
-                    if tpl.byte(p) == 45u8 && tpl.byte(p + 1u64) == 45u8 && tpl.byte(p + 2u64) == 62u8 {
-                        emit_str(mut st, mut out, tpl[i..(p + 3u64)])
+                    if bytes[p] == 45u8 && bytes[p + 1u64] == 45u8 && bytes[p + 2u64] == 62u8 {
+                        emit_bytes(mut st, mut out, bytes[i..(p + 3u64)])
                         i = p + 3u64
                         found = true
                         break
@@ -502,43 +1103,43 @@ priv fn render_template(
             }
 
             // Doctype or processing instruction <! ... > / <? ... >
-            if i + 1u64 < n && (tpl.byte(i + 1u64) == 33u8 || tpl.byte(i + 1u64) == 63u8) {
+            if i + 1u64 < n && (bytes[i + 1u64] == 33u8 || bytes[i + 1u64] == 63u8) {
                 st.pre_at_start = false
                 let p = i + 2u64
-                while p < n && tpl.byte(p) != 62u8 {
-                    if tpl.byte(p) == 1u8 {
+                while p < n && bytes[p] != 62u8 {
+                    if bytes[p] == 1u8 {
                         fail RenderError { message: "interpolation inside declaration is not supported" }
                     }
                     p += 1u64
                 }
                 if p >= n { fail RenderError { message: "unclosed declaration" } }
-                emit_str(mut st, mut out, tpl[i..(p + 1u64)])
+                emit_bytes(mut st, mut out, bytes[i..(p + 1u64)])
                 i = p + 1u64
                 continue
             }
 
             // Closing tag </tag>
-            if i + 1u64 < n && tpl.byte(i + 1u64) == 47u8 {
+            if i + 1u64 < n && bytes[i + 1u64] == 47u8 {
                 st.pre_at_start = false
                 let name_start = i + 2u64
                 let p = name_start
-                while p < n && is_tag_char(tpl.byte(p)) { p += 1u64 }
-                let close_lower = tpl[name_start..p].lower()
-                while p < n && tpl.byte(p) != 62u8 {
-                    if tpl.byte(p) == 1u8 {
+                while p < n && is_tag_char(bytes[p]) { p += 1u64 }
+                let name_end = p
+                while p < n && bytes[p] != 62u8 {
+                    if bytes[p] == 1u8 {
                         fail RenderError { message: "interpolation inside closing tag is not supported" }
                     }
                     p += 1u64
                 }
                 if p >= n { fail RenderError { message: "unclosed closing tag" } }
-                if close_lower == "option" && st.opt_active {
+                if st.opt_active && slice_eq_ci(bytes, name_start, name_end, "option") {
                     flush_option_capture(mut st, mut out)
                 }
-                emit_str(mut st, mut out, tpl[i..(p + 1u64)])
-                if close_lower == "select" {
+                emit_bytes(mut st, mut out, bytes[i..(p + 1u64)])
+                if !st.select_vals.is_empty() && slice_eq_ci(bytes, name_start, name_end, "select") {
                     let _ = st.select_vals.try_pop()
                 }
-                if (close_lower == "svg" || close_lower == "math") && st.svg_depth > 0u32 {
+                if st.svg_depth > 0u32 && (slice_eq_ci(bytes, name_start, name_end, "svg") || slice_eq_ci(bytes, name_start, name_end, "math")) {
                     st.svg_depth -= 1u32
                 }
                 i = p + 1u64
@@ -546,16 +1147,19 @@ priv fn render_template(
             }
 
             // Opening tag <tag ...>
-            if i + 1u64 < n && is_ascii_alpha(tpl.byte(i + 1u64)) {
+            if i + 1u64 < n && is_ascii_alpha(bytes[i + 1u64]) {
                 st.pre_at_start = false
-                i = parse_and_emit_open_tag(tpl, i, holes, mut hole_idx, mut st, mut out)?
+                i = parse_and_emit_open_tag(tpl, bytes, i, holes, mut hole_idx, mut st, mut out)?
                 continue
             }
         }
 
-        emit_byte(mut st, mut out, b)
-        st.pre_at_start = false
+        // Bulk-copy static text run until next `<` or `\x01`.
+        let run_start = i
         i += 1u64
+        while i < n && bytes[i] != 60u8 && bytes[i] != 1u8 { i += 1u64 }
+        emit_bytes(mut st, mut out, bytes[run_start..i])
+        st.pre_at_start = false
     }
 }
 
@@ -570,7 +1174,7 @@ priv fn emit_raw_text_hole(h: Hole, mut st: SsrState, mut out: std.bytes.Bytes) 
             st.raw_at_start = false
         }
         .Int { n } => {
-            emit_str(mut st, mut out, "${n}")
+            emit_i64(mut st, mut out, n)
             st.raw_at_start = false
         }
         .Flag { on } => {
@@ -582,7 +1186,7 @@ priv fn emit_raw_text_hole(h: Hole, mut st: SsrState, mut out: std.bytes.Bytes) 
 }
 
 priv fn emit_content_hole(
-    mode: RenderMode,
+    src: RenderSrc,
     inst_id: u32,
     slot: u32,
     h: Hole,
@@ -599,7 +1203,7 @@ priv fn emit_content_hole(
             st.pre_at_start = false
         }
         .Int { n } => {
-            emit_str(mut st, mut out, "${n}")
+            emit_i64(mut st, mut out, n)
             st.pre_at_start = false
         }
         .Flag { on } => {
@@ -611,34 +1215,43 @@ priv fn emit_content_hole(
             st.pre_at_start = false
         }
         .Sub { chunk } => {
-            match mode {
-                .Plain { .. } => render_plain_chunk(mode, chunk, mut st, mut out)?
+            match src {
+                .Plain { .. } => render_plain_chunk(src, chunk, mut st, mut out)?
                 .Mounted { rt } => {
-                    let subs = lookup_slot_list(rt.insts[inst_id.to_u64()].sub_insts, slot)
-                    for sid in subs { render_mounted_inst(mode, sid, mut st, mut out)? }
+                    let lists = rt.insts[inst_id.to_u64()].sub_insts
+                    if lookup_slot_list_idx(lists, slot) is .Some(li) {
+                        let subs = lists[li].1
+                        for k in 0..subs.len() { render_mounted_inst(src, subs[k], mut st, mut out)? }
+                    }
                 }
             }
         }
         .Subs { chunks } => {
-            match mode {
+            match src {
                 .Plain { .. } => {
-                    for c in chunks { render_plain_chunk(mode, c, mut st, mut out)? }
+                    for ci in 0..chunks.len() { render_plain_chunk(src, chunks[ci], mut st, mut out)? }
                 }
                 .Mounted { rt } => {
-                    let subs = lookup_slot_list(rt.insts[inst_id.to_u64()].sub_insts, slot)
-                    for sid in subs { render_mounted_inst(mode, sid, mut st, mut out)? }
+                    let lists = rt.insts[inst_id.to_u64()].sub_insts
+                    if lookup_slot_list_idx(lists, slot) is .Some(li) {
+                        let subs = lists[li].1
+                        for k in 0..subs.len() { render_mounted_inst(src, subs[k], mut st, mut out)? }
+                    }
                 }
             }
         }
         .Kids { .. } => {
-            match mode {
+            match src {
                 .Plain { .. } => fail RenderError { message: "bite.render_html cannot render child components; use bite.render_app" }
                 .Mounted { rt } => {
-                    let kids = lookup_slot_list(rt.insts[inst_id.to_u64()].kid_owners, slot)
-                    for oid in kids {
-                        let ou = oid.to_u64()
-                        if ou < rt.owners.len() && rt.owners[ou].live && rt.owners[ou].root_inst != 0u32 {
-                            render_mounted_inst(mode, rt.owners[ou].root_inst, mut st, mut out)?
+                    let lists = rt.insts[inst_id.to_u64()].kid_owners
+                    if lookup_slot_list_idx(lists, slot) is .Some(li) {
+                        let kids = lists[li].1
+                        for k in 0..kids.len() {
+                            let ou = kids[k].to_u64()
+                            if ou < rt.owners.len() && rt.owners[ou].live && rt.owners[ou].root_inst != 0u32 {
+                                render_mounted_inst(src, rt.owners[ou].root_inst, mut st, mut out)?
+                            }
                         }
                     }
                 }
@@ -648,7 +1261,7 @@ priv fn emit_content_hole(
             fail RenderError { message: "SSR does not support visible portal target '${target}'" }
         }
         .BoundaryMark { .. } => {
-            if mode is .Plain { .. } {
+            if src is .Plain { .. } {
                 fail RenderError { message: "bite.render_html cannot render boundaries; use bite.render_app" }
             }
         }
@@ -674,21 +1287,67 @@ priv fn hole_as_str(h: Hole, ctx: str) -> str fails { RenderError } {
     }
 }
 
+priv fn emit_open_tag_into(
+    mut dst: std.bytes.Bytes,
+    tag_bytes: [u8],
+    attrs: [TagAttr],
+    classes: [str],
+    styles: [(str, str)]
+) {
+    dst.push_byte(60u8)
+    dst.push_bytes(tag_bytes)
+    for i in 0..attrs.len() {
+        let a = attrs[i]
+        dst.push_byte(32u8)
+        dst.push_str(a.name)
+        if !a.is_bool {
+            dst.push_str("=\"")
+            escape_html_attr_into(mut dst, a.val)
+            dst.push_byte(34u8)
+        }
+    }
+    if !classes.is_empty() {
+        dst.push_str(" class=\"")
+        for ci in 0..classes.len() {
+            if ci > 0u64 { dst.push_byte(32u8) }
+            escape_html_attr_into(mut dst, classes[ci])
+        }
+        dst.push_byte(34u8)
+    }
+    if !styles.is_empty() {
+        dst.push_str(" style=\"")
+        for si in 0..styles.len() {
+            if si > 0u64 { dst.push_byte(59u8) }
+            escape_html_attr_into(mut dst, styles[si].0)
+            dst.push_byte(58u8)
+            escape_html_attr_into(mut dst, styles[si].1)
+        }
+        dst.push_byte(34u8)
+    }
+}
+
 priv fn parse_and_emit_open_tag(
     tpl: str,
+    bytes: [u8],
     start: u64,
     holes: [Hole],
     mut hole_idx: u32,
     mut st: SsrState,
     mut out: std.bytes.Bytes
 ) -> u64 fails { RenderError } {
-    let n = tpl.len()
+    let n = bytes.len()
     let p = start + 1u64
     let name_start = p
-    while p < n && is_tag_char(tpl.byte(p)) { p += 1u64 }
-    let tag_name = tpl[name_start..p].clone()
-    let tag_lower = tag_name.lower()
+    while p < n && is_tag_char(bytes[p]) { p += 1u64 }
+    let name_end = p
 
+    // Fast path for bare opening tags without attributes (e.g. `<td>`, `<tbody>`, `<div>`).
+    if p < n && bytes[p] == 62u8 && !is_special_plan_tag(bytes, name_start, name_end) {
+        emit_bytes(mut st, mut out, bytes[start..(p + 1u64)])
+        return p + 1u64
+    }
+
+    let tag_name = tpl[name_start..name_end]
     let attrs: Vec<TagAttr> = []
     let classes: Vec<str> = []
     let styles: Vec<(str, str)> = []
@@ -698,11 +1357,11 @@ priv fn parse_and_emit_open_tag(
     let explicit_option_selected = false
 
     while p < n {
-        while p < n && is_ascii_space(tpl.byte(p)) { p += 1u64 }
+        while p < n && is_ascii_space(bytes[p]) { p += 1u64 }
         if p >= n { fail RenderError { message: "unclosed <${tag_name}> tag" } }
-        let b = tpl.byte(p)
+        let b = bytes[p]
         if b == 62u8 { p += 1u64; break }
-        if b == 47u8 && p + 1u64 < n && tpl.byte(p + 1u64) == 62u8 {
+        if b == 47u8 && p + 1u64 < n && bytes[p + 1u64] == 62u8 {
             self_closing = true
             p += 2u64
             break
@@ -724,30 +1383,30 @@ priv fn parse_and_emit_open_tag(
 
         // Parse attribute name
         let an_start = p
-        while p < n && is_attr_name_char(tpl.byte(p)) { p += 1u64 }
+        while p < n && is_attr_name_char(bytes[p]) { p += 1u64 }
         if p == an_start {
             fail RenderError { message: "unexpected character in <${tag_name}> tag" }
         }
-        if p < n && tpl.byte(p) == 1u8 {
+        if p < n && bytes[p] == 1u8 {
             fail RenderError { message: "dynamic attribute names are not supported" }
         }
-        let attr_name = tpl[an_start..p].clone()
+        let an_end = p
+        let attr_name = tpl[an_start..an_end].clone()
 
-        while p < n && is_ascii_space(tpl.byte(p)) { p += 1u64 }
-        if p >= n || tpl.byte(p) != 61u8 {
+        while p < n && is_ascii_space(bytes[p]) { p += 1u64 }
+        if p >= n || bytes[p] != 61u8 {
             // Static boolean attribute
-            let an_lower = attr_name.lower()
-            if an_lower == "selected" { explicit_option_selected = true }
+            if slice_eq_ci(bytes, an_start, an_end, "selected") { explicit_option_selected = true }
             set_attr_val(mut attrs, attr_name, true, "")
             continue
         }
 
         // Consume '='
         p += 1u64
-        while p < n && is_ascii_space(tpl.byte(p)) { p += 1u64 }
+        while p < n && is_ascii_space(bytes[p]) { p += 1u64 }
         if p >= n { fail RenderError { message: "missing attribute value for '${attr_name}'" } }
 
-        let vb = tpl.byte(p)
+        let vb = bytes[p]
         let is_dynamic = false
         let dyn_slot = 0u32
         let static_val = ""
@@ -760,8 +1419,8 @@ priv fn parse_and_emit_open_tag(
         } else if vb == 34u8 || vb == 39u8 {
             let quote = vb
             p += 1u64
-            if p < n && tpl.byte(p) == 1u8 {
-                if p + 1u64 >= n || tpl.byte(p + 1u64) != quote {
+            if p < n && bytes[p] == 1u8 {
+                if p + 1u64 >= n || bytes[p + 1u64] != quote {
                     fail RenderError { message: "partial interpolation inside quoted attribute '${attr_name}'" }
                 }
                 is_dynamic = true
@@ -770,8 +1429,8 @@ priv fn parse_and_emit_open_tag(
                 p += 2u64
             } else {
                 let vs = p
-                while p < n && tpl.byte(p) != quote {
-                    if tpl.byte(p) == 1u8 {
+                while p < n && bytes[p] != quote {
+                    if bytes[p] == 1u8 {
                         fail RenderError { message: "partial interpolation inside quoted attribute '${attr_name}'" }
                     }
                     p += 1u64
@@ -782,9 +1441,9 @@ priv fn parse_and_emit_open_tag(
             }
         } else {
             let vs = p
-            while p < n && !is_ascii_space(tpl.byte(p)) && tpl.byte(p) != 62u8 {
-                if tpl.byte(p) == 47u8 && p + 1u64 < n && tpl.byte(p + 1u64) == 62u8 { break }
-                if tpl.byte(p) == 1u8 {
+            while p < n && !is_ascii_space(bytes[p]) && bytes[p] != 62u8 {
+                if bytes[p] == 47u8 && p + 1u64 < n && bytes[p + 1u64] == 62u8 { break }
+                if bytes[p] == 1u8 {
                     fail RenderError { message: "partial interpolation inside unquoted attribute '${attr_name}'" }
                 }
                 p += 1u64
@@ -793,15 +1452,14 @@ priv fn parse_and_emit_open_tag(
         }
 
         if !is_dynamic {
-            let an_lower = attr_name.lower()
-            if an_lower == "class" {
+            if slice_eq_ci(bytes, an_start, an_end, "class") {
                 classes.clear()
                 push_class_tokens(mut classes, static_val)
-            } else if an_lower == "style" {
+            } else if slice_eq_ci(bytes, an_start, an_end, "style") {
                 styles.clear()
                 parse_style_string(mut styles, static_val)
             } else {
-                if an_lower == "selected" { explicit_option_selected = true }
+                if slice_eq_ci(bytes, an_start, an_end, "selected") { explicit_option_selected = true }
                 set_attr_val(mut attrs, attr_name, false, static_val)
             }
             continue
@@ -832,7 +1490,7 @@ priv fn parse_and_emit_open_tag(
         }
 
         if attr_name.starts_with("style:") {
-            let prop = attr_name[6u64..attr_name.len()].clone()
+            let prop = attr_name[6u64..attr_name.len()]
             match h {
                 .Empty => set_style_prop(mut styles, prop, "")
                 .Text { s } => set_style_prop(mut styles, prop, s)
@@ -843,14 +1501,14 @@ priv fn parse_and_emit_open_tag(
         }
 
         if attr_name.starts_with("prop:") {
-            let pname = attr_name[5u64..attr_name.len()].clone()
+            let pname = attr_name[5u64..attr_name.len()]
             if pname == "value" {
                 let sv = hole_as_str(h, "prop:value")?
-                if tag_lower == "input" || tag_lower == "option" {
+                if slice_eq_ci(bytes, name_start, name_end, "input") || slice_eq_ci(bytes, name_start, name_end, "option") {
                     set_attr_val(mut attrs, "value", false, sv)
-                } else if tag_lower == "textarea" {
+                } else if slice_eq_ci(bytes, name_start, name_end, "textarea") {
                     textarea_prop_val = .Some(sv)
-                } else if tag_lower == "select" {
+                } else if slice_eq_ci(bytes, name_start, name_end, "select") {
                     select_prop_val = .Some(sv)
                 } else {
                     fail RenderError { message: "prop:value is not supported on <${tag_name}> in SSR" }
@@ -875,11 +1533,10 @@ priv fn parse_and_emit_open_tag(
         }
 
         // Ordinary dynamic attribute
-        let an_lower = attr_name.lower()
-        if is_blocked_attr(an_lower) {
+        if is_blocked_attr_slice(bytes, an_start, an_end) {
             fail RenderError { message: "blocked dynamic attribute '${attr_name}'" }
         }
-        if an_lower == "class" {
+        if slice_eq_ci(bytes, an_start, an_end, "class") {
             classes.clear()
             match h {
                 .Empty => {}
@@ -889,7 +1546,7 @@ priv fn parse_and_emit_open_tag(
             }
             continue
         }
-        if an_lower == "style" {
+        if slice_eq_ci(bytes, an_start, an_end, "style") {
             styles.clear()
             match h {
                 .Empty => {}
@@ -902,12 +1559,12 @@ priv fn parse_and_emit_open_tag(
         match h {
             .Empty => remove_attr(mut attrs, attr_name)
             .Flag { on } => {
-                if an_lower == "selected" { explicit_option_selected = true }
+                if slice_eq_ci(bytes, an_start, an_end, "selected") { explicit_option_selected = true }
                 if on { set_attr_val(mut attrs, attr_name, true, "") }
                 else { remove_attr(mut attrs, attr_name) }
             }
             .Text { s } => {
-                if is_url_attr(an_lower) && !is_safe_url(s) {
+                if is_url_attr_slice(bytes, an_start, an_end) && !is_safe_url(s) {
                     remove_attr(mut attrs, attr_name)
                 } else {
                     set_attr_val(mut attrs, attr_name, false, s)
@@ -919,7 +1576,8 @@ priv fn parse_and_emit_open_tag(
     }
 
     // Handle <option> selected state when inside <select prop:value=...>
-    let active_select_target: Option<str> = if tag_lower == "option" && !explicit_option_selected && !st.select_vals.is_empty() {
+    let is_option = !st.select_vals.is_empty() && !explicit_option_selected && slice_eq_ci(bytes, name_start, name_end, "option")
+    let active_select_target: Option<str> = if is_option {
         st.select_vals[st.select_vals.len() - 1u64].clone()
     } else {
         .None
@@ -937,70 +1595,42 @@ priv fn parse_and_emit_open_tag(
         }
     }
 
-    // Build serialized opening tag prefix (without closing '>')
-    let tag_buf = std.bytes.Bytes.with_capacity(64u64)
-    tag_buf.push_byte(60u8)
-    tag_buf.push_str(tag_name)
-    for a in attrs {
-        tag_buf.push_byte(32u8)
-        tag_buf.push_str(a.name)
-        if !a.is_bool {
-            tag_buf.push_str("=\"")
-            escape_html_attr_into(mut tag_buf, a.val)
-            tag_buf.push_byte(34u8)
-        }
-    }
-    if !classes.is_empty() {
-        tag_buf.push_str(" class=\"")
-        for ci in 0..classes.len() {
-            if ci > 0u64 { tag_buf.push_byte(32u8) }
-            escape_html_attr_into(mut tag_buf, classes[ci])
-        }
-        tag_buf.push_byte(34u8)
-    }
-    if !styles.is_empty() {
-        tag_buf.push_str(" style=\"")
-        for si in 0..styles.len() {
-            if si > 0u64 { tag_buf.push_byte(59u8) }
-            escape_html_attr_into(mut tag_buf, styles[si].0)
-            tag_buf.push_byte(58u8)
-            escape_html_attr_into(mut tag_buf, styles[si].1)
-        }
-        tag_buf.push_byte(34u8)
-    }
-
     if defer_option_open {
         if st.opt_active {
             flush_option_capture(mut st, mut out)
         }
         st.opt_active = true
-        st.opt_prefix = std.text.from_utf8_lossy(tag_buf.view_of())
+        st.opt_prefix.clear()
+        emit_open_tag_into(mut st.opt_prefix, bytes[name_start..name_end], attrs, classes, styles)
         st.opt_target = match active_select_target { .Some(t) => t, .None => "" }
         st.opt_inner.clear()
         return p
     }
 
-    let is_void = is_void_tag(tag_lower)
-    let foreign_sc = self_closing && !is_void && (st.svg_depth > 0u32 || tag_lower == "svg" || tag_lower == "math")
-    if foreign_sc {
-        tag_buf.push_str("/>")
+    let is_void = is_void_tag_slice(bytes, name_start, name_end)
+    let is_foreign_root = slice_eq_ci(bytes, name_start, name_end, "svg") || slice_eq_ci(bytes, name_start, name_end, "math")
+    let foreign_sc = self_closing && !is_void && (st.svg_depth > 0u32 || is_foreign_root)
+
+    if st.opt_active {
+        emit_open_tag_into(mut st.opt_inner, bytes[name_start..name_end], attrs, classes, styles)
+        if foreign_sc { st.opt_inner.push_str("/>") } else { st.opt_inner.push_byte(62u8) }
     } else {
-        tag_buf.push_byte(62u8)
+        emit_open_tag_into(mut out, bytes[name_start..name_end], attrs, classes, styles)
+        if foreign_sc { out.push_str("/>") } else { out.push_byte(62u8) }
     }
-    emit_str(mut st, mut out, std.text.from_utf8_lossy(tag_buf.view_of()))
 
     if !is_void && !foreign_sc {
-        if tag_lower == "svg" || tag_lower == "math" {
+        if is_foreign_root {
             st.svg_depth += 1u32
         }
-        if tag_lower == "select" {
+        if slice_eq_ci(bytes, name_start, name_end, "select") {
             st.select_vals.push(select_prop_val)
         }
-        if tag_lower == "pre" {
+        if slice_eq_ci(bytes, name_start, name_end, "pre") {
             st.pre_at_start = true
         }
-        if is_raw_tag(tag_lower) {
-            st.raw_tag = tag_lower
+        if is_raw_tag_slice(bytes, name_start, name_end) {
+            st.raw_tag = tag_name.lower()
             st.raw_at_start = true
             st.textarea_val = textarea_prop_val
         }

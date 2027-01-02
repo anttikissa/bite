@@ -245,3 +245,81 @@ test "render_html blocks dynamic on* and srcdoc attributes and strips unsafe URL
     assert(!html.contains("data:text/html"))
     assert(!html.contains("vbscript:"))
 }
+
+test "render_html plan cache matches uncached interpreter across edge cases" {
+    let ids = Ids.new()
+    let r = ids.dom_ref()
+    let ctx = Cx.new(0u32, 1u32, LocalStore.new())
+    let rows: Vec<(str, str, str, bool)> = [
+        ("", "https://bite.kissa.dev", "A & <B>", true),
+        ("  dup   one   dup  ", "javascript:alert(1)", "C \"D\" 'E'", false),
+        ("single", "/safe/path", "plain", true),
+        ("  \t\n ", "mailto:hi@example.com", "", false),
+    ]
+    let v = bite.html"""
+    <!doctype html>
+    <table class="orders"><tbody>
+      ${bite.for_each_view(rows, { row =>
+          bite.html"<tr class=${row.0} ${r} on:click=${ctx.on(test_call(1u32))}><td><a href=${row.1} data-on=${row.3}>${row.2}</a></td><td>${42i64}</td></tr>"
+      })}
+      ${bite.for_each_view([1u64, 2u64], { n =>
+          if n == 1u64 {
+              bite.html"<tr class=${"a"}><td>${n}</td></tr>"
+          } else {
+              bite.html"<tr data-id=${n} class=${"b"}><td>${"two"}</td></tr>"
+          }
+      })}
+    </tbody></table>
+    """
+    let cached = render_html_opts(v, true)?
+    let uncached = render_html_opts(v, false)?
+    assert(cached == uncached)
+    assert(cached.contains("class=\"dup one\""))
+    assert(!cached.contains("javascript:"))
+    assert(cached.contains("href=\"https://bite.kissa.dev\""))
+    assert(cached.contains("href=\"/safe/path\""))
+    assert(cached.contains("data-on"))
+    assert(cached.contains("<td>42</td>"))
+
+    // Mixed hole types in the same repeated template slot (Empty, Int, Text)
+    let mixed = bite.html"<div>${bite.for_each_view([0u64, 1u64, 2u64], { i =>
+        let h = if i == 0u64 { bite.empty() } else if i == 1u64 { bite.Hole.Int { n: 7i64 } } else { bite.Hole.Text { s: "x y x" } }
+        bite.html"<span class=${h}>${h}</span>"
+    })}</div>"
+    let m_cached = render_html_opts(mixed, true)?
+    let m_uncached = render_html_opts(mixed, false)?
+    assert(m_cached == m_uncached)
+    assert(m_cached == "<div><span></span><span class=\"7\">7</span><span class=\"x y\">x y x</span></div>")
+
+    // Error parity: bad hole type on cached class slot still returns RenderError
+    let bad_rows = bite.html"<div>${bite.for_each_view([0u64, 1u64], { i =>
+        let h = if i == 0u64 { bite.Hole.Text { s: "ok" } } else { bite.Hole.Flag { on: true } }
+        bite.html"<span class=${h}>x</span>"
+    })}</div>"
+    let err_cached = try { let _ = render_html_opts(bad_rows, true)?; false } catch { RenderError { .. } => true }
+    let err_uncached = try { let _ = render_html_opts(bad_rows, false)?; false } catch { RenderError { .. } => true }
+    assert(err_cached && err_uncached)
+
+    // Attribute order parity when ordinary attr follows class attr
+    let order_v = bite.html"<div>${bite.for_each_view(["a", "b"], { s =>
+        bite.html"<span class=${s} data-k=${s}>${s}</span>"
+    })}</div>"
+    assert(render_html_opts(order_v, true)? == render_html_opts(order_v, false)?)
+
+    // Manual builder with mismatched expected_holes (fewer and more than hinted)
+    let b_more = builder(1u64, 16u64)
+    b_more.lit("<div>")
+    b_more.push_view(bite.html"<span>1</span>")
+    b_more.lit("")
+    b_more.val("two")
+    b_more.lit("</div>")
+    let v_more = b_more.finish()
+    assert(render_html(v_more)? == "<div><span>1</span>two</div>")
+
+    let b_less = builder(3u64, 16u64)
+    b_less.lit("<div>")
+    b_less.push_view(bite.html"<span>1</span>")
+    b_less.lit("</div>")
+    let v_less = b_less.finish()
+    assert(render_html(v_less)? == "<div><span>1</span></div>")
+}
