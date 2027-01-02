@@ -54,11 +54,11 @@ Bite lets you write heavy browser compute, reactive UI, and a real-time server i
 
 ## Benchmarks
 
-Measured on Linux ARM64 (Hetzner Cloud CAX21, single core for servers) and macOS ARM64 (Apple Silicon) with full optimizations (`bite build --full`):
+Browser runs measured on Apple M5 macOS Chrome 159 (with Linux ARM64 Chromium 158 as a cross-check); server runs measured on one Linux ARM64 core (Hetzner Cloud CAX21), all with full optimizations (`bite build --full`):
 
 - **Server memory & headroom (synthetic vs Bun `1.4.4`):** 2.8 MB idle RAM (`18.4 MB` in Bun), 19.3 MB RAM for 1,000 live SQLite+SSE users at 1.5 ms p99 (`50.7 MB` / `15.7 ms` in Bun), ~50% more concurrent chat users before saturation, and 35,000 live HTTP connections in 9.6 MB RAM. Native servers in Rust, Zig, or Go are expected to be comparable.
-- **Browser DOM performance:** Matches Solid 2 (`1.026x` vs `1.066x` on Linux ARM Chromium; `1.042x` vs `1.053x` on macOS ARM Chrome) and outperforms React 19 (`1.620x`), Dioxus (`1.122x`), and Leptos (`1.212x`).
-- **Browser memory:** Real OS tab RAM (`28.7 MB` at 1,000 rows, `163.5 MB` at 10,000 rows) matches Solid 2 within 2% to 3% and uses 7% to 13% less RAM than React 19, Leptos, and Dioxus.
+- **Browser DOM performance:** On Apple M5 macOS Chrome, Bite (`1.122x` baseline) sits within 6% of Solid 2 (`1.060x`), alongside Dioxus (`1.085x`) and Leptos (`1.114x`), and is 11.6% faster than React 19 (`1.269x`), winning 10,000-row creation and 1,000-row append.
+- **Browser memory:** Real OS tab RAM on macOS (`Physical footprint`: `42.3 MB` at 1,000 rows, `189.1 MB` at 10,000 rows) matches Solid 2 at 10,000 rows (`188.1 MB`, `+0.5%`) and uses 10.7% to 13.1% less RAM than React 19, Leptos, and Dioxus.
 - **Minimum download size:** ~46 KB Brotli floor (Hello World is 46.1 KB for the WebAssembly runtime and JS host), so tiny apps cannot beat VanillaJS (1.0 KB) or Solid 2 (20.0 KB). The keyed table app transfers 52.6 KB (`-9%` vs React 19, `-55%` vs Dioxus). Real-world app comparisons against React and Solid ports of Snack are planned.
 
 See [BENCHMARKS.md](BENCHMARKS.md) for descriptions of every tested framework, full tables, and methodology.

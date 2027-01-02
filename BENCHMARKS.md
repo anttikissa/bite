@@ -1,12 +1,12 @@
 # Bite Benchmarks
 
-Browser and server measurements for Bite `v0.0.30.7` on Blood `0.0.30` (measured 2027-01-01).
+Browser and server measurements for Bite `v0.0.30.7` on Blood `0.0.30` (measured 2027-01-01 to 2027-01-02).
 
 ## Summary
 
 1. **Server memory footprint and headroom:** 2.8 MB idle RAM and 19.3 MB for 1,000 live SQLite+SSE users at 1.5 ms p99 on one Linux ARM core, compared to Bun `1.4.4` at 18.4 MB idle and 50.7 MB / 15.7 ms p99. On the same synthetic workload, Bite serves roughly 50% more concurrent chat users before saturation than Bun (1,500 users at 86 ms p99 vs Bun saturating at 2.3 s p99). Only Bun was measured; native servers in Rust, Zig, or Go are expected to be comparable.
-2. **Browser DOM performance:** Matches Solid 2 (`1.026x` vs `1.066x` baseline on Linux ARM Chromium; `1.042x` vs `1.053x` on macOS ARM Chrome) and outperforms React 19 (`1.620x`), Dioxus (`1.122x`), and Leptos (`1.212x`).
-3. **Browser memory footprint:** Real OS tab process RAM (28.7 MB at 1,000 rows, 163.5 MB at 10,000 rows) matches Solid 2 within 2% to 3% and uses 7% to 13% less RAM than React 19, Leptos, and Dioxus.
+2. **Browser DOM performance:** On Apple M5 macOS Chrome, Bite (`1.122x` baseline) sits within 6% of Solid 2 (`1.060x`), alongside Dioxus (`1.085x`) and Leptos (`1.114x`), and finishes 11.6% faster than React 19 (`1.269x`). Bite is fastest among real frameworks on 10,000-row creation and 1,000-row append.
+3. **Browser memory footprint:** On Apple M5 macOS Chrome (OS `Physical footprint`), Bite uses 42.3 MB at 1,000 rows and 189.1 MB at 10,000 rows -- matching Solid 2 (`188.1 MB`, `+0.5%` at 10,000 rows) and using 10.7% to 13.1% less RAM at 10,000 rows than React 19, Leptos, and Dioxus.
 4. **Minimum download size:** Every Bite app has a ~46 KB Brotli floor (Hello World is 46.1 KB for Blood's WebAssembly runtime and Bite's 12.2 KB JS host). Tiny apps cannot beat hand-written VanillaJS (1.0 KB) or Solid 2 (20.0 KB). On the keyed table app, Bite transfers 52.6 KB -- smaller than React 19 (57.8 KB) and Dioxus (116.5 KB). Comparisons on larger apps against React and Solid ports of Snack are planned.
 
 ## What was tested
@@ -21,86 +21,67 @@ Browser and server measurements for Bite `v0.0.30.7` on Blood `0.0.30` (measured
 
 ## Methodology and hardware
 
-- **Linux ARM64 (Hetzner Cloud CAX21, 4-vCPU Ampere Neoverse-N1, 8 GB RAM):** Ran all 6 browser targets in Chromium `158.0.8127.36` (interleaved in one run; 5 speed runs and 3 fresh-tab OS memory runs per workload, medians reported) and all single-core server tests (Blood `0.0.30` vs Bun `1.4.4`).
-- **macOS ARM64 (Apple Silicon):** Ran a 4-target Chrome `159.0.8154.113` speed cross-check (5 runs each) covering Bite, Solid 2, React 19, and `vanillajs-lite`.
+- **Browser machine (primary): macOS ARM64 (Apple M5, 24 GB RAM, macOS 27.2.1), Google Chrome `159.0.8154.113`.** All 6 browser targets ran interleaved in one session: 5 CPU runs per test and 3 fresh-tab OS memory runs per workload (`vmmap --summary` `Physical footprint`, matching Activity Monitor's Memory column), medians reported.
+- **Server machine: Linux ARM64 (Hetzner Cloud CAX21, 4-vCPU Ampere Neoverse-N1, 8 GB RAM).** Ran all single-core server tests (Blood `0.0.30` vs Bun `1.4.4`), plus a secondary Linux ARM64 Chromium `158.0.8127.36` browser cross-check noted in footnotes below.
 - **Build settings:** Bite apps and servers used full optimizations (`bite build --full`, plus a `wasm-opt` size pass matching the Rust WebAssembly builds). Competing browser builds are the official keyed builds from `krausest/js-framework-benchmark`. All targets passed keyed DOM identity checks before timing.
 
 ---
 
 ## 1. Browser DOM speed (`js-framework-benchmark`, keyed)
 
-Lower is better. Ratios use `vanillajs-lite` (`1.000x`, hand-written JS baseline, not a framework) as the reference.
+Measured in **macOS ARM64 (Apple M5) Google Chrome 159**, 5 runs per test (click to paint). Lower is better. Ratios use `vanillajs-lite` (`1.000x`, hand-written JS baseline, not a framework) as the reference.
 
-### Linux ARM64 Chromium 158 summary (6 targets)
+### Apple M5 macOS Chrome 159 summary (6 targets)
 
-Among real frameworks, **Bite** (`1.026x`) and **Solid 2** (`1.066x`) are within 3.8%, ahead of Dioxus (`-8.6%`), Leptos (`-15.4%`), and React 19 (`-36.7%`).
+Among real frameworks, **Solid 2** (`1.060x`) finishes first, followed closely by Dioxus (`1.085x`), Leptos (`1.114x`), and **Bite** (`1.122x`) within a 6% band. Bite is **11.6% faster** than React 19 (`1.269x`).
 
 | Framework | Language | vs `vanillajs-lite` (baseline) | Bite vs framework |
 |---|---|---:|---:|
-| `vanillajs-lite` *(reference, not a framework)* | JS | **baseline (1.000x)** | +2.6% |
-| **Bite** (`v0.0.30.7`) | Blood -> WASM | **+2.6% (1.026x)** | -- |
-| Solid 2 (`2.0.6`) | JS | +6.6% (1.066x) | **-3.8%** |
-| Dioxus (`0.7.2`) | Rust -> WASM | +12.2% (1.122x) | **-8.6%** |
-| Leptos (`0.7`) | Rust -> WASM | +21.2% (1.212x) | **-15.4%** |
-| React `19.3.1` | JS | +62.0% (1.620x) | **-36.7%** |
+| `vanillajs-lite` *(reference, not a framework)* | JS | **baseline (1.000x)** | +12.2% |
+| **Solid 2** (`2.0.6`) *(framework winner)* | JS | **+6.0% (1.060x)** | +5.8% |
+| Dioxus (`0.7.2`) | Rust -> WASM | +8.5% (1.085x) | +3.4% |
+| Leptos (`0.7`) | Rust -> WASM | +11.4% (1.114x) | +0.7% |
+| **Bite** (`v0.0.30.7`) | Blood -> WASM | +12.2% (1.122x) | -- |
+| React `19.3.1` | JS | +26.9% (1.269x) | **-11.6%** |
 
-### Linux ARM64 Chromium 158 per-test medians (`runs=5`, click to paint)
+### Apple M5 macOS Chrome 159 per-test medians (`runs=5`, click to paint)
 
 Bold marks the fastest real framework on each test (excluding the hand-written `vanillajs-lite` reference).
 
-| Test | `vanilla` | Bite | Solid 2 | Dioxus | Leptos | React 19 |
+| Test | `vanilla` | Solid 2 | Dioxus | Leptos | Bite | React 19 |
 |---|---:|---:|---:|---:|---:|---:|
-| Create 1,000 rows | 215.7 ms | 214.4 ms | **210.7 ms** | 223.7 ms | 254.2 ms | 228.6 ms |
-| Replace 1,000 rows | 188.3 ms | **195.9 ms** | 236.0 ms | 242.4 ms | 280.1 ms | 291.3 ms |
-| Update every 10th | 134.3 ms | **140.2 ms** | 148.1 ms | 142.9 ms | 144.5 ms | 163.5 ms |
-| Select row | 54.0 ms | 49.6 ms | **43.4 ms** | 43.7 ms | 56.9 ms | 67.2 ms |
-| Swap two rows | 97.3 ms | **113.2 ms** | 116.3 ms | 113.9 ms | 117.9 ms | 918.1 ms |
-| Remove one row | 81.0 ms | **82.2 ms** | 86.4 ms | 84.9 ms | 88.5 ms | 91.3 ms |
-| Create 10,000 rows | 1,546.9 ms | **1,638.8 ms** | 1,694.5 ms | 1,852.7 ms | 2,087.0 ms | 2,179.4 ms |
-| Append 1,000 rows | 250.5 ms | 264.7 ms | **226.8 ms** | 280.1 ms | 258.0 ms | 260.4 ms |
-| Clear 1,000 rows | 97.6 ms | **93.7 ms** | 126.6 ms | 145.8 ms | 150.6 ms | 193.6 ms |
+| Create 1,000 rows | 37.9 ms | **38.6 ms** | 45.7 ms | 43.7 ms | 44.4 ms | 48.5 ms |
+| Replace 1,000 rows | 41.2 ms | 40.1 ms | **37.2 ms** | 45.0 ms | 52.5 ms | 44.1 ms |
+| Update every 10th | 33.7 ms | **36.3 ms** | 41.0 ms | 38.8 ms | 42.7 ms | 40.8 ms |
+| Select row | 24.6 ms | **24.1 ms** | 27.0 ms | 35.3 ms | 31.1 ms | 27.5 ms |
+| Swap two rows | 26.8 ms | 34.3 ms | **28.4 ms** | **28.4 ms** | 29.2 ms | 109.4 ms |
+| Remove one row | 29.8 ms | 33.8 ms | 28.7 ms | 26.8 ms | 28.6 ms | **24.9 ms** |
+| Create 10,000 rows | 205.6 ms | 221.1 ms | 217.3 ms | 244.3 ms | **216.1 ms** | 287.8 ms |
+| Append 1,000 rows | 42.9 ms | 44.8 ms | 49.0 ms | 50.9 ms | **40.9 ms** | 47.4 ms |
+| Clear 1,000 rows | 35.5 ms | 35.3 ms | 41.1 ms | 33.6 ms | 39.9 ms | **31.0 ms** |
 
-### macOS ARM64 (Apple Silicon) Chrome 159 cross-check (4 targets, `runs=5`)
-
-On macOS Apple Silicon Chrome, Bite (`1.042x`) and Solid 2 (`1.053x`) are 1.0% apart, and Bite is 25.9% faster than React 19. Dioxus and Leptos were measured on Linux ARM64 only.
-
-| Framework | Language | vs `vanillajs-lite` (baseline) | Bite vs framework |
-|---|---|---:|---:|
-| `vanillajs-lite` *(reference, not a framework)* | JS | **baseline (1.000x)** | +4.2% |
-| **Bite** (`v0.0.30.7`) | Blood -> WASM | **+4.2% (1.042x)** | -- |
-| Solid 2 (`2.0.6`) | JS | +5.3% (1.053x) | **-1.0%** |
-| React `19.3.1` | JS | +40.7% (1.407x) | **-25.9%** |
-
-| Test | `vanilla` | Bite | Solid 2 | React 19 |
-|---|---:|---:|---:|---:|
-| Create 1,000 rows | 46.9 ms | 51.0 ms | **49.4 ms** | 61.9 ms |
-| Replace 1,000 rows | 42.4 ms | 46.3 ms | **40.1 ms** | 55.0 ms |
-| Update every 10th | 41.5 ms | **44.0 ms** | 47.3 ms | 54.1 ms |
-| Select row | 25.7 ms | **22.6 ms** | 28.2 ms | 26.9 ms |
-| Swap two rows | 37.8 ms | 42.6 ms | **42.2 ms** | 126.6 ms |
-| Remove one row | 34.1 ms | 37.8 ms | **35.7 ms** | 36.5 ms |
-| Create 10,000 rows | 240.4 ms | 260.4 ms | **250.8 ms** | 407.5 ms |
-| Append 1,000 rows | 47.5 ms | **51.5 ms** | 52.9 ms | 66.2 ms |
-| Clear 1,000 rows | 39.8 ms | **35.3 ms** | 37.6 ms | 43.4 ms |
+*Linux ARM64 footnote (Chromium 158, 5 runs):* On the slower Linux ARM server CPU, script time is a larger share of each frame and Bite finished first among real frameworks at `1.026x`, ahead of Solid 2 (`1.066x`, `-3.8%`), Dioxus (`1.122x`, `-8.6%`), Leptos (`1.212x`, `-15.4%`), and React 19 (`1.620x`, `-36.7%`).
 
 ---
 
 ## 2. Browser tab memory (real OS process RAM)
 
-Values are unshared RAM (`Private_Dirty`) for each tab's Linux ARM64 Chromium 158 renderer process, read from `/proc/<pid>/smaps_rollup` after garbage collection (median of 3 fresh tabs per workload). Lower is better. Percentages compare against **Solid 2** (the leanest real framework); `vanillajs-lite` is listed as a non-framework reference.
+Values are the renderer process **Physical footprint** on **Apple M5 macOS Chrome 159** (`vmmap --summary`, matching Activity Monitor's Memory column) after garbage collection (median of 3 fresh tabs per workload). Lower is better. Percentages compare against **Solid 2** (the leanest real framework); `vanillajs-lite` is listed as a non-framework reference.
 
-**Solid 2** uses the least RAM among real frameworks. **Bite** stays within 3.4% of Solid 2 at 1,000 rows and 1.7% at 10,000 rows, and uses less RAM than React 19 (`-7.1%` / `-11.0%`), Leptos (`-8.3%` / `-9.6%`), and Dioxus (`-10.3%` / `-13.0%`).
+**Solid 2** uses the least RAM among real frameworks. **Bite** matches Solid 2 at 10,000 rows (`189.1 MB` vs `188.1 MB`, `+0.5%`), stays within 5.0% at 1,000 rows (`42.3 MB` vs `40.3 MB`), and uses less RAM at 10,000 rows than React 19 (`-10.7%`), Leptos (`-11.0%`), and Dioxus (`-13.1%`).
 
 | Framework | Language | Idle | 1,000 rows | 10,000 rows | After 5x clear |
 |---|---|---:|---:|---:|---:|
-| `vanillajs-lite` *(reference, not a framework)* | JS | -6.5% (7.9 MB) | -9.0% (25.3 MB) | -9.6% (145.4 MB) | -15.3% (13.4 MB) |
-| **Solid 2** (`2.0.6`) *(framework baseline)* | JS | **8.5 MB** | **27.8 MB** | **160.7 MB** | **15.9 MB** |
-| **Bite** (`v0.0.30.7`) | Blood -> WASM | +13.5% (9.6 MB) | +3.4% (28.7 MB) | +1.7% (163.5 MB) | +5.9% (16.8 MB) |
-| Leptos (`0.7`) | Rust -> WASM | +12.9% (9.6 MB) | +12.8% (31.3 MB) | +12.6% (180.9 MB) | +25.6% (19.9 MB) |
-| React `19.3.1` | JS | +10.2% (9.4 MB) | +11.1% (30.9 MB) | +14.2% (183.6 MB) | +8.1% (17.2 MB) |
-| Dioxus (`0.7.2`) | Rust -> WASM | +17.1% (9.9 MB) | +15.3% (32.0 MB) | +16.9% (187.9 MB) | +42.5% (22.6 MB) |
+| `vanillajs-lite` *(reference, not a framework)* | JS | -3.4% (16.9 MB) | -12.9% (35.1 MB) | -9.2% (170.8 MB) | -12.9% (25.7 MB) |
+| **Solid 2** (`2.0.6`) *(framework baseline)* | JS | **17.5 MB** | **40.3 MB** | **188.1 MB** | **29.5 MB** |
+| **Bite** (`v0.0.30.7`) | Blood -> WASM | +8.0% (18.9 MB) | +5.0% (42.3 MB) | +0.5% (189.1 MB) | +10.8% (32.7 MB) |
+| React `19.3.1` | JS | +10.9% (19.4 MB) | +7.4% (43.3 MB) | +12.6% (211.8 MB) | +11.9% (33.0 MB) |
+| Leptos (`0.7`) | Rust -> WASM | +7.4% (18.8 MB) | +9.7% (44.2 MB) | +13.0% (212.5 MB) | +14.6% (33.8 MB) |
+| Dioxus (`0.7.2`) | Rust -> WASM | +11.4% (19.5 MB) | +9.4% (44.1 MB) | +15.6% (217.5 MB) | +29.2% (38.1 MB) |
 
-**Measurement note:** The standard `js-framework-benchmark` memory test calls `performance.measureUserAgentSpecificMemory()`. In Chromium, that API omits `WebAssembly.Memory` (filling a 16 MB WebAssembly heap changed its reading by 0.0003 MB, whereas a 16 MB JS `ArrayBuffer` added 16.00 MB). Reading OS process `Private_Dirty` counts DOM nodes, JS heap, WebAssembly linear memory, and compiled code together.
+**Measurement note:** The standard `js-framework-benchmark` memory test calls `performance.measureUserAgentSpecificMemory()`. In Chromium, that API omits `WebAssembly.Memory` (filling a 16 MB WebAssembly heap changed its reading by 0.0003 MB, whereas a 16 MB JS `ArrayBuffer` added 16.00 MB). Reading OS process memory (`Physical footprint` on macOS, `Private_Dirty` on Linux) counts DOM nodes, JS heap, WebAssembly linear memory, and compiled code together.
+
+*Linux ARM64 footnote (Chromium 158, `Private_Dirty`):* Same framework ranking at 10,000 rows: Solid 2 `160.7 MB`, Bite `163.5 MB` (`+1.7%`), Leptos `180.9 MB` (`+12.6%`), React 19 `183.6 MB` (`+14.2%`), Dioxus `187.9 MB` (`+16.9%`).
 
 ---
 
