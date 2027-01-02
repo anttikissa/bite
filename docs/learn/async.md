@@ -49,19 +49,15 @@ For resilient SSE connections, store a `SseSyncState` on your app. It tracks `la
 
 Wrap an async subtree in `Loading.show`, then in `Errored.show`:
 
-```blood
-let body = bite.html"""
-<section>
-  ${bite.await_view(app.profile.state(mut ctx), { p => view_profile(p) })}
-  ${bite.await_view(app.feed.state(mut ctx), { f => view_feed(f) })}
+```html
+let body = <section>
+  {bite.await_view(app.profile.state(mut ctx), { p => view_profile(p) })}
+  {bite.await_view(app.feed.state(mut ctx), { f => view_feed(f) })}
 </section>
-"""
-let workspace = app.waiting.show(mut ctx, body, bite.html"<div class='spinner'>Loading workspace...</div>")
-app.errored.show(
-    mut ctx,
-    workspace,
-    { err, mut ctx => bite.html"<div class='err'>${err} <button on:click=${ctx.on(retry.with())}>Retry</button></div>" },
-)
+let workspace = app.waiting.show(mut ctx, body, <div class="spinner">Loading workspace...</div>)
+app.errored.show(mut ctx, workspace, { err, mut rctx =>
+    <div class="err">{err} <button type="button" on:click={rctx.on(retry.with())}>Retry</button></div>
+})
 ```
 
 While any descendant emits `bite.suspend()` (via `bite.await_view` on `Async.Pending`), `Loading` hides the body and shows its fallback until every descendant is ready. If any descendant emits `bite.errored(msg)`, `Errored` removes the body and shows its fallback until you call `Errored.reset`.

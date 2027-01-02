@@ -801,6 +801,38 @@ priv struct CtrlExpr {
     nls_after: u64
 }
 
+/// True when the `>` at `i` reads as a comparison (`a > b`, `a >= b`), not as the end of a tag.
+priv fn is_comparison_gt(src: str, i: u64) -> bool {
+    i > 0u64 && is_ws(src.byte(i - 1u64)) && i + 1u64 < src.len() && (is_ws(src.byte(i + 1u64)) || src.byte(i + 1u64) == 61u8)
+}
+
+/// Reads the one-line expression from `start` to the `>` that ends its tag, for fix suggestions.
+priv fn header_expr_text(src: str, start: u64) -> Option<str> {
+    let i = start
+    let in_str = false
+    while i < src.len() {
+        let b = src.byte(i)
+        if b == 10u8 { return .None }
+        if in_str {
+            if b == 92u8 { i += 1u64 } else if b == 34u8 { in_str = false }
+        } else if b == 34u8 {
+            in_str = true
+        } else if b == 60u8 && i + 1u64 < src.len() && !is_ws(src.byte(i + 1u64)) && src.byte(i + 1u64) != 61u8 {
+            return .None
+        } else if b == 62u8 && !is_comparison_gt(src, i) {
+            return .Some(slice_str_b(src, start, i).trim().clone())
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn wrap_hint(src: str, tag_label: str, start: u64, stop_on_key: bool) -> str {
+    if stop_on_key { return "wrap compound expression in parentheses: `<for ... in (...)>`" }
+    let expr = header_expr_text(src, start) ?? "..."
+    "wrap compound expression in parentheses: `<${tag_label} (${expr})>`"
+}
+
 /// Parses a single unspaced atom (`enabled`, `!done`, `a.b`, `xs.is_empty()`) OR a
 /// parenthesized expression `(a > b)`, `(x is .Some(v))`, stopping before `>` (or
 /// before keyword `key` when `stop_on_key` is true). Strips the single outer `(...)`.
@@ -811,6 +843,7 @@ priv fn parse_ctrl_expr(mut p: BlhParser, tag_label: str, stop_on_key: bool) -> 
     }
     let sl = p.line
     let sc = p.col
+    let start = p.pos
     if p_eof(p) || p_peek(p) == 62u8 {
         return .Err { error: p_err(p, sl, sc, "expected expression in `<${tag_label} ...>`") }
     }
@@ -826,7 +859,7 @@ priv fn parse_ctrl_expr(mut p: BlhParser, tag_label: str, stop_on_key: bool) -> 
         // Parse one unspaced atom: optional `!`, identifier, optional `.field` / `(...)` / `[...]` chain
         if p_peek(p) == 33u8 { out.push_byte(p_adv(mut p)) }
         if p_eof(p) || !(is_ident_start(p_peek(p)) || is_ascii_digit(p_peek(p))) {
-            return .Err { error: p_err(p, sl, sc, "wrap compound expression in parentheses: `<${tag_label} (...)>`") }
+            return .Err { error: p_err(p, sl, sc, wrap_hint(p.src, tag_label, start, stop_on_key)) }
         }
         while !p_eof(p) && is_ident_char(p_peek(p)) { out.push_byte(p_adv(mut p)) }
         loop {
@@ -869,25 +902,12 @@ priv fn parse_ctrl_expr(mut p: BlhParser, tag_label: str, stop_on_key: bool) -> 
         if kw == "key" {
             return .Ok { value: CtrlExpr { code, nls_before, nls_after } }
         }
-        return .Err { error: p_err(p, p.line, p.col, "wrap compound expression in parentheses: `<${tag_label} (...)>`") }
+        return .Err { error: p_err(p, p.line, p.col, wrap_hint(p.src, tag_label, start, true)) }
     }
-    if p_peek(p) != 62u8 {
-        return .Err { error: p_err(p, p.line, p.col, "wrap compound expression in parentheses: `<${tag_label} (...)>`") }
+    if p_peek(p) != 62u8 || (!was_grouped && is_comparison_gt(p.src, p.pos) && header_expr_text(p.src, start) is .Some(_)) {
+        return .Err { error: p_err(p, p.line, p.col, wrap_hint(p.src, tag_label, start, false)) }
     }
-    let gt_line = p.line
-    let gt_col = p.col
     let _ = p_adv(mut p) // '>'
-    if !was_grouped {
-        let j = p.pos
-        while j < p.src.len() {
-            let ch = p.src.byte(j)
-            if ch == 10u8 || ch == 60u8 { break }
-            if ch == 62u8 {
-                return .Err { error: p_err(p, gt_line, gt_col, "wrap comparisons containing `>` in parentheses: `<${tag_label} (...)>`") }
-            }
-            j += 1u64
-        }
-    }
     .Ok { value: CtrlExpr { code, nls_before, nls_after } }
 }
 
@@ -897,10 +917,16 @@ priv fn parse_case_pattern(mut p: BlhParser, sl: u64, sc: u64) -> Result<CtrlExp
     while !p_eof(p) && is_ws(p_peek(p)) {
         if p_adv(mut p) == 10u8 { nls_before += 1u64 }
     }
+    let start = p.pos
+    let guard_at = 0u64
     let out = std.bytes.Bytes.with_capacity(32u64)
     while !p_eof(p) {
         let b = p_peek(p)
         if b == 62u8 {
+            if guard_at > 0u64 && is_comparison_gt(p.src, p.pos) && header_expr_text(p.src, guard_at) is .Some(guard) {
+                let head = slice_str_b(p.src, start, guard_at)
+                return .Err { error: p_err(p, p.line, p.col, "wrap compound guard in parentheses: `<case ${head} (${guard})>`") }
+            }
             let _ = p_adv(mut p) // '>'
             let pat = std.text.from_utf8_lossy(out.view_of())
             if pat.trim().is_empty() {
@@ -936,6 +962,9 @@ priv fn parse_case_pattern(mut p: BlhParser, sl: u64, sc: u64) -> Result<CtrlExp
         if b == 39u8 {
             if scan_blood_char(mut p, mut out) is .Err { error } { return .Err { error } }
             continue
+        }
+        if b == 105u8 && p_peek_at(p, 1u64) == 102u8 && is_ws(p_peek_at(p, 2u64)) && p.pos > start && is_ws(p.src.byte(p.pos - 1u64)) {
+            guard_at = p.pos + 2u64
         }
         out.push_byte(p_adv(mut p))
     }
@@ -994,7 +1023,7 @@ priv fn parse_markup_nodes(mut p: BlhParser, allow_siblings: bool) -> Result<Vec
         let fc = p.col
         let _ = p_adv(mut p)
         let _ = p_adv(mut p)
-        match parse_children_ast(mut p, mut stack, true, "", fl, fc) {
+        match parse_children_ast(mut p, mut stack, 0u64, true, "", fl, fc) {
             .Ok { value: (ch, _) } => return .Ok { value: ch }
             .Err { error } => return .Err { error }
         }
@@ -1043,15 +1072,15 @@ priv fn parse_markup_node_ast(mut p: BlhParser, mut stack: Vec<OpenTag>) -> Resu
     let raw_name = peek_tag_name_at(p.src, p.pos)
     let foreign = in_foreign_stack(stack)
     if !foreign {
-        if raw_name == "if" { return parse_body_if_ast(mut p) }
+        if raw_name == "if" { return parse_body_if_ast(mut p, mut stack) }
         if raw_name == "else" {
             return .Err { error: p_err(p, p.line, p.col, "unexpected `<else>` without a preceding `<if>`") }
         }
-        if raw_name == "match" { return parse_body_match_ast(mut p) }
+        if raw_name == "match" { return parse_body_match_ast(mut p, mut stack) }
         if raw_name == "case" {
             return .Err { error: p_err(p, p.line, p.col, "unexpected `<case>` outside `<match>`") }
         }
-        if raw_name == "for" { return parse_body_for_ast(mut p) }
+        if raw_name == "for" { return parse_body_for_ast(mut p, mut stack) }
         if is_component_tag_name(raw_name) {
             let cl = p.line
             let cc = p.col
@@ -1067,7 +1096,7 @@ priv fn parse_markup_node_ast(mut p: BlhParser, mut stack: Vec<OpenTag>) -> Resu
 /// Parses a child view body until `</stop_tag>` and compiles it as a standalone `bite.View` expression.
 priv fn parse_sub_view_until(mut p: BlhParser, stop_tag: str, open_line: u64, open_col: u64) -> Result<str, str> {
     let sub_stack: Vec<OpenTag> = []
-    let (children, close_nls) = match parse_children_ast(mut p, mut sub_stack, false, stop_tag, open_line, open_col) {
+    let (children, close_nls) = match parse_children_ast(mut p, mut sub_stack, 0u64, false, stop_tag, open_line, open_col) {
         .Ok { value } => value
         .Err { error } => return .Err { error }
     }
@@ -1258,7 +1287,8 @@ priv fn emit_view_nodes(mut p: BlhParser, mut tpl: BlhTemplate, nodes: [BlhNode]
     }
 }
 
-priv fn parse_body_if_ast(mut p: BlhParser) -> Result<BlhNode, str> {
+priv fn parse_body_if_ast(mut p: BlhParser, mut stack: Vec<OpenTag>) -> Result<BlhNode, str> {
+    let base = stack.len()
     let sl = p.line
     let sc = p.col
     for _ in 0u64..3u64 { let _ = p_adv(mut p) }
@@ -1266,8 +1296,7 @@ priv fn parse_body_if_ast(mut p: BlhParser) -> Result<BlhNode, str> {
         .Ok { value } => value
         .Err { error } => return .Err { error }
     }
-    let st0: Vec<OpenTag> = []
-    let (ch0, cn0) = match parse_children_ast(mut p, mut st0, false, "if", sl, sc) {
+    let (ch0, cn0) = match parse_children_ast(mut p, mut stack, base, false, "if", sl, sc) {
         .Ok { value } => value
         .Err { error } => return .Err { error }
     }
@@ -1293,8 +1322,7 @@ priv fn parse_body_if_ast(mut p: BlhParser) -> Result<BlhNode, str> {
         }
         if p_peek(p) == 62u8 {
             let _ = p_adv(mut p)
-            let ste: Vec<OpenTag> = []
-            let (che, cne) = match parse_children_ast(mut p, mut ste, false, "else", el, ec) {
+            let (che, cne) = match parse_children_ast(mut p, mut stack, base, false, "else", el, ec) {
                 .Ok { value } => value
                 .Err { error } => return .Err { error }
             }
@@ -1317,8 +1345,7 @@ priv fn parse_body_if_ast(mut p: BlhParser) -> Result<BlhNode, str> {
             .Ok { value } => value
             .Err { error } => return .Err { error }
         }
-        let stei: Vec<OpenTag> = []
-        let (chei, cnei) = match parse_children_ast(mut p, mut stei, false, "else", el, ec) {
+        let (chei, cnei) = match parse_children_ast(mut p, mut stack, base, false, "else", el, ec) {
             .Ok { value } => value
             .Err { error } => return .Err { error }
         }
@@ -1333,7 +1360,8 @@ priv fn parse_body_if_ast(mut p: BlhParser) -> Result<BlhNode, str> {
     .Ok { value: BlhNode.IfTag { branches, line: sl, col: sc } }
 }
 
-priv fn parse_body_match_ast(mut p: BlhParser) -> Result<BlhNode, str> {
+priv fn parse_body_match_ast(mut p: BlhParser, mut stack: Vec<OpenTag>) -> Result<BlhNode, str> {
+    let base = stack.len()
     let sl = p.line
     let sc = p.col
     for _ in 0u64..6u64 { let _ = p_adv(mut p) }
@@ -1367,8 +1395,7 @@ priv fn parse_body_match_ast(mut p: BlhParser) -> Result<BlhNode, str> {
             .Ok { value } => value
             .Err { error } => return .Err { error }
         }
-        let stc: Vec<OpenTag> = []
-        let (chc, cnc) = match parse_children_ast(mut p, mut stc, false, "case", cl, cc) {
+        let (chc, cnc) = match parse_children_ast(mut p, mut stack, base, false, "case", cl, cc) {
             .Ok { value } => value
             .Err { error } => return .Err { error }
         }
@@ -1393,7 +1420,8 @@ priv fn parse_body_match_ast(mut p: BlhParser) -> Result<BlhNode, str> {
     } }
 }
 
-priv fn parse_body_for_ast(mut p: BlhParser) -> Result<BlhNode, str> {
+priv fn parse_body_for_ast(mut p: BlhParser, mut stack: Vec<OpenTag>) -> Result<BlhNode, str> {
+    let base = stack.len()
     let sl = p.line
     let sc = p.col
     for _ in 0u64..4u64 { let _ = p_adv(mut p) }
@@ -1490,8 +1518,7 @@ priv fn parse_body_for_ast(mut p: BlhParser) -> Result<BlhNode, str> {
         } }
     }
 
-    let stf: Vec<OpenTag> = []
-    let (children, close_nls) = match parse_children_ast(mut p, mut stf, false, "for", sl, sc) {
+    let (children, close_nls) = match parse_children_ast(mut p, mut stack, base, false, "for", sl, sc) {
         .Ok { value } => value
         .Err { error } => return .Err { error }
     }
@@ -2271,6 +2298,9 @@ priv fn validate_tag_items(p: BlhParser, raw_name: str, items: [TagItem], seen_i
     for it in items {
         match it {
             .Attr { a } => {
+                if a.is_event && !(a.val is .Dynamic { .. }) {
+                    return .Err { error: p_err(p, a.line, a.col, "`${a.raw_attr}` needs an event handler in braces: `${a.raw_attr}={...}`") }
+                }
                 if seen.contains(a.target_key) {
                     return .Err { error: p_err(p, a.line, a.col, "duplicate attribute `${a.raw_attr}` on `<${raw_name}>`") }
                 }
@@ -2568,7 +2598,9 @@ priv fn emit_uncond_attr(mut tpl: BlhTemplate, a: TagAttr) {
             }
             tpl_push_str(mut tpl, a.emit_name)
             tpl_push_byte(mut tpl, 61u8)
-            if a.is_enum && !from_quoted_str {
+            if a.is_event {
+                tpl_push_hole(mut tpl, "bite.event_hole(${expr})")
+            } else if a.is_enum && !from_quoted_str {
                 tpl_push_val(mut tpl, "bite.enum_attr(${expr})")
             } else {
                 tpl_push_val(mut tpl, expr)
@@ -2623,6 +2655,7 @@ priv fn parse_html_element_ast(mut p: BlhParser, mut stack: Vec<OpenTag>) -> Res
         } }
     }
 
+    let base = stack.len()
     stack.push(OpenTag { name: raw_name.clone(), lower: lower.clone(), line: tag_line, col: tag_col, foreign })
 
     if !foreign && (lower == "script" || lower == "style") {
@@ -2638,7 +2671,7 @@ priv fn parse_html_element_ast(mut p: BlhParser, mut stack: Vec<OpenTag>) -> Res
         } }
     }
 
-    let (children, close_tag_nls) = match parse_children_ast(mut p, mut stack, false, "", tag_line, tag_col) {
+    let (children, close_tag_nls) = match parse_children_ast(mut p, mut stack, base, false, "", tag_line, tag_col) {
         .Ok { value } => value
         .Err { error } => return .Err { error }
     }
@@ -2788,9 +2821,12 @@ priv fn parse_raw_tag_body_str(mut p: BlhParser, lower: str, open_line: u64, ope
     .Err { error: p_err(p, open_line, open_col, "unclosed `<${lower}>` tag (expected `${close_pat}>`)") }
 }
 
+/// Parses children until their closing tag. `stack` holds every open ancestor, so nesting checks
+/// also see elements outside `<if>`, `<case>`, and `<for>`. Entries from `base` up opened in this body.
 priv fn parse_children_ast(
     mut p: BlhParser,
     mut stack: Vec<OpenTag>,
+    base: u64,
     is_fragment: bool,
     stop_tag: str,
     open_line: u64,
@@ -2821,8 +2857,8 @@ priv fn parse_children_ast(
             let _ = p_adv(mut p) // '/'
             if p_peek(p) == 62u8 {
                 let _ = p_adv(mut p)
-                if is_fragment && stack.is_empty() { return .Ok { value: (nodes, 0u64) } }
-                if !stack.is_empty() {
+                if is_fragment && stack.len() == base { return .Ok { value: (nodes, 0u64) } }
+                if stack.len() > base {
                     let top = stack[stack.len() - 1u64]
                     return .Err { error: p_err(p, cl, cc, "unexpected `</>` while `<${top.name}>` (opened at line ${top.line}:${top.col}) is still open") }
                 }
@@ -2839,13 +2875,13 @@ priv fn parse_children_ast(
                 return .Err { error: p_err(p, cl, cc, "expected `>` after `</${close_raw}`") }
             }
             let _ = p_adv(mut p) // '>'
-            if !stop_tag.is_empty() && stack.is_empty() {
+            if !stop_tag.is_empty() && stack.len() == base {
                 if close_raw != stop_tag {
                     return .Err { error: p_err(p, cl, cc, "mismatched closing tag `</${close_raw}>`; expected `</${stop_tag}>` (opened at line ${open_line}:${open_col})") }
                 }
                 return .Ok { value: (nodes, close_nls) }
             }
-            if is_fragment && stack.is_empty() {
+            if is_fragment && stack.len() == base {
                 return .Err { error: p_err(p, cl, cc, "unexpected `</${close_raw}>` inside `<>...</>` fragment (opened at line ${open_line}:${open_col})") }
             }
             let top = stack[stack.len() - 1u64]
@@ -2884,10 +2920,10 @@ priv fn parse_children_ast(
         }
         text_buf.push_byte(p_adv(mut p))
     }
-    if !stop_tag.is_empty() && stack.is_empty() {
+    if !stop_tag.is_empty() && stack.len() == base {
         return .Err { error: p_err(p, open_line, open_col, "unclosed `<${stop_tag}>` (missing `</${stop_tag}>`)") }
     }
-    if is_fragment && stack.is_empty() {
+    if is_fragment && stack.len() == base {
         return .Err { error: p_err(p, open_line, open_col, "unclosed fragment `<>` (missing `</>`)") }
     }
     let top = stack[stack.len() - 1u64]
@@ -3370,6 +3406,13 @@ priv fn write_blh_with_marks(dir: str, marks: [MarkedFn]) -> Result<(), str> nee
                 "${ssr_text}\n${BLH_WRITTEN} source:${rel}\n"
             }
             wanted.push(BlhGenFile { rel, gen_name: blh_ssr_gen_filename(rel), source: ssr_source })
+        }
+    }
+    for i in 0u64..wanted.len() {
+        for j in 0u64..i {
+            if wanted[i].gen_name == wanted[j].gen_name {
+                return .Err { error: "${wanted[j].rel} and ${wanted[i].rel} both generate dist/blh/${wanted[i].gen_name}. Rename one of them" }
+            }
         }
     }
 

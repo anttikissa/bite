@@ -71,4 +71,4 @@ Run `bite dev` to develop and `bite build` + `bite serve` to host.
 
 ## 3. Pure SSR site (zero JS, optional tap-to-launch WASM)
 
-Best for documentation sites, marketing pages, blogs, and showcases like `bite.kissa.dev`. Render native Blood `bite.html` views to HTML strings with `bite.render_html` or `bite.render_app` and register them as `PublicPage` entries on `bite.server.Config`. Read [Rendering & SSR](/docs/concepts/ssr) for details.
+Best for documentation sites, marketing pages, blogs, and showcases like `bite.kissa.dev`. Write pages as `.blh` functions that take `mut out: bite.HtmlOut`, and register the finished HTML as `PublicPage` entries on `bite.server.Config`. Read [Rendering & SSR](/docs/concepts/ssr) for details.

@@ -29,7 +29,7 @@ Ordinary Blood generics and comparisons stay untouched: `Vec<u64>`, `a < b`, `a 
 - **Auto-properties:** Dynamic `value` on `<input>`, `<textarea>`, and `<select>`, and dynamic `checked` / `indeterminate` on `<input>`, automatically bind the live DOM property (`prop:*`). Use `attr:value={...}` to force an HTML attribute, and `prop:name={...}` for any other property.
 - **Enumerated booleans:** Dynamic `aria-*`, `draggable`, `spellcheck`, and `contenteditable` use `bite.enum_attr(...)`, serializing `bool` as `"true"` / `"false"` instead of toggling attribute presence.
 - **Directives and refs:** Keep `class:name={cond}`, `style:prop={val}`, `on:event={handler}`, `ref={dom_ref}`, and `attach={dom_ref.attach(...)}`.
-- **Events:** In a function with one `bite.Cx` parameter, `on:click={save}` and `on:click={remove.with(id)}` bind marked event handlers to that context. Explicit bindings and expressions that return a handler keep their meaning.
+- **Events:** In a function with one `bite.Cx` parameter, `on:click={save}` and `on:click={remove.with(id)}` bind marked event handlers to that context. Explicit bindings and expressions that return a handler keep their meaning. Every `on:*` value goes through `bite.event_hole`, so other types are compile errors.
 - **Fragments:** Use `<>...</>` when returning multiple root siblings from a value expression. Adjacent root elements in a block tail merge automatically.
 
 ## 4. Control-Flow Tags
@@ -53,7 +53,8 @@ Inside control tags, you are already writing Blood. Single unspaced expressions 
 ```
 
 - An omitted `<else>` lowers to `else { bite.none() }`.
-- Unparenthesized multi-token conditions or comparisons (`<if a > b>`, `<if a == b>`) are rejected with a hint to wrap them in `(...)`.
+- Unparenthesized multi-token conditions or comparisons (`<if a > b>`, `<if a == b>`) are rejected with the corrected tag in the message, such as `<if (a > b)>`. A `>` in the body text is allowed.
+- HTML nesting checks continue through `<if>`, `<case>`, and inline `<for>`.
 
 ### 4.2 `<match>` and `<case>`
 
@@ -66,7 +67,7 @@ Inside control tags, you are already writing Blood. Single unspaced expressions 
 </match>
 ```
 
-`<case ...>` reads a Blood pattern directly (supporting `.Variant(...)`, struct patterns, `|`, `_`, and guards with parenthesized `>`).
+`<case ...>` reads a Blood pattern directly (supporting `.Variant(...)`, struct patterns, `|`, `_`, and guards with parenthesized `>`). An unparenthesized `<case n if n > 99>` is rejected with the corrected tag in the message.
 
 ### 4.3 `<for>` (Inline and Keyed)
 
@@ -82,7 +83,7 @@ Inside control tags, you are already writing Blood. Single unspaced expressions 
     <TodoRow {id} />
   </for>
   ```
-  Writing plain HTML inside a keyed `<for ... key ...>` is a compile error.
+  The body is one component tag or one component call in braces, such as `{TodoRow.with(id)}`. Writing plain HTML inside a keyed `<for ... key ...>` is a compile error.
 
 ## 5. Conditional Attributes and Directives Inside Opening Tags
 
@@ -141,7 +142,7 @@ Any `@derive(bite.Component)` function gets a generated `<Name>Props` struct and
 
 ## 8. Build Integration
 
-- Bite compiles `<pkg>/.../*.blh` into `<pkg>/dist/blh/<encoded>.blood` (and `<encoded>__ssr.blood` when `@blh_stream` is present, both gitignored) before dispatch generation and Blood builds.
+- Bite compiles `<pkg>/.../*.blh` into `<pkg>/dist/blh/<encoded>.blood` (and `<encoded>__ssr.blood` when `@blh_stream` is present, both gitignored) before dispatch generation and Blood builds. `<encoded>` replaces `/` with `__`. Two files with the same generated name stop the build.
 - Diagnostics from generated `dist/blh/*.blood` and `dist/blh/*__ssr.blood` files rewrite back to the original `.blh` file and line number.
 - Entry tracing discovers `.blh` files and pairs `<Name>.blh` with `<Name>.css` automatically.
 - Dev mode watches `.blh` files and sibling `.css` files for hot reload.

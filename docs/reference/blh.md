@@ -31,7 +31,7 @@ If you know JSX, the mental model is the same: functions return UI, `{expr}` int
 - **Real HTML/DOM attribute names:** Use `class`, `for`, `tabindex`, `autocomplete`, `readonly`, `stroke-width`. React renames (`className`, `htmlFor`, `onClick`) are rejected at compile time with a helpful correction.
 - **Comments:** Standard HTML comments `<!-- ... -->` are stripped at compile time while preserving line numbers.
 - **Whitespace:** Preserved verbatim like HTML5 — no `{" "}` hacks.
-- **Invalid nesting caught early:** Nested `<button>`, nested `<a>`, block elements inside `<p>`, and duplicate attributes fail at compile time instead of letting the browser silently repair the DOM.
+- **Invalid nesting caught early:** Nested `<button>`, nested `<a>`, block elements inside `<p>`, and duplicate attributes fail at compile time instead of letting the browser silently repair the DOM. The nesting checks also look through `<if>`, `<case>`, and `<for>`.
 
 ## Expressions and interpolation
 
@@ -54,7 +54,7 @@ If you know JSX, the mental model is the same: functions return UI, `{expr}` int
 | `prop:name={expr}` | Explicitly sets a live DOM property. |
 | `class:name={bool}` | Toggles one CSS class without clobbering static `class="..."`. |
 | `style:prop={val}` | Sets or removes one CSS style property. |
-| `on:event={handler}` | Attaches a delegated browser event handler. |
+| `on:event={handler}` | Attaches a delegated browser event handler. Other values, such as text or numbers, are compile errors. |
 | `ref={dom_ref}` / `attach={dom_ref.attach(...)}` | Binds a `DomRef` or JS attachment. |
 
 ## Event handlers
@@ -73,7 +73,7 @@ The function that renders the button needs one `bite.Cx` parameter. Its name can
 
 ## Control-flow tags
 
-Control-flow tags work in markup body position and compile directly to native Blood control flow. Single-atom expressions (`enabled`, `!empty`, `user.active`, `xs.is_empty()`) need no parentheses; wrap compound expressions and comparisons in parentheses (`(count > 0)`, `(x is .Some(v))`).
+Control-flow tags work in markup body position and compile directly to native Blood control flow. Single-atom expressions (`enabled`, `!empty`, `user.active`, `xs.is_empty()`) need no parentheses; wrap compound expressions and comparisons in parentheses (`(count > 0)`, `(x is .Some(v))`). If you forget them, the error shows the corrected tag, such as `<if (count > 0)>`. Text inside the tag can contain `>`.
 
 ### `<if>`, `<else if>`, `<else>`
 
@@ -102,7 +102,7 @@ When `<else>` is omitted, the false branch renders `bite.none()`.
 </match>
 ```
 
-Supports full Blood pattern matching, bindings, and `if (...)` guards with Blood's exhaustiveness checking.
+Supports full Blood pattern matching, bindings, and `if (...)` guards with Blood's exhaustiveness checking. Put a guard that compares values in parentheses.
 
 ### `<for>` (inline and keyed)
 
@@ -122,7 +122,13 @@ Supports full Blood pattern matching, bindings, and `if (...)` guards with Blood
 </for>
 ```
 
-Keyed `<for ... key k>` requires a `u64` key expression and a single component tag (leaf or slotted) as its direct body.
+Keyed `<for ... key k>` requires a `u64` key expression. Its direct body is one component tag (leaf or slotted), or one component call in braces. Use braces when Blood code must choose or build the call:
+
+```html
+<for id in ids key id>
+  {TodoRow.with(id)}
+</for>
+```
 
 ## Component tags and `children`
 
@@ -183,7 +189,7 @@ fn Dialog(app: App, mut ctx: bite.Cx, title: str, children: bite.View) -> bite.V
 
 ## Direct-to-bytes SSR (`bite.HtmlOut`) and `@blh_stream`
 
-`.blh` templates also compile directly to server-side HTML byte writers with zero `View` or `Hole` allocations:
+`.blh` templates also compile directly to server-side HTML byte writers with zero `View` or `Hole` allocations. For HTML that only the server renders, write an `HtmlOut` function. Use `@blh_stream` only when the browser app and the server share the same template.
 
 ### Signature-driven `HtmlOut` functions
 
@@ -232,5 +238,6 @@ Same-file calls to other `@blh_stream` functions (`{row_view(r.id, r.name, r.act
 ## Compilation and diagnostics
 
 - `bite dev`, `bite build`, and `bite --write-dispatch` compile `.blh` files into `<package>/dist/blh/*.blood` (and `*__ssr.blood` for `@blh_stream` files, gitignored automatically) and rewrite compiler errors back to the original `.blh` file and line number.
+- Generated file names replace `/` with `__`. If two files get the same name, such as `a/b.blh` and `a__b.blh`, the build stops and names both files.
 - Each client `.blh` template precomputes its static HTML string and FNV-1a template hash at compile time via `bite.static_builder(html, tid, holes)`.
 - For the complete formal grammar and lowering rules, see `docs/BLH_SPEC.md`.

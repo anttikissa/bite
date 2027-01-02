@@ -10,6 +10,15 @@ Every route in a Bite site uses one of two clean modes:
 > **Why no hydration?**
 > Hybrid SSR + hydration frameworks (such as Next.js, Nuxt, or SolidStart) must serialize state, embed hydration markers, download the entire app bundle just to attach listeners, and reconcile server HTML with client code — creating hydration mismatch bugs and extra bundle size. Bite follows an **either-or** model closer to [Astro](https://docs.astro.build) static HTML plus independent interactive roots, except both sides are written in Blood using the same `.blh` templates.
 
+## Choose how to render
+
+| You have | Use |
+|---|---|
+| HTML that only the server renders | A `.blh` function that takes `mut out: bite.HtmlOut` |
+| One stateless template that the browser app and the server share | `@blh_stream(name)` |
+| A stateless `bite.View` value | `bite.render_html` |
+| A full app with state | `bite.render_app` |
+
 ## Direct-to-bytes `.blh` SSR (`bite.HtmlOut`)
 
 For high-throughput server pages and large tables, write a `.blh` function that takes `mut out: bite.HtmlOut`:

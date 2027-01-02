@@ -88,6 +88,18 @@ test "blh requires parentheses for compound if conditions" {
     assert e2.contains("parentheses")
 }
 
+test "blh suggests the exact fix for ungrouped conditions and accepts `>` in text" {
+    assert err_blh("fn v(count: u64) -> bite.View { <div><if count > 0><p>hi</p></if></div> }").contains("`<if (count > 0)>`")
+    assert err_blh("fn v(count: u64) -> bite.View { <div><if count >= 1>hi</if></div> }").contains("`<if (count >= 1)>`")
+    assert err_blh("fn v(a: u64, b: u64) -> bite.View { <div><if a > b && b > 2>x > y</if></div> }").contains("`<if (a > b && b > 2)>`")
+    assert err_blh("fn v(a: u64, b: u64) -> bite.View { <div><if a == b>hi</if></div> }").contains("`<if (a == b)>`")
+    assert err_blh("fn v(n: u64) -> bite.View { <button <if n > 0>disabled</if>>x</button> }").contains("`<if (n > 0)>`")
+    assert err_blh("fn v(c: u64) -> bite.View { <p><match c><case n if n > 99>99+</case><case _>few</case></match></p> }").contains("`<case n if (n > 99)>`")
+    let ok = ok_blh("fn v(on: bool) -> bite.View { <p><if on>A > B</if><else>B > A > C</else></p> }")
+    assert ok.contains("A > B") && ok.contains("B > A > C")
+    assert ok_blh("fn v(c: u64) -> bite.View { <p><match c><case n if (n > 99)>A > B</case><case _>few</case></match></p> }").contains("A > B")
+}
+
 test "blh compiles inline for and keyed for with component tags" {
     let src = """
 fn v(ids: [u64], prios: [(str, str)]) -> bite.View {
@@ -218,6 +230,39 @@ test "blh catches React typos and invalid HTML5 nesting" {
     assert err_blh("fn v() -> bite.View { <div className=\"a\"></div> }").contains("`class`")
     assert err_blh("fn v() -> bite.View { <button><button>x</button></button> }").contains("nested `<button>`")
     assert err_blh("fn v() -> bite.View { <p><div>x</div></p> }").contains("cannot be nested inside `<p>`")
+}
+
+test "blh checks nesting across if, case, and for" {
+    assert err_blh("fn v(a: bool) -> bite.View { <button><if a><button>x</button></if></button> }").contains("nested `<button>`")
+    assert err_blh("fn v(a: bool) -> bite.View { <a><if a>x</if><else><b><a>y</a></b></else></a> }").contains("nested `<a>`")
+    assert err_blh("fn v(a: bool) -> bite.View { <a><match a><case true><a>x</a></case><case _>y</case></match></a> }").contains("nested `<a>`")
+    assert err_blh("fn v(xs: [str]) -> bite.View { <button><for x in xs><button>{x}</button></for></button> }").contains("nested `<button>`")
+    assert err_blh("fn v(a: bool) -> bite.View { <p><if a><div>x</div></if></p> }").contains("cannot be nested inside `<p>`")
+    assert err_blh("fn v(a: bool) -> bite.View { <div><if a>x</div></if> }").contains("expected `</if>`")
+    let _ = ok_blh("fn v(a: bool) -> bite.View { <div><if a><button>x</button></if><else><button>y</button></else><button>z</button></div> }")
+}
+
+test "blh requires a handler value for ordinary events" {
+    let out = ok_blh("fn v(h: bite.Handler) -> bite.View { <button on:click={h}>x</button> }")
+    assert out.contains(".hole(bite.event_hole(h))")
+    assert err_blh("fn v() -> bite.View { <button on:click=\"save\">x</button> }").contains("needs an event handler in braces")
+    assert err_blh("fn v() -> bite.View { <button on:click>x</button> }").contains("needs an event handler in braces")
+}
+
+test "write_package_blh rejects two files with the same generated name" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bite-blh-clash-")?
+        defer std.r#test.TempDir.close(move tmp) ?? ()
+        let dir = tmp.path()
+        std.sys.Fs.make_dir_all(join_path(dir, "a"))?
+        std.sys.Fs.write(join_path(dir, "a/b.blh"), std.bytes.of_str("namespace demo\nfn one() -> bite.View { <p>1</p> }\n"))?
+        std.sys.Fs.write(join_path(dir, "a__b.blh"), std.bytes.of_str("namespace demo\nfn two() -> bite.View { <p>2</p> }\n"))?
+        match write_package_blh(dir) {
+            .Ok { .. } => assert false
+            .Err { error } => { assert error.contains("a__b.blh and a/b.blh both generate dist/blh/a__b.blood") }
+        }
+        assert !file_exists(join_path(dir, "dist/blh/a__b.blood"))
+    }
 }
 
 test "blh lowers raw html directive" {

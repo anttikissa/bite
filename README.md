@@ -285,7 +285,7 @@ Try all 19 apps live at [bite.kissa.dev](https://bite.kissa.dev) or run them loc
 - **[Auth & Devices](https://bite.kissa.dev/auth)** (`examples/auth`) -- SQLite accounts with Blood Argon2id hashing, guarded routes, live SSE device sessions, user-agent parsing, and remote sign-out.
 - **[Kanban](https://bite.kissa.dev/kanban)** (`examples/kanban`) -- 4-column board with drag and drop for mouse and touch, editable priority and assigned person, live search, and priority filters.
 - **[Markdown Editor](https://bite.kissa.dev/editor)** (`examples/editor`) -- Editor with undo/redo, IME handling, caret-anchored slash menu portal, and live preview.
-- **[Todo](https://bite.kissa.dev/todo)** (`examples/todo`) -- TodoMVC with `bite.html`, `Collection`, keyed lists, and state-preserving HMR.
+- **[Todo](https://bite.kissa.dev/todo)** (`examples/todo`) -- TodoMVC with `.blh` templates, `Collection`, keyed lists, and state-preserving HMR.
 - **[Conduit](https://bite.kissa.dev/conduit)** (`examples/conduit`) -- Blog split into three apps with `[apps.<name>]`, each with its own WASM. The README explains the costs and how the apps share data.
 - **[Device Features](https://bite.kissa.dev/device)** (`examples/device`) -- Location, compass, voice, video, photos, and a saved note. The browser code is one short file in the app. To add your own, follow [Write a bridge](https://bite.kissa.dev/docs/write-a-bridge).
 - **[Spreadsheet](https://bite.kissa.dev/sheet)** (`examples/sheet`) -- Formula parser, topological dependency DAG, cycle detection, and surgical cell updates in Blood WASM.
