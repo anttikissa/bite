@@ -55,6 +55,7 @@ priv struct OpenTag {
 
 priv enum TplStep {
     Val { expr: str, nls_before: u64 }
+    Hole { expr: str, nls_before: u64 }
     Stmt { code: str, nls_before: u64 }
 }
 
@@ -103,6 +104,15 @@ priv fn tpl_push_val(mut t: BlhTemplate, expr: str) {
     t.holes += 1u64
 }
 
+priv fn tpl_push_hole(mut t: BlhTemplate, expr: str) {
+    let lit = std.text.from_utf8_lossy(t.cur_lit.view_of())
+    t.lits.push(move lit)
+    t.steps.push(TplStep.Hole { expr: expr.clone(), nls_before: t.cur_nls })
+    t.cur_lit = std.bytes.Bytes.with_capacity(64u64)
+    t.cur_nls = 0u64
+    t.holes += 1u64
+}
+
 /// FNV-1a 64-bit hash matching `bite.hash_str` byte-for-byte.
 priv fn blh_hash_bytes(b: [u8]) -> u64 {
     let h = 0xcbf29ce484222325u64
@@ -141,6 +151,12 @@ priv fn tpl_finish(mut t: BlhTemplate, builder_id: u64) -> str {
             .Val { expr, nls_before } => {
                 for _ in 0u64..nls_before { out.push_byte(10u8) }
                 out.push_str("${bname}.val(")
+                out.push_str(expr)
+                out.push_str("); ")
+            }
+            .Hole { expr, nls_before } => {
+                for _ in 0u64..nls_before { out.push_byte(10u8) }
+                out.push_str("${bname}.hole(")
                 out.push_str(expr)
                 out.push_str("); ")
             }
@@ -1209,7 +1225,7 @@ priv fn emit_view_nodes(mut p: BlhParser, mut tpl: BlhTemplate, nodes: [BlhNode]
                     push_nls(mut stmt, keyed_trail_nls + keyed_close_nls)
                     stmt.push_str("}")
                     tpl_push_stmt(mut tpl, std.text.from_utf8_lossy(stmt.view_of()))
-                    tpl_push_val(mut tpl, "${kl_name}.finish()")
+                    tpl_push_hole(mut tpl, "${kl_name}.finish()")
                 } else {
                     let body_view = emit_view_sub(mut p, children, close_nls)
                     let tid = next_temp(mut p)

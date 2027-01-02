@@ -72,9 +72,9 @@ Bite lets you write heavy browser compute, reactive UI, and a real-time server i
 Browser runs measured on Apple M5 macOS Chrome 159 (with Linux ARM64 Chromium 158 as a cross-check); server runs measured on one Linux ARM64 core (Hetzner Cloud CAX21), all with full optimizations (`bite build --full`):
 
 - **Server memory & headroom (synthetic vs Bun `1.4.4`):** 2.8 MB idle RAM (`18.4 MB` in Bun), 19.3 MB RAM for 1,000 live SQLite+SSE users at 1.5 ms p99 (`50.7 MB` / `15.7 ms` in Bun), ~50% more concurrent chat users before saturation, and 35,000 live HTTP connections in 9.6 MB RAM. Native servers in Rust, Zig, or Go are expected to be comparable.
-- **Browser DOM performance:** On Apple M5 macOS Chrome, Bite (`1.122x` baseline) sits within 6% of Solid 2 (`1.060x`), alongside Dioxus (`1.085x`) and Leptos (`1.114x`), and is 11.6% faster than React 19 (`1.269x`), winning 10,000-row creation and 1,000-row append.
-- **Browser memory:** Real OS tab RAM on macOS (`Physical footprint`: `42.3 MB` at 1,000 rows, `189.1 MB` at 10,000 rows) matches Solid 2 at 10,000 rows (`188.1 MB`, `+0.5%`) and uses 10.7% to 13.1% less RAM than React 19, Leptos, and Dioxus.
-- **Minimum download size:** ~46 KB Brotli floor (Hello World is 46.1 KB for the WebAssembly runtime and JS host), so tiny apps cannot beat VanillaJS (1.0 KB) or Solid 2 (20.0 KB). The keyed table app transfers 52.6 KB (`-9%` vs React 19, `-55%` vs Dioxus). Real-world app comparisons against React and Solid ports of Snack are planned.
+- **Browser DOM performance:** On Apple M5 macOS Chrome (6 targets interleaved), Bite (`0.957x` baseline) finishes first overall: **4.9% faster** than Solid 2 (`1.006x`), **6.5% faster** than Leptos (`1.023x`), **7.9% faster** than Dioxus (`1.039x`), and **21.3% faster** than React 19 (`1.217x`).
+- **Browser memory:** Real OS tab RAM on macOS (`Physical footprint`: `40.2 MB` at 1,000 rows, `183.1 MB` at 10,000 rows) beats every real framework at both 1,000 rows (`-0.2%` vs Solid 2) and 10,000 rows (`-3.7%` vs Solid 2's `190.1 MB`, `-13.6%` to `-16.5%` less than React 19, Leptos, and Dioxus).
+- **Minimum download size:** ~44 KB Brotli floor (Hello World is 44.3 KB for the WebAssembly runtime and JS host), so tiny apps cannot beat VanillaJS (1.0 KB) or Solid 2 (20.0 KB). The keyed table app transfers 49.8 KB (`-13.8%` vs React 19, `-57.2%` vs Dioxus, right beside Leptos at 49.3 KB). Real-world app comparisons against React and Solid ports of Snack are planned.
 
 See [BENCHMARKS.md](BENCHMARKS.md) for descriptions of every tested framework, full tables, and methodology.
 
@@ -91,7 +91,7 @@ Bite was born on 2026-12-28. Because version numbers track Blood compiler releas
 | Phase | Goal | Progress | Status |
 |---|---|---|---|
 | **Phase 1: Feature parity** | Match modern React / Solid 2 app capabilities | Done | Core reactive UI, `Memo<T>`, routing with View Transitions, portals, HMR, `Loading`/`Errored`, DOM ref lifecycle, and zero-bundler JS interop all ship |
-| **Phase 2: Performance & footprint** | Within 10% of Solid 2 on DOM speed; less RAM than JS frameworks on real apps; < 50 KB Brotli hello-world transfer | Targets hit | Benchmarks on Blood `0.0.30` are clear across server load, DOM speed vs Solid 2, browser memory, and transfer size (46.1 KB Brotli hello world) |
+| **Phase 2: Performance & footprint** | Within 10% of Solid 2 on DOM speed; less RAM than JS frameworks on real apps; < 50 KB Brotli hello-world transfer | Targets hit | Benchmarks on Blood `0.0.30` beat Solid 2 on DOM speed (`0.957x` vs `1.006x`) and 10k-row tab RAM (`183.1 MB` vs `190.1 MB`), with 44.3 KB Brotli hello world |
 | **Phase 3: Ideal Blood DX** | Find the best way to express DOM UI in Blood | ~85% | Blood HTML (`.blh`) ships across all examples with HTML5 tags, `<if>` / `<match>` / `<for>`, PascalCase component tags, live `children: bite.View`, conditional opening-tag attributes, and compile-time static templates. Event handler shorthand and further DX polish remain |
 
 ### Phase 1 checklist
@@ -184,14 +184,14 @@ Or create an app inside an empty or fresh folder you already made (`mkdir myapp 
 
 Open `http://127.0.0.1:8173`. `bite dev` compiles WASM, traces your imports to watch Blood files and bundle colocated component CSS, serves a clean HTML shell (or your own `html`), and hot-reloads on save.
 
-Every Bite app is still a plain Blood package with explicit wiring in `bite.toml`, so you can also add Bite to any existing Blood package with `blood pkg add github:anttikissa/bite@v0.0.30.7 --path pkg/bite` and `ffi: Ffi { symbols: ["bite_*"] }`.
+Every Bite app is still a plain Blood package with explicit wiring in `bite.toml`, so you can also add Bite to any existing Blood package with `blood pkg add github:anttikissa/bite@v0.0.30.8 --path pkg/bite` and `ffi: Ffi { symbols: ["bite_*"] }`.
 
 ### Full-stack app (UI + server + workers in one project)
 
 Add `pkg/bite.server` to the same project:
 
 ```sh
-blood pkg add github:anttikissa/bite@v0.0.30.7 --path pkg/bite.server
+blood pkg add github:anttikissa/bite@v0.0.30.8 --path pkg/bite.server
 ```
 
 Declare the server, optional background workers, scheduled jobs, app settings, and browser apps in `bite.toml` (put your files in any folders you like):

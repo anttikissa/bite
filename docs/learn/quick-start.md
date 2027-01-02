@@ -32,7 +32,7 @@ You can also create an app inside a fresh directory you already made (`mkdir cou
 blood new counter
 cd counter
 rm main.blood
-blood pkg add github:anttikissa/bite@v0.0.30.7 --path pkg/bite
+blood pkg add github:anttikissa/bite@v0.0.30.8 --path pkg/bite
 ```
 
 Set `package.blood` to expose Bite's WASM exports via `ffi`:
@@ -42,7 +42,7 @@ Package {
     name: "counter"
     src: "."
     entry: "counter.root"
-    deps: [Dep { name: "bite", source: .Git { url: "https://github.com/anttikissa/bite.git", tag: "v0.0.30.7", path: "pkg/bite" }, caps: [] }]
+    deps: [Dep { name: "bite", source: .Git { url: "https://github.com/anttikissa/bite.git", tag: "v0.0.30.8", path: "pkg/bite" }, caps: [] }]
     caps: []
     test_caps: []
     ffi: Ffi { symbols: ["bite_*"] }

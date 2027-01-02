@@ -138,7 +138,7 @@ The core difference is **how often a component body runs**:
 - In **Solid 2**, a component runs once as a setup function; every `{expr}` inside JSX becomes an independent reactive computation closure.
 - In **Bite**, a component function runs again whenever one of its own tracked reads changes, then diffs its flat holes against the previous render.
 
-In practice, when each list item or independent panel is its own component (`<Row {id} />`), both frameworks isolate updates to the exact changed rows. On Apple M5 Chrome ([Benchmarks](/benchmarks)), Bite finishes within 6% of Solid 2 overall and matches Solid 2's 10,000-row tab memory (`189.1 MB` vs `188.1 MB`).
+In practice, when each list item or independent panel is its own component (`<Row {id} />`), both frameworks isolate updates to the exact changed rows. On Apple M5 Chrome ([Benchmarks](/benchmarks)), Bite finishes ahead of Solid 2 overall (`0.957x` vs `1.006x`) and uses less 10,000-row tab memory (`183.1 MB` vs `190.1 MB`).
 
 ### Bite vs Vue 3, Preact Signals, and MobX
 
