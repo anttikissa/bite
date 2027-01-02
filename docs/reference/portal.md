@@ -18,18 +18,13 @@ pub fn portal<A: bind.Pack>(target: str, call: ComponentCall<A>) -> Hole
 
 ## Example
 
-```blood
-let menu_portal = if menu_open {
-    bite.portal("body", view_popover_menu.with(card_id))
-} else {
-    bite.empty()
-}
-bite.html"""
+```html
 <article class="Card">
-  <button on:click=${ctx.on(toggle_menu.with())}>Options</button>
-  ${menu_portal}
+  <button type="button" on:click={ctx.on(toggle_menu.with())}>Options</button>
+  <if menu_open>
+    {bite.portal("body", PopoverMenu.with(card_id))}
+  </if>
 </article>
-"""
 ```
 
 ## Caveats

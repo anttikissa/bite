@@ -1,0 +1,47 @@
+namespace monitor
+
+// Event handlers
+
+@derive(bite.EventHandler)
+fn restart(mut app: MonitorApp, mut ctx: bite.Cx, id: u32) {
+    if app.nodes.untrack(id.to_u64()) is .Some(n) {
+        app.nodes.put(mut ctx, id.to_u64(), ServiceNode {
+            id: n.id, name: n.name.clone(), zone: n.zone.clone(), status: 2u32, cpu: 0u32, p99: 0u32, rps: 0u32,
+        })
+        let _ = ctx.timer(1100u32, ctx.on(restart_done.with(id)))
+    }
+}
+
+@derive(bite.EventHandler)
+fn open_logs(mut app: MonitorApp, mut ctx: bite.Cx, id: u32) {
+    if app.logs_req != 0u32 { ctx.abort(app.logs_req); app.logs_req = 0u32 }
+    let title = match app.nodes.untrack(id.to_u64()) {
+        .Some(n) => "Logs · ${n.name}"
+        .None => "Service logs"
+    }
+    app.logs_open.set(mut ctx, true)
+    app.logs_title.set(mut ctx, move title)
+    app.logs_loading.set(mut ctx, true)
+    app.logs_text.set(mut ctx, "")
+    app.logs_req = ctx.timer(320u32, ctx.on(logs_ready.with(id)))
+}
+
+// View
+
+pub fn node_row(n: ServiceNode, mut ctx: bite.Cx) -> bite.View {
+    let st_lbl = if n.status == 0u32 { "Healthy" } else if n.status == 1u32 { "Degraded" } else { "Restarting" }
+    <tr class="NodeRow">
+      <td class="name">{n.name}</td>
+      <td class="zone">{n.zone}</td>
+      <td><span class="pill" class:ok={n.status == 0u32} class:deg={n.status == 1u32} class:boot={n.status == 2u32}>{st_lbl}</span></td>
+      <td class:hot={n.cpu >= 85u32}>{n.cpu}%</td>
+      <td class:hot={n.p99 >= 120u32}>{n.p99} ms</td>
+      <td>{n.rps}</td>
+      <td>
+        <div class="actions">
+          <button type="button" on:click={ctx.on(open_logs.with(n.id))}>Logs</button>
+          <button type="button" disabled={n.status == 2u32} on:click={ctx.on(restart.with(n.id))}>Restart</button>
+        </div>
+      </td>
+    </tr>
+}

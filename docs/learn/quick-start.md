@@ -1,6 +1,6 @@
 # Quick start
 
-This guide installs the Bite CLI, creates a working Blood WebAssembly app, and starts live hot reload. You need the [Blood compiler](https://blood-lang.org) (`0.0.30`), Clang 18 or newer (16+ on x86_64), and `wasm-ld`. You do not need Node.js, Bun, npm, or Vite.
+This guide installs the Bite CLI, creates a working Blood WebAssembly app in Blood HTML (`.blh`), and starts live hot reload. You need the [Blood compiler](https://blood-lang.org) (`0.0.30`), Clang 18 or newer (16+ on x86_64), and `wasm-ld`. You do not need Node.js, Bun, npm, or Vite.
 
 ## 1. Install the Bite CLI
 
@@ -10,9 +10,7 @@ Run the installer. It needs `git`. If Blood or Clang is missing, it offers to in
 curl https://bite.kissa.dev/install.sh | sh
 ```
 
-The script downloads the latest release and builds `~/.blood/bin/bite`.
-
-The installer also copies the small browser files (`bite.js` and `bite.min.js`) to `~/.blood/share/bite/`.
+The script downloads the latest release and builds `~/.blood/bin/bite`. It also copies the small browser host files (`bite.js` and `bite.min.js`) to `~/.blood/share/bite/`.
 
 To update an existing installation later, run `bite update` (or `bite update --check` to check for a newer release first).
 
@@ -28,7 +26,7 @@ bite dev
 
 You can also create an app inside a fresh directory you already made (`mkdir counter && cd counter && bite new`), or choose another starter with `--template bare` or `--template fullstack`.
 
-`bite new` writes a plain [Blood package](https://blood-lang.org) (`package.blood`, `bite.toml`, `AGENTS.md`, and starter files under `client/`). If you prefer wiring an existing Blood package by hand:
+`bite new` writes a plain [Blood package](https://blood-lang.org) (`package.blood`, `bite.toml`, `AGENTS.md`, and `.blh` starter files under `client/`). If you prefer wiring an existing Blood package by hand:
 
 ```sh
 blood new counter
@@ -53,11 +51,11 @@ Package {
 
 > **Why `caps: []`?** Browser code cannot use files, the network, or other system features directly, so the app needs no permissions. Your app asks for browser actions through `Cx`.
 
-## 3. Write your first component
+## 3. Write your first component in `.blh`
 
-Create `client/main.blood` (you can place files in any folder you choose; `bite.toml` points Bite at your Blood entry):
+Create `client/main.blh` (you can place files in any folder you choose; `bite.toml` points Bite at your Blood entry):
 
-```blood
+```html
 namespace counter
 
 pub fn App.parts() -> bite.Program<App> {
@@ -69,41 +67,54 @@ pub fn App.parts() -> bite.Program<App> {
 
 @derive(bind.Pack, bite.Schema)
 pub struct App {
-    pub count: bite.Signal<i64>
+    pub count: bite.Signal<u64>
 }
 
 pub fn App.new() -> App {
     let ids = bite.Ids.new()
-    App { count: ids.signal(0i64) }
+    App { count: ids.signal(0) }
 }
 
 @derive(bite.EventHandler)
-fn add(mut app: App, mut ctx: bite.Cx, n: i64) { app.count.set(mut ctx, app.count.untrack() + n) }
+fn add(mut app: App, mut ctx: bite.Cx, n: u64) {
+    app.count.set(mut ctx, app.count.untrack() + n)
+}
 
 @derive(bite.EventHandler)
-fn reset(mut app: App, mut ctx: bite.Cx) { app.count.set(mut ctx, 0i64) }
+fn reset(mut app: App, mut ctx: bite.Cx) {
+    app.count.set(mut ctx, 0)
+}
 
 @derive(bite.Component)
 fn view(app: App, mut ctx: bite.Cx) -> bite.View {
-    bite.html"""
-    <main class="Counter">
-      <h1>Counter</h1>
-      <p class="value">${app.count.get(mut ctx)}</p>
+    let count = app.count.get(mut ctx)
+
+    <main class="Apples">
+      <h1>
+        <match count>
+          <case 0>No apples</case>
+          <case 1>One apple</case>
+          <case n if (n > 99)>99+ apples</case>
+          <case n>{n} apples</case>
+        </match>
+      </h1>
       <div class="actions">
-        <button on:click=${ctx.on(add.with(-1i64))}>-1</button>
-        <button on:click=${ctx.on(add.with(1i64))}>+1</button>
-        <button on:click=${ctx.on(reset.with())}>Reset</button>
+        <button type="button" on:click={ctx.on(add.with(1))}>Add one</button>
+        <button type="button" on:click={ctx.on(add.with(50))}>Add 50</button>
+        <if (count > 0)>
+          <button type="button" on:click={ctx.on(reset.with())}>Eat them all</button>
+        </if>
       </div>
     </main>
-    """
 }
 ```
 
-- `App.parts()` names the first state and the outermost component.
-- `@derive(bite.Component)` marks a function that draws.
-- `@derive(bite.EventHandler)` marks a function that handles an event. `add.with(1i64)` names the event handler and its argument.
+- `App.parts()` names the initial state and the outermost component.
+- `@derive(bite.Component)` marks a component owner function.
+- `@derive(bite.EventHandler)` marks an event handler function (`add.with(1)` passes typed arguments).
+- `.blh` compiles real HTML5 tags, `<match>`, and `<if>` into precomputed static templates with 1-to-1 line numbers.
 
-Bite connects the marked functions to your app each time `bite dev` or `bite build` runs. You never list them. After you add, rename or remove a marked function, run `bite build` once before a plain `blood check` or `blood test`, or keep `bite dev` running.
+`bite dev` and `bite build` compile `.blh` files and connect marked functions automatically. After you add, rename, or remove a `.blh` file or marked function, run `bite build` once before a plain `blood check` or `blood test`, or keep `bite dev` running.
 
 Create `bite.toml` in the project root:
 
@@ -118,7 +129,7 @@ entry = "counter.root"
 bite dev
 ```
 
-Open `http://127.0.0.1:8173`. Bite compiles your Blood code to `dist/dev/apps/app.wasm`, bundles colocated CSS, and watches for changes.
+Open `http://127.0.0.1:8173`. Bite compiles your `.blh` and Blood code to `dist/dev/apps/app.wasm`, bundles colocated CSS, and watches for changes.
 
 Edit the heading or add a button and save. Bite recompiles the module and preserves your live `count` value automatically via `bite.Schema` and `bind.Pack`.
 
@@ -134,4 +145,5 @@ bite serve
 ## Next steps
 
 - Learn how projects scale from client-only to full-stack in [Project shapes](/docs/project-shapes).
-- Explore how `Signal<T>`, `Memo<T>`, and `Collection<T>` track updates in [Reactivity & State](/docs/concepts/reactivity).
+- Read [How Bite Works Under the Hood](/docs/concepts/how-bite-works) to see how component-owner reactivity and static templates fit together.
+- Explore `Signal<T>`, `Memo<T>`, `Projection`, and `Collection<T>` in [Reactivity & State](/docs/concepts/reactivity).

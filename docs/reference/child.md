@@ -17,20 +17,35 @@ pub fn child<A: bind.Pack>(call: ComponentCall<A>) -> Hole
 
 ## Example
 
+In Blood HTML (`.blh`), mount PascalCase `@derive(bite.Component)` functions directly as tags (including optional `children: bite.View`):
+
+```html
+@derive(bite.Component)
+fn view(app: App) -> bite.View {
+    <div class="Shell">
+      <Sidebar />
+      <Feed />
+      <Composer />
+    </div>
+}
+```
+
+In plain `.blood` files, call `bite.child(...)` directly:
+
 ```blood
 @derive(bite.Component)
 fn view(app: App) -> bite.View {
     bite.html"""
     <div class="Shell">
-      ${bite.child(view_sidebar.with())}
-      ${bite.child(view_feed.with())}
-      ${bite.child(view_composer.with())}
+      ${bite.child(Sidebar.with())}
+      ${bite.child(Feed.with())}
+      ${bite.child(Composer.with())}
     </div>
     """
 }
 ```
 
-Typing in `view_composer` updates only the composer. The shell, the sidebar and the feed do not run again.
+Typing in `Composer` updates only the composer. The shell, the sidebar, and the feed do not run again.
 
 ## Caveats
 

@@ -16,29 +16,44 @@ The text below was AI-written, and you can probably ignore most of it. It contai
 
 ## What is this
 
-A reactive DOM framework for [Blood](https://github.com/anomalyco/blood) WebAssembly. Live showcase: [bite.kissa.dev](https://bite.kissa.dev).
+A reactive DOM framework for [Blood](https://github.com/anomalyco/blood) WebAssembly with HTML5-first Blood HTML (`.blh`) templates and native SSR without hydration. Live showcase: [bite.kissa.dev](https://bite.kissa.dev).
 
-```blood
+```html
 @derive(bite.EventHandler)
-fn toggle(mut app: TodoApp, mut ctx: bite.Cx, id: u64) { app.items.modify(mut ctx, id, { mut it => it.done = !it.done }) }
+fn add(mut app: App, mut ctx: bite.Cx, n: u64) {
+    app.count.set(mut ctx, app.count.untrack() + n)
+}
 
 @derive(bite.EventHandler)
-fn remove(mut app: TodoApp, mut ctx: bite.Cx, id: u64) { app.items.remove(mut ctx, id) }
+fn reset(mut app: App, mut ctx: bite.Cx) {
+    app.count.set(mut ctx, 0)
+}
 
 @derive(bite.Component)
-fn view_row(app: TodoApp, mut ctx: bite.Cx, id: u64) -> bite.View {
-    let .Some(it) = app.items.get(mut ctx, id) else { return bite.none() }
-    bite.html"""
-    <li class="TodoRow" class:done=${it.done}>
-      <input type="checkbox" prop:checked=${it.done} on:change=${ctx.on(toggle.with(id))}>
-      <span on:click=${ctx.on(toggle.with(id))}>${it.text.clone()}</span>
-      <button type="button" on:click=${ctx.on(remove.with(id))}>x</button>
-    </li>
-    """
+fn view(app: App, mut ctx: bite.Cx) -> bite.View {
+    let count = app.count.get(mut ctx)
+
+    <section class="Apples">
+      <h2 aria-live="polite">
+        <match count>
+          <case 0>No apples</case>
+          <case 1>One apple</case>
+          <case n if (n > 99)>99+ apples</case>
+          <case n>{n} apples</case>
+        </match>
+      </h2>
+      <div class="actions">
+        <button type="button" on:click={ctx.on(add.with(1))}>Add one</button>
+        <button type="button" on:click={ctx.on(add.with(50))}>Add 50</button>
+        <if (count > 0)>
+          <button type="button" on:click={ctx.on(reset.with())}>Eat them all</button>
+        </if>
+      </div>
+    </section>
 }
 ```
 
-Write functions, mark them, and refer to them by name. There is nothing to register.
+Write components in Blood HTML (`.blh`) with real HTML5 tags, `<if>` / `<match>` / `<for>` control flow, and PascalCase component tags (`<TodoRow {id} />`, `<Dialog title="Hi">...</Dialog>`). There is nothing to register and no JavaScript toolchain.
 
 ## Why Bite and project goals
 
@@ -77,7 +92,7 @@ Bite was born on 2026-12-28. Because version numbers track Blood compiler releas
 |---|---|---|---|
 | **Phase 1: Feature parity** | Match modern React / Solid 2 app capabilities | Done | Core reactive UI, `Memo<T>`, routing with View Transitions, portals, HMR, `Loading`/`Errored`, DOM ref lifecycle, and zero-bundler JS interop all ship |
 | **Phase 2: Performance & footprint** | Within 10% of Solid 2 on DOM speed; less RAM than JS frameworks on real apps; < 50 KB Brotli hello-world transfer | Targets hit | Benchmarks on Blood `0.0.30` are clear across server load, DOM speed vs Solid 2, browser memory, and transfer size (46.1 KB Brotli hello world) |
-| **Phase 3: Ideal Blood DX** | Find the best way to express DOM UI in Blood | ~60% | In progress -- components and event handlers are now plain Blood functions, with no `Node` and `Msg` enums, no dispatch code, and no lists to maintain. All examples use them. The names and `bite.html"""..."""` can still change |
+| **Phase 3: Ideal Blood DX** | Find the best way to express DOM UI in Blood | ~85% | Blood HTML (`.blh`) ships across all examples with HTML5 tags, `<if>` / `<match>` / `<for>`, PascalCase component tags, live `children: bite.View`, conditional opening-tag attributes, and compile-time static templates. Event handler shorthand and further DX polish remain |
 
 ### Phase 1 checklist
 
@@ -94,11 +109,12 @@ Bite was born on 2026-12-28. Because version numbers track Blood compiler releas
 
 ## How it works
 
-- **Components and event handlers are functions:** Mark a function with `@derive(bite.Component)` or `@derive(bite.EventHandler)` and refer to it by name, such as `remove.with(id)`. Blood checks the arguments.
-- **Native HTML templates:** `bite.html"""..."""` runs on Blood's `@interpolator` and patches only changed bindings in the real DOM.
-- **Fine-grained reactive state:** `Signal<T>`, `Collection<T>`, `Projection`, `Local<T>`, `Memo<T>`, and `Query<K, T>` track which components read what, rerunning only affected owners.
+Bite combines **component-owner reactivity** (like [Vue 3](https://vuejs.org/guide/extras/reactivity-in-depth.html), [MobX](https://mobx.js.org/understanding-reactivity.html), and [Preact Signals](https://preactjs.com/guide/v10/signals/)) with **compile-time static HTML templates and flat hole patching** (like [Lit](https://lit.dev/docs/templates/overview/)). Bite uses Solid 2's clear state names (`Signal`, `Memo`, `Projection`, `Loading`, `Errored`), with no virtual DOM and no hydration. Read [How Bite Works Under the Hood](docs/learn/how-bite-works.md) for architecture diagrams and detailed comparisons with Solid 2, Vue 3, Preact, MobX, Lit, React, and [`blood-web`](https://github.com/anomalyco/blood-web).
+
+- **Blood HTML (`.blh`) templates:** Real HTML5 tags (`<input>`, `<br>`, `<svg>`), `<if>` / `<else>` / `<match>` / `<case>` / `<for>`, conditional opening-tag attributes/directives, and PascalCase component tags (`<TodoRow {id} />`, `<Dialog title="...">...</Dialog>`) compiled at build time into precomputed static HTML strings and template hashes (`bite.static_builder`). Plain `.blood` files can still use `bite.html"""..."""`.
+- **Component-owner reactive state:** `Signal<T>`, `Collection<T>`, `Projection`, `Local<T>`, `Memo<T>`, and `Query<K, T>` record which component owners read which handles, rerunning only affected owners and patching only changed holes in the real DOM.
 - **Code-first routing:** `ctx.url()` subscribes to the browser URL, `url.match_path("/channels/:id")` parses typed params/queries, normal `<a href="/channels/2">` links navigate via History API, and `data-transition` or `ctx.navigate_transition` runs View Transitions.
-- **Keyed lists and portals:** Components can move across containers while keeping their DOM nodes and local state intact; portals render overlays (menus, dialogs) into `document.body`.
+- **Keyed lists and portals:** `<for id in ids key id><Row {id} /></for>` reorders with LIS minimal moves and adopts owners across containers while keeping their DOM nodes and local state intact; portals render overlays (menus, dialogs) into `document.body`.
 - **Standalone WASM and thin JS host:** Apps compile to freestanding WebAssembly modules driven by `host/bite.js` in dev and pre-minified `host/bite.min.js` (`12.2 KB` Brotli) in prod, with zero JS runtime needed for users.
 - **Blood `pkg/http` dev/prod server:** `bite` runs on Blood's first-party `http` package with HMR, Brotli, `--proxy`, and SSE via `http.SseHub`.
 
@@ -217,13 +233,13 @@ With `bite dev`, you can edit a form and see the result without reloading the pa
 
 ### Which form values survive?
 
-Try typing a task in [Todo](examples/todo/client/main.blood) without submitting it. Change the button label in [TodoForm](examples/todo/client/components/TodoForm.blood) and save. The draft survives because `TodoApp` stores it in a `bite.Signal<str>`. The binding works in both directions:
+Try typing a task in [Todo](examples/todo/client/main.blood) without submitting it. Change the button label in [TodoForm](examples/todo/client/components/TodoForm.blh) and save. The draft survives because `TodoApp` stores it in a `bite.Signal<str>`. The binding works in both directions:
 
-```blood
-<input type="text" prop:value=${draft} on:input=${ctx.on(edit_draft.with())}>
+```html
+<input type="text" value={draft} on:input={ctx.on(edit_draft.with())}>
 ```
 
-`prop:value` displays the value read from `app.draft.get(mut ctx)`. On each edit, `on:input` runs the `edit_draft` event handler, which copies the new text into the signal:
+`value={draft}` on `<input>` compiles to `prop:value` and displays the value read from `app.draft.get(mut ctx)`. On each edit, `on:input` runs the `edit_draft` event handler, which copies the new text into the signal:
 
 ```blood
 @derive(bite.EventHandler)

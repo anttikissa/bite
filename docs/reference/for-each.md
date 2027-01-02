@@ -24,12 +24,24 @@ Returns a `Hole` (`Hole.Kids`) to interpolate directly inside `bite.html"""...""
 
 ## Example
 
-```blood
-// Mount one keyed Row owner per todo ID:
+In Blood HTML (`.blh`), write `<for ... key ...>` directly:
+
+```html
 let visible_ids = app.summary.get(mut ctx, ...).visible
+
+<ul class="list">
+  <for id in visible_ids key id>
+    <TodoRow {id} />
+  </for>
+</ul>
+```
+
+In plain `.blood` files, call `bite.for_each`:
+
+```blood
 bite.html"""
 <ul class="list">
-  ${bite.for_each(visible_ids, { id => id }, { id => view_row.with(id) })}
+  ${bite.for_each(visible_ids, { id => id }, { id => TodoRow.with(id) })}
 </ul>
 """
 ```

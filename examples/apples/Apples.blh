@@ -1,0 +1,45 @@
+namespace apples
+
+@derive(bind.Pack, bite.Schema)
+pub struct App {
+    pub count: bite.Signal<u64>
+}
+
+pub fn App.new() -> App {
+    let ids = bite.Ids.new()
+    App { count: ids.signal(0) }
+}
+
+@derive(bite.EventHandler)
+fn add(mut app: App, mut ctx: bite.Cx, n: u64) {
+    app.count.set(mut ctx, app.count.untrack() + n)
+}
+
+@derive(bite.EventHandler)
+fn reset(mut app: App, mut ctx: bite.Cx) {
+    app.count.set(mut ctx, 0)
+}
+
+@derive(bite.Component)
+fn view(app: App, mut ctx: bite.Cx) -> bite.View {
+    let count = app.count.get(mut ctx)
+
+    <section class="Apples">
+      <h2 aria-live="polite">
+        <match count>
+          <case 0>No apples</case>
+          <case 1>One apple</case>
+          <case n if (n > 99)>99+ apples</case>
+          <case n>{n} apples</case>
+        </match>
+      </h2>
+
+      <div class="actions">
+        <button type="button" on:click={ctx.on(add.with(1))}>Add one</button>
+        <button type="button" on:click={ctx.on(add.with(50))}>Add 50</button>
+        <if (count > 0)>
+          <button type="button" class="reset" on:click={ctx.on(reset.with())}>Eat them all</button>
+        </if>
+      </div>
+    </section>
+}

@@ -1,0 +1,51 @@
+namespace apilab
+
+// Event handlers
+
+@derive(bite.EventHandler)
+fn set_mode(mut app: ApiLabApp, mut ctx: bite.Cx, ev: bite.Event) { if ev is .Change { text, .. } { app.mode.set(mut ctx, text.clone()) } }
+
+@derive(bite.EventHandler)
+fn set_url(mut app: ApiLabApp, mut ctx: bite.Cx, ev: bite.Event) { if ev is .Input { text, .. } { app.url.set(mut ctx, text.clone()) } }
+
+@derive(bite.EventHandler)
+fn set_body(mut app: ApiLabApp, mut ctx: bite.Cx, ev: bite.Event) { if ev is .Input { text, .. } { app.body.set(mut ctx, text.clone()) } }
+
+@derive(bite.EventHandler)
+fn send(mut app: ApiLabApp, mut ctx: bite.Cx) {
+    ctx.prevent_default()
+    start_request(mut app, mut ctx)
+}
+
+@derive(bite.EventHandler)
+fn stop(mut app: ApiLabApp, mut ctx: bite.Cx) {
+    let req = app.active_req.untrack()
+    if req != 0u32 { ctx.abort(req) }
+    app.active_req.set(mut ctx, 0u32)
+    app.loading.set(mut ctx, false)
+    app.status.set(mut ctx, "Stopped")
+}
+
+// View
+
+pub fn request_form(mode: str, url: str, body: str, active: bool, mut ctx: bite.Cx) -> bite.View {
+    let modes: Vec<(str, str)> = [("GET", "GET stream"), ("POST", "POST stream"), ("SSE", "SSE")]
+    <form class="RequestForm" on:submit={ctx.on(send.with())}>
+      <div class="row">
+        <select aria-label="Method" value={mode} on:change={ctx.on(set_mode.with())}>
+          <for m in modes>
+            <option value={m.0}>{m.1}</option>
+          </for>
+        </select>
+        <input type="text" aria-label="Request URL" spellcheck="false"
+               value={url} on:input={ctx.on(set_url.with())}>
+        <button type="submit" class="send">Send</button>
+        <if active>
+          <button type="button" class="stop" on:click={ctx.on(stop.with())}>Stop</button>
+        </if>
+      </div>
+      <if (mode == "POST")>
+        <textarea aria-label="POST body" placeholder="Request body..." value={body} on:input={ctx.on(set_body.with())}></textarea>
+      </if>
+    </form>
+}

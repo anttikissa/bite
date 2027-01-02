@@ -1,0 +1,28 @@
+namespace sigma
+
+priv fn branch(d: Document, parent: u64, depth: u64, collapsed: Vec<u64>, mut rows: Vec<(u64, u64)>) {
+    let children = d.siblings(parent)
+    for i in 0u64..children.len() {
+        let id = children[children.len() - 1u64 - i]
+        let .Some(l) = d.layers.untrack(id) else { continue }
+        if l.deleted { continue }
+        rows.push((id, depth))
+        if (l.kind == "frame" || l.kind == "group") && !collapsed.contains(id) {
+            branch(d, id, depth + 1u64, collapsed, mut rows)
+        }
+    }
+}
+
+@derive(bite.Component)
+fn Layers(app: Workspace, mut ctx: bite.Cx) -> bite.View {
+    let _ = app.tree.get(mut ctx)
+    let collapsed = app.collapsed.get(mut ctx)
+    let rows: Vec<(u64, u64)> = []
+    branch(app.doc, 0u64, 0u64, collapsed, mut rows)
+    <aside class="Layers">
+      <h2>Layers</h2>
+      <for x in rows key x.0>
+        <Row id={x.0} depth={x.1} />
+      </for>
+    </aside>
+}

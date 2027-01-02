@@ -81,7 +81,7 @@ smoke() { # BASE_URL RELEASE
 # Saves the exact bytes the new server produces as this release's public files.
 fill_public() { # BASE_URL RELEASE_DIR
   local base="$1" dir="$2" f
-  local -a paths=(showcase.js bite.js bite-web.js logo.png favicon.ico snack/bridge.js device/bridge.js kanban/bridge.js styles/Cart.css
+  local -a paths=(showcase.js bite.js bite-web.js logo.png favicon.ico snack/bridge.js device/bridge.js kanban/bridge.js styles/Apples.css
     bite-106/bridge.js bite-106/worklet.js bite-106/Synth.css bite-106/engine.wasm
     bite-106/app.webmanifest bite-106/icon-180.png bite-106/icon-192.png bite-106/icon-512.png bite-106/preview.png)
   for f in "$dir"/server/site/cards/*.png; do paths+=("cards/${f##*/}"); done
@@ -211,9 +211,9 @@ publish_site() {
   scratch=$(mktemp -d "$STAGE/site.XXXXXX")
   step "Rendering website $commit for $id"
   git -C "$REPO" archive "$commit" server/site/Landing.html server/site/home.md 'server/site/*.css' docs README.md BENCHMARKS.md | tar -xf - -C "$scratch"
-  cp "$live/examples/cart/Cart.css" "$scratch/server/site/"
-  mkdir -p "$scratch/examples/cart"
-  cp "$live/examples/cart/Cart.blood" "$scratch/examples/cart/"
+  cp "$live/examples/apples/Apples.css" "$scratch/server/site/"
+  mkdir -p "$scratch/examples/apples"
+  cp "$live/examples/apples/Apples.blh" "$scratch/examples/apples/"
   cp "$live/VERSION" "$scratch/"
   local styles
   styles=$(cd "$scratch/server/site" && sha256sum *.css | sha256sum | cut -c1-16)

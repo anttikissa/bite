@@ -246,7 +246,7 @@ priv fn is_red_flag_entry(name: str, is_dir: bool) -> bool {
         "requirements.txt" | "makefile" | "cmakelists.txt" | "gemfile" | "composer.json" => return true
         _ => {}
     }
-    lower.ends_with(".blood") || lower.ends_with(".ts") || lower.ends_with(".tsx") ||
+    lower.ends_with(".blood") || lower.ends_with(".blh") || lower.ends_with(".ts") || lower.ends_with(".tsx") ||
         lower.ends_with(".js") || lower.ends_with(".jsx") || lower.ends_with(".rs") ||
         lower.ends_with(".go") || lower.ends_with(".py") || lower.ends_with(".c") ||
         lower.ends_with(".cpp") || lower.ends_with(".h") || lower.ends_with(".java") ||
@@ -465,23 +465,24 @@ priv fn template_agents_md(pkg: str, title: str, tmpl: Template) -> str {
     - Bite uses no hidden folder conventions. Every entry point, stylesheet, and server target is declared explicitly in `bite.toml` and `package.blood`.
     - Client packages declare `ffi: Ffi { symbols: ["bite_*"] }` so the WASM host exports are preserved.
 
-    ## Bite reactive model (Solid 2 names)
+    ## Bite reactive model and Blood HTML (`.blh`)
     - Allocate reactive handles with `bite.Ids.new()`:
       - `ids.signal(initial)` -> `bite.Signal<T>` (`get(mut ctx)`, `set(mut ctx, v)`, `untrack()`)
       - `ids.collection()` -> `bite.Collection<T>` (keyed record store by `u64` ID)
       - `ids.projection()` -> `bite.Projection` (one active ID; only old and new rows update)
       - `ids.memo()` -> `bite.Memo<T>` (cached derived computation)
       - `ids.local(initial)` -> `bite.Local<T>` (per-owner component state)
-      - `ids.dom_ref()` -> `bite.DomRef` (attach with `ref=${"$"}{r}`, then `ctx.focus(r)`, `ctx.set_scroll(r, top, left)`)
+      - `ids.dom_ref()` -> `bite.DomRef` (attach with `ref={r}`, then `ctx.focus(r)`, `ctx.set_scroll(r, top, left)`)
     - Derive `@derive(bind.Pack, bite.Schema)` on `App` so hot reload keeps live state intact.
     - `App.parts()` returns `bite.Program<App>`, naming the first state (`init`) and the outermost component (`view`). Add `boot` for an event handler that runs when the app opens, and `url_changed` for one that runs when the URL changes.
-    - `@derive(bite.Component)` marks a function that draws: `fn view_row(app: App, mut ctx: bite.Cx, id: u64) -> bite.View`. Show it with `${"$"}{bite.child(view_row.with(id))}`.
-    - `@derive(bite.EventHandler)` marks a function that handles an event: `fn remove(mut app: App, mut ctx: bite.Cx, id: u64)`. Connect it with `on:click=${"$"}{ctx.on(remove.with(id))}`. Add `ev: bite.Event` to read typed text, keys or server replies.
-    - Never list these functions anywhere. `bite dev` and `bite build` connect them.
+    - Write UI components in `.blh` (Blood HTML) files using standard HTML5 tags, `<if>`/`<else>`, `<match>`/`<case>`, `<for>`, and PascalCase component tags (`<Counter />`, `<TodoRow {id} />`, `<Dialog title="Hi">...</Dialog>`).
+    - `@derive(bite.Component)` marks a component owner: `fn Row(app: App, mut ctx: bite.Cx, id: u64) -> bite.View`. Mount it with `<Row {id} />`.
+    - `@derive(bite.EventHandler)` marks an event handler: `fn remove(mut app: App, mut ctx: bite.Cx, id: u64)`. Connect it with `on:click={ctx.on(remove.with(id))}`. Add `ev: bite.Event` to read typed text, keys, or server replies.
+    - Never list these functions anywhere. `bite dev` and `bite build` compile `.blh` files and connect marked functions automatically.
     - Native server-side HTML rendering uses `bite.render_html(view)` or `bite.render_app(...)`.
 
     ## Component & CSS rules
-    - Organize each UI piece as `<Name>.blood` + colocated `<Name>.css` with root class `.Name` (for example `.Counter` in `Counter.blood` + `Counter.css`).
+    - Organize each UI piece as `<Name>.blh` + colocated `<Name>.css` with root class `.Name` (for example `.Counter` in `Counter.blh` + `Counter.css`).
     - Use PascalCase ONLY for components; use lowercase for parts and modifiers (`.value`, `.actions`, `.active`).
     - Scope all component rules with native CSS nesting and direct-child combinators (`>`) inside `.Name { > .part { ... } }` so rules never leak into child components.
     - Avoid BEM/Tailwind/app prefixes (`app-btn`, `Counter-head`).
@@ -604,7 +605,7 @@ priv fn template_counter_css() -> str {
     """
 }
 
-priv fn template_counter_blood(pkg: str) -> str {
+priv fn template_counter_blh(pkg: str) -> str {
     """
     namespace ${pkg}
 
@@ -619,18 +620,17 @@ priv fn template_counter_blood(pkg: str) -> str {
     // View
 
     @derive(bite.Component)
-    fn view_counter(app: App, mut ctx: bite.Cx) -> bite.View {
+    fn Counter(app: App, mut ctx: bite.Cx) -> bite.View {
         let count = app.count.get(mut ctx)
-        bite.html\"\"\"
+
         <div class="Counter">
-          <span class="value">${"$"}{count}</span>
+          <span class="value">{count}</span>
           <div class="actions">
-            <button type="button" on:click=${"$"}{ctx.on(add.with(-1i64))}>-1</button>
-            <button type="button" class="primary" on:click=${"$"}{ctx.on(add.with(1i64))}>+1</button>
-            <button type="button" on:click=${"$"}{ctx.on(reset.with())}>Reset</button>
+            <button type="button" on:click={ctx.on(add.with(-1i64))}>-1</button>
+            <button type="button" class="primary" on:click={ctx.on(add.with(1i64))}>+1</button>
+            <button type="button" on:click={ctx.on(reset.with())}>Reset</button>
           </div>
         </div>
-        \"\"\"
     }
     """
 }
@@ -662,13 +662,11 @@ priv fn template_basic_main(pkg: str, title: str) -> str {
 
     @derive(bite.Component)
     fn view(app: App, mut ctx: bite.Cx) -> bite.View {
-        bite.html\"\"\"
         <main class="App">
           <h1>${title}</h1>
-          <p class="sub">Edit client/main.blood and save to see live hot reload.</p>
-          ${"$"}{bite.child(view_counter.with())}
+          <p class="sub">Edit client/main.blh and save to see live hot reload.</p>
+          <Counter />
         </main>
-        \"\"\"
     }
 
     test "counter starts at zero and renders" {
@@ -701,11 +699,9 @@ priv fn template_bare_main(pkg: str, title: str) -> str {
 
     @derive(bite.Component)
     fn view(app: App) -> bite.View {
-        bite.html\"\"\"
         <main class="App">
           <h1>${title}</h1>
         </main>
-        \"\"\"
     }
 
     test "app renders title" {
@@ -915,17 +911,15 @@ priv fn template_fullstack_note_row_css() -> str {
     """
 }
 
-priv fn template_fullstack_note_row_blood(pkg: str) -> str {
+priv fn template_fullstack_note_row_blh(pkg: str) -> str {
     """
     namespace ${pkg}.client
 
     pub fn view_note_row(note: ${pkg}.common.Note, ctx: bite.Cx) -> bite.View {
-        bite.html\"\"\"
         <li class="NoteRow">
-          <span class="text">${"$"}{note.text}</span>
-          <button type="button" class="remove" on:click=${"$"}{ctx.on(delete_note.with(note.id))}>Delete</button>
+          <span class="text">{note.text}</span>
+          <button type="button" class="remove" on:click={ctx.on(delete_note.with(note.id))}>Delete</button>
         </li>
-        \"\"\"
     }
     """
 }
@@ -1075,22 +1069,28 @@ priv fn template_fullstack_client(pkg: str, title: str) -> str {
         let notes = app.notes.get(mut ctx)
         let draft = app.draft.get(mut ctx)
         let notice = app.notice.get(mut ctx)
-        bite.html\"\"\"
+
         <main class="App">
           <h1>${title}</h1>
           <p class="sub">Notes saved in SQLite and synced live over SSE.</p>
-          ${"$"}{if !notice.is_empty() { bite.html"<p class='Notice'>${"$"}{notice}</p>" } else { bite.none() }}
-          <form class="NoteForm" on:submit=${"$"}{ctx.on(add_note.with())}>
-            <input type="text" placeholder="Write a note..." value=${"$"}{draft} on:input=${"$"}{ctx.on(edit_draft.with())} />
+          <if !notice.is_empty()>
+            <p class="Notice">{notice}</p>
+          </if>
+          <form class="NoteForm" on:submit={ctx.on(add_note.with())}>
+            <input type="text" placeholder="Write a note..." value={draft} on:input={ctx.on(edit_draft.with())}>
             <button type="submit">Add</button>
           </form>
-          ${"$"}{if notes.is_empty() {
-              bite.html"<p class='sub'>No notes yet.</p>"
-          } else {
-              bite.html"<ul class='NoteList'>${"$"}{bite.for_each_view(notes, { note => view_note_row(note, ctx) })}</ul>"
-          }}
+          <if notes.is_empty()>
+            <p class="sub">No notes yet.</p>
+          </if>
+          <else>
+            <ul class="NoteList">
+              <for note in notes>
+                {view_note_row(note, ctx)}
+              </for>
+            </ul>
+          </else>
         </main>
-        \"\"\"
     }
 
     test "the page renders without notes" {
@@ -1122,9 +1122,9 @@ pub fn build_template_files(pkg: str, title: str, tmpl: Template, ver: str) -> V
             files.push(NewFile { path: "bite.toml", content: toml })
             files.push(NewFile { path: "AGENTS.md", content: template_agents_md(pkg, title, tmpl) })
             files.push(NewFile { path: ".gitignore", content: template_gitignore() })
-            files.push(NewFile { path: "client/main.blood", content: template_basic_main(pkg, title) })
+            files.push(NewFile { path: "client/main.blh", content: template_basic_main(pkg, title) })
             files.push(NewFile { path: "client/styles.css", content: template_styles_css() })
-            files.push(NewFile { path: "client/components/Counter.blood", content: template_counter_blood(pkg) })
+            files.push(NewFile { path: "client/components/Counter.blh", content: template_counter_blh(pkg) })
             files.push(NewFile { path: "client/components/Counter.css", content: template_counter_css() })
         }
         .Bare => {
@@ -1146,7 +1146,7 @@ pub fn build_template_files(pkg: str, title: str, tmpl: Template, ver: str) -> V
             files.push(NewFile { path: "bite.toml", content: toml })
             files.push(NewFile { path: "AGENTS.md", content: template_agents_md(pkg, title, tmpl) })
             files.push(NewFile { path: ".gitignore", content: template_gitignore() })
-            files.push(NewFile { path: "client/main.blood", content: template_bare_main(pkg, title) })
+            files.push(NewFile { path: "client/main.blh", content: template_bare_main(pkg, title) })
             files.push(NewFile { path: "client/styles.css", content: template_styles_css() })
         }
         .Fullstack => {
@@ -1181,9 +1181,9 @@ pub fn build_template_files(pkg: str, title: str, tmpl: Template, ver: str) -> V
             files.push(NewFile { path: ".gitignore", content: template_gitignore() })
             files.push(NewFile { path: "common/models.blood", content: template_fullstack_models(pkg) })
             files.push(NewFile { path: "server/main.blood", content: template_fullstack_server(pkg) })
-            files.push(NewFile { path: "client/main.blood", content: template_fullstack_client(pkg, title) })
+            files.push(NewFile { path: "client/main.blh", content: template_fullstack_client(pkg, title) })
             files.push(NewFile { path: "client/styles.css", content: template_fullstack_styles_css() })
-            files.push(NewFile { path: "client/components/NoteRow.blood", content: template_fullstack_note_row_blood(pkg) })
+            files.push(NewFile { path: "client/components/NoteRow.blh", content: template_fullstack_note_row_blh(pkg) })
             files.push(NewFile { path: "client/components/NoteRow.css", content: template_fullstack_note_row_css() })
         }
     }

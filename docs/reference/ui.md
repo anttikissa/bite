@@ -2,9 +2,9 @@
 
 `bite.Program` says where an app starts. `@derive(bite.Component)` marks a function that draws, and `@derive(bite.EventHandler)` marks a function that handles an event.
 
-> **Compared to Solid 2 and React:**
-> - A component is a function, as in both. Like [SolidJS 2.0](https://docs.solidjs.com), Bite tracks which component read which data, so only those components run again.
-> - Event handlers are named functions with arguments instead of closures.
+> **Compared to Vue 3, MobX, Solid 2, and React:**
+> - A component is a plain Blood function. Like [Vue 3](https://vuejs.org/guide/extras/reactivity-in-depth.html), [MobX](https://mobx.js.org/understanding-reactivity.html), and [Preact Signals](https://preactjs.com/guide/v10/signals/), Bite tracks which component owner read which handles and reruns only those owners when state changes, patching flat template holes with no virtual DOM. See [How Bite Works Under the Hood](/docs/concepts/how-bite-works).
+> - Event handlers are named functions with typed arguments instead of closures.
 
 ## Type signature
 
@@ -28,10 +28,10 @@ pub struct Program<S> {
 
 - The first parameter is the app: `app: App` in a component, `mut app: App` in an event handler.
 - `mut ctx: bite.Cx` and `ev: bite.Event` are recognized by type and can be left out. Only event handlers can take an `Event`.
-- All other parameters are arguments, and their types need `bind.Pack`. `f.with(..)` takes them in the same order.
+- All other parameters are typed props (and their types need `bind.Pack`, except an optional `children: bite.View` parameter). `@derive(bite.Component)` generates `{Name}.with(..)`, `{Name}Props`, and `{Name}.tag(..)` so PascalCase components work directly as tags in `.blh` (`<TodoRow {id} />`, `<Dialog title="Hi">...</Dialog>`).
 - Keep components free of side effects. Change state in event handlers.
 
-Pass `view_row.with(id)` to `bite.child`, `bite.for_each` or `bite.portal`. Pass `remove.with(id)` to `ctx.on`.
+Mount components with `<Row {id} />` in `.blh` (or `bite.child(Row.with(id))`, `bite.for_each`, or `bite.portal` in `.blood`). Pass `remove.with(id)` to `ctx.on`.
 
 ## Example
 

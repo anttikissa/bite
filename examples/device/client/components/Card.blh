@@ -1,0 +1,26 @@
+namespace device
+
+pub struct CardText {
+    pub title: str
+    pub help: str
+    pub start: str
+    pub stop: str
+}
+
+/// One device feature: what it shows, its button, and why it is not available.
+fn view_card(app: DeviceApp, f: Feature, text: CardText, body: bite.View, mut ctx: bite.Cx) -> bite.View {
+    let status = app.status(f, mut ctx)
+    let uses_media = f != .Location && f != .Compass
+    <article class="Card">
+      <h2>{text.title}</h2>
+      <p class="help">{text.help}</p>
+      {body}
+      <match status.phase>
+        <case .Off><button type="button" class="primary" prop:disabled={uses_media && app.media_busy(mut ctx)} on:click={ctx.on(start.with(f))}>{text.start}</button></case>
+        <case .Starting><button type="button" class="primary" disabled>Starting...</button></case>
+        <case .On><button type="button" on:click={ctx.on(stop.with(f))}>{text.stop}</button></case>
+      </match>
+      <if !status.error.is_empty()><p class="error" role="alert">{status.error}</p></if>
+      <if uses_media>{app.clip_list(f, mut ctx)}</if>
+    </article>
+}

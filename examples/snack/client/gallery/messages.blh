@@ -1,0 +1,165 @@
+namespace snack.client
+
+pub fn view_section_messages(app: SnackApp, mut ctx: bite.Cx) -> bite.View {
+    let m1_opt = app.messages.get(mut ctx, DEMO_MSG_BASE + 1u64)
+    let m4_opt = app.messages.get(mut ctx, DEMO_MSG_BASE + 4u64)
+    let m10_opt = app.messages.get(mut ctx, DEMO_MSG_BASE + 10u64)
+    let m11_opt = app.messages.get(mut ctx, DEMO_MSG_BASE + 11u64)
+    let m12_opt = app.messages.get(mut ctx, DEMO_MSG_BASE + 12u64)
+
+    <section class="card">
+      <div class="head">
+        <div class="meta">
+          <div class="title-row">
+            <h3>MessageActions</h3>
+            <span class="file">MessageActions.blh · MessageActions.css</span>
+          </div>
+          <p>Floating hover action toolbar shown statically here so every icon, active state, and hover tooltip can be inspected without chasing hover.</p>
+        </div>
+      </div>
+      <div class="body">
+        <div class="grid-2">
+          <div>
+            <p class="label">Own Message (can_edit = true, saved active)</p>
+            <div class="actions-frame">
+              <if (m1_opt is .Some(m))>{view_message_actions(m, true, mut ctx)}</if>
+            </div>
+          </div>
+          <div>
+            <p class="label">Teammate Message (can_edit = false, pinned active)</p>
+            <div class="actions-frame">
+              <if (m4_opt is .Some(m))>{view_message_actions(m, false, mut ctx)}</if>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="head">
+        <div class="meta">
+          <div class="title-row">
+            <h3>Reactions</h3>
+            <span class="file">Reactions.blh · Reactions.css</span>
+          </div>
+          <p>Interactive emoji reaction pills. Click any pill to toggle your vote and count, or click + to open the anchored EmojiPicker.</p>
+        </div>
+      </div>
+      <div class="body">
+        <div class="frame padded">
+          <if (m1_opt is .Some(m))>{view_reactions(m, mut ctx)}</if>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="head">
+        <div class="meta">
+          <div class="title-row">
+            <h3>Gallery</h3>
+            <span class="file">Gallery.blh · Gallery.css</span>
+          </div>
+          <p>Responsive attachment layouts for 1 (.single), 2 (.pair), and 3+ (.multi) images. Click any image to open Lightbox.</p>
+        </div>
+      </div>
+      <div class="body">
+        <div class="grid-2">
+          <div>
+            <p class="label">Single (.single)</p>
+            <div class="frame padded">
+              <if (m10_opt is .Some(m))>{view_gallery(m.id, m.attachments, mut ctx)}</if>
+            </div>
+          </div>
+          <div>
+            <p class="label">Pair (.pair)</p>
+            <div class="frame padded">
+              <if (m11_opt is .Some(m))>{view_gallery(m.id, m.attachments, mut ctx)}</if>
+            </div>
+          </div>
+        </div>
+        <div>
+          <p class="label">Multi (.multi)</p>
+          <div class="frame padded">
+            <if (m12_opt is .Some(m))>{view_gallery(m.id, m.attachments, mut ctx)}</if>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="head">
+        <div class="meta">
+          <div class="title-row">
+            <h3>Message</h3>
+            <span class="file">Message.blh · Message.css</span>
+          </div>
+          <p>All message variants live: standard with gallery/reactions/thread link, grouped follow-up, UnreadLine + unread BiteBot APP, pinned + edited, thread broadcast, pending, and deleted tombstone.</p>
+        </div>
+        <div class="acts">
+          <button type="button" class="btn" on:click={ctx.on(reset_comp_demos.with())}>Reset demo messages</button>
+        </div>
+      </div>
+      <div class="body">
+        <div class="frame feed-frame">
+          <Message id={DEMO_MSG_BASE + 1u64} grouped={false} show_new_line={false} is_unread={false} />
+          <Message id={DEMO_MSG_BASE + 2u64} grouped show_new_line={false} is_unread={false} />
+          <Message id={DEMO_MSG_BASE + 3u64} grouped={false} show_new_line is_unread />
+          <Message id={DEMO_MSG_BASE + 4u64} grouped={false} show_new_line={false} is_unread={false} />
+          <Message id={DEMO_MSG_BASE + 5u64} grouped={false} show_new_line={false} is_unread={false} />
+          <Message id={DEMO_MSG_BASE + 6u64} grouped={false} show_new_line={false} is_unread={false} />
+          <Message id={DEMO_MSG_BASE + 7u64} grouped={false} show_new_line={false} is_unread={false} />
+        </div>
+      </div>
+    </section>
+}
+
+pub fn view_section_editors(app: SnackApp, mut ctx: bite.Cx) -> bite.View {
+    let is_inline_editing = app.editing_msg.untrack() is .Some(_)
+    let typing_who = app.typing_user.get(mut ctx)
+
+    <section class="card">
+      <div class="head">
+        <div class="meta">
+          <div class="title-row">
+            <h3>Composer</h3>
+            <span class="file">Composer.blh · Composer.css</span>
+          </div>
+          <p>Rich markdown composer with formatting toolbar, Write/Preview toggle, @ / # / : autocomplete, image drag-reorder, and typing indicator. Demo sends stay local.</p>
+        </div>
+        <div class="acts">
+          <button type="button" class="btn" on:click={ctx.on(toggle_demo_typing.with())}>
+            {if typing_who.is_empty() { "Show typing indicator" } else { "Clear typing indicator" }}
+          </button>
+          <button type="button" class="btn" on:click={ctx.on(stage_demo_composer_atts.with())}>Stage demo images</button>
+        </div>
+      </div>
+      <div class="body">
+        <div class="frame composer-frame">
+          <Composer />
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="head">
+        <div class="meta">
+          <div class="title-row">
+            <h3>MessageEditor</h3>
+            <span class="file">MessageEditor.blh · MessageEditor.css</span>
+          </div>
+          <p>Inline message editor with formatting shortcuts (Cmd+B/I/Shift+X/E), Cmd+Z undo, Write/Preview toggle, and attachment caption/reorder controls.</p>
+        </div>
+      </div>
+      <div class="body">
+        <div class="frame padded">
+          <if is_inline_editing>
+            <div class="row">
+              <span>MessageEditor is currently active inline on a demo message above.</span>
+              <button type="button" class="btn" on:click={ctx.on(cancel_edit_msg.with())}>Cancel inline edit</button>
+            </div>
+          </if>
+          <else>{view_message_editor(app, mut ctx)}</else>
+        </div>
+      </div>
+    </section>
+}

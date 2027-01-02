@@ -31,7 +31,7 @@ done
 BITE_BLOOD_VERSION=$(blood --version)
 BITE_HASH_FILE=$(mktemp)
 trap 'rm -f "$BITE_HASH_FILE"' EXIT
-find cli pkg server examples size -name '*.blood' -type f -exec sha256sum {} + | sort -k 2 > "$BITE_HASH_FILE"
+find cli pkg server examples size \( -name '*.blood' -o -name '*.blh' \) -type f -exec sha256sum {} + | sort -k 2 > "$BITE_HASH_FILE"
 export BITE_BLOOD_VERSION BITE_HASH_FILE
 
 if [ "${BITE_DEPLOY:-0}" != "1" ]; then
@@ -67,6 +67,7 @@ orderbook.root:dist/examples/orderbook
 logs.root:dist/examples/logs
 apilab.root:dist/examples/apilab
 todo.root:dist/examples/todo
+apples.root:dist/examples/apples
 cart.root:dist/examples/cart
 bench.root:dist/examples/bench
 collab.root:dist/examples/collab

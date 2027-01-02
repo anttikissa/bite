@@ -1,0 +1,33 @@
+namespace kanban_stats
+
+// Event handlers
+
+@derive(bite.EventHandler)
+fn simulate(mut app: StatsApp, mut ctx: bite.Cx) {
+    let c = app.counts.untrack()
+    for p in 0u64..3u64 {
+        if c[6u64 + p] > 0i64 { c[6u64 + p] -= 1i64; c[9u64 + p] += 1i64 }
+        else if c[3u64 + p] > 0i64 { c[3u64 + p] -= 1i64; c[6u64 + p] += 1i64 }
+        else if c[p] > 0i64 { c[p] -= 1i64; c[3u64 + p] += 1i64 }
+    }
+    app.counts.set(mut ctx, move c)
+}
+
+@derive(bite.EventHandler)
+fn reset(mut app: StatsApp, mut ctx: bite.Cx) { app.counts.set(mut ctx, initial_counts()) }
+
+// View
+
+pub fn view_stats_header(total: i64, done: i64, mut ctx: bite.Cx) -> bite.View {
+    let pct = if total > 0i64 { (done * 100i64) / total } else { 0i64 }
+    <header class="StatsHeader">
+      <div class="title">
+        <h1>Kanban Analytics</h1>
+        <p class="sub">Priority by column matrix with live rollups ({done} / {total} done · {pct}%)</p>
+      </div>
+      <div class="actions">
+        <button type="button" class="btn" on:click={ctx.on(simulate.with())}>Advance sprint</button>
+        <button type="button" class="btn ghost" on:click={ctx.on(reset.with())}>Reset</button>
+      </div>
+    </header>
+}

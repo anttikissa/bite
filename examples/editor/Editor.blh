@@ -1,0 +1,488 @@
+/// Rich Markdown Editor spike in Bite:
+/// - Single-writer `<textarea>` (DOM owns typing & IME; Blood syncs on non-composing `input` + `compositionend`)
+/// - Shared UTF-16 <-> UTF-8 offset conversion (emoji-safe) + Blood-owned inverse-edit undo/redo
+/// - Two-beat `Q_CARET_RECT` + `bite.portal("body", SlashMenu.with())` caret-anchored slash menu
+/// - Incremental block-level live Markdown preview via `bite.Collection` + `bite.for_each`
+namespace editor
+
+// State
+
+@derive(Eq, bind.Pack, bite.Schema)
+pub struct Block {
+    pub kind: u8 // 0=p, 1=h1, 2=h2, 3=quote, 4=code, 5=li
+    pub text: str
+}
+@derive(bind.Pack, bite.Schema)
+pub struct EditorApp {
+    pub doc: bite.Signal<str>
+    pub blocks: bite.Collection<Block>
+    pub undo: Vec<bite.EditOp>
+    pub redo: Vec<bite.EditOp>
+    pub sel_start_u16: u32
+    pub sel_end_u16: u32
+    pub slash_open: bite.Signal<bool>
+    pub slash_at_u16: u32
+    pub slash_idx: bite.Signal<u32>
+    pub slash_x: bite.Signal<i64>
+    pub slash_y: bite.Signal<i64>
+    pub status: bite.Signal<str>
+    pub mob_preview: bite.Signal<bool>
+    pub input_ref: bite.DomRef
+}
+
+const SLASH_COUNT: u32 = 4u32
+
+priv fn slash_label(idx: u32) -> str {
+    match idx {
+        0u32 => "Heading 2"
+        1u32 => "Quote"
+        2u32 => "Code block"
+        _ => "Checklist item"
+    }
+}
+
+priv fn slash_snippet(idx: u32) -> str {
+    match idx {
+        0u32 => "## Section heading\n"
+        1u32 => "> Key takeaway\n"
+        2u32 => "```blood\nlet x = 42\n```\n"
+        _ => "- [ ] Follow-up item\n"
+    }
+}
+
+priv fn starts_with(s: str, pre: str) -> bool {
+    if pre.len() > s.len() { return false }
+    for i in 0..pre.len() {
+        if s.byte(i) != pre.byte(i) { return false }
+    }
+    true
+}
+
+priv fn slice_from(s: str, start: u64) -> str {
+    if start >= s.len() { return "" }
+    let b = std.bytes.Bytes.with_capacity(s.len() - start)
+    for i in start..s.len() { b.push_byte(s.byte(i)) }
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+priv fn parse_blocks(doc: str) -> Vec<Block> {
+    let out: Vec<Block> = []
+    let n = doc.len()
+    let i: u64 = 0u64
+    let in_code = false
+    let code_buf = ""
+    while i <= n {
+        let start = i
+        while i < n && doc.byte(i) != 10u8 { i += 1u64 }
+        let line_b = std.bytes.Bytes.with_capacity(i - start)
+        for j in start..i { line_b.push_byte(doc.byte(j)) }
+        let line = std.text.from_utf8_lossy(line_b.view_of())
+        if starts_with(line, "```") {
+            if in_code {
+                out.push(Block { kind: 4u8, text: code_buf.clone() })
+                code_buf = ""
+                in_code = false
+            } else {
+                in_code = true
+                code_buf = ""
+            }
+        } else if in_code {
+            if !code_buf.is_empty() { code_buf.push("\n") }
+            code_buf.push(line)
+        } else if !line.is_empty() {
+            if starts_with(line, "# ") {
+                out.push(Block { kind: 1u8, text: slice_from(line, 2u64) })
+            } else if starts_with(line, "## ") {
+                out.push(Block { kind: 2u8, text: slice_from(line, 3u64) })
+            } else if starts_with(line, "> ") {
+                out.push(Block { kind: 3u8, text: slice_from(line, 2u64) })
+            } else if starts_with(line, "- ") {
+                out.push(Block { kind: 5u8, text: slice_from(line, 2u64) })
+            } else {
+                out.push(Block { kind: 0u8, text: move line })
+            }
+        }
+        if i == n { break }
+        i += 1u64
+    }
+    if in_code && !code_buf.is_empty() {
+        out.push(Block { kind: 4u8, text: move code_buf })
+    }
+    out
+}
+
+priv fn sync_blocks(mut blocks: bite.Collection<Block>, mut ctx: bite.Cx, doc: str) {
+    let parsed = parse_blocks(doc)
+    let prev_ids = blocks.untrack_ids()
+    for i in 0..parsed.len() {
+        let id = (i + 1u64)
+        let same = match blocks.untrack(id) {
+            .Some(old) => old.kind == parsed[i].kind && old.text == parsed[i].text
+            .None => false
+        }
+        if !same {
+            blocks.put(mut ctx, id, Block { kind: parsed[i].kind, text: parsed[i].text.clone() })
+        }
+    }
+    for old_id in prev_ids {
+        if old_id > parsed.len() {
+            blocks.remove(mut ctx, old_id)
+        }
+    }
+}
+
+fn EditorApp.new() -> EditorApp {
+    let ids = bite.Ids.new()
+    let initial = "# Bite Markdown Editor\n\nType `/` anywhere for a caret-anchored portal menu, or test multi-byte emoji: päivä 😀 x.\n\n## Verified contracts\n- Single-writer textarea with Chromium IME `compositionend` sync\n- Shared UTF-16 <-> UTF-8 offset conversion\n- Blood-owned inverse-edit Undo and Redo\n\n> Try Cmd/Ctrl+Z or the toolbar buttons above."
+    let doc = ids.signal(initial.clone())
+    let blocks: bite.Collection<Block> = ids.collection()
+    let slash_open = ids.signal(false)
+    let slash_idx = ids.signal(0u32)
+    let slash_x = ids.signal(24i64)
+    let slash_y = ids.signal(120i64)
+    let status = ids.signal("Ready · Type / for commands")
+    let mob_preview = ids.signal(false)
+    let input_ref = ids.dom_ref()
+    let ctx = bite.Cx.new(0u32, 0u32, bite.LocalStore.new())
+    sync_blocks(mut blocks, mut ctx, initial)
+    EditorApp {
+        doc
+        blocks
+        undo: []
+        redo: []
+        sel_start_u16: 0u32
+        sel_end_u16: 0u32
+        slash_open
+        slash_at_u16: 0u32
+        slash_idx
+        slash_x
+        slash_y
+        status
+        mob_preview
+        input_ref
+    }
+}
+
+priv fn apply_programmatic_splice(mut app: EditorApp, mut ctx: bite.Cx, at_u16: u32, del_u16: u32, ins: str, sel_after: u32) {
+    let old_doc = app.doc.untrack()
+    let next_doc = bite.apply_utf16_splice(old_doc, at_u16, del_u16, ins)
+    let op = bite.diff_utf16_edit(old_doc, next_doc, app.sel_start_u16, sel_after)
+    app.undo.push(move op)
+    app.redo.clear()
+    app.doc.set(mut ctx, next_doc.clone())
+    app.sel_start_u16 = sel_after
+    app.sel_end_u16 = sel_after
+    sync_blocks(mut app.blocks, mut ctx, next_doc)
+    ctx.splice_value(app.input_ref, at_u16, del_u16, ins)
+    ctx.set_selection(app.input_ref, sel_after, sel_after)
+    ctx.focus(app.input_ref)
+}
+
+priv fn apply_style_toggle(mut app: EditorApp, mut ctx: bite.Cx, bit: u8) {
+    let old_doc = app.doc.untrack()
+    let res = toggle_inline_style(old_doc, app.sel_start_u16, app.sel_end_u16, bit)
+    if res.text == old_doc { return }
+    let op = bite.diff_utf16_edit(old_doc, res.text, app.sel_start_u16, res.sel_end_u16)
+    let splice_at = op.at_u16
+    let splice_del = op.del_u16
+    let splice_ins = op.ins.clone()
+    app.undo.push(move op)
+    app.redo.clear()
+    app.doc.set(mut ctx, res.text.clone())
+    app.sel_start_u16 = res.sel_start_u16
+    app.sel_end_u16 = res.sel_end_u16
+    sync_blocks(mut app.blocks, mut ctx, res.text)
+    ctx.splice_value(app.input_ref, splice_at, splice_del, splice_ins)
+    ctx.set_selection(app.input_ref, res.sel_start_u16, res.sel_end_u16)
+    ctx.focus(app.input_ref)
+}
+
+priv fn sync_user_text(mut app: EditorApp, mut ctx: bite.Cx, text: str, sel_start_u16: u32, sel_end_u16: u32, from_ime: bool) {
+    let old_doc = app.doc.untrack()
+    if text != old_doc {
+        let op = bite.diff_utf16_edit(old_doc, text, app.sel_start_u16, sel_end_u16)
+        let typed_slash = op.del_u16 == 0u32 && !op.ins.is_empty() && op.ins.byte(op.ins.len() - 1u64) == 47u8
+        app.undo.push(move op)
+        app.redo.clear()
+        app.doc.set(mut ctx, text.clone())
+        sync_blocks(mut app.blocks, mut ctx, text)
+        if typed_slash {
+            app.slash_at_u16 = if sel_end_u16 > 0u32 { sel_end_u16 - 1u32 } else { 0u32 }
+            app.slash_idx.set(mut ctx, 0u32)
+            app.slash_open.set(mut ctx, true)
+            ctx.query_caret_rect(1u32, app.input_ref, ctx.on(place_slash_menu.with()))
+            ctx.query_viewport(2u32, ctx.on(place_slash_menu.with()))
+            app.status.set(mut ctx, "Slash menu open (Arrow/Enter/Esc)")
+        } else if app.slash_open.untrack() {
+            app.slash_open.set(mut ctx, false)
+        }
+        if from_ime {
+            app.status.set(mut ctx, "IME committed · ${bite.utf16_len(text)} UTF-16 / ${text.len()} UTF-8 B")
+        } else if !typed_slash {
+            app.status.set(mut ctx, "Synced · ${bite.utf16_len(text)} UTF-16 / ${text.len()} UTF-8 B")
+        }
+    }
+    app.sel_start_u16 = sel_start_u16
+    app.sel_end_u16 = sel_end_u16
+}
+
+// Event handlers
+
+@derive(bite.EventHandler)
+fn undo(mut app: EditorApp, mut ctx: bite.Cx) {
+    let .Some(op) = (try app.undo.pop()).ok() else { return }
+    let cur = app.doc.untrack()
+    let del_u16 = bite.utf16_len(op.ins)
+    let restored = bite.apply_utf16_splice(cur, op.at_u16, del_u16, op.prev_text)
+    app.doc.set(mut ctx, restored.clone())
+    app.sel_start_u16 = op.sel_before
+    app.sel_end_u16 = op.sel_before
+    sync_blocks(mut app.blocks, mut ctx, restored)
+    ctx.splice_value(app.input_ref, op.at_u16, del_u16, op.prev_text)
+    ctx.set_selection(app.input_ref, op.sel_before, op.sel_before)
+    ctx.focus(app.input_ref)
+    app.redo.push(move op)
+    app.status.set(mut ctx, "Undo (${app.undo.len()} left)")
+}
+
+@derive(bite.EventHandler)
+fn redo(mut app: EditorApp, mut ctx: bite.Cx) {
+    let .Some(op) = (try app.redo.pop()).ok() else { return }
+    let cur = app.doc.untrack()
+    let del_u16 = bite.utf16_len(op.prev_text)
+    let reapplied = bite.apply_utf16_splice(cur, op.at_u16, del_u16, op.ins)
+    app.doc.set(mut ctx, reapplied.clone())
+    app.sel_start_u16 = op.sel_after
+    app.sel_end_u16 = op.sel_after
+    sync_blocks(mut app.blocks, mut ctx, reapplied)
+    ctx.splice_value(app.input_ref, op.at_u16, del_u16, op.ins)
+    ctx.set_selection(app.input_ref, op.sel_after, op.sel_after)
+    ctx.focus(app.input_ref)
+    app.undo.push(move op)
+    app.status.set(mut ctx, "Redo (${app.redo.len()} left)")
+}
+
+/// Puts the slash menu at the caret and keeps it inside the window.
+@derive(bite.EventHandler)
+fn place_slash_menu(mut app: EditorApp, mut ctx: bite.Cx, ev: bite.Event) {
+    let .Measure { rects } = ev else { return }
+    let cx_px: f32 = 24.0f32
+    let cy_px: f32 = 120.0f32
+    let ch_px: f32 = 22.0f32
+    let vw: f32 = 1024.0f32
+    let vh: f32 = 768.0f32
+    for r in rects {
+        if r.query_id == 1u32 { cx_px = r.x; cy_px = r.y; ch_px = r.h }
+        else if r.query_id == 2u32 { vw = r.w; vh = r.h }
+    }
+    let menu_w: f32 = 220.0f32
+    let menu_h: f32 = 180.0f32
+    let px = if cx_px + menu_w > vw - 12.0f32 { vw - menu_w - 12.0f32 } else { cx_px }
+    let py = if cy_px + ch_px + menu_h > vh - 12.0f32 { cy_px - menu_h - 6.0f32 } else { cy_px + ch_px + 6.0f32 }
+    let fx = if px < 12.0f32 { 12i64 } else { px.to_i64() }
+    let fy = if py < 12.0f32 { 12i64 } else { py.to_i64() }
+    app.slash_x.set(mut ctx, fx)
+    app.slash_y.set(mut ctx, fy)
+}
+
+@derive(bite.EventHandler)
+fn before_input(mut app: EditorApp, mut ctx: bite.Cx, ev: bite.Event) {
+    if ev is .Input { input_type, .. } {
+        if input_type == "historyUndo" {
+            ctx.prevent_default()
+            undo(mut app, mut ctx)
+        } else if input_type == "historyRedo" {
+            ctx.prevent_default()
+            redo(mut app, mut ctx)
+        }
+    }
+}
+
+@derive(bite.EventHandler)
+fn input(mut app: EditorApp, mut ctx: bite.Cx, ev: bite.Event) {
+    if ev is .Input { text, sel_start_u16, sel_end_u16, composing, .. } {
+        if composing {
+            app.status.set(mut ctx, "IME composing...")
+            return
+        }
+        sync_user_text(mut app, mut ctx, text, sel_start_u16, sel_end_u16, false)
+    }
+}
+
+@derive(bite.EventHandler)
+fn select(mut app: EditorApp, mut ctx: bite.Cx, ev: bite.Event) {
+    if ev is .Input { sel_start_u16, sel_end_u16, .. } {
+        app.sel_start_u16 = sel_start_u16
+        app.sel_end_u16 = sel_end_u16
+    }
+}
+
+@derive(bite.EventHandler)
+fn end_composition(mut app: EditorApp, mut ctx: bite.Cx, ev: bite.Event) {
+    if ev is .CompositionEnd { text, sel_start_u16, sel_end_u16 } {
+        sync_user_text(mut app, mut ctx, text, sel_start_u16, sel_end_u16, true)
+    }
+}
+
+@derive(bite.EventHandler)
+fn press_key(mut app: EditorApp, mut ctx: bite.Cx, ev: bite.Event) {
+    if ev is .Key { key, mods, composing } {
+        // Never intercept Enter/navigation during IME composition!
+        if composing { return }
+        let mod_cmd = (mods & (bite.MOD_CTRL | bite.MOD_META)) != 0u8
+        let mod_shift = (mods & bite.MOD_SHIFT) != 0u8
+        if mod_cmd && (key == "z" || key == "Z") {
+            ctx.prevent_default()
+            if mod_shift { redo(mut app, mut ctx) } else { undo(mut app, mut ctx) }
+            return
+        }
+        if mod_cmd && (key == "b" || key == "B") {
+            ctx.prevent_default()
+            apply_style_toggle(mut app, mut ctx, STYLE_BOLD)
+            return
+        }
+        if mod_cmd && (key == "i" || key == "I") {
+            ctx.prevent_default()
+            apply_style_toggle(mut app, mut ctx, STYLE_ITALIC)
+            return
+        }
+        if mod_cmd && (key == "e" || key == "E") {
+            ctx.prevent_default()
+            apply_style_toggle(mut app, mut ctx, STYLE_CODE)
+            return
+        }
+        if mod_cmd && mod_shift && (key == "x" || key == "X") {
+            ctx.prevent_default()
+            apply_style_toggle(mut app, mut ctx, STYLE_STRIKE)
+            return
+        }
+        if app.slash_open.untrack() {
+            if key == "Escape" {
+                ctx.prevent_default()
+                app.slash_open.set(mut ctx, false)
+            } else if key == "ArrowDown" {
+                ctx.prevent_default()
+                let cur = app.slash_idx.untrack()
+                app.slash_idx.set(mut ctx, (cur + 1u32) % SLASH_COUNT)
+            } else if key == "ArrowUp" {
+                ctx.prevent_default()
+                let cur = app.slash_idx.untrack()
+                app.slash_idx.set(mut ctx, (cur + SLASH_COUNT - 1u32) % SLASH_COUNT)
+            } else if key == "Enter" {
+                ctx.prevent_default()
+                pick_slash(mut app, mut ctx, app.slash_idx.untrack())
+            }
+        }
+    }
+}
+
+@derive(bite.EventHandler)
+fn toggle_style(mut app: EditorApp, mut ctx: bite.Cx, bit: u8) {
+    apply_style_toggle(mut app, mut ctx, bit)
+}
+
+@derive(bite.EventHandler)
+fn toggle_pane(mut app: EditorApp, mut ctx: bite.Cx) {
+    let next = !app.mob_preview.untrack()
+    app.mob_preview.set(mut ctx, next)
+}
+
+@derive(bite.EventHandler)
+fn pick_slash(mut app: EditorApp, mut ctx: bite.Cx, idx: u32) {
+    let snip = slash_snippet(idx)
+    let at = app.slash_at_u16
+    app.slash_open.set(mut ctx, false)
+    apply_programmatic_splice(mut app, mut ctx, at, 1u32, snip, at + bite.utf16_len(snip))
+    app.status.set(mut ctx, "Inserted ${slash_label(idx)}")
+}
+
+// View
+
+priv fn ui_button(label: str, on_click: bite.Handler, disabled: bool) -> bite.View {
+    <button type="button" class="Button ghost small" disabled={disabled}
+            on:click={on_click}>{label}</button>
+}
+
+@derive(bite.Component)
+fn view(app: EditorApp, mut ctx: bite.Cx) -> bite.View {
+    // Note: single-writer textarea uses initial rawtext only on first mount (`app.doc.untrack()`),
+    // never a competing reactive `prop:value`! Programmatic edits go through `OP_SPLICE_VALUE`.
+    let initial_text = app.doc.untrack()
+    let slash_open = app.slash_open.get(mut ctx)
+    let mob_preview = app.mob_preview.get(mut ctx)
+    let ids = app.blocks.ids(mut ctx)
+
+    <section class="Editor" class:mob-write={!mob_preview} class:mob-preview={mob_preview}>
+      <Toolbar />
+      <div class="split">
+        <textarea class="source" spellcheck="false" ref={app.input_ref}
+                  on:beforeinput={ctx.on(before_input.with())}
+                  on:input={ctx.on(input.with())}
+                  on:select={ctx.on(select.with())}
+                  on:compositionend={ctx.on(end_composition.with())}
+                  on:keydown={ctx.on(press_key.with())}>{initial_text}</textarea>
+        <article class="preview">
+          <for id in ids key id>
+            <PreviewBlock {id} />
+          </for>
+        </article>
+      </div>
+      <if slash_open>{bite.portal("body", SlashMenu.with())}</if>
+    </section>
+}
+
+@derive(bite.Component)
+fn Toolbar(app: EditorApp, mut ctx: bite.Cx) -> bite.View {
+    let _ = app.doc.get(mut ctx)
+    let status = app.status.get(mut ctx)
+    let mob_preview = app.mob_preview.get(mut ctx)
+    let can_undo = !app.undo.is_empty()
+    let can_redo = !app.redo.is_empty()
+    let pane_label = if mob_preview { "Write" } else { "View" }
+    <header class="toolbar">
+      <div class="tools">
+        {ui_button("B", ctx.on(toggle_style.with(STYLE_BOLD)), false)}
+        {ui_button("I", ctx.on(toggle_style.with(STYLE_ITALIC)), false)}
+        {ui_button("S", ctx.on(toggle_style.with(STYLE_STRIKE)), false)}
+        {ui_button("Code", ctx.on(toggle_style.with(STYLE_CODE)), false)}
+        {ui_button("Undo", ctx.on(undo.with()), !can_undo)}
+        {ui_button("Redo", ctx.on(redo.with()), !can_redo)}
+        <button type="button" class="Button ghost small mob-toggle" class:active={mob_preview}
+                on:click={ctx.on(toggle_pane.with())}>{pane_label}</button>
+      </div>
+      <span class="status">{status}</span>
+    </header>
+}
+
+@derive(bite.Component)
+fn PreviewBlock(app: EditorApp, mut ctx: bite.Cx, id: u64) -> bite.View {
+    let .Some(b) = app.blocks.get(mut ctx, id) else { return bite.none() }
+    let text = b.text.clone()
+    <match b.kind>
+      <case 1u8><h1 class="md-h1">{@html render_markdown_inline_html(text)}</h1></case>
+      <case 2u8><h2 class="md-h2">{@html render_markdown_inline_html(text)}</h2></case>
+      <case 3u8><blockquote class="md-quote">{@html render_markdown_inline_html(text)}</blockquote></case>
+      <case 4u8><pre class="md-code"><code>{text}</code></pre></case>
+      <case 5u8><div class="md-li">• {@html render_markdown_inline_html(text)}</div></case>
+      <case _><p class="md-p">{@html render_markdown_inline_html(text)}</p></case>
+    </match>
+}
+
+@derive(bite.Component)
+fn SlashMenu(app: EditorApp, mut ctx: bite.Cx) -> bite.View {
+    let sel = app.slash_idx.get(mut ctx)
+    let x = app.slash_x.get(mut ctx)
+    let y = app.slash_y.get(mut ctx)
+    let left_px = "${x}px"
+    let top_px = "${y}px"
+    <div class="SlashMenu" role="listbox" style:left={left_px} style:top={top_px}>
+      <button type="button" class="item" class:active={sel == 0u32}
+              on:click={ctx.on(pick_slash.with(0u32))}>{slash_label(0u32)}</button>
+      <button type="button" class="item" class:active={sel == 1u32}
+              on:click={ctx.on(pick_slash.with(1u32))}>{slash_label(1u32)}</button>
+      <button type="button" class="item" class:active={sel == 2u32}
+              on:click={ctx.on(pick_slash.with(2u32))}>{slash_label(2u32)}</button>
+      <button type="button" class="item" class:active={sel == 3u32}
+              on:click={ctx.on(pick_slash.with(3u32))}>{slash_label(3u32)}</button>
+    </div>
+}

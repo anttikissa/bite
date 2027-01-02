@@ -1,11 +1,13 @@
 # Reactivity & State
 
-Bite uses fine-grained dependency tracking. Every time a component's `view` function reads a reactive value through `Cx`, Bite records which owner read which value. When an event handler changes that value, Bite reruns only the owners and memos that actually read it.
+Bite tracks dependencies at **component-owner granularity**. Every time a `@derive(bite.Component)` function reads a reactive handle through `mut ctx: bite.Cx`, Bite records that dependency for that owner. When an event handler writes to that handle, Bite reruns **only the component owners and memos that read it**, then diffs only their flat template holes against the previous render.
 
-> **Compared to Solid 2, React, and Svelte:**
-> - **SolidJS 2.0:** `Signal<T>` is [Solid's `createSignal`](https://docs.solidjs.com/reference/solid-js/reactivity/create-signal), `Memo<T>` is [`createMemo`](https://docs.solidjs.com/reference/solid-js/reactivity/create-memo), and `Projection` covers the active-row use of `createProjection`.
-> - **React:** Unlike [React's `useState`](https://react.dev/reference/react/useState), updating a `Signal<T>` never re-renders the entire parent subtree. Only owners that read that signal update.
-> - **Svelte 5 / Vue 3:** `Signal<T>` plays the same role as Svelte's `$state` or Vue's `ref`, and `Memo<T>` plays the same role as `$derived` or `computed`.
+For the full architectural deep dive — including diagrams and comparisons with Solid 2, Vue 3, Preact Signals, MobX, Lit, React, and `blood-web` — read [How Bite Works Under the Hood](/docs/concepts/how-bite-works).
+
+> **How this compares at a glance:**
+> - **[Vue 3](https://vuejs.org/guide/extras/reactivity-in-depth.html) / [MobX](https://mobx.js.org/understanding-reactivity.html) / [Preact Signals](https://preactjs.com/guide/v10/signals/):** Same execution rule — any reactive value read while a component runs subscribes that component automatically, and writes rerun only affected components. Unlike Vue and Preact, Bite skips virtual DOM diffing and patches static template holes directly.
+> - **[Solid 2](https://docs.solidjs.com/concepts/reactivity):** Bite shares Solid 2's clear primitive names (`Signal<T>`, `Memo<T>`, `Projection`, `Loading`, `Errored`, `for_each`). Unlike Solid's run-once expression closures, Bite reruns the dirty component owner function so normal Blood control flow (`if`, `match`, `for`) and ownership rules work naturally.
+> - **[React](https://react.dev/learn/render-and-commit):** Updating a `Signal<T>` never re-renders the parent subtree and never diffs a virtual DOM. There are no dependency arrays and no Rules of Hooks.
 
 ## Allocating handles with `Ids`
 
@@ -25,15 +27,17 @@ priv fn App.new() -> App {
 
 ## Reading and writing `Signal<T>`
 
-Use `Signal.get` inside `view` or `Memo.get` to subscribe the current owner. Use `Signal.untrack` inside `on` event handlers when you want the current value without adding a subscription.
+Use `Signal.get(mut ctx)` inside a component or `Memo.get` to subscribe the current owner. Use `Signal.untrack()` inside event handlers when you want the current value without adding a subscription.
 
 ```blood
-// Inside view(): subscribes this owner to `app.count`
+// Inside a component: subscribes this owner to `app.count`
 let n = app.count.get(mut ctx)
 
-// Inside on(): updates `app.count` and notifies subscribers
+// Inside an event handler: updates `app.count` and notifies subscribers
 app.count.set(mut ctx, app.count.untrack() + 1i64)
 ```
+
+Because a component function reruns when its tracked reads change, `let n = app.count.get(mut ctx)` is a plain Blood value — use it directly in `if`, `match`, `<if>`, `<match>`, and helper calls without wrapper closures.
 
 ## Derived values with `Memo<T>`
 
@@ -51,15 +55,18 @@ Memos also support per-key caching with `Memo.get_key` and manual eviction with 
 
 ## O(1) active selection with `Projection`
 
-If 1,000 rows check `selected.get(mut ctx) == Some(row_id)`, changing the active row wakes all 1,000 rows. Use `Projection` instead:
+If 1,000 rows check `selected.get(mut ctx) == .Some(row_id)`, changing the active row wakes all 1,000 rows. Use `Projection` instead:
 
-```blood
-// Inside Row view(): subscribes ONLY to changes affecting `id`
+```html
+// Inside Row component: subscribes ONLY to changes affecting `id`
 let active = app.selected.is_selected(mut ctx, id)
-bite.html"<tr class:selected=${active}>...</tr>"
+
+<tr class="Row" class:selected={active}>
+  ...
+</tr>
 ```
 
-When `app.selected.set(mut ctx, .Some(new_id))` runs, Bite notifies only the previously selected row and the newly selected row — 2 updates instead of 1,000.
+When `app.selected.set(mut ctx, .Some(new_id))` runs, Bite notifies only the previously selected row and the newly selected row — 2 component updates instead of 1,000.
 
 ## Per-instance state with `Local<T>`
 
@@ -78,5 +85,6 @@ When a child component moves between columns via `Collection.move_grouped`, its 
 ## Common problems
 
 - **Reading a signal with `untrack()` inside a component:** The view renders once and does not update when the signal changes. Always use `.get(mut ctx)` inside a component.
-- **Passing a borrowed `view` string straight into `bite.html`:** `Collection.get` returns `Option<view T>`. Clone owned fields (`it.text.clone()`) before passing them into `bite.html"""..."""`.
+- **Reading a fast-changing signal in a list container:** If a root component reads both `app.rows.ids(mut ctx)` and `app.selected.get(mut ctx)`, every selection change reruns the container and scans all row IDs. Move the status readout into a small child component.
+- **Passing a borrowed `view` string straight into a template:** `Collection.get` returns `Option<view T>`. Clone owned fields (`it.text.clone()`) when embedding them in markup.
 - **Creating duplicate IDs manually:** Always allocate handles from one `Ids` instance instead of calling `Signal.new(1u32, ...)` by hand.

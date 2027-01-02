@@ -1,0 +1,68 @@
+namespace kanban_stats
+
+// Event handlers
+
+@derive(bite.EventHandler)
+fn delta(mut app: StatsApp, mut ctx: bite.Cx, idx: u32, d: i64) {
+    let c = app.counts.untrack()
+    let i = idx.to_u64()
+    if i < c.len() {
+        let nv = c[i] + d
+        c[i] = if nv < 0i64 { 0i64 } else { nv }
+        app.counts.set(mut ctx, move c)
+    }
+}
+
+// View
+
+pub fn view_stats_matrix(counts: [i64], mut ctx: bite.Cx) -> bite.View {
+    let p_names: [str; 3] = ["P0 Critical", "P1 High", "P2 Normal"]
+    let c0 = counts[0u64] + counts[1u64] + counts[2u64]
+    let c1 = counts[3u64] + counts[4u64] + counts[5u64]
+    let c2 = counts[6u64] + counts[7u64] + counts[8u64]
+    let c3 = counts[9u64] + counts[10u64] + counts[11u64]
+    let all = c0 + c1 + c2 + c3
+    <section class="StatsMatrix">
+      <table class="grid">
+        <thead>
+          <tr>
+            <th>Priority</th>
+            <th>Backlog</th>
+            <th>In progress</th>
+            <th>Review</th>
+            <th>Done</th>
+            <th>Total</th>
+          </tr>
+        </thead>
+        <tbody>
+          <for p in (0u64..3u64)>
+            <tr>
+              <th scope="row" class="prio">{p_names[p]}</th>
+              <for c in (0u64..4u64)>
+                {stats_cell(counts, (c * 3u64 + p).to_u32(), mut ctx)}
+              </for>
+              <td class="total">{counts[p] + counts[3u64 + p] + counts[6u64 + p] + counts[9u64 + p]}</td>
+            </tr>
+          </for>
+          <tr class="summary">
+            <th scope="row">Total</th>
+            <td>{c0}</td>
+            <td>{c1}</td>
+            <td>{c2}</td>
+            <td>{c3}</td>
+            <td class="grand">{all}</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+}
+
+priv fn stats_cell(counts: [i64], idx: u32, mut ctx: bite.Cx) -> bite.View {
+    <td class="cell">
+      <div class="stepper">
+        <button type="button" class="step" aria-label="Decrease" on:click={ctx.on(delta.with(idx, -1i64))}>&minus;</button>
+        <span class="num">{counts[idx.to_u64()]}</span>
+        <button type="button" class="step" aria-label="Increase" on:click={ctx.on(delta.with(idx, 1i64))}>+</button>
+      </div>
+    </td>
+}

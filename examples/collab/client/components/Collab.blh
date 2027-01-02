@@ -1,0 +1,291 @@
+namespace collab
+
+// State
+
+@derive(Eq, bind.Pack, bite.Schema)
+pub struct FeedEntry {
+    pub rev: u32
+    pub who: str
+    pub desc: str
+}
+
+@derive(bind.Pack, bite.Schema)
+pub struct CollabApp {
+    pub doc: bite.Signal<str>
+    pub rev: bite.Signal<u32>
+    pub bots: bite.Signal<u32>
+    pub transforms: bite.Signal<u64>
+    pub sync_status: bite.Signal<str>
+    pub feed: bite.Signal<Vec<FeedEntry>>
+    pub area_ref: bite.DomRef
+    pub seed: u64
+    pub timer_req: u32
+}
+
+fn initial_doc() -> str {
+    "Release Plan — Bite Collaborative Editor
+
+- Blood WASM client with built-in Operational Transformation.
+- Type anywhere in this document while simulated bots edit concurrently.
+- Remote edits splice into the middle and end without moving your caret.
+
+Notes:
+1. Transform concurrent ops via bite.ot_transform.
+2. Apply minimal UTF-16 splices with ctx.splice_value.
+"
+}
+
+priv struct LineInfo {
+    line_no: u32
+    start_u16: u32
+    end_u16: u32
+    has_nl: bool
+    is_bot: bool
+    tag_at_u16: u32
+    tag_len_u16: u32
+}
+
+priv struct BotSplice {
+    at_u16: u32
+    del_u16: u32
+    ins: str
+    desc: str
+}
+
+priv fn utf8_step(b: u8) -> u64 {
+    if b < 0x80u8 { 1u64 }
+    else if b < 0xe0u8 { 2u64 }
+    else if b < 0xf0u8 { 3u64 }
+    else { 4u64 }
+}
+
+priv fn make_line_info(line: str, line_no: u32, start_u16: u32, end_u16: u32, has_nl: bool) -> LineInfo {
+    let is_bot = line.starts_with("- Bot #")
+    let tag_len = if line.ends_with(" [verified]") { 11u32 }
+        else if line.ends_with(" [ot-ok]") { 8u32 }
+        else { 0u32 }
+    let tag_at = if tag_len > 0u32 && end_u16 >= tag_len { end_u16 - tag_len } else { 0u32 }
+    LineInfo { line_no, start_u16, end_u16, has_nl, is_bot, tag_at_u16: tag_at, tag_len_u16: tag_len }
+}
+
+priv fn scan_lines(doc: str) -> Vec<LineInfo> {
+    let lines: Vec<LineInfo> = []
+    let at = 0u64
+    let u16_pos = 0u32
+    let line_start_b = 0u64
+    let line_start_u16 = 0u32
+    let line_no = 1u32
+    while at < doc.len() {
+        let b = doc.byte(at)
+        if b == 0x0au8 {
+            lines.push(make_line_info(doc[line_start_b..at], line_no, line_start_u16, u16_pos, true))
+            at += 1u64
+            u16_pos += 1u32
+            line_start_b = at
+            line_start_u16 = u16_pos
+            line_no += 1u32
+        } else {
+            let step = utf8_step(b)
+            at = if at + step <= doc.len() { at + step } else { doc.len() }
+            u16_pos += if b >= 0xf0u8 { 2u32 } else { 1u32 }
+        }
+    }
+    if line_start_b < doc.len() || lines.is_empty() {
+        lines.push(make_line_info(doc[line_start_b..doc.len()], line_no, line_start_u16, u16_pos, false))
+    }
+    lines
+}
+
+priv fn choose_bot_splice(cur: str, u16_len: u32, bot_num: u64, seed: u64) -> BotSplice {
+    let lines = scan_lines(cur)
+    let bot_lines: Vec<u64> = []
+    let taggable: Vec<u64> = []
+    let tagged: Vec<u64> = []
+    let middle_lines: Vec<u64> = []
+    for i in 0u64..lines.len() {
+        let l = lines[i]
+        if l.is_bot { bot_lines.push(i) }
+        if l.end_u16 > l.start_u16 {
+            if l.tag_len_u16 > 0u32 { tagged.push(i) } else { taggable.push(i) }
+        }
+        if l.has_nl && l.end_u16 > l.start_u16 { middle_lines.push(i) }
+    }
+
+    // Keep the document bounded smoothly by removing an older bot line via splice
+    if cur.len() > 2600u64 && !bot_lines.is_empty() {
+        let l = lines[bot_lines[(seed >> 24u64) % bot_lines.len()]]
+        if l.has_nl {
+            let del = (l.end_u16 - l.start_u16) + 1u32
+            return BotSplice { at_u16: l.start_u16, del_u16: del, ins: "", desc: "Removed line ${l.line_no}" }
+        } else if l.start_u16 > 0u32 {
+            let del = (l.end_u16 - l.start_u16) + 1u32
+            return BotSplice { at_u16: l.start_u16 - 1u32, del_u16: del, ins: "", desc: "Removed line ${l.line_no}" }
+        } else {
+            let del = l.end_u16 - l.start_u16
+            return BotSplice { at_u16: l.start_u16, del_u16: del, ins: "", desc: "Removed line ${l.line_no}" }
+        }
+    }
+
+    let mode = (seed >> 32u64) % 5u64
+    let pick_seed = seed >> 40u64
+
+    // Remove an inline tag from a middle line (tests negative caret shift)
+    if (mode == 2u64 || cur.len() > 2600u64) && !tagged.is_empty() {
+        let l = lines[tagged[pick_seed % tagged.len()]]
+        return BotSplice {
+            at_u16: l.tag_at_u16,
+            del_u16: l.tag_len_u16,
+            ins: "",
+            desc: "Removed tag on line ${l.line_no}",
+        }
+    }
+
+    // Add an inline tag to a line across the top or middle
+    if (mode == 0u64 || mode == 1u64) && !taggable.is_empty() {
+        let l = lines[taggable[pick_seed % taggable.len()]]
+        let tag = if (seed & 1u64) == 0u64 { " [verified]" } else { " [ot-ok]" }
+        return BotSplice {
+            at_u16: l.end_u16,
+            del_u16: 0u32,
+            ins: tag.clone(),
+            desc: "Inserted '${tag}' on line ${l.line_no}",
+        }
+    }
+
+    // Insert a new bullet line in the middle of the document
+    if mode == 3u64 && !middle_lines.is_empty() {
+        let l = lines[middle_lines[pick_seed % middle_lines.len()]]
+        let ins = "\n- Bot #${bot_num} edited after line ${l.line_no}."
+        return BotSplice {
+            at_u16: l.end_u16,
+            del_u16: 0u32,
+            ins: move ins,
+            desc: "Inserted line after line ${l.line_no}",
+        }
+    }
+
+    // Append at the end of the document
+    let ends_nl = !cur.is_empty() && cur.byte(cur.len() - 1u64) == 0x0au8
+    let ins = if ends_nl {
+        "- Bot #${bot_num} synced revision.\n"
+    } else {
+        "\n- Bot #${bot_num} synced revision."
+    }
+    BotSplice {
+        at_u16: u16_len,
+        del_u16: 0u32,
+        ins: move ins,
+        desc: "Appended line at end",
+    }
+}
+
+fn push_feed(mut app: CollabApp, mut ctx: bite.Cx, rev: u32, who: str, desc: str) {
+    let cur = app.feed.untrack()
+    let next: Vec<FeedEntry> = [FeedEntry { rev, who: who.clone(), desc: desc.clone() }]
+    let lim = if cur.len() > 24u64 { 24u64 } else { cur.len() }
+    for i in 0u64..lim { next.push(cur[i].clone()) }
+    app.feed.set(mut ctx, move next)
+}
+
+fn bot_interval_ms(bots: u32) -> u32 {
+    if bots >= 100u32 { 160u32 }
+    else if bots >= 50u32 { 280u32 }
+    else { 650u32 }
+}
+
+fn CollabApp.new() -> CollabApp {
+    let ids = bite.Ids.new()
+    CollabApp {
+        doc: ids.signal(initial_doc()),
+        rev: ids.signal(1u32),
+        bots: ids.signal(0u32),
+        transforms: ids.signal(0u64),
+        sync_status: ids.signal("Synced"),
+        feed: ids.signal([]),
+        area_ref: ids.dom_ref(),
+        seed: 0x517c_c1b7_2722_0a95u64,
+        timer_req: 0u32,
+    }
+}
+
+// Event handlers
+
+@derive(bite.EventHandler)
+fn bot_tick(mut app: CollabApp, mut ctx: bite.Cx) {
+    let bots = app.bots.untrack()
+    if bots == 0u32 { return }
+    let sx = app.seed ^ (app.seed << 13u64)
+    sx = sx ^ (sx >> 7u64)
+    app.seed = sx ^ (sx << 17u64)
+    let bot_num = ((app.seed >> 16u64) % bots.to_u64()) + 1u64
+    let cur = app.doc.untrack()
+    let u16_len = bite.utf16_len(cur)
+    let sp = choose_bot_splice(cur, u16_len, bot_num, app.seed)
+    let segs: Vec<bite.OtSeg> = []
+    if sp.at_u16 > 0u32 { segs.push(bite.OtSeg.Retain { n: sp.at_u16 }) }
+    if sp.del_u16 > 0u32 { segs.push(bite.OtSeg.Delete { n: sp.del_u16 }) }
+    if !sp.ins.is_empty() { segs.push(bite.OtSeg.Insert { text: sp.ins.clone() }) }
+    let tail = u16_len - sp.at_u16 - sp.del_u16
+    if tail > 0u32 { segs.push(bite.OtSeg.Retain { n: tail }) }
+    let remote_op = bite.OtOp { segs: move segs }
+    let next_doc = bite.ot_apply(cur, remote_op)
+    ctx.splice_value(app.area_ref, sp.at_u16, sp.del_u16, sp.ins.clone())
+    let rev = app.rev.untrack() + 1u32
+    app.doc.set(mut ctx, move next_doc)
+    app.rev.set(mut ctx, rev)
+    app.transforms.set(mut ctx, app.transforms.untrack() + 1u64)
+    push_feed(mut app, mut ctx, rev, "bot-${bot_num}", sp.desc)
+    app.timer_req = ctx.timer(bot_interval_ms(bots), ctx.on(bot_tick.with()))
+}
+
+test "Bots splice into the middle and end safely with UTF-16 offsets" {
+    let doc = "${initial_doc()}Emoji line 😀 and Åäö\n"
+    let seed = 0x517c_c1b7_2722_0a95u64
+    let middle_edits = 0u32
+    let end_edits = 0u32
+    let delete_edits = 0u32
+    for _ in 0u32..40u32 {
+        let sx = seed ^ (seed << 13u64)
+        sx = sx ^ (sx >> 7u64)
+        seed = sx ^ (sx << 17u64)
+        let u16_len = bite.utf16_len(doc)
+        let sp = choose_bot_splice(doc, u16_len, ((seed >> 16u64) % 50u64) + 1u64, seed)
+        if sp.at_u16 < u16_len { middle_edits += 1u32 } else { end_edits += 1u32 }
+        if sp.del_u16 > 0u32 { delete_edits += 1u32 }
+        let segs: Vec<bite.OtSeg> = []
+        if sp.at_u16 > 0u32 { segs.push(bite.OtSeg.Retain { n: sp.at_u16 }) }
+        if sp.del_u16 > 0u32 { segs.push(bite.OtSeg.Delete { n: sp.del_u16 }) }
+        if !sp.ins.is_empty() { segs.push(bite.OtSeg.Insert { text: sp.ins.clone() }) }
+        let tail = u16_len - sp.at_u16 - sp.del_u16
+        if tail > 0u32 { segs.push(bite.OtSeg.Retain { n: tail }) }
+        let ot_res = bite.ot_apply(doc, bite.OtOp { segs: move segs })
+        let sp_res = bite.apply_utf16_splice(doc, sp.at_u16, sp.del_u16, sp.ins)
+        assert ot_res == sp_res
+        doc = move ot_res
+    }
+    assert middle_edits > 15u32
+    assert end_edits > 0u32
+    assert delete_edits > 0u32
+}
+
+// View
+
+@derive(bite.Component)
+fn view(app: CollabApp, mut ctx: bite.Cx) -> bite.View {
+    let doc = app.doc.get(mut ctx)
+    let rev = app.rev.get(mut ctx)
+    let bots = app.bots.get(mut ctx)
+    let transforms = app.transforms.get(mut ctx)
+    let sync = app.sync_status.get(mut ctx)
+    let feed = app.feed.get(mut ctx)
+    let dlen = doc.len()
+
+    <section class="Collab">
+      {collab_header(bots, sync, mut ctx)}
+      {collab_kpis(rev, bots, transforms, dlen)}
+      <div class="workspace">
+        {collab_editor(doc, app.area_ref, mut ctx)}
+        {edit_feed(feed)}
+      </div>
+    </section>
+}

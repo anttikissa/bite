@@ -1,0 +1,155 @@
+# Blood HTML (`.blh`) Reference
+
+Blood HTML (`.blh`) is Bite's HTML5-first template language. A `.blh` file is ordinary Blood code that allows HTML5 markup directly in expression position, compiled by `bite dev` and `bite build` into precomputed `bite.static_builder(...)` calls with 1-to-1 line preservation.
+
+You can mix `.blh` and plain `.blood` files freely in the same package.
+
+## HTML5 rules (not XML)
+
+- **Void elements** need no self-closing slash: `<input type="text">`, `<br>`, `<hr>`, `<img src={url} alt={alt}>`.
+- **Non-void elements** must have a closing tag (`<div></div>`). Self-closing `<div />` is a compile error.
+- **Foreign elements** (`<svg>`, `<math>`) preserve exact attribute casing (`viewBox`, `preserveAspectRatio`) and allow self-closing tags like `<path d="..." />`.
+- **Real HTML/DOM attribute names:** Use `class`, `for`, `tabindex`, `autocomplete`, `readonly`, `stroke-width`. React renames (`className`, `htmlFor`, `onClick`) are rejected at compile time with a helpful correction.
+- **Comments:** Standard HTML comments `<!-- ... -->` are stripped at compile time while preserving line numbers.
+- **Whitespace:** Preserved verbatim like HTML5 — no `{" "}` hacks.
+- **Invalid nesting caught early:** Nested `<button>`, nested `<a>`, block elements inside `<p>`, and duplicate attributes fail at compile time instead of letting the browser silently repair the DOM.
+
+## Expressions and interpolation
+
+| Syntax | Meaning | Example |
+|---|---|---|
+| `{expr}` | Escaped text or child `View` / `Hole` | `<span>{count}</span>` |
+| `{@html expr}` | Trusted raw HTML (`bite.raw_html(expr)`) | `<div class="md">{@html rendered}</div>` |
+| `attr={expr}` | Dynamic HTML attribute | `<a href={url}>Open</a>` |
+| `attr="...${expr}..."` | Partial string interpolation inside a quoted attribute | `<a href="/users/${id}">Profile</a>` |
+| `\{` / `\}` | Literal braces in HTML text | `<code>\{key\}</code>` |
+| `<>...</>` | Explicit multi-root fragment (bare sibling tags also work at block tail) | `<><h1>A</h1><p>B</p></>` |
+
+### Attribute and property semantics
+
+| Syntax | Behavior |
+|---|---|
+| `disabled={flag}`, `hidden={flag}` | Boolean HTML attributes toggle presence. |
+| `aria-*={flag}`, `draggable={flag}`, `spellcheck={flag}`, `contenteditable={flag}` | Enumerated attributes serialize `bool` as `"true"` / `"false"` (and still accept `str` or `Option<T>`). |
+| `value={x}`, `checked={x}`, `indeterminate={x}` on `<input>`, `<textarea>`, `<select>` | Automatically sets the live DOM property (`prop:*`). Use `attr:value={x}` to write the raw HTML attribute instead. |
+| `prop:name={expr}` | Explicitly sets a live DOM property. |
+| `class:name={bool}` | Toggles one CSS class without clobbering static `class="..."`. |
+| `style:prop={val}` | Sets or removes one CSS style property. |
+| `on:event={ctx.on(...)}` | Attaches a delegated browser event handler. |
+| `ref={dom_ref}` / `attach={dom_ref.attach(...)}` | Binds a `DomRef` or JS attachment. |
+
+## Control-flow tags
+
+Control-flow tags work in markup body position and compile directly to native Blood control flow. Single-atom expressions (`enabled`, `!empty`, `user.active`, `xs.is_empty()`) need no parentheses; wrap compound expressions and comparisons in parentheses (`(count > 0)`, `(x is .Some(v))`).
+
+### `<if>`, `<else if>`, `<else>`
+
+```html
+<if loading>
+  <p>Loading...</p>
+</if>
+<else if (count > 0)>
+  <p>{count} items</p>
+</else>
+<else>
+  <p>Empty</p>
+</else>
+```
+
+When `<else>` is omitted, the false branch renders `bite.none()`.
+
+### `<match>` and `<case>`
+
+```html
+<match count>
+  <case 0>No apples</case>
+  <case 1>One apple</case>
+  <case n if (n > 99)>99+ apples</case>
+  <case n>{n} apples</case>
+</match>
+```
+
+Supports full Blood pattern matching, bindings, and `if (...)` guards with Blood's exhaustiveness checking.
+
+### `<for>` (inline and keyed)
+
+**Inline list** (no per-item component owners; allows arbitrary markup and `mut ctx`):
+
+```html
+<for opt in options>
+  <option value={opt.value}>{opt.label}</option>
+</for>
+```
+
+**Keyed component list** (mounts keyed component owners with LIS minimal moves and cross-list adoption):
+
+```html
+<for id in ids key id>
+  <TodoRow {id} />
+</for>
+```
+
+Keyed `<for ... key k>` requires a `u64` key expression and a single component tag (leaf or slotted) as its direct body.
+
+## Component tags and `children`
+
+Any `@derive(bite.Component)` function with a PascalCase name can be invoked as a tag. Bite's deriver automatically generates `{Name}Props` and `{Name}.tag(...)` so Blood checks prop names, types, and missing required props at compile time.
+
+```html
+// Self-closing leaf component with shorthand `{id}` (= `id={id}`)
+<TodoRow {id} />
+
+// Paired component passing live `children: bite.View`
+<Dialog title="Confirm delete" open={show_modal}>
+  <p>Delete {item_name}?</p>
+  <CustomButton label="Confirm" active />
+</Dialog>
+```
+
+Declare `children: bite.View` on any `@derive(bite.Component)` function to receive body markup:
+
+```html
+@derive(bite.Component)
+fn Dialog(app: App, mut ctx: bite.Cx, title: str, children: bite.View) -> bite.View {
+    <section class="Dialog">
+      <h2>{title}</h2>
+      <div class="body">{children}</div>
+    </section>
+}
+```
+
+- Bare prop names (`active`) pass `true`.
+- Shorthand `{id}` passes `id: id`.
+- Omitting `children` on a self-closing tag is only allowed when the component does not declare `children: bite.View`.
+- Plain view helpers (functions without `@derive(bite.Component)`) stay explicit Blood calls: `{view_header(count)}`.
+
+## Conditional attributes and directives inside opening tags
+
+`<if>`, `<else if>`, `<else>`, and `<match>` / `<case>` also work directly inside HTML opening tags and component opening tags:
+
+```html
+<button
+  type="button"
+  class="Action"
+  <if busy>disabled aria-busy={true}</if>
+  <if active>on:click={ctx.on(run.with())}</if>
+  <match tone>
+    <case .Calm>data-tone="calm"</case>
+    <case .Alert>data-tone="alert" class:urgent={true}</case>
+  </match>
+>
+  {label}
+</button>
+```
+
+- Every opening tag keeps **one fixed static template** regardless of which branch executes — toggling attributes never remounts the element.
+- Mutually exclusive branches share the same slot. Conflicting writers in the same path fail at compile time.
+- Omitting `on:*` on the active branch emits an explicit inactive marker (`Hole.EventOff`), so clicks bubble cleanly to parent handlers and links.
+- `<for>` is rejected inside opening tags because attribute slots must be statically bounded.
+- On PascalCase component tags, conditional prop branches must assign the same prop names on every branch (use `Option<T>` for optional props).
+
+## Compilation and diagnostics
+
+- `bite dev`, `bite build`, and `bite --write-dispatch` compile `.blh` files into `<package>/dist/blh/*.blood` (gitignored automatically) and rewrite compiler errors back to the original `.blh` file and line number.
+- Each `.blh` template precomputes its static HTML string and FNV-1a template hash at compile time via `bite.static_builder(html, tid, holes)`.
+- For the complete formal grammar and lowering rules, see `docs/BLH_SPEC.md`.

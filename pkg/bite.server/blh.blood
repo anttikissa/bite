@@ -2624,6 +2624,36 @@ priv fn parse_child_braced_expr(mut p: BlhParser) -> Result<str, str> {
     let sl = p.line
     let sc = p.col
     let _ = p_adv(mut p) // '{'
+    // Support `{@html expr}` -> `bite.raw_html(expr)`
+    let ws_i = p.pos
+    while ws_i < p.src.len() && is_ws(p.src.byte(ws_i)) { ws_i += 1u64 }
+    if ws_i < p.src.len() && p.src.byte(ws_i) == 64u8 {
+        let out = std.bytes.Bytes.with_capacity(64u64)
+        while !p_eof(p) && is_ws(p_peek(p)) { out.push_byte(p_adv(mut p)) }
+        let _ = p_adv(mut p) // '@'
+        let ns = p.pos
+        while !p_eof(p) && is_ident_char(p_peek(p)) { let _ = p_adv(mut p) }
+        let kw = slice_str_b(p.src, ns, p.pos)
+        if kw != "html" {
+            return .Err { error: p_err(p, sl, sc, "unknown directive `{@${kw} ...}`; only `{@html expr}` is supported") }
+        }
+        while !p_eof(p) && is_ws(p_peek(p)) {
+            let b = p_adv(mut p)
+            if b == 10u8 { out.push_byte(b) }
+        }
+        out.push_str("bite.raw_html(")
+        let expr_buf = std.bytes.Bytes.with_capacity(48u64)
+        if parse_blood_until(mut p, mut expr_buf, 125u8, false) is .Err { error } { return .Err { error } }
+        if p_eof(p) { return .Err { error: p_err(p, sl, sc, "unclosed `{@html ...}` expression") } }
+        let _ = p_adv(mut p) // '}'
+        let expr_s = std.text.from_utf8_lossy(expr_buf.view_of())
+        if expr_s.trim().is_empty() {
+            return .Err { error: p_err(p, sl, sc, "expected expression after `{@html`") }
+        }
+        out.push_str(expr_s)
+        out.push_byte(41u8)
+        return .Ok { value: std.text.from_utf8_lossy(out.view_of()) }
+    }
     let (word, _) = peek_first_word_after_ws(p.src, p.pos)
     if word == "if" {
         return parse_child_if_expr(mut p, sl, sc)

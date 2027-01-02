@@ -1,0 +1,31 @@
+namespace device
+
+// Event handlers
+
+@derive(bite.EventHandler)
+fn delete(mut app: DeviceApp, mut ctx: bite.Cx, id: u64) {
+    if app.clips.untrack(id) is .Some(c) {
+        ctx.post_js(.None, "forget", c.capture.url)
+        app.clips.remove(mut ctx, id)
+    }
+}
+
+// View
+
+/// A finished recording or photo.
+@derive(bite.Component)
+fn ClipItem(app: DeviceApp, mut ctx: bite.Cx, id: u64) -> bite.View {
+    let .Some(clip) = app.clips.get(mut ctx, id) else { return bite.none() }
+    let url = clip.capture.url.clone()
+    <li class="Clip">
+      <match clip.feature>
+        <case .Video><video src={url} controls playsinline></video></case>
+        <case .Photo><img src={url} alt="Your photo"></case>
+        <case _><audio src={url} controls></audio></case>
+      </match>
+      <div class="actions">
+        <a href={url} download={clip.capture.file}>Download</a>
+        <button type="button" on:click={ctx.on(delete.with(id))}>Delete</button>
+      </div>
+    </li>
+}

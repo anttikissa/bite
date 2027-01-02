@@ -41,30 +41,45 @@ css = "client/styles.css"
 
 4. Run `bite dev` and open http://127.0.0.1:8173. Bite traces imports from each entry to watch Blood files and bundle colocated component CSS, reloads the UI without losing state, and restarts `server` or `workers` independently when their code or `[settings]` change.
 
-## Shopping cart
+## Apple counter in Blood HTML (`.blh`)
 
-In the [live shopping cart](https://bite.kissa.dev/), the chosen coffee and the number of bags are separate signals. Shipping is free on orders of $30 or more. The total depends on both signals and on shipping, and it updates once per click.
+In the [live apple counter](https://bite.kissa.dev/), state lives in a single `Signal<u64>`, and the component renders real HTML5 tags with native Blood `<match>` and `<if>` control flow compiled to static templates:
 
-```blood
-priv fn price(coffee: Coffee) -> i64 {
-    match coffee {
-        .Monday => 9
-        .Friday => 14
-        .Sunday => 24
-    }
+```html
+@derive(bite.EventHandler)
+fn add(mut app: App, mut ctx: bite.Cx, n: u64) {
+    app.count.set(mut ctx, app.count.untrack() + n)
 }
 
-priv fn subtotal(app: Cart, mut ctx: bite.Cx) -> i64 { price(app.coffee.get(mut ctx)) * app.bags.get(mut ctx) }
-
-priv fn shipping(app: Cart, mut ctx: bite.Cx) -> i64 { if subtotal(app, mut ctx) >= 30 { 0 } else { 5 } }
-
-priv fn total(app: Cart, mut ctx: bite.Cx) -> i64 { subtotal(app, mut ctx) + shipping(app, mut ctx) }
-
 @derive(bite.EventHandler)
-fn set_bags(mut app: Cart, mut ctx: bite.Cx, bags: i64) { app.bags.set(mut ctx, bags) }
-```
+fn reset(mut app: App, mut ctx: bite.Cx) {
+    app.count.set(mut ctx, 0)
+}
 
-A button runs the event handler: `<button on:click=${ctx.on(set_bags.with(bags + 1))}>+</button>`.
+@derive(bite.Component)
+fn view(app: App, mut ctx: bite.Cx) -> bite.View {
+    let count = app.count.get(mut ctx)
+
+    <section class="Apples">
+      <h2 aria-live="polite">
+        <match count>
+          <case 0>No apples</case>
+          <case 1>One apple</case>
+          <case n if (n > 99)>99+ apples</case>
+          <case n>{n} apples</case>
+        </match>
+      </h2>
+
+      <div class="actions">
+        <button type="button" on:click={ctx.on(add.with(1))}>Add one</button>
+        <button type="button" on:click={ctx.on(add.with(50))}>Add 50</button>
+        <if (count > 0)>
+          <button type="button" class="reset" on:click={ctx.on(reset.with())}>Eat them all</button>
+        </if>
+      </div>
+    </section>
+}
+```
 
 ## Read next
 

@@ -1,0 +1,189 @@
+/// Snack page views under top-level `routes/`, composing modular components from `client/components/`.
+namespace snack.routes
+
+@derive(bite.Component)
+pub fn ChannelStage(app: snack.client.SnackApp, mut ctx: bite.Cx) -> bite.View {
+    let missing = app.missing_slug.get(mut ctx)
+    if !missing.is_empty() {
+        return <main class="stage" ref={app.stage_ref}>
+          <header class="ChannelHeader">
+            <div class="left">
+              <a class="back" href={app.href("/")} data-transition="slide-out" aria-label="Back to Home">‹</a>
+              <div class="titles">
+                <div class="row"><h2 class="title"># {missing}</h2></div>
+                <p class="topic">Channel not found</p>
+              </div>
+            </div>
+          </header>
+          <div class="notfound">
+            <h3>We couldn't find {app.ch_href(missing, 0u64)}</h3>
+            <p>This channel link doesn't match an active channel in the Bite workspace.</p>
+            <div class="links">
+              <a class="btn primary" href={app.ch_href("c7k9m2x", 0u64)}># general</a>
+              <a class="btn" href={app.ch_href("c4p8n3q", 0u64)}># engineering</a>
+              <a class="btn" href={app.ch_href("c2r6v5w", 0u64)}># design</a>
+              <a class="btn" href={app.href("/")}>Workspace Home</a>
+            </div>
+          </div>
+        </main>
+    }
+
+    let active = app.active_ch.get(mut ctx)
+    let cur_ch = app.channels.get(mut ctx, active)
+    let ch_name = match cur_ch { .Some(c) => c.name.clone(), .None => "general" }
+    let ch_topic = match cur_ch { .Some(c) => c.topic.clone(), .None => "Loading channel..." }
+    let is_dm = match cur_ch { .Some(c) => bite.str_eq(c.kind, "dm"), .None => false }
+    let pres = match cur_ch { .Some(c) => c.presence.clone(), .None => "" }
+    let ch_slug = match cur_ch { .Some(c) => c.slug.clone(), .None => "c7k9m2x" }
+    let pin_count = match cur_ch { .Some(c) => c.pin_count, .None => 0u32 }
+    let ch_unread = match cur_ch { .Some(c) => c.unread, .None => 0u32 }
+    let q_state = app.feed_query.state(mut ctx)
+    let has_more = app.has_more.get(mut ctx)
+    let has_newer = app.has_newer.get(mut ctx)
+    let loading_older_vis = app.loading_older_vis.get(mut ctx)
+    let loading_newer = app.loading_newer.get(mut ctx)
+    let show_jump = app.show_jump.get(mut ctx) || has_newer
+
+    // Memoize consecutive-author grouping, Hello-style "New" unread divider, and unread tint
+    let layout = app.feed_layout.get(mut ctx, { mut ctx =>
+        let act = app.active_ch.get(mut ctx)
+        let ch = app.channels.get(mut ctx, act)
+        let ch_unr = match ch { .Some(c) => c.unread, .None => 0u32 }
+        let has_div = app.channel_has_divider.get(mut ctx)
+        let div_read_id = app.channel_divider_id.get(mut ctx)
+        let last_read = match ch { .Some(c) => c.last_read_id, .None => div_read_id }
+        let marked_unr = match ch { .Some(c) => c.marked_unread, .None => has_div }
+        let more = app.has_more.get(mut ctx)
+        let ids = app.messages.group_ids(mut ctx, act)
+        let out: Vec<snack.client.FeedRowMeta> = Vec.with_capacity(ids.len())
+        let prev_author = ""
+        let prev_time = ""
+        let placed_new = false
+        let can_place_line = has_div && (!more || (ids.len() > 0u64 && ids[0u64] <= div_read_id))
+        let ch_has_unreads = ch_unr > 0u32 || marked_unr
+        for i in 0u64..ids.len() {
+            let mid = ids[i]
+            let is_grp = false
+            let show_new = false
+            let is_unr = false
+            if app.messages.get(mut ctx, mid) is .Some(m) {
+                if !placed_new && can_place_line && !m.deleted && mid > div_read_id {
+                    show_new = true
+                    placed_new = true
+                }
+                if ch_has_unreads && !m.deleted && !m.pending && mid > last_read {
+                    is_unr = true
+                }
+                if !show_new && !m.deleted && !prev_author.is_empty() && bite.str_eq(m.author, prev_author) && bite.str_eq(m.time, prev_time) && m.broadcast_root_id == 0u64 {
+                    is_grp = true
+                }
+                prev_author = if m.deleted { "" } else { m.author.clone() }
+                prev_time = m.time.clone()
+            }
+            out.push(snack.client.FeedRowMeta {
+                id: mid,
+                grouped: is_grp,
+                show_new_line: show_new,
+                is_unread: is_unr,
+            })
+        }
+        out
+    })
+
+    <main class="stage" ref={app.stage_ref}>
+      {snack.client.view_channel_header(app, active, ch_name.clone(), ch_topic.clone(), ch_slug.clone(), is_dm, pres, pin_count, mut ctx)}
+
+      <match q_state>
+        <case .Failed { err, .. }>
+          <div class="banner err"><span>Failed to load: {err}</span><a class="link" href={app.ch_href(ch_slug, 0u64)}>Retry</a></div>
+        </case>
+        <case _></case>
+      </match>
+
+      <div class="feed-wrap">
+        <div class="feed" attach={snack.client.observe_feed(app.feed_ref, ctx.on(snack.client.feed_watch.with()))} on:scroll={ctx.on(snack.client.feed_scroll.with())}>
+          <div class="body" attach={app.feed_body_ref.observe_resize(ctx.on(snack.client.feed_resize.with()))}>
+            <if has_more>
+              <div class="older-status" aria-live="polite">
+                <if loading_older_vis><span>Loading earlier messages...</span></if>
+              </div>
+            </if>
+            <else>
+              <div class="intro">
+                <h3>{if is_dm { ch_name.clone() } else { "# ${ch_name}" }}</h3>
+                <p>{ch_topic}</p>
+              </div>
+            </else>
+
+            <div class="divider"><span>Today</span></div>
+
+            <div class="messages-list">
+              <for r in layout key r.id>
+                <snack.client.Message id={r.id} grouped={r.grouped} show_new_line={r.show_new_line} is_unread={r.is_unread} />
+              </for>
+            </div>
+
+            <if has_newer>
+              <div class="newer-status" aria-live="polite">
+                <if loading_newer><span>Loading newer messages...</span></if>
+              </div>
+            </if>
+          </div>
+        </div>
+
+        <if show_jump>{snack.client.view_jump_latest(ch_unread, mut ctx)}</if>
+      </div>
+
+      <snack.client.Composer />
+    </main>
+}
+
+priv fn overview_row(app: snack.client.SnackApp, mid: u64, only_threads: bool, mut ctx: bite.Cx) -> bite.View {
+    let .Some(m) = app.messages.get(mut ctx, mid) else { return bite.none() }
+    let slug = match app.channels.get(mut ctx, m.channel) { .Some(c) => c.slug.clone(), .None => "c7k9m2x" }
+    let cname = match app.channels.get(mut ctx, m.channel) { .Some(c) => c.name.clone(), .None => "general" }
+    let href = app.ch_href(slug, if only_threads { mid } else { 0u64 })
+    <a class="item" href={href}>
+      <div class="meta">
+        <strong>{m.author} in #{cname}</strong>
+        <span>{m.time}</span>
+      </div>
+      <div class="rich">{@html snack.client.render_snack_markdown(m.text)}</div>
+    </a>
+}
+
+pub fn view_overview_page(app: snack.client.SnackApp, title: str, subtitle: str, only_saved: bool, only_threads: bool, mut ctx: bite.Cx) -> bite.View {
+    let all_ids = app.messages.ids(mut ctx)
+    let picked: Vec<u64> = []
+    for mid in all_ids {
+        if app.messages.get(mut ctx, mid) is .Some(m) {
+            if m.deleted || m.channel == snack.client.DEMO_CH_ID { continue }
+            if only_saved && !m.saved { continue }
+            if only_threads && m.replies == 0u32 { continue }
+            picked.push(mid)
+        }
+    }
+    <main class="stage Drafts">
+      <header class="ChannelHeader">
+        <div class="left">
+          <a class="back" href={app.href("/")} data-transition="slide-out" aria-label="Back">‹</a>
+          <div class="titles">
+            <div class="row"><h2 class="title">{title}</h2></div>
+            <p class="topic">{subtitle}</p>
+          </div>
+        </div>
+      </header>
+      <div class="feed">
+        <div class="wrap">
+          <if picked.is_empty()>
+            <div class="empty"><h3>Nothing here yet</h3><p>Save messages to follow up on them here.</p></div>
+          </if>
+          <else>
+            <div class="list">
+              <for mid in picked>{overview_row(app, mid, only_threads, mut ctx)}</for>
+            </div>
+          </else>
+        </div>
+      </div>
+    </main>
+}

@@ -1,4 +1,4 @@
-# Blood HTML (`.blh`) - Specification 0.1 (Experimental)
+# Blood HTML (`.blh`) - Specification 0.1
 
 Blood HTML is an HTML5-first markup syntax for Blood and Bite. A `.blh` file is ordinary Blood code that lets you write real HTML5 directly as a `bite.View` expression. The Bite compiler lowers each `.blh` file into standard `.blood` code using precomputed `bite.static_builder(...)` calls, with zero JavaScript toolchain and full parity between browser WebAssembly and server-side rendering.
 
@@ -23,6 +23,7 @@ Ordinary Blood generics and comparisons stay untouched: `Vec<u64>`, `a < b`, `a 
 ## 3. Values and Attributes
 
 - **Text and unquoted attributes:** `{expr}` interpolates a Blood expression (`<span>{title}</span>`, `data-id={id}`). Escape literal braces with `\{` and `\}`.
+- **Raw HTML:** `{@html expr}` inserts trusted pre-sanitized HTML (lowers to `bite.raw_html(expr)`).
 - **Quoted attributes:** `"..."` and `'...'` stay literal HTML (safe for JSON like `data-cfg='{"a":1}'`). Use Blood's `"${expr}"` interpolation inside quotes (`href="/users/${id}"`, `value="${prio}"`); escape a literal `$` with `$$`.
 - **HTML comments:** `<!-- ... -->` is stripped at compile time while preserving newlines.
 - **Auto-properties:** Dynamic `value` on `<input>`, `<textarea>`, and `<select>`, and dynamic `checked` / `indeterminate` on `<input>`, automatically bind the live DOM property (`prop:*`). Use `attr:value={...}` to force an HTML attribute, and `prop:name={...}` for any other property.

@@ -1,0 +1,89 @@
+namespace outline
+
+// Event handlers
+
+@derive(bite.EventHandler)
+fn add_block(mut app: OutlineApp, mut ctx: bite.Cx) {
+    push_block(mut app, mut ctx, "p", 0u32, false, "")
+    recompute_visibility(mut app, mut ctx)
+    app.status.set(mut ctx, "Added a new paragraph block")
+}
+
+@derive(bite.EventHandler)
+fn add500(mut app: OutlineApp, mut ctx: bite.Cx) {
+    let order = app.order.untrack()
+    let start = order.len()
+    let added_words = 0u64
+    for i in 0u64..500u64 {
+        let id = app.next_id
+        app.next_id += 1u64
+        let k = start + i + 1u64
+        let kind = if i % 20u64 == 0u64 { "h1" } else if i % 5u64 == 0u64 { "h2" } else { "todo" }
+        let indent = if kind == "todo" { 1u32 } else { 0u32 }
+        let txt = if kind == "h1" { "Release notes / ${k}" }
+            else if kind == "h2" { "Milestone ${k}" }
+            else { "Review change ${k} with the release team" }
+        added_words += count_words(txt)
+        app.blocks.put(mut ctx, id, Block { kind: kind.clone(), indent, done: false, folded: false, hidden: false, text: move txt })
+        order.push(id)
+    }
+    app.order.set(mut ctx, move order)
+    app.words.set(mut ctx, app.words.untrack() + added_words)
+    recompute_visibility(mut app, mut ctx)
+    app.status.set(mut ctx, "Appended 500 blocks in one batch")
+}
+
+@derive(bite.EventHandler)
+fn start_import(mut app: OutlineApp, mut ctx: bite.Cx) {
+    if app.importing.untrack() { return }
+    app.importing.set(mut ctx, true)
+    app.import_step = 0u32
+    app.status.set(mut ctx, "Streaming outline chunks...")
+    let _ = ctx.timer(120u32, ctx.on(import_tick.with()))
+}
+
+@derive(bite.EventHandler)
+fn expand_all(mut app: OutlineApp, mut ctx: bite.Cx) {
+    let order = app.order.untrack()
+    for id in order {
+        if app.blocks.untrack(id) is .Some(b) && (b.folded || b.hidden) {
+            app.blocks.put(mut ctx, id, Block {
+                kind: b.kind.clone(),
+                indent: b.indent,
+                done: b.done,
+                folded: false,
+                hidden: false,
+                text: b.text.clone(),
+            })
+        }
+    }
+    app.folds.set(mut ctx, 0u32)
+    app.status.set(mut ctx, "Expanded all sections")
+}
+
+// View
+
+pub fn outline_toolbar(blocks: u64, words: u64, folded_cnt: u32, importing: bool, status: str, mut ctx: bite.Cx) -> bite.View {
+    <header class="OutlineToolbar">
+      <div class="top">
+        <div class="lead">
+          <h1>Markdown Outline</h1>
+          <div class="sub">Fine-grained block tree with folding, indentation, and incremental stream import</div>
+        </div>
+        <span class="stats">{blocks} blocks · {words} words</span>
+      </div>
+      <div class="bar">
+        <div class="actions">
+          <button type="button" class="primary" on:click={ctx.on(add_block.with())}>Add block</button>
+          <button type="button" on:click={ctx.on(add500.with())}>Add 500 blocks</button>
+          <button type="button" disabled={importing} on:click={ctx.on(start_import.with())}>
+            {if importing { "Importing..." } else { "Import stream" }}
+          </button>
+          <if (folded_cnt > 0u32)>
+            <button type="button" on:click={ctx.on(expand_all.with())}>Expand all ({folded_cnt})</button>
+          </if>
+        </div>
+        <span class="status" role="status">{status}</span>
+      </div>
+    </header>
+}

@@ -1,0 +1,39 @@
+namespace auth.client
+
+// Event handlers
+
+@derive(bite.EventHandler)
+fn revoke_device(mut app: App, mut ctx: bite.Cx, target: str) {
+    if !app.begin(mut ctx) { return }
+    app.pending = ctx.fetch(bite.METHOD_DELETE, "/api/auth/devices/${target}", "", ctx.on(removed.with()))
+}
+
+// View
+
+fn view_devices(app: App, mut ctx: bite.Cx) -> bite.View {
+    let current = app.me.get(mut ctx).id
+    let rows = app.devices.get(mut ctx)
+    <section class="Devices">
+      <h1>Signed-in devices</h1>
+      <for d in rows>
+        <article>
+          <header>
+            <h2>{d.device_name} {d.device_os} {d.device_browser}</h2>
+            <if (d.id == current)>
+              <strong>This device</strong>
+            </if>
+            <else>
+              <button type="button" on:click={ctx.on(revoke_device.with("${d.id}"))}>Sign out</button>
+            </else>
+          </header>
+          <dl>
+            <dt>Last used</dt><dd>{d.last_used_at}</dd>
+            <dt>Added</dt><dd>{d.created_at}</dd>
+          </dl>
+        </article>
+      </for>
+      <if (rows.len() > 1u64)>
+        <button type="button" on:click={ctx.on(revoke_device.with("others"))}>Sign out all other devices</button>
+      </if>
+    </section>
+}

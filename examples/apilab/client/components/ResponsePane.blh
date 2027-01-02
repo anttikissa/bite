@@ -1,0 +1,40 @@
+namespace apilab
+
+// Event handlers
+
+@derive(bite.EventHandler)
+fn retry(mut app: ApiLabApp, mut ctx: bite.Cx) { start_request(mut app, mut ctx) }
+
+// View
+
+pub fn response_pane(chunks: Vec<str>, count: u32, bytes: u64, loading: bool, err: str, waiting: bite.Loading, errored: bite.Errored, mut ctx: bite.Cx) -> bite.View {
+    let body = if !err.is_empty() {
+        bite.errored(err.clone())
+    } else if loading && chunks.is_empty() {
+        bite.suspend()
+    } else {
+        <div class="body">
+          <if chunks.is_empty()><div class="empty">Choose a preset or press Send to inspect a live stream.</div></if>
+          <else><for c in chunks><pre>{c}</pre></for></else>
+        </div>
+    }
+
+    let guarded = waiting.show(
+        mut ctx,
+        body,
+        <div class="loading">Waiting for first chunk from server...</div>
+    )
+    <section class="ResponsePane">
+      <div class="head">
+        <h2>Response stream</h2>
+        <span class="counts">{count} chunks · {bytes} bytes</span>
+      </div>
+      {errored.show(
+          mut ctx,
+          guarded,
+          { msg, mut rctx =>
+              <div class="error"><span>{msg}</span><button type="button" on:click={rctx.on(retry.with())}>Retry</button></div>
+          }
+      )}
+    </section>
+}

@@ -1,0 +1,147 @@
+/// Workspace Sidebar with navigation, Channels (+ create, Hello unreads), DMs (+ new DM), and Profile footer.
+namespace snack.client
+
+// Event handlers
+
+@derive(bite.EventHandler)
+fn toggle_channels_open(mut app: SnackApp, mut ctx: bite.Cx) { app.channels_open.set(mut ctx, !app.channels_open.untrack()) }
+
+@derive(bite.EventHandler)
+fn toggle_dms_open(mut app: SnackApp, mut ctx: bite.Cx) { app.dms_open.set(mut ctx, !app.dms_open.untrack()) }
+
+// View
+
+priv fn sidebar_channel_row(app: SnackApp, cid: u64, is_act: bool, mut ctx: bite.Cx) -> bite.View {
+    let .Some(c) = app.channels.get(mut ctx, cid) else { return bite.none() }
+    let has_un = c.unread > 0u32 || c.marked_unread
+    <a class="row" class:active={is_act} class:unread={has_un} href={app.ch_href(c.slug, 0u64)}>
+      <span class="hash">#</span>
+      <span class="name">{c.name}</span>
+      <if (c.unread > 0u32)><span class="badge">{c.unread}</span></if>
+      <else if c.marked_unread><span class="badge">New</span></else>
+    </a>
+}
+
+priv fn sidebar_dm_row(app: SnackApp, cid: u64, is_act: bool, mut ctx: bite.Cx) -> bite.View {
+    let .Some(c) = app.channels.get(mut ctx, cid) else { return bite.none() }
+    let has_un = c.unread > 0u32 || c.marked_unread
+    <a class="row" class:active={is_act} class:unread={has_un} href={app.ch_href(c.slug, 0u64)}>
+      {view_avatar(c.name, "xs", c.presence, false, mut ctx)}
+      <span class="name">{c.name}</span>
+      <if (c.unread > 0u32)><span class="badge">{c.unread}</span></if>
+      <else if c.marked_unread><span class="badge">New</span></else>
+    </a>
+}
+
+@derive(bite.Component)
+fn Sidebar(app: SnackApp, mut ctx: bite.Cx) -> bite.View {
+    let tab = app.active_tab.get(mut ctx)
+    let active_ch = app.active_ch.get(mut ctx)
+    let ch_open = app.channels_open.get(mut ctx)
+    let dm_open = app.dms_open.get(mut ctx)
+    let me_name = app.me_display_name.get(mut ctx)
+    let me_pres = app.me_presence.get(mut ctx)
+    let me_st_em = app.me_status_emoji.get(mut ctx)
+    let me_st_tx = app.me_status_text.get(mut ctx)
+    let me_anon = app.me_is_anon.get(mut ctx)
+    let on_channel = tab == TAB_CHANNEL || tab == TAB_HOME
+    let draft_cnt = app.drafts_list.get(mut ctx).len()
+
+    let lists = app.sidebar_order(mut ctx)
+    let ch_ids = lists.ch_ids
+    let dm_ids = lists.dm_ids
+
+    <aside class="Sidebar">
+      <div class="head">
+        <button type="button" class="brand" on:click={ctx.on(open_settings.with(0u8))}>
+          <img class="logo" src="/logo.png" alt="Bite">
+          <div class="meta">
+            <span class="ws">Snack</span>
+            <span class="sub">{if me_anon { "Guest mode · Sign in" } else { me_name.clone() }}</span>
+          </div>
+        </button>
+        <div class="actions">
+          <div class="stats">{view_server_stats(app, mut ctx)}</div>
+          <button type="button" class="jump" aria-label="Quick Switcher (Cmd+K)" on:click={ctx.on(open_quick_switcher.with())} on:pointerover={ctx.on(tip_enter.with("Quick Switcher", "⌘K"))} on:pointerout={ctx.on(tip_leave.with())}>⌘K</button>
+        </div>
+      </div>
+
+      <div class="scroll">
+        <nav class="nav" aria-label="Workspace sections">
+          <a class="item" class:active={tab == TAB_THREADS} href={app.href("/threads")}><span>💬 Threads</span></a>
+          <a class="item" class:active={tab == TAB_DRAFTS} href={app.href("/drafts")}>
+            <span>✎ Drafts &amp; Sent</span>
+            <if (draft_cnt > 0u64)><span class="badge">{draft_cnt}</span></if>
+          </a>
+          <a class="item" class:active={tab == TAB_DMS} href={app.href("/dms")}><span>✉ Direct messages</span></a>
+          <a class="item" class:active={tab == TAB_ACTIVITY} href={app.href("/activity")}><span>🔔 Activity</span></a>
+          <a class="item" class:active={tab == TAB_LATER} href={app.href("/later")}><span>🔖 Later</span></a>
+          <a class="item" class:active={tab == TAB_COMPONENTS} href={app.href("/components/")}><span>🧩 Components</span></a>
+          <button type="button" class="item" class:active={tab == TAB_SEARCH} on:click={ctx.on(open_search.with())}>
+            <span>🔍 Search messages</span>
+            <span class="kbd">⌘F</span>
+          </button>
+        </nav>
+
+        <div class="section">
+          <div class="bar">
+            <button type="button" class="toggle" on:click={ctx.on(toggle_channels_open.with())}>
+              <span>{if ch_open { "▾ Channels" } else { "▸ Channels" }}</span>
+            </button>
+            <button type="button" class="add" aria-label="Create channel" on:click={ctx.on(open_channel_modal.with(0u8))} on:pointerover={ctx.on(tip_enter.with("Create channel", ""))} on:pointerout={ctx.on(tip_leave.with())}>+</button>
+          </div>
+          <if ch_open>
+            <div class="list">
+              <for cid in ch_ids>{sidebar_channel_row(app, cid, on_channel && active_ch == cid, mut ctx)}</for>
+            </div>
+          </if>
+        </div>
+
+        <div class="section">
+          <div class="bar">
+            <button type="button" class="toggle" on:click={ctx.on(toggle_dms_open.with())}>
+              <span>{if dm_open { "▾ Direct messages" } else { "▸ Direct messages" }}</span>
+            </button>
+            <button type="button" class="add" aria-label="New direct message" on:click={ctx.on(open_channel_modal.with(2u8))} on:pointerover={ctx.on(tip_enter.with("New direct message", ""))} on:pointerout={ctx.on(tip_leave.with())}>+</button>
+          </div>
+          <if dm_open>
+            <div class="list">
+              <for cid in dm_ids>{sidebar_dm_row(app, cid, on_channel && active_ch == cid, mut ctx)}</for>
+            </div>
+          </if>
+        </div>
+      </div>
+
+      <div class="foot">
+        <button type="button" class="me" on:click={ctx.on(open_settings.with(0u8))}>
+          {view_avatar(me_name, "sm", me_pres, false, mut ctx)}
+          <div class="info">
+            <span class="name">{me_name}</span>
+            <span class="status">
+              {if !me_st_tx.is_empty() || !me_st_em.is_empty() { "${me_st_em} ${me_st_tx}" } else { "Profile & Settings" }}
+            </span>
+          </div>
+        </button>
+        <div class="apps">
+          <a class="home" href="/" aria-label="All Bite apps">&larr; Apps</a>
+          <select class="switcher" data-app-switcher aria-label="Switch Bite app">
+            <option value="/snack" selected>Snack</option>
+            <option value="/auth">Auth &amp; Devices</option>
+            <option value="/kanban">Kanban</option>
+            <option value="/editor">Markdown Editor</option>
+            <option value="/todo">Todo</option>
+            <option value="/sheet">Spreadsheet</option>
+            <option value="/datagrid">Employee Data Grid</option>
+            <option value="/orderbook">Order Book</option>
+            <option value="/collab">Collaborative Editor</option>
+            <option value="/outline">Markdown Outline</option>
+            <option value="/monitor">Service Fleet Monitor</option>
+            <option value="/logs">Log Explorer</option>
+            <option value="/apilab">Stream Workbench</option>
+            <option value="/bench">Table Benchmark</option>
+            <option value="/kanban-stats">Kanban Stats</option>
+          </select>
+        </div>
+      </div>
+    </aside>
+}

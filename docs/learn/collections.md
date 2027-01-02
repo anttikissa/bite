@@ -32,24 +32,29 @@ priv fn BoardApp.new() -> BoardApp {
 
 Read the list of IDs in the parent owner and read each row inside its child owner:
 
-```blood
+```html
 // Parent owner subscribes ONLY to the ID list (inserts/deletes/reorders)
 @derive(bite.Component)
 fn view(app: App, mut ctx: bite.Cx) -> bite.View {
     let ids = app.cards.ids(mut ctx)
-    bite.html"<ul>${bite.for_each(ids, { id => id }, { id => view_row.with(id) })}</ul>"
+
+    <ul>
+      <for id in ids key id>
+        <CardRow {id} />
+      </for>
+    </ul>
 }
 
 // Row owner subscribes ONLY to row `id`
 @derive(bite.Component)
-fn view_row(app: App, mut ctx: bite.Cx, id: u64) -> bite.View {
+fn CardRow(app: App, mut ctx: bite.Cx, id: u64) -> bite.View {
     let .Some(card) = app.cards.get(mut ctx, id) else { return bite.none() }
-    let title = card.title.clone()
-    bite.html"<li>${title}</li>"
+
+    <li>{card.title.clone()}</li>
 }
 ```
 
-When you update row 42 with `Collection.modify`, only `view_row.with(42)` runs again. The parent list and the other 999 rows do zero work.
+When you update row 42 with `Collection.modify`, only `CardRow` for ID 42 runs again. The parent list and the other 999 rows do zero work.
 
 ## Groups and cross-column DOM adoption
 
@@ -76,5 +81,5 @@ Use `Collection.swap_order` to swap two rows in place in O(1), `Collection.remov
 
 ## Common problems
 
-- **Reading `Collection.get` in the parent loop:** If the parent reads every row's fields before passing them down, editing one row reruns the parent. Pass only the `id` to `view_row.with(id)` and call `Collection.get` inside the row.
-- **Forgetting `.clone()` on borrowed fields:** `Collection.get` returns `Option<view T>` (a zero-copy [Blood view](https://blood-lang.org)). Clone the specific fields you interpolate into `bite.html`.
+- **Reading `Collection.get` in the parent loop:** If the parent reads every row's fields before passing them down, editing one row reruns the parent. Pass only the `id` to `<CardRow {id} />` and call `Collection.get` inside the row.
+- **Forgetting `.clone()` on borrowed fields:** `Collection.get` returns `Option<view T>` (a zero-copy [Blood view](https://blood-lang.org)). Clone the specific fields you interpolate into markup.

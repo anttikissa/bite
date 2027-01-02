@@ -1,0 +1,83 @@
+namespace snack.client
+
+// State
+
+// Event handlers
+
+@derive(bite.EventHandler)
+fn noop(mut app: SnackApp, mut ctx: bite.Cx) {  }
+
+@derive(bite.EventHandler)
+fn stop_prop(mut app: SnackApp, mut ctx: bite.Cx) { ctx.stop_propagation() }
+
+@derive(bite.EventHandler)
+fn open_shortcuts(mut app: SnackApp, mut ctx: bite.Cx) {
+    app.clear_tooltip(mut ctx)
+    app.shortcuts_open.set(mut ctx, true)
+}
+
+// View
+
+@derive(bite.Component)
+fn view(app: SnackApp, mut ctx: bite.Cx) -> bite.View {
+    let tab = app.active_tab.get(mut ctx)
+    let thread_pid = app.thread_parent.get(mut ctx)
+    let toast = app.toast.get(mut ctx)
+    let theme = app.pref_theme.get(mut ctx)
+
+    <section
+      class="Snack"
+      class:in-showcase={app.in_showcase}
+      class:home={tab == TAB_HOME}
+      class:has-thread={thread_pid != 0u64}
+      data-theme={theme}
+      on:globalkey={ctx.on(global_key.with())}
+      on:pointerup={ctx.on(att_drag_cancel.with())}
+    >
+      <Sidebar />
+
+      <if (tab == TAB_CHANNEL || tab == TAB_HOME)><snack.routes.ChannelStage /></if>
+      <else><TabStage {tab} /></else>
+
+      <if (thread_pid != 0u64)><Thread parent_id={thread_pid} /></if>
+
+      {view_mobile_nav(app, mut ctx)}
+      <Overlays />
+      <Tooltip />
+
+      <if !toast.is_empty()><div class="toast" role="status">{toast}</div></if>
+    </section>
+}
+
+@derive(bite.Component)
+fn TabStage(app: SnackApp, mut ctx: bite.Cx, tab: u8) -> bite.View {
+    if tab == TAB_COMPONENTS {
+        view_components_page(app, mut ctx)
+    } else if tab == TAB_SEARCH {
+        view_search_page(app, mut ctx)
+    } else if tab == TAB_DRAFTS {
+        view_drafts(app, mut ctx)
+    } else if tab == TAB_DMS {
+        view_dms_page(app, mut ctx)
+    } else if tab == TAB_ACTIVITY {
+        view_activity_page(app, mut ctx)
+    } else if tab == TAB_LATER {
+        snack.routes.view_overview_page(app, "Later", "Messages you bookmarked to follow up on", true, false, mut ctx)
+    } else {
+        view_threads_page(app, mut ctx)
+    }
+}
+
+@derive(bite.Component)
+fn Overlays(app: SnackApp, mut ctx: bite.Cx) -> bite.View {
+    <>
+      {view_emoji_popover(app, mut ctx)}
+      {view_user_card_popover(app, mut ctx)}
+      {view_lightbox(app, mut ctx)}
+      {view_search(app, mut ctx)}
+      {view_quick_switcher(app, mut ctx)}
+      {view_settings(app, mut ctx)}
+      {view_channel_modal(app, mut ctx)}
+      {view_shortcuts(app, mut ctx)}
+    </>
+}
